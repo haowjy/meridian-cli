@@ -72,20 +72,25 @@ fn unlock_byte(file: &File, offset: u64) -> io::Result<()> {
     }
 }
 
-pub fn start(
-    holder: &Path,
-    log: &Path,
-    pipe_name: &Path,
-    cwd: &Path,
-    argv: &[String],
-    env: BTreeMap<String, OsString>,
-) -> Result<Launch> {
+pub fn create_locked_log(log: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .create_new(true)
         .read(true)
         .write(true)
         .open(log)?;
     lock_byte(&file, LOCK_BYTE_LAUNCHER).context("locking launcher handoff byte")?;
+    Ok(file)
+}
+
+pub fn spawn_holder(
+    holder: &Path,
+    log: &Path,
+    file: File,
+    pipe_name: &Path,
+    cwd: &Path,
+    argv: &[String],
+    env: BTreeMap<String, OsString>,
+) -> Result<Launch> {
     let mut command = Command::new(holder);
     command
         .arg(log)
@@ -107,6 +112,18 @@ pub fn start(
         .spawn()
         .with_context(|| format!("starting {}", holder.display()))?;
     Ok(Launch { child, _lock: file })
+}
+
+pub fn start(
+    holder: &Path,
+    log: &Path,
+    pipe_name: &Path,
+    cwd: &Path,
+    argv: &[String],
+    env: BTreeMap<String, OsString>,
+) -> Result<Launch> {
+    let file = create_locked_log(log)?;
+    spawn_holder(holder, log, file, pipe_name, cwd, argv, env)
 }
 
 pub fn lock_status(log: &Path) -> Result<Lock> {

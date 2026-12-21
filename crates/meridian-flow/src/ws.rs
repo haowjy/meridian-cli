@@ -130,12 +130,6 @@ pub async fn run_once(
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat_tick.tick().await; // consume immediate first tick
 
-    let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
-    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
-    let mut evict_tick = tokio::time::interval(Duration::from_secs(10));
-    evict_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
     let outcome = loop {
         tokio::select! {
             _ = shutdown.changed() => {
@@ -159,12 +153,6 @@ pub async fn run_once(
                 if sink.send(Message::Text(serde_json::to_string(&hb)?.into())).await.is_err() {
                     break WsSessionOutcome::Disconnected;
                 }
-            }
-            _ = flush_tick.tick() => {
-                sessions.flush_due_deltas().await;
-            }
-            _ = evict_tick.tick() => {
-                sessions.evict_idle_sessions().await;
             }
             msg = stream.next() => {
                 match msg {
@@ -203,7 +191,6 @@ pub async fn run_once(
                             RunnerServerFrame::SessionOpen {
                                 req_id,
                                 thread_id,
-                                space_slug,
                                 harness,
                                 cwd_key,
                                 agent_prompt,
@@ -214,7 +201,6 @@ pub async fn run_once(
                                 let res = sessions
                                     .open_session(OpenSessionSpec {
                                         thread_id,
-                                        space_slug,
                                         harness,
                                         cwd_key,
                                         agent_prompt,
@@ -232,7 +218,6 @@ pub async fn run_once(
                                 req_id,
                                 thread_id,
                                 turn_id,
-                                execution_id,
                                 prompt,
                                 prior_conversation,
                                 model,
@@ -243,7 +228,6 @@ pub async fn run_once(
                                     .prompt(PromptSpec {
                                         thread_id,
                                         turn_id,
-                                        execution_id,
                                         prompt,
                                         prior_conversation,
                                         model,
@@ -325,11 +309,11 @@ mod tests {
             RunnerRuntimeEvent, RunnerStreamEvent,
         },
         session::{
-            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, ProcessHandle,
-            ProcessSpawner, SessionConfig, SpawnSpec,
+            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, ProcessCommand,
+            ProcessHandle, ProcessSpawner, SessionConfig, SpawnSpec,
         },
     };
-    use meridian_harness::{HolderAction, LogRecord};
+    use meridian_harness::LogRecord;
     use serde_json::json;
     use std::collections::BTreeMap;
     use tokio::net::TcpListener;
@@ -344,10 +328,10 @@ mod tests {
             _spec: SpawnSpec,
             log_tx: mpsc::UnboundedSender<LogRecord>,
         ) -> Result<ProcessHandle> {
-            let (action_tx, mut action_rx) = mpsc::unbounded_channel::<HolderAction>();
-            tokio::spawn(async move { while action_rx.recv().await.is_some() {} });
+            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ProcessCommand>();
+            tokio::spawn(async move { while cmd_rx.recv().await.is_some() {} });
             self.log_txs.lock().unwrap().push(log_tx);
-            Ok(ProcessHandle { action_tx })
+            Ok(ProcessHandle { cmd_tx })
         }
     }
 
@@ -378,7 +362,6 @@ mod tests {
                 installation_id: "inst_e2e".into(),
                 proxy_exe: std::path::PathBuf::from("meridian-flow"),
                 daemon_ipc: ipc_endpoint.clone(),
-                holder_bin: std::path::PathBuf::from("meridian-hold"),
                 unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
                 warm_ttl: DEFAULT_WARM_TTL,
                 warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
@@ -456,7 +439,7 @@ mod tests {
                 thread_id: "thr_e2e".into(),
                 space_slug: "novel".into(),
                 harness: "claude".into(),
-                cwd_key: "cwd_e2e".into(),
+                cwd_key: "novel/thr_e2e".into(),
                 agent_prompt: "Edit carefully.".into(),
                 skills: vec![],
                 resume_session_id: None,
@@ -678,7 +661,8 @@ mod tests {
                 .await;
         });
 
-        let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let housekeeping = sessions.spawn_housekeeping(shutdown_rx.clone());
 
         // Run connection 1 -> disconnects cleanly.
         let o1 = run_once(
@@ -706,6 +690,8 @@ mod tests {
         .unwrap();
         assert_eq!(o2, WsSessionOutcome::Revoked);
 
+        let _ = shutdown_tx.send(true);
+        let _ = housekeeping.await;
         server_task.await.unwrap();
         ipc_server.abort();
         // Silence unused import warning for McpIpcRequest / RunnerStreamEvent if any.

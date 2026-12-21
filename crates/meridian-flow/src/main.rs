@@ -1,4 +1,8 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -188,6 +192,44 @@ fn resolve_home(home: Option<PathBuf>) -> Result<PathBuf> {
     }
 }
 
+const HEALTHY_CONNECTION_THRESHOLD: Duration = Duration::from_secs(30);
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                match sigterm.as_mut() {
+                    Some(s) => {
+                        let _ = s.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn sleep_or_shutdown(
+    delay: Duration,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> bool {
+    if *shutdown_rx.borrow() {
+        return true;
+    }
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => *shutdown_rx.borrow(),
+        _ = shutdown_rx.changed() => *shutdown_rx.borrow(),
+    }
+}
+
 async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>) -> Result<()> {
     std::fs::create_dir_all(&home)?;
     let machine_id = config::load_or_create_machine_id(&home)?;
@@ -198,11 +240,11 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
 
     let outbox = Arc::new(Mutex::new(TurnOutbox::open(home.join("outbox"))?));
     let mcp_router = mcp_proxy::McpRouter::new();
-    let _ipc_server = mcp_proxy::spawn_ipc_server(ipc_endpoint.clone(), mcp_router.clone()).await?;
+    let ipc_server = mcp_proxy::spawn_ipc_server(ipc_endpoint.clone(), mcp_router.clone()).await?;
 
     let spawner = Arc::new(HolderProcessSpawner {
         home: home.clone(),
-        holder_bin: holder_bin.clone(),
+        holder_bin,
     });
     let sessions = SessionManager::new(
         SessionConfig {
@@ -211,7 +253,6 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
             installation_id: claude_installation_id,
             proxy_exe,
             daemon_ipc: ipc_endpoint,
-            holder_bin,
             unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
             warm_ttl: DEFAULT_WARM_TTL,
             warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
@@ -221,9 +262,10 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
         mcp_router.clone(),
     );
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let housekeeping = sessions.spawn_housekeeping(shutdown_rx.clone());
     tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
+        wait_for_shutdown_signal().await;
         let _ = shutdown_tx.send(true);
     });
 
@@ -246,8 +288,11 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
                 }
                 Err(err) => {
                     eprintln!("meridian-flow: auth error: {err}");
-                    tokio::time::sleep(ws::backoff_delay(attempt)).await;
+                    let delay = ws::backoff_delay(attempt);
                     attempt = attempt.saturating_add(1);
+                    if sleep_or_shutdown(delay, &mut shutdown_rx).await {
+                        break;
+                    }
                     continue;
                 }
             };
@@ -263,6 +308,7 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
             installations,
         };
 
+        let started_at = Instant::now();
         match ws::run_once(
             &ws_cfg,
             &token,
@@ -279,18 +325,30 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
             Ok(WsSessionOutcome::Revoked) | Ok(WsSessionOutcome::Shutdown) => break,
             Ok(WsSessionOutcome::Disconnected) => {
                 retrying_after_4401 = false;
-                attempt = 0;
+                if started_at.elapsed() >= HEALTHY_CONNECTION_THRESHOLD {
+                    attempt = 0;
+                }
                 let delay = ws::backoff_delay(attempt);
-                tokio::time::sleep(delay).await;
+                attempt = attempt.saturating_add(1);
+                if sleep_or_shutdown(delay, &mut shutdown_rx).await {
+                    break;
+                }
             }
             Err(err) => {
                 eprintln!("meridian-flow: connection error: {err}");
                 let delay = ws::backoff_delay(attempt);
                 attempt = attempt.saturating_add(1);
-                tokio::time::sleep(delay).await;
+                if sleep_or_shutdown(delay, &mut shutdown_rx).await {
+                    break;
+                }
             }
         }
     }
 
+    sessions.shutdown_all().await;
+    // Brief drain so queued holder Stop/CloseStdin frames reach their sockets before exit.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ipc_server.abort();
+    housekeeping.abort();
     Ok(())
 }

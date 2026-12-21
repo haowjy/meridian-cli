@@ -54,8 +54,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const PROC_THREAD_ATTRIBUTE_HANDLE_LIST: usize = 0x0002_0002;
 
 const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: u32 = 1;
-const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
-const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
 
 const CTRL_BREAK_EVENT: u32 = 1;
 
@@ -89,39 +87,6 @@ struct SecurityAttributes {
 struct FileTime {
     dw_low_date_time: u32,
     dw_high_date_time: u32,
-}
-
-#[repr(C)]
-struct IoCounters {
-    read_operation_count: u64,
-    write_operation_count: u64,
-    other_operation_count: u64,
-    read_transfer_count: u64,
-    write_transfer_count: u64,
-    other_transfer_count: u64,
-}
-
-#[repr(C)]
-struct JobObjectBasicLimitInformation {
-    per_process_user_time_limit: i64,
-    per_job_user_time_limit: i64,
-    limit_flags: u32,
-    minimum_working_set_size: usize,
-    maximum_working_set_size: usize,
-    active_process_limit: u32,
-    affinity: usize,
-    priority_class: u32,
-    scheduling_class: u32,
-}
-
-#[repr(C)]
-struct JobObjectExtendedLimitInformation {
-    basic_limit_information: JobObjectBasicLimitInformation,
-    io_info: IoCounters,
-    process_memory_limit: usize,
-    job_memory_limit: usize,
-    peak_process_memory_used: usize,
-    peak_job_memory_used: usize,
 }
 
 #[repr(C)]
@@ -187,12 +152,6 @@ unsafe extern "system" {
     fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> Bool;
     fn ResumeThread(h_thread: Handle) -> u32;
     fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> Handle;
-    fn SetInformationJobObject(
-        h_job: Handle,
-        job_object_information_class: u32,
-        lp_job_object_information: *const c_void,
-        cb_job_object_information_length: u32,
-    ) -> Bool;
     fn QueryInformationJobObject(
         h_job: Handle,
         job_object_information_class: u32,
@@ -432,16 +391,6 @@ impl JobObject {
     fn new() -> io::Result<Self> {
         let handle =
             WinHandle::from_raw_checked(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })?;
-        let mut info: JobObjectExtendedLimitInformation = unsafe { std::mem::zeroed() };
-        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        check_bool(unsafe {
-            SetInformationJobObject(
-                handle.as_raw(),
-                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
-                (&raw const info).cast(),
-                size_of::<JobObjectExtendedLimitInformation>() as u32,
-            )
-        })?;
         Ok(Self(handle))
     }
 

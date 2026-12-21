@@ -41,7 +41,6 @@ pub struct SessionConfig {
     pub installation_id: String,
     pub proxy_exe: PathBuf,
     pub daemon_ipc: String,
-    pub holder_bin: PathBuf,
     pub unwind_timeout: Duration,
     pub warm_ttl: Duration,
     pub warm_idle_cap: usize,
@@ -50,7 +49,6 @@ pub struct SessionConfig {
 #[derive(Debug, Clone)]
 pub struct OpenSessionSpec {
     pub thread_id: String,
-    pub space_slug: String,
     pub harness: String,
     pub cwd_key: String,
     pub agent_prompt: String,
@@ -62,31 +60,41 @@ pub struct OpenSessionSpec {
 pub struct PromptSpec {
     pub thread_id: String,
     pub turn_id: String,
-    pub execution_id: String,
     pub prompt: String,
     pub prior_conversation: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessCommand {
+    Action(HolderAction),
+    WarmDeadline { deadline_ms: u64 },
+}
+
 /// Handle to one live CLI process (backed by `meridian-hold-client` in production,
 /// or a mock in unit tests).
 #[derive(Clone)]
 pub struct ProcessHandle {
-    pub action_tx: mpsc::UnboundedSender<HolderAction>,
+    pub cmd_tx: mpsc::UnboundedSender<ProcessCommand>,
 }
 
 impl ProcessHandle {
     pub fn send(&self, action: HolderAction) -> Result<()> {
-        self.action_tx
-            .send(action)
+        self.cmd_tx
+            .send(ProcessCommand::Action(action))
+            .map_err(|_| anyhow!("holder process channel closed"))
+    }
+
+    pub fn send_warm_deadline(&self, deadline_ms: u64) -> Result<()> {
+        self.cmd_tx
+            .send(ProcessCommand::WarmDeadline { deadline_ms })
             .map_err(|_| anyhow!("holder process channel closed"))
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
-    pub thread_id: String,
     pub workspace: PreparedWorkspace,
     pub resume_session_id: Option<String>,
     pub model: Option<String>,
@@ -171,32 +179,29 @@ impl ProcessSpawner for HolderProcessSpawner {
             .map(|s| s.to_string_lossy().into_owned())
             .collect();
 
-        let launch = meridian_hold_client::start(
-            &self.holder_bin,
-            &log_path,
-            &endpoint,
-            &recipe.cwd,
-            &argv,
-            env,
-        )?;
-
-        let (action_tx, mut action_rx) = mpsc::unbounded_channel::<HolderAction>();
+        let holder_bin = self.holder_bin.clone();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ProcessCommand>();
         let log_path_reader = log_path.clone();
 
         tokio::spawn(async move {
-            let _launch = launch;
-            // Poll for holder admission.
-            let mut writer = None;
-            for _ in 0..100 {
-                if let Ok(Some(adm)) = meridian_hold_client::admit(&endpoint).await {
-                    writer = Some(adm.writer);
-                    break;
+            let adm = match meridian_hold_client::spawn_and_admit(
+                &holder_bin,
+                &log_path,
+                &endpoint,
+                &recipe.cwd,
+                &argv,
+                env,
+                Duration::from_secs(5),
+            )
+            .await
+            {
+                Ok(adm) => adm,
+                Err(err) => {
+                    eprintln!("meridian-flow: holder launch/admission failed: {err:#}");
+                    return;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            let Some(mut writer) = writer else {
-                return;
             };
+            let mut writer = adm.writer;
 
             // Spawn log tailer.
             let tail_task = tokio::spawn(async move {
@@ -219,15 +224,21 @@ impl ProcessSpawner for HolderProcessSpawner {
                 }
             });
 
-            while let Some(action) = action_rx.recv().await {
-                if writer.frame(action).await.is_err() {
+            while let Some(cmd) = cmd_rx.recv().await {
+                let res = match cmd {
+                    ProcessCommand::Action(action) => writer.frame(action).await,
+                    ProcessCommand::WarmDeadline { deadline_ms } => {
+                        writer.warm_deadline(deadline_ms).await
+                    }
+                };
+                if res.is_err() {
                     break;
                 }
             }
             let _ = tail_task.await;
         });
 
-        Ok(ProcessHandle { action_tx })
+        Ok(ProcessHandle { cmd_tx })
     }
 }
 
@@ -240,8 +251,6 @@ enum SessionPhase {
     },
     Working {
         turn_id: String,
-        #[allow(dead_code)]
-        execution_id: String,
         model: Option<String>,
         handle: ProcessHandle,
         coalescer: DeltaCoalescer,
@@ -291,6 +300,11 @@ impl SessionManager {
 
     /// Prepares the managed workspace and records/updates the thread session.
     pub async fn open_session(&self, spec: OpenSessionSpec) -> Result<()> {
+        anyhow::ensure!(
+            spec.harness == "claude",
+            "unsupported harness {:?}: only \"claude\" is supported",
+            spec.harness
+        );
         let workspace = prepare_workspace(
             &self.config.home,
             &spec.cwd_key,
@@ -324,128 +338,171 @@ impl SessionManager {
         Ok(())
     }
 
+    /// Spawns background timers for delta coalescer flushing and idle session eviction
+    /// so they keep running even while the WebSocket is disconnected or backing off.
+    pub fn spawn_housekeeping(
+        self: &Arc<Self>,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) -> tokio::task::JoinHandle<()> {
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut flush_tick = tokio::time::interval(Duration::from_millis(25));
+            flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut evict_tick = tokio::time::interval(Duration::from_secs(10));
+            evict_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                    _ = flush_tick.tick() => {
+                        mgr.flush_due_deltas().await;
+                    }
+                    _ = evict_tick.tick() => {
+                        mgr.evict_idle_sessions().await;
+                    }
+                }
+            }
+        })
+    }
+
+    /// Gracefully shuts down all warm and active sessions so holder/CLI processes are not orphaned.
+    pub async fn shutdown_all(&self) {
+        let mut mcp_syncs = Vec::new();
+        {
+            let mut sessions = self.sessions.lock().await;
+            for (thread_id, session) in sessions.iter_mut() {
+                let (prev, sync) = set_phase(session, SessionPhase::IdleCold);
+                mcp_syncs.push((thread_id.clone(), sync));
+                match prev {
+                    SessionPhase::IdleWarm { handle, .. } => {
+                        let _ = handle.send(HolderAction::Control(Control::CloseStdin));
+                        session.machine = claude::Machine::default();
+                        session.generation += 1;
+                    }
+                    SessionPhase::Working { handle, .. }
+                    | SessionPhase::Unwinding { handle, .. } => {
+                        let _ = handle.send(HolderAction::Control(Control::Stop));
+                        session.machine = claude::Machine::default();
+                        session.generation += 1;
+                    }
+                    SessionPhase::IdleCold => {}
+                }
+            }
+        }
+        for (thread_id, sync) in mcp_syncs {
+            self.apply_mcp_sync(&thread_id, sync).await;
+        }
+    }
+
     /// Starts a turn or queues it if a previous `session.cancel` is still unwinding.
     /// Never refuses with `turn_in_flight` during Stop unwind.
     pub async fn prompt(self: &Arc<Self>, req: PromptSpec) -> Result<()> {
-        let mut sessions = self.sessions.lock().await;
-        let session = sessions
-            .get_mut(&req.thread_id)
-            .with_context(|| format!("session not opened for thread {}", req.thread_id))?;
+        let thread_id = req.thread_id.clone();
+        let mcp_sync = {
+            let mut sessions = self.sessions.lock().await;
+            let session = sessions
+                .get_mut(&thread_id)
+                .with_context(|| format!("session not opened for thread {thread_id}"))?;
 
-        match &mut session.phase {
-            SessionPhase::Unwinding { queued, .. } => {
-                *queued = Some(req);
-                return Ok(());
+            match &mut session.phase {
+                SessionPhase::Unwinding { queued, .. } => {
+                    *queued = Some(req);
+                    return Ok(());
+                }
+                SessionPhase::Working { .. } => {
+                    anyhow::bail!("turn already active for thread {thread_id}");
+                }
+                SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => {}
             }
-            SessionPhase::Working { .. } => {
-                anyhow::bail!("turn already active for thread {}", req.thread_id);
-            }
-            SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => {}
-        }
 
-        let is_cold = matches!(session.phase, SessionPhase::IdleCold);
-        let handle = match std::mem::replace(&mut session.phase, SessionPhase::IdleCold) {
-            SessionPhase::IdleWarm { handle, .. } => handle,
-            SessionPhase::IdleCold => self.spawn_for_session(
-                session,
-                session.spec.resume_session_id.clone(),
-                req.model.clone(),
-                req.effort.clone(),
-            )?,
-            _ => unreachable!(),
+            let is_cold = matches!(session.phase, SessionPhase::IdleCold);
+            let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
+            let handle = match prev {
+                SessionPhase::IdleWarm { handle, .. } => handle,
+                SessionPhase::IdleCold => self.spawn_for_session(
+                    session,
+                    session.spec.resume_session_id.clone(),
+                    req.model.clone(),
+                    req.effort.clone(),
+                )?,
+                _ => unreachable!(),
+            };
+            sync.merge(start_turn(session, handle, req, is_cold)?);
+            sync
         };
-
-        let text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), is_cold);
-        let intent = Intent::SendTurn {
-            id: IntentId(req.turn_id.clone()),
-            text,
-        };
-        let machine = std::mem::take(&mut session.machine);
-        let (next_machine, outputs) = machine.step(Input::Intent(intent));
-        session.machine = next_machine;
-
-        for out in outputs {
-            if let Output::Holder(action) = out {
-                handle.send(action)?;
-            }
-        }
-
-        session.phase = SessionPhase::Working {
-            turn_id: req.turn_id.clone(),
-            execution_id: req.execution_id,
-            model: req.model,
-            handle,
-            coalescer: DeltaCoalescer::default(),
-            accumulated_text: String::new(),
-        };
-        drop(sessions);
-
-        self.mcp_router
-            .set_active_turn(&req.thread_id, &req.turn_id)
-            .await;
+        self.apply_mcp_sync(&thread_id, mcp_sync).await;
         Ok(())
     }
 
     /// Cancels an active turn by sending in-band `Intent::Interrupt` and transitioning to `Unwinding`.
     pub async fn cancel(self: &Arc<Self>, thread_id: &str, turn_id: &str) -> Result<()> {
-        let mut sessions = self.sessions.lock().await;
-        let Some(session) = sessions.get_mut(thread_id) else {
-            return Ok(());
-        };
-        let working = matches!(
-            &session.phase,
-            SessionPhase::Working { turn_id: cur, .. } if cur == turn_id
-        );
-        if !working {
-            return Ok(());
-        }
-
-        let SessionPhase::Working {
-            turn_id,
-            handle,
-            mut coalescer,
-            ..
-        } = std::mem::replace(&mut session.phase, SessionPhase::IdleCold)
-        else {
-            unreachable!();
-        };
-
-        // Flush any buffered deltas immediately on cancel.
-        let flushed = coalescer.flush();
-
-        let machine = std::mem::take(&mut session.machine);
-        let (next_machine, outputs) = machine.step(Input::Intent(Intent::Interrupt {
-            id: IntentId(format!("cancel-{turn_id}")),
-        }));
-        session.machine = next_machine;
-
-        for out in outputs {
-            if let Output::Holder(action) = out {
-                let _ = handle.send(action);
+        let (mcp_sync, generation) = {
+            let mut sessions = self.sessions.lock().await;
+            let Some(session) = sessions.get_mut(thread_id) else {
+                return Ok(());
+            };
+            let working = matches!(
+                &session.phase,
+                SessionPhase::Working { turn_id: cur, .. } if cur == turn_id
+            );
+            if !working {
+                return Ok(());
             }
-        }
 
-        let since = Instant::now();
-        let generation = session.generation;
-        session.phase = SessionPhase::Unwinding {
-            since,
-            queued: None,
-            handle,
-        };
-        {
-            // Flow settles a stopped turn on its own and drops later events for it, so the
-            // last delta goes out now and the turn's outbox is done.
-            let mut outbox = self.outbox.lock().await;
-            if let Some(ev) = flushed {
-                record_event(&mut outbox, thread_id, &turn_id, ev);
+            let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
+            let SessionPhase::Working {
+                turn_id,
+                handle,
+                mut coalescer,
+                ..
+            } = prev
+            else {
+                unreachable!();
+            };
+
+            // Flush any buffered deltas immediately on cancel.
+            let flushed = coalescer.flush();
+
+            let machine = std::mem::take(&mut session.machine);
+            let (next_machine, outputs) = machine.step(Input::Intent(Intent::Interrupt {
+                id: IntentId(format!("cancel-{turn_id}")),
+            }));
+            session.machine = next_machine;
+
+            for out in outputs {
+                if let Output::Holder(action) = out {
+                    let _ = handle.send(action);
+                }
             }
-            outbox.discard(std::slice::from_ref(&turn_id));
-        }
-        drop(sessions);
 
-        self.mcp_router
-            .clear_active_turn(thread_id, Some(&turn_id))
-            .await;
+            let since = Instant::now();
+            let generation = session.generation;
+            let (_, unwind_sync) = set_phase(
+                session,
+                SessionPhase::Unwinding {
+                    since,
+                    queued: None,
+                    handle,
+                },
+            );
+            sync.merge(unwind_sync);
+            {
+                // Flow settles a stopped turn on its own and drops later events for it, so the
+                // last delta goes out now and the turn's outbox is done.
+                let mut outbox = self.outbox.lock().await;
+                if let Some(ev) = flushed {
+                    record_event(&mut outbox, thread_id, &turn_id, ev);
+                }
+                outbox.discard(std::slice::from_ref(&turn_id));
+            }
+            (sync, generation)
+        };
+
+        self.apply_mcp_sync(thread_id, mcp_sync).await;
 
         // Schedule unwind timeout watchdog (5 s default).
         let mgr = Arc::clone(self);
@@ -462,66 +519,49 @@ impl SessionManager {
     /// Kills a stuck unwinding holder after `unwind_timeout` and dispatches any queued prompt
     /// on a fresh process seeded with `priorConversation`.
     pub async fn check_unwind_timeout(self: &Arc<Self>, thread_id: &str, expected_gen: u64) {
-        let mut sessions = self.sessions.lock().await;
-        let Some(session) = sessions.get_mut(thread_id) else {
-            return;
-        };
-        if session.generation != expected_gen {
-            return;
-        }
-        let timed_out = matches!(
-            &session.phase,
-            SessionPhase::Unwinding { since, .. } if since.elapsed() >= self.config.unwind_timeout
-        );
-        if !timed_out {
-            return;
-        }
-        let SessionPhase::Unwinding { queued, handle, .. } =
-            std::mem::replace(&mut session.phase, SessionPhase::IdleCold)
-        else {
-            return;
-        };
-
-        // Kill the stuck holder.
-        let _ = handle.send(HolderAction::Control(Control::Stop));
-        session.machine = claude::Machine::default();
-        session.generation += 1;
-
-        if let Some(req) = queued {
-            // Fresh process seeded with `priorConversation` (do not resume interrupted session).
-            let spawned =
-                self.spawn_for_session(session, None, req.model.clone(), req.effort.clone());
-            if let Err(err) = &spawned {
-                let mut outbox = self.outbox.lock().await;
-                record_event(&mut outbox, thread_id, &req.turn_id, launch_failed(err));
+        let mcp_sync = {
+            let mut sessions = self.sessions.lock().await;
+            let Some(session) = sessions.get_mut(thread_id) else {
+                return;
+            };
+            if session.generation != expected_gen {
+                return;
             }
-            if let Ok(fresh) = spawned {
-                let text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), true);
-                let machine = std::mem::take(&mut session.machine);
-                let (next_machine, outputs) = machine.step(Input::Intent(Intent::SendTurn {
-                    id: IntentId(req.turn_id.clone()),
-                    text,
-                }));
-                session.machine = next_machine;
-                for out in outputs {
-                    if let Output::Holder(action) = out {
-                        let _ = fresh.send(action);
+            let timed_out = matches!(
+                &session.phase,
+                SessionPhase::Unwinding { since, .. } if since.elapsed() >= self.config.unwind_timeout
+            );
+            if !timed_out {
+                return;
+            }
+            let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
+            let SessionPhase::Unwinding { queued, handle, .. } = prev else {
+                return;
+            };
+
+            // Kill the stuck holder.
+            let _ = handle.send(HolderAction::Control(Control::Stop));
+            session.machine = claude::Machine::default();
+            session.generation += 1;
+
+            if let Some(req) = queued {
+                // Fresh process seeded with `priorConversation` (do not resume interrupted session).
+                match self.spawn_for_session(session, None, req.model.clone(), req.effort.clone()) {
+                    Ok(fresh) => match start_turn(session, fresh, req, true) {
+                        Ok(s) => sync.merge(s),
+                        Err(err) => {
+                            eprintln!("meridian-flow: failed starting queued turn: {err:#}");
+                        }
+                    },
+                    Err(err) => {
+                        let mut outbox = self.outbox.lock().await;
+                        record_event(&mut outbox, thread_id, &req.turn_id, launch_failed(&err));
                     }
                 }
-                session.phase = SessionPhase::Working {
-                    turn_id: req.turn_id.clone(),
-                    execution_id: req.execution_id,
-                    model: req.model,
-                    handle: fresh,
-                    coalescer: DeltaCoalescer::default(),
-                    accumulated_text: String::new(),
-                };
-                drop(sessions);
-                self.mcp_router
-                    .set_active_turn(thread_id, &req.turn_id)
-                    .await;
             }
-        }
+            sync
+        };
+        self.apply_mcp_sync(thread_id, mcp_sync).await;
     }
 
     fn spawn_for_session(
@@ -536,7 +576,6 @@ impl SessionManager {
         let (log_tx, mut log_rx) = mpsc::unbounded_channel();
         let handle = self.spawner.spawn(
             SpawnSpec {
-                thread_id: session.spec.thread_id.clone(),
                 workspace: session.workspace.clone(),
                 resume_session_id,
                 model,
@@ -557,10 +596,40 @@ impl SessionManager {
         Ok(handle)
     }
 
+    fn enter_idle_warm(&self, session: &mut ThreadSession, handle: ProcessHandle) -> McpTurnSync {
+        let warm_until = Utc::now()
+            + chrono::Duration::from_std(self.config.warm_ttl)
+                .unwrap_or_else(|_| chrono::Duration::seconds(300));
+        let deadline_ms = u64::try_from(warm_until.timestamp_millis()).unwrap_or(0);
+        let _ = handle.send_warm_deadline(deadline_ms);
+        let (_, sync) = set_phase(
+            session,
+            SessionPhase::IdleWarm {
+                warm_until,
+                last_active: Instant::now(),
+                handle,
+            },
+        );
+        sync
+    }
+
+    async fn apply_mcp_sync(&self, thread_id: &str, sync: McpTurnSync) {
+        match sync {
+            McpTurnSync::None => {}
+            McpTurnSync::Set(turn_id) => {
+                self.mcp_router.set_active_turn(thread_id, &turn_id).await;
+            }
+            McpTurnSync::Clear(turn_id) => {
+                self.mcp_router
+                    .clear_active_turn(thread_id, turn_id.as_deref())
+                    .await;
+            }
+        }
+    }
+
     async fn on_log_record(self: &Arc<Self>, thread_id: &str, generation: u64, record: LogRecord) {
         let mut to_emit: Vec<(String, RunnerRuntimeEvent)> = Vec::new();
-        let mut clear_mcp_turn: Option<String> = None;
-        let mut new_mcp_turn: Option<String> = None;
+        let mut mcp_sync = McpTurnSync::None;
         let mut should_evict_idle = false;
 
         {
@@ -631,22 +700,12 @@ impl SessionManager {
                                     if let Some(flushed) = coalescer.flush() {
                                         to_emit.push((tid.clone(), flushed));
                                     }
-                                    clear_mcp_turn = Some(tid);
-                                    let old = std::mem::replace(
-                                        &mut session.phase,
-                                        SessionPhase::IdleCold,
-                                    );
+                                    let (old, sync) = set_phase(session, SessionPhase::IdleCold);
+                                    mcp_sync.merge(sync);
                                     if let SessionPhase::Working { handle, .. } = old
                                         && !matches!(ev, HarnessEvent::HarnessExited { .. })
                                     {
-                                        let warm_until = Utc::now()
-                                            + chrono::Duration::from_std(self.config.warm_ttl)
-                                                .unwrap_or_else(|_| chrono::Duration::seconds(300));
-                                        session.phase = SessionPhase::IdleWarm {
-                                            warm_until,
-                                            last_active: Instant::now(),
-                                            handle,
-                                        };
+                                        mcp_sync.merge(self.enter_idle_warm(session, handle));
                                         should_evict_idle = true;
                                     }
                                 }
@@ -658,10 +717,8 @@ impl SessionManager {
                                         | HarnessEvent::HarnessExited { .. }
                                 ) {
                                     let exited = matches!(ev, HarnessEvent::HarnessExited { .. });
-                                    let old = std::mem::replace(
-                                        &mut session.phase,
-                                        SessionPhase::IdleCold,
-                                    );
+                                    let (old, sync) = set_phase(session, SessionPhase::IdleCold);
+                                    mcp_sync.merge(sync);
                                     if let SessionPhase::Unwinding { queued, handle, .. } = old {
                                         if let Some(req) = queued {
                                             let (proc_handle, is_cold) = if exited {
@@ -684,43 +741,16 @@ impl SessionManager {
                                             } else {
                                                 (handle, false)
                                             };
-                                            let text = build_prompt_text(
-                                                &req.prompt,
-                                                req.prior_conversation.as_deref(),
-                                                is_cold,
-                                            );
-                                            let m = std::mem::take(&mut session.machine);
-                                            let (nm, outs) =
-                                                m.step(Input::Intent(Intent::SendTurn {
-                                                    id: IntentId(req.turn_id.clone()),
-                                                    text,
-                                                }));
-                                            session.machine = nm;
-                                            for o in outs {
-                                                if let Output::Holder(a) = o {
-                                                    let _ = proc_handle.send(a);
+                                            match start_turn(session, proc_handle, req, is_cold) {
+                                                Ok(s) => mcp_sync.merge(s),
+                                                Err(err) => {
+                                                    eprintln!(
+                                                        "meridian-flow: failed starting queued turn: {err:#}"
+                                                    );
                                                 }
                                             }
-                                            new_mcp_turn = Some(req.turn_id.clone());
-                                            session.phase = SessionPhase::Working {
-                                                turn_id: req.turn_id,
-                                                execution_id: req.execution_id,
-                                                model: req.model,
-                                                handle: proc_handle,
-                                                coalescer: DeltaCoalescer::default(),
-                                                accumulated_text: String::new(),
-                                            };
                                         } else if !exited {
-                                            let warm_until = Utc::now()
-                                                + chrono::Duration::from_std(self.config.warm_ttl)
-                                                    .unwrap_or_else(|_| {
-                                                        chrono::Duration::seconds(300)
-                                                    });
-                                            session.phase = SessionPhase::IdleWarm {
-                                                warm_until,
-                                                last_active: Instant::now(),
-                                                handle,
-                                            };
+                                            mcp_sync.merge(self.enter_idle_warm(session, handle));
                                             should_evict_idle = true;
                                         }
                                     }
@@ -728,7 +758,8 @@ impl SessionManager {
                             }
                             SessionPhase::IdleWarm { .. } => {
                                 if matches!(ev, HarnessEvent::HarnessExited { .. }) {
-                                    session.phase = SessionPhase::IdleCold;
+                                    let (_, sync) = set_phase(session, SessionPhase::IdleCold);
+                                    mcp_sync.merge(sync);
                                 }
                             }
                             SessionPhase::IdleCold => {}
@@ -743,14 +774,7 @@ impl SessionManager {
             }
         }
 
-        if let Some(tid) = clear_mcp_turn {
-            self.mcp_router
-                .clear_active_turn(thread_id, Some(&tid))
-                .await;
-        }
-        if let Some(tid) = new_mcp_turn {
-            self.mcp_router.set_active_turn(thread_id, &tid).await;
-        }
+        self.apply_mcp_sync(thread_id, mcp_sync).await;
         if should_evict_idle {
             self.evict_idle_sessions().await;
         }
@@ -760,48 +784,46 @@ impl SessionManager {
     /// (the holder never admitted us, or its log became unreadable). Without this the
     /// turn would stay `Working` forever and every later prompt would be refused.
     async fn on_log_closed(&self, thread_id: &str, generation: u64) {
-        let mut sessions = self.sessions.lock().await;
-        let Some(session) = sessions.get_mut(thread_id) else {
-            return;
-        };
-        if session.generation != generation {
-            return;
-        }
-        let mut events = Vec::new();
-        let ended_turn = match std::mem::replace(&mut session.phase, SessionPhase::IdleCold) {
-            SessionPhase::Working {
-                turn_id,
-                mut coalescer,
-                ..
-            } => {
-                events.extend(coalescer.flush());
-                Some(turn_id)
+        let mcp_sync = {
+            let mut sessions = self.sessions.lock().await;
+            let Some(session) = sessions.get_mut(thread_id) else {
+                return;
+            };
+            if session.generation != generation {
+                return;
             }
-            SessionPhase::Unwinding { queued, .. } => queued.map(|req| req.turn_id),
-            SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => None,
-        };
-        session.machine = claude::Machine::default();
-        let Some(turn_id) = ended_turn else {
-            return;
-        };
-        events.push(RunnerRuntimeEvent::RunEnded {
-            status: RunEndedStatus::Error,
-            finish_reason: Some("error".into()),
-            error: Some(RunnerErrorDetail {
-                code: "crashed".into(),
-                message: "CLI process stopped without reporting an exit".into(),
-            }),
-        });
-        {
-            let mut outbox = self.outbox.lock().await;
-            for ev in events {
-                record_event(&mut outbox, thread_id, &turn_id, ev);
+            let mut events = Vec::new();
+            let (prev, sync) = set_phase(session, SessionPhase::IdleCold);
+            let ended_turn = match prev {
+                SessionPhase::Working {
+                    turn_id,
+                    mut coalescer,
+                    ..
+                } => {
+                    events.extend(coalescer.flush());
+                    Some(turn_id)
+                }
+                SessionPhase::Unwinding { queued, .. } => queued.map(|req| req.turn_id),
+                SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => None,
+            };
+            session.machine = claude::Machine::default();
+            if let Some(turn_id) = ended_turn {
+                events.push(RunnerRuntimeEvent::RunEnded {
+                    status: RunEndedStatus::Error,
+                    finish_reason: Some("error".into()),
+                    error: Some(RunnerErrorDetail {
+                        code: "crashed".into(),
+                        message: "CLI process stopped without reporting an exit".into(),
+                    }),
+                });
+                let mut outbox = self.outbox.lock().await;
+                for ev in events {
+                    record_event(&mut outbox, thread_id, &turn_id, ev);
+                }
             }
-        }
-        drop(sessions);
-        self.mcp_router
-            .clear_active_turn(thread_id, Some(&turn_id))
-            .await;
+            sync
+        };
+        self.apply_mcp_sync(thread_id, mcp_sync).await;
     }
 
     /// Flushes any due 75 ms delta coalescers across working sessions.
@@ -851,12 +873,8 @@ impl SessionManager {
                 &session.phase,
                 SessionPhase::IdleWarm { warm_until, .. } if now >= *warm_until
             );
-            if expired
-                && let SessionPhase::IdleWarm { handle, .. } =
-                    std::mem::replace(&mut session.phase, SessionPhase::IdleCold)
-            {
-                let _ = handle.send(HolderAction::Control(Control::CloseStdin));
-                session.machine = claude::Machine::default();
+            if expired {
+                evict_to_cold(session);
             }
         }
 
@@ -872,12 +890,8 @@ impl SessionManager {
             warm.sort_by_key(|(_, ts)| *ts);
             let excess = warm.len() - self.config.warm_idle_cap;
             for (tid, _) in warm.into_iter().take(excess) {
-                if let Some(session) = sessions.get_mut(&tid)
-                    && let SessionPhase::IdleWarm { handle, .. } =
-                        std::mem::replace(&mut session.phase, SessionPhase::IdleCold)
-                {
-                    let _ = handle.send(HolderAction::Control(Control::CloseStdin));
-                    session.machine = claude::Machine::default();
+                if let Some(session) = sessions.get_mut(&tid) {
+                    evict_to_cold(session);
                 }
             }
         }
@@ -928,6 +942,80 @@ impl SessionManager {
             }
         }
         turns
+    }
+}
+
+enum McpTurnSync {
+    None,
+    Set(String),
+    Clear(Option<String>),
+}
+
+impl McpTurnSync {
+    fn merge(&mut self, next: Self) {
+        if !matches!(next, Self::None) {
+            *self = next;
+        }
+    }
+}
+
+/// Centralizes every `SessionPhase` transition so `McpRouter`'s active turn
+/// stays derived from the phase instead of hand-synced at each call site.
+fn set_phase(session: &mut ThreadSession, next: SessionPhase) -> (SessionPhase, McpTurnSync) {
+    let next_turn = match &next {
+        SessionPhase::Working { turn_id, .. } => Some(turn_id.clone()),
+        _ => None,
+    };
+    let prev = std::mem::replace(&mut session.phase, next);
+    let sync = if let Some(tid) = next_turn {
+        McpTurnSync::Set(tid)
+    } else if let SessionPhase::Working { ref turn_id, .. } = prev {
+        McpTurnSync::Clear(Some(turn_id.clone()))
+    } else {
+        McpTurnSync::None
+    };
+    (prev, sync)
+}
+
+fn start_turn(
+    session: &mut ThreadSession,
+    handle: ProcessHandle,
+    req: PromptSpec,
+    is_cold: bool,
+) -> Result<McpTurnSync> {
+    let text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), is_cold);
+    let intent = Intent::SendTurn {
+        id: IntentId(req.turn_id.clone()),
+        text,
+    };
+    let machine = std::mem::take(&mut session.machine);
+    let (next_machine, outputs) = machine.step(Input::Intent(intent));
+    session.machine = next_machine;
+
+    for out in outputs {
+        if let Output::Holder(action) = out {
+            handle.send(action)?;
+        }
+    }
+
+    let (_, sync) = set_phase(
+        session,
+        SessionPhase::Working {
+            turn_id: req.turn_id,
+            model: req.model,
+            handle,
+            coalescer: DeltaCoalescer::default(),
+            accumulated_text: String::new(),
+        },
+    );
+    Ok(sync)
+}
+
+fn evict_to_cold(session: &mut ThreadSession) {
+    let (prev, _) = set_phase(session, SessionPhase::IdleCold);
+    if let SessionPhase::IdleWarm { handle, .. } = prev {
+        let _ = handle.send(HolderAction::Control(Control::CloseStdin));
+        session.machine = claude::Machine::default();
     }
 }
 
@@ -1088,7 +1176,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockProcess {
-        actions: Arc<std::sync::Mutex<Vec<HolderAction>>>,
+        commands: Arc<std::sync::Mutex<Vec<ProcessCommand>>>,
         log_tx: mpsc::UnboundedSender<LogRecord>,
     }
 
@@ -1112,20 +1200,20 @@ mod tests {
             _spec: SpawnSpec,
             log_tx: mpsc::UnboundedSender<LogRecord>,
         ) -> Result<ProcessHandle> {
-            let (action_tx, mut action_rx) = mpsc::unbounded_channel();
-            let actions = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let actions_bg = Arc::clone(&actions);
+            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+            let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let commands_bg = Arc::clone(&commands);
             tokio::spawn(async move {
-                while let Some(a) = action_rx.recv().await {
-                    actions_bg.lock().unwrap().push(a);
+                while let Some(c) = cmd_rx.recv().await {
+                    commands_bg.lock().unwrap().push(c);
                 }
             });
             self.count.fetch_add(1, Ordering::SeqCst);
             self.spawned
                 .lock()
                 .unwrap()
-                .push(MockProcess { actions, log_tx });
-            Ok(ProcessHandle { action_tx })
+                .push(MockProcess { commands, log_tx });
+            Ok(ProcessHandle { cmd_tx })
         }
     }
 
@@ -1141,7 +1229,6 @@ mod tests {
             installation_id: "inst_1".into(),
             proxy_exe: PathBuf::from("meridian-flow"),
             daemon_ipc: "/tmp/test.sock".into(),
-            holder_bin: PathBuf::from("meridian-hold"),
             unwind_timeout,
             warm_ttl,
             warm_idle_cap: cap,
@@ -1162,6 +1249,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_session_rejects_non_claude_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            MockSpawner::new(),
+            Arc::new(Mutex::new(
+                TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+            )),
+            McpRouter::new(),
+        );
+        let err = mgr
+            .open_session(OpenSessionSpec {
+                thread_id: "thr_acp".into(),
+                harness: "acp".into(),
+                cwd_key: "novel/thr_acp".into(),
+                agent_prompt: "prompt".into(),
+                skills: vec![],
+                resume_session_id: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("unsupported harness"));
+    }
+
+    #[tokio::test]
     async fn stop_unwind_queues_prompt_and_dispatches_on_warm_process_when_clean() {
         let dir = tempfile::tempdir().unwrap();
         let spawner = MockSpawner::new();
@@ -1176,9 +1288,8 @@ mod tests {
         );
         mgr.open_session(OpenSessionSpec {
             thread_id: "thr_1".into(),
-            space_slug: "s".into(),
             harness: "claude".into(),
-            cwd_key: "cwd_1".into(),
+            cwd_key: "novel/thr_1".into(),
             agent_prompt: "prompt".into(),
             skills: vec![],
             resume_session_id: None,
@@ -1189,7 +1300,6 @@ mod tests {
         mgr.prompt(PromptSpec {
             thread_id: "thr_1".into(),
             turn_id: "t1".into(),
-            execution_id: "e1".into(),
             prompt: "first".into(),
             prior_conversation: None,
             model: None,
@@ -1206,7 +1316,6 @@ mod tests {
         mgr.prompt(PromptSpec {
             thread_id: "thr_1".into(),
             turn_id: "t2".into(),
-            execution_id: "e2".into(),
             prompt: "second".into(),
             prior_conversation: Some("<prior>".into()),
             model: None,
@@ -1245,9 +1354,8 @@ mod tests {
 
         mgr.open_session(OpenSessionSpec {
             thread_id: "thr_1".into(),
-            space_slug: "s".into(),
             harness: "claude".into(),
-            cwd_key: "cwd_1".into(),
+            cwd_key: "novel/thr_1".into(),
             agent_prompt: "prompt".into(),
             skills: vec![],
             resume_session_id: None,
@@ -1258,7 +1366,6 @@ mod tests {
         mgr.prompt(PromptSpec {
             thread_id: "thr_1".into(),
             turn_id: "t1".into(),
-            execution_id: "e1".into(),
             prompt: "first".into(),
             prior_conversation: None,
             model: None,
@@ -1271,7 +1378,6 @@ mod tests {
         mgr.prompt(PromptSpec {
             thread_id: "thr_1".into(),
             turn_id: "t2".into(),
-            execution_id: "e2".into(),
             prompt: "second".into(),
             prior_conversation: Some("<prior_ctx>".into()),
             model: None,
@@ -1286,11 +1392,16 @@ mod tests {
         // Old holder got Control::Stop and a fresh process (count == 2) was spawned with priorConversation!
         assert_eq!(spawner.count.load(Ordering::SeqCst), 2);
         let procs = spawner.spawned.lock().unwrap();
-        let first_actions = procs[0].actions.lock().unwrap();
-        assert!(first_actions.contains(&HolderAction::Control(Control::Stop)));
-        let second_actions = procs[1].actions.lock().unwrap();
-        assert!(second_actions.iter().any(|a| match a {
-            HolderAction::WriteLine(s) => s.contains("<prior_ctx>") && s.contains("second"),
+        let first_cmds = procs[0].commands.lock().unwrap();
+        assert!(
+            first_cmds.contains(&ProcessCommand::Action(HolderAction::Control(
+                Control::Stop
+            )))
+        );
+        let second_cmds = procs[1].commands.lock().unwrap();
+        assert!(second_cmds.iter().any(|c| match c {
+            ProcessCommand::Action(HolderAction::WriteLine(s)) =>
+                s.contains("<prior_ctx>") && s.contains("second"),
             _ => false,
         }));
     }
@@ -1310,9 +1421,8 @@ mod tests {
         );
         mgr.open_session(OpenSessionSpec {
             thread_id: "thr_1".into(),
-            space_slug: "s".into(),
             harness: "claude".into(),
-            cwd_key: "cwd_1".into(),
+            cwd_key: "novel/thr_1".into(),
             agent_prompt: "p".into(),
             skills: vec![],
             resume_session_id: None,
@@ -1322,7 +1432,6 @@ mod tests {
         let prompt = |turn: &str| PromptSpec {
             thread_id: "thr_1".into(),
             turn_id: turn.into(),
-            execution_id: "e".into(),
             prompt: "hi".into(),
             prior_conversation: None,
             model: None,
@@ -1350,7 +1459,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn warm_idle_cap_evicts_oldest_idle_process() {
+    async fn warm_idle_cap_evicts_oldest_idle_process_and_sends_warm_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let spawner = MockSpawner::new();
         let outbox = Arc::new(Mutex::new(
@@ -1367,9 +1476,8 @@ mod tests {
             let tid = format!("thr_{i}");
             mgr.open_session(OpenSessionSpec {
                 thread_id: tid.clone(),
-                space_slug: "s".into(),
                 harness: "claude".into(),
-                cwd_key: format!("cwd_{i}"),
+                cwd_key: format!("novel/cwd_{i}"),
                 agent_prompt: "p".into(),
                 skills: vec![],
                 resume_session_id: None,
@@ -1379,7 +1487,6 @@ mod tests {
             mgr.prompt(PromptSpec {
                 thread_id: tid.clone(),
                 turn_id: format!("t_{i}"),
-                execution_id: format!("e_{i}"),
                 prompt: "hi".into(),
                 prior_conversation: None,
                 model: None,
@@ -1407,9 +1514,29 @@ mod tests {
         assert_eq!(warm_count, 2);
         assert_eq!(cold_count, 1);
 
-        // Process 0 (oldest) received CloseStdin.
+        // Process 0 (oldest) received WarmDeadline on idle entry and CloseStdin on eviction.
+        {
+            let procs = spawner.spawned.lock().unwrap();
+            let p0_cmds = procs[0].commands.lock().unwrap();
+            assert!(p0_cmds.iter().any(
+                |c| matches!(c, ProcessCommand::WarmDeadline { deadline_ms } if *deadline_ms > 0)
+            ));
+            assert!(
+                p0_cmds.contains(&ProcessCommand::Action(HolderAction::Control(
+                    Control::CloseStdin
+                )))
+            );
+        }
+
+        // Graceful shutdown closes remaining warm processes.
+        mgr.shutdown_all().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
         let procs = spawner.spawned.lock().unwrap();
-        let p0_actions = procs[0].actions.lock().unwrap();
-        assert!(p0_actions.contains(&HolderAction::Control(Control::CloseStdin)));
+        for idx in [1, 2] {
+            let cmds = procs[idx].commands.lock().unwrap();
+            assert!(cmds.contains(&ProcessCommand::Action(HolderAction::Control(
+                Control::CloseStdin
+            ))));
+        }
     }
 }

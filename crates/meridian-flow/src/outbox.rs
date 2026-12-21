@@ -182,7 +182,7 @@ impl TurnOutbox {
         self.live = None;
     }
 
-    /// Compacts acknowledged entries (`seq <= acked_seq`) and deletes the file once terminal and fully acked.
+    /// Records `acked_seq` in memory and deletes the file once terminal and fully acked.
     pub fn ack(&mut self, turn_id: &str, acked_seq: u64) -> Result<()> {
         let path = self.path_for(turn_id)?;
         let Some(state) = self.turns.get_mut(turn_id) else {
@@ -195,31 +195,7 @@ impl TurnOutbox {
         if state.terminal && state.acked_seq >= state.last_seq {
             let _ = fs::remove_file(&path);
             self.turns.remove(turn_id);
-            return Ok(());
         }
-        if !path.exists() {
-            return Ok(());
-        }
-
-        let remaining = read_entries_after(&path, state.acked_seq)?;
-        let tmp = self.dir.join(format!(".{turn_id}.jsonl.tmp"));
-        let mut new_bytes = 0usize;
-        {
-            let mut file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&tmp)?;
-            for item in &remaining {
-                let mut line = serde_json::to_vec(item)?;
-                line.push(b'\n');
-                file.write_all(&line)?;
-                new_bytes += line.len();
-            }
-            file.flush()?;
-        }
-        fs::rename(&tmp, &path)?;
-        state.bytes = new_bytes;
         Ok(())
     }
 
@@ -511,9 +487,10 @@ mod tests {
         assert_eq!(replayed[0].seq, 2);
         assert_eq!(replayed[1].seq, 3);
 
-        // Ack seq 2 truncates entries <= 2.
+        // Ack seq 2 advances in-memory cursor without rewriting the file; replay_after filters by seq.
         outbox.ack("turn_1", 2).unwrap();
-        let after_ack = outbox.replay_after("turn_1", 0).unwrap();
+        assert!(dir.path().join("turn_1.jsonl").exists());
+        let after_ack = outbox.replay_after("turn_1", 2).unwrap();
         assert_eq!(after_ack.len(), 1);
         assert_eq!(after_ack[0].seq, 3);
 

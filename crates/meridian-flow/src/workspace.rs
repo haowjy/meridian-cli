@@ -5,6 +5,7 @@
 //! Space documents to disk.
 
 use std::{
+    collections::HashSet,
     fs::{self, OpenOptions},
     io::Write as _,
     path::{Component, Path, PathBuf},
@@ -18,7 +19,6 @@ use crate::protocol::SkillBundle;
 #[derive(Debug, Clone)]
 pub struct PreparedWorkspace {
     pub root: PathBuf,
-    pub claude_md: PathBuf,
     pub mcp_config: PathBuf,
 }
 
@@ -31,8 +31,22 @@ pub fn prepare_workspace(
     proxy_exe: &Path,
     daemon_ipc: &str,
 ) -> Result<PreparedWorkspace> {
-    let cwd_key = safe_path_segment(cwd_key).context("invalid cwdKey")?;
-    let root = home.join("workspaces").join(cwd_key);
+    let cwd_rel = validate_relative_path(cwd_key).context("invalid cwdKey")?;
+    // Validate every skill slug and relative file path before touching disk.
+    let mut validated_skills = Vec::with_capacity(skills.len());
+    for skill in skills {
+        let slug = safe_path_segment(&skill.slug).context("invalid skill slug")?;
+        let mut files = Vec::new();
+        if let Some(raw_files) = &skill.files {
+            for f in raw_files {
+                let rel = validate_relative_path(&f.path).context("invalid skill file path")?;
+                files.push((rel, f.content.as_bytes()));
+            }
+        }
+        validated_skills.push((slug, skill.content.as_bytes(), files));
+    }
+
+    let root = home.join("workspaces").join(cwd_rel);
     fs::create_dir_all(&root)?;
 
     let claude_md = root.join("CLAUDE.md");
@@ -40,19 +54,40 @@ pub fn prepare_workspace(
 
     let skills_root = root.join(".claude").join("skills");
     fs::create_dir_all(&skills_root)?;
-    for skill in skills {
-        let slug = safe_path_segment(&skill.slug).context("invalid skill slug")?;
+    let mut expected_slugs = HashSet::with_capacity(validated_skills.len());
+    for (slug, content, files) in validated_skills {
+        expected_slugs.insert(slug.to_owned());
         let skill_dir = skills_root.join(slug);
         fs::create_dir_all(&skill_dir)?;
-        atomic_write(&skill_dir.join("SKILL.md"), skill.content.as_bytes())?;
-        if let Some(files) = &skill.files {
-            for f in files {
-                let rel = validate_relative_path(&f.path)?;
-                let dest = skill_dir.join(rel);
-                if let Some(parent) = dest.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                atomic_write(&dest, f.content.as_bytes())?;
+
+        let mut expected_files = HashSet::with_capacity(files.len() + 1);
+        let skill_md = skill_dir.join("SKILL.md");
+        atomic_write(&skill_md, content)?;
+        expected_files.insert(PathBuf::from("SKILL.md"));
+
+        for (rel, bytes) in files {
+            let dest = skill_dir.join(&rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            atomic_write(&dest, bytes)?;
+            expected_files.insert(rel);
+        }
+        prune_stale_files(&skill_dir, Path::new(""), &expected_files)?;
+    }
+
+    for entry in fs::read_dir(&skills_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let keep = name
+            .to_str()
+            .is_some_and(|slug| expected_slugs.contains(slug));
+        if !keep {
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::remove_file(&path)?;
             }
         }
     }
@@ -75,11 +110,32 @@ pub fn prepare_workspace(
     let serialized = serde_json::to_vec_pretty(&config_json)?;
     atomic_write(&mcp_config, &serialized)?;
 
-    Ok(PreparedWorkspace {
-        root,
-        claude_md,
-        mcp_config,
-    })
+    Ok(PreparedWorkspace { root, mcp_config })
+}
+
+fn prune_stale_files(
+    dir: &Path,
+    rel_prefix: &Path,
+    expected_files: &HashSet<PathBuf>,
+) -> Result<bool> {
+    let mut has_expected = false;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let rel = rel_prefix.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            if prune_stale_files(&path, &rel, expected_files)? {
+                has_expected = true;
+            } else {
+                fs::remove_dir_all(&path)?;
+            }
+        } else if expected_files.contains(&rel) {
+            has_expected = true;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(has_expected)
 }
 
 /// Accepts a server-supplied id only when it names exactly one ordinary path component,
@@ -98,21 +154,28 @@ pub fn safe_path_segment(raw: &str) -> Result<&str> {
     Ok(raw)
 }
 
+/// Accepts a relative path composed of 1+ `Component::Normal` segments separated by `/`.
+/// Rejects empty paths, `.`, `..`, leading/trailing `/`, empty segments (`a//b`),
+/// backslashes, and Windows drive prefixes (`C:x`) on all platforms.
 fn validate_relative_path(raw: &str) -> Result<PathBuf> {
-    let path = Path::new(raw);
     ensure!(
-        !path.is_absolute(),
-        "skill file path must be relative: {raw}"
+        !raw.is_empty() && !raw.contains(['\\', ':']),
+        "unsafe relative path: {raw:?}"
     );
     let mut clean = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::Normal(seg) => clean.push(seg),
-            Component::CurDir => {}
-            _ => anyhow::bail!("unsafe skill file path: {raw}"),
-        }
+    for seg in raw.split('/') {
+        let mut components = Path::new(seg).components();
+        let normal = matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(c)), None) if c == seg
+        );
+        ensure!(
+            normal && !seg.is_empty() && seg != "." && seg != "..",
+            "unsafe relative path: {raw:?}"
+        );
+        clean.push(seg);
     }
-    ensure!(!clean.as_os_str().is_empty(), "empty skill file path");
+    ensure!(!clean.as_os_str().is_empty(), "empty relative path");
     Ok(clean)
 }
 
@@ -139,11 +202,11 @@ mod tests {
     use crate::protocol::SkillFile;
 
     #[test]
-    fn prepares_workspace_files_atomically() {
+    fn prepares_workspace_files_atomically_with_multi_segment_cwd_key() {
         let dir = tempfile::tempdir().unwrap();
         let ws = prepare_workspace(
             dir.path(),
-            "cwd_123",
+            "novel/thr_1",
             "thr_1",
             "You are a helpful editor.",
             &[SkillBundle {
@@ -160,8 +223,9 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(ws.root, dir.path().join("workspaces/novel/thr_1"));
         assert_eq!(
-            fs::read_to_string(&ws.claude_md).unwrap(),
+            fs::read_to_string(ws.root.join("CLAUDE.md")).unwrap(),
             "You are a helpful editor."
         );
         assert_eq!(
@@ -191,20 +255,105 @@ mod tests {
     }
 
     #[test]
+    fn prunes_stale_skills_and_files_on_reprepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = prepare_workspace(
+            dir.path(),
+            "novel/thr_1",
+            "thr_1",
+            "Prompt v1",
+            &[
+                SkillBundle {
+                    slug: "keep".into(),
+                    name: "Keep".into(),
+                    content: "v1".into(),
+                    files: Some(vec![
+                        SkillFile {
+                            path: "a.md".into(),
+                            content: "keep-me".into(),
+                        },
+                        SkillFile {
+                            path: "old/drop.md".into(),
+                            content: "stale".into(),
+                        },
+                    ]),
+                },
+                SkillBundle {
+                    slug: "removed".into(),
+                    name: "Removed".into(),
+                    content: "gone".into(),
+                    files: None,
+                },
+            ],
+            Path::new("meridian-flow"),
+            "/tmp/s.sock",
+        )
+        .unwrap();
+        assert!(ws.root.join(".claude/skills/removed/SKILL.md").exists());
+        assert!(ws.root.join(".claude/skills/keep/old/drop.md").exists());
+
+        prepare_workspace(
+            dir.path(),
+            "novel/thr_1",
+            "thr_1",
+            "Prompt v2",
+            &[SkillBundle {
+                slug: "keep".into(),
+                name: "Keep".into(),
+                content: "v2".into(),
+                files: Some(vec![SkillFile {
+                    path: "a.md".into(),
+                    content: "updated".into(),
+                }]),
+            }],
+            Path::new("meridian-flow"),
+            "/tmp/s.sock",
+        )
+        .unwrap();
+
+        assert!(!ws.root.join(".claude/skills/removed").exists());
+        assert!(!ws.root.join(".claude/skills/keep/old").exists());
+        assert_eq!(
+            fs::read_to_string(ws.root.join(".claude/skills/keep/SKILL.md")).unwrap(),
+            "v2"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.root.join(".claude/skills/keep/a.md")).unwrap(),
+            "updated"
+        );
+    }
+
+    #[test]
     fn rejects_path_traversal() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(
-            prepare_workspace(
-                dir.path(),
-                "../escape",
-                "thr_1",
-                "prompt",
-                &[],
-                Path::new("meridian-flow"),
-                "/tmp/s.sock",
-            )
-            .is_err()
-        );
+        for bad_cwd in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "novel/../escape",
+            "novel/./thr_1",
+            "/novel/thr_1",
+            "novel/",
+            "novel//thr_1",
+            "novel\\thr_1",
+            "C:x",
+            "C:/novel",
+        ] {
+            assert!(
+                prepare_workspace(
+                    dir.path(),
+                    bad_cwd,
+                    "thr_1",
+                    "prompt",
+                    &[],
+                    Path::new("meridian-flow"),
+                    "/tmp/s.sock",
+                )
+                .is_err(),
+                "cwdKey {bad_cwd:?} must be rejected"
+            );
+        }
         for bad in [".", "..", "", "a/b", "a\\b", "C:x", ".hidden"] {
             assert!(safe_path_segment(bad).is_err(), "{bad:?} must be rejected");
         }

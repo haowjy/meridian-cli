@@ -791,6 +791,7 @@ dependencies = [
  "hmac",
  "libc",
  "meridian-harness",
+ "meridian-hold-client",
  "serde",
  "serde_json",
  "sha2",

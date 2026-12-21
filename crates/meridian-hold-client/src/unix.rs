@@ -4,9 +4,10 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io,
     os::{
-        fd::AsRawFd,
+        fd::{AsFd, AsRawFd},
         unix::{
             fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            net::UnixStream as StdStream,
             process::CommandExt,
         },
     },
@@ -29,15 +30,7 @@ pub struct Launch {
     pub _lock: File,
 }
 
-pub fn start(
-    holder: &Path,
-    log: &Path,
-    socket: &Path,
-    cwd: &Path,
-    argv: &[String],
-    env: BTreeMap<String, OsString>,
-) -> Result<Launch> {
-    prepare_socket_dir(socket)?;
+pub fn create_locked_log(log: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .create_new(true)
         .read(true)
@@ -45,6 +38,19 @@ pub fn start(
         .mode(0o600)
         .open(log)?;
     file.lock()?;
+    Ok(file)
+}
+
+pub fn spawn_holder(
+    holder: &Path,
+    log: &Path,
+    file: File,
+    socket: &Path,
+    cwd: &Path,
+    argv: &[String],
+    env: BTreeMap<String, OsString>,
+) -> Result<Launch> {
+    prepare_socket_dir(socket)?;
     let fd = file.as_raw_fd();
     let mut command = Command::new(holder);
     command
@@ -78,6 +84,18 @@ pub fn start(
         .spawn()
         .with_context(|| format!("starting {}", holder.display()))?;
     Ok(Launch { child, _lock: file })
+}
+
+pub fn start(
+    holder: &Path,
+    log: &Path,
+    socket: &Path,
+    cwd: &Path,
+    argv: &[String],
+    env: BTreeMap<String, OsString>,
+) -> Result<Launch> {
+    let file = create_locked_log(log)?;
+    spawn_holder(holder, log, file, socket, cwd, argv, env)
 }
 
 /// The holder refuses to bind unless the socket's directory is owned by this user with
@@ -186,6 +204,15 @@ pub struct Writer {
 impl Writer {
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    pub fn warm_socket(&self) -> Result<Option<UnixStream>> {
+        match self.version {
+            Version::V1 => Ok(None),
+            Version::V2 => Ok(Some(UnixStream::from_std(StdStream::from(
+                self.socket.as_fd().try_clone_to_owned()?,
+            ))?)),
+        }
     }
 
     pub async fn frame(&mut self, action: HolderAction) -> Result<()> {

@@ -4,15 +4,23 @@ mod unix;
 mod windows;
 
 #[cfg(unix)]
-pub use unix::{Admission, Launch, Writer, admit, lock_status, start, warm_deadline};
+pub use unix::{
+    Admission, Launch, Writer, admit, create_locked_log, lock_status, spawn_holder, start,
+    warm_deadline,
+};
 #[cfg(windows)]
-pub use windows::{Admission, Launch, Writer, admit, lock_status, start, warm_deadline};
+pub use windows::{
+    Admission, Launch, Writer, admit, create_locked_log, lock_status, spawn_holder, start,
+    warm_deadline,
+};
 
 use std::{
+    collections::BTreeMap,
+    ffi::OsString,
     fs::File,
     io::{BufRead as _, BufReader, Read as _},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -80,6 +88,69 @@ pub fn pipe_name_for_log(log: &Path) -> String {
 pub fn socket_path_for_log(socket_dir: &Path, log: &Path) -> PathBuf {
     let digest = hash_path(log);
     socket_dir.join(format!("{}.sock", &digest[..32]))
+}
+
+/// Spawns `meridian-hold`, polls for admission while watching for early holder exit,
+/// drops the launcher lock immediately upon admission, and reaps the holder child in
+/// the background when it exits so no zombies accumulate.
+pub async fn spawn_and_admit(
+    holder: &Path,
+    log: &Path,
+    endpoint: &Path,
+    cwd: &Path,
+    argv: &[String],
+    env: BTreeMap<String, OsString>,
+    timeout: Duration,
+) -> Result<Admission> {
+    let mut launch = start(holder, log, endpoint, cwd, argv, env)?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(adm) = admit(endpoint).await? {
+            // Release the launcher's copy of the lock fd immediately on admission;
+            // the holder now owns the run log lock.
+            drop(launch._lock);
+            let mut child = launch.child;
+            tokio::task::spawn_blocking(move || {
+                let _ = child.wait();
+            });
+            return Ok(adm);
+        }
+        if let Some(status) = launch.child.try_wait()? {
+            let diag = read_holder_stderr(log);
+            if diag.is_empty() {
+                bail!("meridian-hold exited before admission ({status})");
+            }
+            bail!("meridian-hold exited before admission ({status}): {diag}");
+        }
+        if Instant::now() >= deadline {
+            let mut child = launch.child;
+            tokio::task::spawn_blocking(move || {
+                let _ = child.wait();
+            });
+            let diag = read_holder_stderr(log);
+            if diag.is_empty() {
+                bail!(
+                    "timed out waiting for meridian-hold admission after {} ms",
+                    timeout.as_millis()
+                );
+            }
+            bail!(
+                "timed out waiting for meridian-hold admission after {} ms: {diag}",
+                timeout.as_millis()
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn read_holder_stderr(log: &Path) -> String {
+    let path = log.with_extension("holder.stderr");
+    let Ok(file) = File::open(path) else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = file.take(4096).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).trim().to_owned()
 }
 
 pub fn parse_admission_line(line: &str) -> Result<Option<(Version, u64, u64, Identity)>> {
