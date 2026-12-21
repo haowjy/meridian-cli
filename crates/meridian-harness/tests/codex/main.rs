@@ -342,6 +342,9 @@ fn elicitation_allows_only_configured_servers_and_approvals_always_decline() {
     );
 
     assert_eq!(written.len(), 5);
+    for msg in &written {
+        assert_eq!(msg["jsonrpc"], json!("2.0"), "missing jsonrpc 2.0 on {msg}");
+    }
     assert_eq!(written[0]["id"], json!(0));
     assert_eq!(
         written[0]["result"],
@@ -649,16 +652,16 @@ fn plan_launch_emits_toml_quoted_mcp_and_lockdown_flags() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     assert_eq!(
-        &args[0..6],
+        &args[0..5],
         &[
             "/usr/local/bin/codex",
             "app-server",
             "--stdio",
-            "--strict-config",
             "--log-dir",
             "/tmp/codex-logs",
         ]
     );
+    assert!(!args.contains(&"--strict-config".to_owned()));
     assert!(args.contains(
         &r#"mcp_servers.flow.command="C:\\Program Files\\meridian-flow.exe""#.to_owned()
     ));
@@ -683,4 +686,166 @@ fn plan_launch_emits_toml_quoted_mcp_and_lockdown_flags() {
     assert!(caps.sandbox);
     assert!(caps.account);
     assert!(!caps.mid_turn_message);
+}
+
+#[test]
+fn thread_resume_preserves_thread_usage_total_for_next_turn_delta() {
+    let mut machine = Machine::new(CodexSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        resume_thread_id: Some("thr-resumed".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "continue".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    // Replay tokenUsage BEFORE thread/resume finishes and turn/start is dispatched.
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "tokenUsage": {
+                    "total": { "inputTokens": 5000, "outputTokens": 400, "cachedInputTokens": 1000 }
+                }
+            }
+        })),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 2, "result": {"thread": {"id": "thr-resumed"}}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "thread/tokenUsage/updated",
+            "params": {
+                "tokenUsage": {
+                    "total": { "inputTokens": 5300, "outputTokens": 450, "cachedInputTokens": 1200 }
+                }
+            }
+        })),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "turn/completed",
+            "params": { "turn": { "id": "turn-1", "status": "completed" } }
+        })),
+        &mut written,
+        &mut events,
+    );
+
+    let turn_usage = events
+        .iter()
+        .find_map(|e| match e {
+            HarnessEvent::TurnEnded { usage, .. } => Some(*usage),
+            _ => None,
+        })
+        .expect("TurnEnded emitted");
+    assert_eq!(turn_usage.input_tokens, 300);
+    assert_eq!(turn_usage.output_tokens, 50);
+    assert_eq!(turn_usage.cache_read_input_tokens, 200);
+}
+
+#[test]
+fn pending_interrupt_settles_not_sent_on_overwrite_error_early_completion_and_exit() {
+    let start_ready_turn = |turn_intent: &str| -> Machine {
+        let mut m = Machine::default();
+        let mut w = Vec::new();
+        let mut ev = Vec::new();
+        step_machine(
+            &mut m,
+            Input::Intent(Intent::SendTurn {
+                id: IntentId(turn_intent.into()),
+                text: "hi".into(),
+            }),
+            &mut w,
+            &mut ev,
+        );
+        step_machine(
+            &mut m,
+            stdout(json!({"id": 1, "result": {}})),
+            &mut w,
+            &mut ev,
+        );
+        step_machine(
+            &mut m,
+            stdout(json!({"id": 2, "result": {"thread": {"id": "thr-1"}}})),
+            &mut w,
+            &mut ev,
+        );
+        m
+    };
+
+    // 1. Overwrite + turn/start error.
+    let m = start_ready_turn("t1");
+    let (m, out1) = m.step(Input::Intent(Intent::Interrupt {
+        id: IntentId("int-1".into()),
+    }));
+    assert!(out1.is_empty());
+    let (m, out2) = m.step(Input::Intent(Intent::Interrupt {
+        id: IntentId("int-2".into()),
+    }));
+    assert!(out2.contains(&Output::Intent {
+        intent: IntentRef::Interrupt(IntentId("int-1".into())),
+        state: IntentState::NotSent,
+    }));
+    let (_m, out3) = m.step(stdout(json!({
+        "id": 3,
+        "error": { "code": -32000, "message": "boom" }
+    })));
+    assert!(out3.contains(&Output::Intent {
+        intent: IntentRef::Interrupt(IntentId("int-2".into())),
+        state: IntentState::NotSent,
+    }));
+
+    // 2. turn/completed arrives before turnId.
+    let m = start_ready_turn("t2");
+    let (m, _) = m.step(Input::Intent(Intent::Interrupt {
+        id: IntentId("int-early".into()),
+    }));
+    let (_m, out) = m.step(stdout(json!({
+        "method": "turn/completed",
+        "params": { "turn": { "id": "turn-x", "status": "completed" } }
+    })));
+    assert!(out.contains(&Output::Intent {
+        intent: IntentRef::Interrupt(IntentId("int-early".into())),
+        state: IntentState::NotSent,
+    }));
+
+    // 3. Process Exit before turnId.
+    let m = start_ready_turn("t3");
+    let (m, _) = m.step(Input::Intent(Intent::Interrupt {
+        id: IntentId("int-exit".into()),
+    }));
+    let (_m, out) = m.step(Input::Log(LogRecord::Exit(Exit {
+        code: Some(1),
+        signal: None,
+        incomplete_cleanup: false,
+    })));
+    assert!(out.contains(&Output::Intent {
+        intent: IntentRef::Interrupt(IntentId("int-exit".into())),
+        state: IntentState::NotSent,
+    }));
 }

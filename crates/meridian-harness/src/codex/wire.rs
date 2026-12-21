@@ -468,6 +468,7 @@ pub fn turn_interrupt_request(id: u64, thread_id: &str, turn_id: &str) -> String
 
 pub fn elicitation_accept_response(id: &Value) -> String {
     json!({
+        "jsonrpc": "2.0",
         "id": id,
         "result": {
             "action": "accept",
@@ -479,6 +480,7 @@ pub fn elicitation_accept_response(id: &Value) -> String {
 
 pub fn elicitation_decline_response(id: &Value) -> String {
     json!({
+        "jsonrpc": "2.0",
         "id": id,
         "result": {
             "action": "decline",
@@ -489,6 +491,7 @@ pub fn elicitation_decline_response(id: &Value) -> String {
 
 pub fn approval_decline_response(id: &Value) -> String {
     json!({
+        "jsonrpc": "2.0",
         "id": id,
         "result": {
             "decision": "decline",
@@ -499,6 +502,7 @@ pub fn approval_decline_response(id: &Value) -> String {
 
 pub fn method_not_found_response(id: &Value) -> String {
     json!({
+        "jsonrpc": "2.0",
         "id": id,
         "error": {
             "code": -32601,

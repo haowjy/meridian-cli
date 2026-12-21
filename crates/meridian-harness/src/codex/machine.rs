@@ -206,7 +206,9 @@ impl Machine {
                             report(out, IntentRef::Interrupt(id), IntentState::Sent);
                         } else {
                             // Wait for `turn/start` response or `turn/started` to supply `turnId`.
-                            turn.interrupt_pending = Some(id);
+                            if let Some(prev_id) = turn.interrupt_pending.replace(id) {
+                                report(out, IntentRef::Interrupt(prev_id), IntentState::NotSent);
+                            }
                         }
                     } else {
                         report(out, IntentRef::Interrupt(id), IntentState::NotSent);
@@ -428,17 +430,20 @@ impl Machine {
             None
         };
 
-        if let Some(int_id) = pending_interrupt
-            && self.process == Process::Running
-            && let Handshake::Ready { thread_id } = self.handshake.clone()
-        {
-            let rpc_id = self.alloc_rpc_id();
-            self.pending_interrupt_rpcs.insert(rpc_id);
-            write_line(
-                out,
-                wire::turn_interrupt_request(rpc_id, &thread_id, &turn_id),
-            );
-            report(out, IntentRef::Interrupt(int_id), IntentState::Sent);
+        if let Some(int_id) = pending_interrupt {
+            if self.process == Process::Running
+                && let Handshake::Ready { thread_id } = self.handshake.clone()
+            {
+                let rpc_id = self.alloc_rpc_id();
+                self.pending_interrupt_rpcs.insert(rpc_id);
+                write_line(
+                    out,
+                    wire::turn_interrupt_request(rpc_id, &thread_id, &turn_id),
+                );
+                report(out, IntentRef::Interrupt(int_id), IntentState::Sent);
+            } else {
+                report(out, IntentRef::Interrupt(int_id), IntentState::NotSent);
+            }
         }
     }
 
@@ -498,6 +503,14 @@ impl Machine {
     }
 
     fn on_notification(&mut self, notif: Notification, out: &mut Vec<Output>) {
+        // Track cumulative thread usage even outside an active turn (e.g. during
+        // `thread/resume` replay) so the next turn's delta starts from the resumed total.
+        if let Notification::TokenUsageUpdated {
+            total: Some(total), ..
+        } = &notif
+        {
+            self.thread_usage_total = *total;
+        }
         // Drop updates outside an active turn so `thread/resume` history replay never leaks.
         if self.active_turn.is_none() {
             return;
@@ -630,6 +643,9 @@ impl Machine {
         reason: Option<String>,
         out: &mut Vec<Output>,
     ) {
+        if let Some(int_id) = turn.interrupt_pending {
+            report(out, IntentRef::Interrupt(int_id), IntentState::NotSent);
+        }
         let final_text = if turn.accumulated_text.is_empty() {
             None
         } else {
@@ -664,6 +680,9 @@ impl Machine {
         let mut intents = Vec::new();
         let mut final_text = None;
         if let Some(turn) = self.active_turn.take() {
+            if let Some(int_id) = turn.interrupt_pending {
+                report(out, IntentRef::Interrupt(int_id), IntentState::NotSent);
+            }
             intents.push(turn.intent_id);
             if !turn.accumulated_text.is_empty() {
                 final_text = Some(turn.accumulated_text);

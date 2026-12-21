@@ -61,19 +61,44 @@ compute_sha256() {
   fi
 }
 
+fetch_stdout() {
+  url="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -H "Accept: application/vnd.github+json" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- --header="Accept: application/vnd.github+json" "$url"
+  else
+    printf 'Error: curl or wget is required to download meridian-flow.\n' >&2
+    exit 1
+  fi
+}
+
+resolve_latest_tag() {
+  releases_url="https://api.github.com/repos/${REPO}/releases?per_page=100"
+  tag="$(fetch_stdout "$releases_url" \
+    | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"meridian-flow-v[^"]*"' \
+    | head -n 1 \
+    | sed 's/.*"meridian-flow-v/meridian-flow-v/; s/"$//' || true)"
+  if [ -z "$tag" ]; then
+    printf 'Error: could not find any meridian-flow-v* release in %s\n' "$REPO" >&2
+    exit 1
+  fi
+  printf '%s' "$tag"
+}
+
 TARGET="$(detect_target)"
 ARCHIVE="meridian-flow-${TARGET}.tar.gz"
 
 if [ "$VERSION" = "latest" ]; then
-  BASE_URL="https://github.com/${REPO}/releases/latest/download"
+  TAG="$(resolve_latest_tag)"
 else
   case "$VERSION" in
     meridian-flow-v*) TAG="$VERSION" ;;
     v*) TAG="meridian-flow-${VERSION}" ;;
     *) TAG="meridian-flow-v${VERSION}" ;;
   esac
-  BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 fi
+BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
 TMP_DIR="$(mktemp -d)"
 cleanup() {
@@ -106,8 +131,10 @@ for bin in meridian-flow meridian-hold; do
     printf 'Error: archive is missing expected binary %s\n' "$bin" >&2
     exit 1
   fi
-  cp "${TMP_DIR}/${bin}" "${INSTALL_DIR}/${bin}"
-  chmod 755 "${INSTALL_DIR}/${bin}"
+  staged="${INSTALL_DIR}/.${bin}.tmp.$$"
+  cp "${TMP_DIR}/${bin}" "$staged"
+  chmod 755 "$staged"
+  mv -f "$staged" "${INSTALL_DIR}/${bin}"
 done
 
 printf 'Installed meridian-flow and meridian-hold to %s\n' "$INSTALL_DIR"

@@ -98,7 +98,6 @@ pub fn plan_launch(req: &CodexLaunchRequest) -> Recipe {
         },
         OsString::from("app-server"),
         OsString::from("--stdio"),
-        OsString::from("--strict-config"),
     ];
 
     if let Some(log_dir) = &req.log_dir {

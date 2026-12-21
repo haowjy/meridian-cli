@@ -15,7 +15,16 @@ if ($Arch -ne [System.Runtime.InteropServices.Architecture]::X64) {
 
 $Archive = 'meridian-flow-x86_64-pc-windows-msvc.zip'
 if ($Version -eq 'latest') {
-    $BaseUrl = "https://github.com/$Repo/releases/latest/download"
+    $Releases = Invoke-RestMethod `
+        -Uri "https://api.github.com/repos/$Repo/releases?per_page=100" `
+        -Headers @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'meridian-flow-installer' }
+    $Release = $Releases | Where-Object {
+        -not $_.draft -and -not $_.prerelease -and $_.tag_name -like 'meridian-flow-v*'
+    } | Select-Object -First 1
+    if (-not $Release) {
+        throw "Could not find any meridian-flow-v* release in $Repo."
+    }
+    $Tag = $Release.tag_name
 } else {
     if ($Version.StartsWith('meridian-flow-v')) {
         $Tag = $Version
@@ -24,8 +33,8 @@ if ($Version -eq 'latest') {
     } else {
         $Tag = "meridian-flow-v$Version"
     }
-    $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 }
+$BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("meridian-flow-install-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null

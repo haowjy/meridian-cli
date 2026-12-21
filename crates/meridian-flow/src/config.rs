@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::protocol::{InstallationCapabilities, InstallationInfo, WarmSessionInfo};
@@ -19,6 +20,13 @@ pub const DEFAULT_LOCAL_ENDPOINTS: &[&str] = &[
     "http://127.0.0.1:8080/v1",
     "http://127.0.0.1:8000/v1",
 ];
+
+#[derive(Debug, Default, Deserialize)]
+struct UserConfig {
+    local_endpoints: Option<Vec<String>>,
+    #[serde(default)]
+    local_model_names: BTreeMap<String, String>,
+}
 
 /// Resolves configured OpenAI-compatible local model endpoints in precedence order:
 /// 1. `MERIDIAN_FLOW_LOCAL_ENDPOINTS` env var (comma-separated URLs)
@@ -43,114 +51,26 @@ pub fn local_endpoints(home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Reads `local_endpoints = [...]` from a top-level TOML file without requiring an extra
-/// crate dependency. Returns `None` if the file or key does not exist.
+fn read_user_config(path: &Path) -> UserConfig {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return UserConfig::default();
+    };
+    parse_user_config_toml(&raw).unwrap_or_default()
+}
+
+fn parse_user_config_toml(raw: &str) -> Option<UserConfig> {
+    toml::from_str(raw).ok()
+}
+
 fn read_config_local_endpoints(path: &Path) -> Option<Vec<String>> {
     let raw = fs::read_to_string(path).ok()?;
-    parse_local_endpoints_toml(&raw)
-}
-
-fn parse_local_endpoints_toml(raw: &str) -> Option<Vec<String>> {
-    // Strip `# ...` comments outside quoted strings and locate top-level `local_endpoints = [...]`.
-    let mut cleaned = String::with_capacity(raw.len());
-    let mut in_table = false;
-    for line in raw.lines() {
-        let stripped = strip_toml_comment(line);
-        let trimmed = stripped.trim();
-        if trimmed.starts_with('[') && !trimmed.starts_with("[[") && trimmed.ends_with(']') {
-            in_table = true;
-            continue;
-        }
-        if !in_table {
-            cleaned.push_str(stripped);
-            cleaned.push('\n');
-        }
-    }
-
-    let bytes = cleaned.as_bytes();
-    let key = "local_endpoints";
-    let mut offset = 0;
-    while let Some(rel) = cleaned[offset..].find(key) {
-        let start = offset + rel;
-        let line_start = cleaned[..start].rfind('\n').map_or(0, |i| i + 1);
-        if cleaned[line_start..start].trim().is_empty() {
-            let after_key = cleaned[start + key.len()..].trim_start();
-            if let Some(after_eq) = after_key.strip_prefix('=') {
-                let after_eq = after_eq.trim_start();
-                if let Some(rest) = after_eq.strip_prefix('[') {
-                    return parse_toml_string_array(rest);
-                }
-            }
-        }
-        offset = start + key.len();
-        if offset >= bytes.len() {
-            break;
-        }
-    }
-    None
-}
-
-fn strip_toml_comment(line: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_double => escaped = true,
-            '"' if !in_single => in_double = !in_double,
-            '\'' if !in_double => in_single = !in_single,
-            '#' if !in_double && !in_single => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
-}
-
-fn parse_toml_string_array(rest: &str) -> Option<Vec<String>> {
-    let mut out = Vec::new();
-    let mut chars = rest.chars().peekable();
-    while let Some(&ch) = chars.peek() {
-        match ch {
-            ' ' | '\t' | '\r' | '\n' | ',' => {
-                chars.next();
-            }
-            ']' => return Some(out),
-            '"' | '\'' => {
-                let quote = chars.next()?;
-                let mut value = String::new();
-                let mut escaped = false;
-                let mut closed = false;
-                for c in chars.by_ref() {
-                    if escaped {
-                        value.push(c);
-                        escaped = false;
-                        continue;
-                    }
-                    if quote == '"' && c == '\\' {
-                        escaped = true;
-                        continue;
-                    }
-                    if c == quote {
-                        closed = true;
-                        break;
-                    }
-                    value.push(c);
-                }
-                if !closed {
-                    return None;
-                }
-                if let Some(norm) = crate::local_llm::normalize_endpoint(&value) {
-                    out.push(norm);
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
+    let cfg = parse_user_config_toml(&raw)?;
+    cfg.local_endpoints.map(|endpoints| {
+        endpoints
+            .into_iter()
+            .filter_map(|e| crate::local_llm::normalize_endpoint(&e))
+            .collect()
+    })
 }
 
 pub fn default_home() -> Result<PathBuf> {
@@ -397,6 +317,7 @@ pub fn build_installations_with_local(
                 steer: Some(false),
                 mcp: Some(true),
                 models: None,
+                model_names: BTreeMap::new(),
                 extra: BTreeMap::new(),
             },
             verified_isolation: cli.verified_isolation,
@@ -408,6 +329,17 @@ pub fn build_installations_with_local(
     }
     if !local_models.is_empty() {
         let installation_id = load_or_create_installation_id(home, "local")?;
+        let configured_names = read_user_config(&home.join("config.toml")).local_model_names;
+        let model_names: BTreeMap<String, String> = local_models
+            .iter()
+            .filter_map(|id| {
+                configured_names
+                    .get(id)
+                    .map(|name| name.trim())
+                    .filter(|name| !name.is_empty())
+                    .map(|name| (id.clone(), name.to_owned()))
+            })
+            .collect();
         out.push(InstallationInfo {
             machine_id: machine_id.to_owned(),
             installation_id,
@@ -419,6 +351,7 @@ pub fn build_installations_with_local(
                 steer: Some(false),
                 mcp: Some(true),
                 models: Some(local_models.to_vec()),
+                model_names,
                 extra: BTreeMap::new(),
             },
             verified_isolation: true,
@@ -458,28 +391,48 @@ mod tests {
     };
 
     #[test]
-    fn parses_local_endpoints_from_config_toml() {
+    fn parses_local_endpoints_and_model_names_from_config_toml() {
         let toml = r#"
 # User config
 local_endpoints = [
   "http://127.0.0.1:11434/v1/", # Ollama
   'http://127.0.0.1:8080/v1',
 ]
+[local_model_names]
+"qwen2.5:32b" = "Qwen 32B"
+"gemma3:27b" = "Gemma 27B"
 [other]
 local_endpoints = ["http://ignored:9999/v1"]
 "#;
+        let cfg = parse_user_config_toml(toml).expect("valid config.toml");
+        let normalized: Vec<String> = cfg
+            .local_endpoints
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| crate::local_llm::normalize_endpoint(&e))
+            .collect();
         assert_eq!(
-            parse_local_endpoints_toml(toml),
-            Some(vec![
+            normalized,
+            vec![
                 "http://127.0.0.1:11434/v1".to_owned(),
                 "http://127.0.0.1:8080/v1".to_owned(),
-            ])
+            ]
         );
         assert_eq!(
-            parse_local_endpoints_toml("local_endpoints = []"),
-            Some(vec![])
+            cfg.local_model_names,
+            BTreeMap::from([
+                ("gemma3:27b".to_owned(), "Gemma 27B".to_owned()),
+                ("qwen2.5:32b".to_owned(), "Qwen 32B".to_owned()),
+            ])
         );
-        assert_eq!(parse_local_endpoints_toml("# nothing here"), None);
+
+        let empty = parse_user_config_toml("local_endpoints = []").unwrap();
+        assert_eq!(empty.local_endpoints, Some(vec![]));
+        assert!(empty.local_model_names.is_empty());
+
+        let blank = parse_user_config_toml("# nothing here").unwrap();
+        assert_eq!(blank.local_endpoints, None);
+        assert!(blank.local_model_names.is_empty());
     }
 
     #[tokio::test]
@@ -504,7 +457,9 @@ local_endpoints = ["http://ignored:9999/v1"]
         let config_path = dir.path().join("config.toml");
         fs::write(
             &config_path,
-            format!("local_endpoints = [\"http://{addr}/v1\"]\n"),
+            format!(
+                "local_endpoints = [\"http://{addr}/v1\"]\n\n[local_model_names]\n\"qwen3:32b\" = \"Qwen 3 32B\"\n\"uninstalled:7b\" = \"Should Not Appear\"\n"
+            ),
         )
         .unwrap();
 
@@ -540,5 +495,12 @@ local_endpoints = ["http://ignored:9999/v1"]
             local_inst.capabilities.models,
             Some(vec!["qwen3:32b".into(), "gemma3:27b".into()])
         );
+        assert_eq!(
+            local_inst.capabilities.model_names,
+            BTreeMap::from([("qwen3:32b".into(), "Qwen 3 32B".into())])
+        );
+        let serialized = serde_json::to_value(&local_inst.capabilities).unwrap();
+        assert_eq!(serialized["modelNames"]["qwen3:32b"], "Qwen 3 32B");
+        assert!(serialized["modelNames"].get("uninstalled:7b").is_none());
     }
 }

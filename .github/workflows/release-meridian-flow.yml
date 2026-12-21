@@ -54,13 +54,17 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p meridian-flow -p meridian-hold
 
       - name: Apple codesign and notarize (macOS)
-        if: runner.os == 'macOS' && env.APPLE_DEVELOPER_ID != ''
+        if: runner.os == 'macOS'
         env:
           APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: |
+          if [ -z "${APPLE_DEVELOPER_ID:-}" ]; then
+            echo "APPLE_DEVELOPER_ID not set; skipping macOS codesign."
+            exit 0
+          fi
           BIN_DIR="target/${{ matrix.target }}/release"
           codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID" "$BIN_DIR/meridian-flow"
           codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID" "$BIN_DIR/meridian-hold"
@@ -75,27 +79,33 @@ jobs:
           fi
 
       - name: Azure Trusted Signing (Windows)
-        if: runner.os == 'Windows' && env.AZURE_SIGNING_ENDPOINT != ''
+        if: runner.os == 'Windows'
         env:
           AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
         shell: pwsh
         run: |
+          if (-not $env:AZURE_SIGNING_ENDPOINT) {
+            Write-Host "AZURE_SIGNING_ENDPOINT not set; skipping Windows signing."
+            exit 0
+          }
           Write-Host "Signing Windows binaries with Azure Trusted Signing ($env:AZURE_SIGNING_ENDPOINT)..."
           $BinDir = "target/${{ matrix.target }}/release"
           signtool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 `
             "$BinDir/meridian-flow.exe" "$BinDir/meridian-hold.exe"
 
-      - name: Package Unix tarball
+      - name: Package Unix tarball and raw binaries
         if: matrix.ext == 'tar.gz'
         run: |
           mkdir -p dist
           BIN_DIR="target/${{ matrix.target }}/release"
           tar -czf "dist/meridian-flow-${{ matrix.target }}.tar.gz" \
             -C "$BIN_DIR" meridian-flow meridian-hold
+          cp "$BIN_DIR/meridian-flow" "dist/meridian-flow-${{ matrix.target }}"
+          cp "$BIN_DIR/meridian-hold" "dist/meridian-hold-${{ matrix.target }}"
 
-      - name: Package Windows zip
+      - name: Package Windows zip and raw binaries
         if: matrix.ext == 'zip'
         shell: pwsh
         run: |
@@ -103,12 +113,14 @@ jobs:
           $BinDir = "target/${{ matrix.target }}/release"
           Compress-Archive -Path "$BinDir/meridian-flow.exe", "$BinDir/meridian-hold.exe" `
             -DestinationPath "dist/meridian-flow-${{ matrix.target }}.zip" -Force
+          Copy-Item -Path "$BinDir/meridian-flow.exe" -Destination "dist/meridian-flow-${{ matrix.target }}.exe" -Force
+          Copy-Item -Path "$BinDir/meridian-hold.exe" -Destination "dist/meridian-hold-${{ matrix.target }}.exe" -Force
 
-      - name: Upload release artifact
+      - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: meridian-flow-${{ matrix.target }}
-          path: dist/meridian-flow-${{ matrix.target }}.${{ matrix.ext }}
+          path: dist/*
           if-no-files-found: error
 
   publish:
@@ -127,7 +139,7 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: release-artifacts
         run: |
-          sha256sum meridian-flow-* > SHA256SUMS
+          sha256sum meridian-flow-* meridian-hold-* > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -136,6 +148,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$RELEASE_TAG" release-artifacts/* \
+            --latest=false \
             --title "$RELEASE_TAG" \
             --generate-notes \
             --repo "${{ github.repository }}"

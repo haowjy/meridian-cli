@@ -22,11 +22,24 @@ use crate::session::SessionManager;
 pub const DEFAULT_AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const DEFAULT_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
+/// Update manifest served at `--update-url`.
+///
+/// Both `url` and `holder_url` point directly to raw platform binaries (for example
+/// `meridian-flow-<target>[.exe]` and `meridian-hold-<target>[.exe]`), not `.tar.gz`/`.zip`
+/// archives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateManifest {
     pub version: String,
+    /// Direct URL to the raw `meridian-flow` binary.
     pub url: String,
+    /// Hex-encoded SHA-256 of the raw `meridian-flow` binary.
     pub sha256: String,
+    /// Optional direct URL to the raw sibling `meridian-hold` binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_url: Option<String>,
+    /// Hex-encoded SHA-256 of the raw sibling `meridian-hold` binary (required when `holder_url` is set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,11 +81,29 @@ pub fn old_binary_path(current_exe: &Path) -> PathBuf {
     }
 }
 
+pub fn sibling_holder_path(current_exe: &Path) -> Option<PathBuf> {
+    let parent = current_exe.parent()?;
+    #[cfg(windows)]
+    {
+        Some(parent.join("meridian-hold.exe"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(parent.join("meridian-hold"))
+    }
+}
+
 /// Removes any `.old.exe` left behind by a previous Windows rename-aside update.
 pub fn cleanup_old_binary(current_exe: &Path) {
     let old = old_binary_path(current_exe);
     if old.exists() {
         let _ = fs::remove_file(&old);
+    }
+    if let Some(holder) = sibling_holder_path(current_exe) {
+        let old_holder = old_binary_path(&holder);
+        if old_holder.exists() {
+            let _ = fs::remove_file(&old_holder);
+        }
     }
 }
 
@@ -169,7 +200,7 @@ pub fn spawn_auto_update_loop_with_config(
                         break;
                     }
                     match try_download_update(&client, &cfg).await {
-                        Ok(Some((version, download_path))) => {
+                        Ok(Some(staged)) => {
                             let became_idle = wait_until_idle(
                                 &sessions,
                                 cfg.idle_poll_interval,
@@ -177,15 +208,16 @@ pub fn spawn_auto_update_loop_with_config(
                             )
                             .await;
                             if !became_idle {
-                                let _ = fs::remove_file(&download_path);
+                                staged.cleanup();
                                 break;
                             }
-                            let swap_res = stage_and_swap(&download_path, &cfg.current_exe);
-                            let _ = fs::remove_file(&download_path);
+                            let swap_res = apply_staged_update(&staged, &cfg.current_exe);
+                            staged.cleanup();
                             match swap_res {
                                 Ok(()) => {
                                     eprintln!(
-                                        "meridian-flow: applied update to v{version}; triggering graceful restart."
+                                        "meridian-flow: applied update to v{}; triggering graceful restart.",
+                                        staged.version
                                     );
                                     let _ = shutdown_tx.send(true);
                                     break;
@@ -206,10 +238,71 @@ pub fn spawn_auto_update_loop_with_config(
     })
 }
 
+struct StagedUpdate {
+    version: String,
+    flow_download: PathBuf,
+    holder_download: Option<PathBuf>,
+}
+
+impl StagedUpdate {
+    fn cleanup(&self) {
+        let _ = fs::remove_file(&self.flow_download);
+        if let Some(holder) = &self.holder_download {
+            let _ = fs::remove_file(holder);
+        }
+    }
+}
+
+fn apply_staged_update(staged: &StagedUpdate, current_exe: &Path) -> Result<()> {
+    if let Some(holder_download) = &staged.holder_download {
+        let holder_target = sibling_holder_path(current_exe)
+            .context("current executable has no parent directory for sibling meridian-hold")?;
+        stage_and_swap(holder_download, &holder_target)
+            .context("swapping sibling meridian-hold binary")?;
+    }
+    stage_and_swap(&staged.flow_download, current_exe).context("swapping meridian-flow binary")?;
+    Ok(())
+}
+
+async fn download_and_verify(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha256: &str,
+    parent: &Path,
+    prefix: &str,
+) -> Result<PathBuf> {
+    let bin_resp = client
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("downloading update binary {url}"))?;
+    ensure!(
+        bin_resp.status().is_success(),
+        "update binary download {url} returned HTTP {}",
+        bin_resp.status()
+    );
+    let bytes = bin_resp
+        .bytes()
+        .await
+        .with_context(|| format!("reading update binary bytes from {url}"))?;
+
+    let actual_sha = hex::encode(Sha256::digest(&bytes));
+    let expected_sha = expected_sha256.trim().to_ascii_lowercase();
+    ensure!(
+        actual_sha == expected_sha,
+        "update SHA256 mismatch for {url}: expected {expected_sha}, got {actual_sha}"
+    );
+
+    let download_path = parent.join(format!(".{prefix}-download-{}.tmp", uuid::Uuid::new_v4()));
+    fs::write(&download_path, &bytes)
+        .with_context(|| format!("writing staged download to {}", download_path.display()))?;
+    Ok(download_path)
+}
+
 async fn try_download_update(
     client: &reqwest::Client,
     cfg: &AutoUpdateConfig,
-) -> Result<Option<(String, PathBuf)>> {
+) -> Result<Option<StagedUpdate>> {
     let resp = client
         .get(&cfg.update_url)
         .send()
@@ -225,39 +318,40 @@ async fn try_download_update(
         return Ok(None);
     }
 
-    let bin_resp = client
-        .get(&manifest.url)
-        .send()
-        .await
-        .with_context(|| format!("downloading update binary {}", manifest.url))?;
-    ensure!(
-        bin_resp.status().is_success(),
-        "update binary download returned HTTP {}",
-        bin_resp.status()
-    );
-    let bytes = bin_resp
-        .bytes()
-        .await
-        .context("reading update binary bytes")?;
-
-    let actual_sha = hex::encode(Sha256::digest(&bytes));
-    let expected_sha = manifest.sha256.trim().to_ascii_lowercase();
-    ensure!(
-        actual_sha == expected_sha,
-        "update SHA256 mismatch: expected {expected_sha}, got {actual_sha}"
-    );
-
     let parent = cfg
         .current_exe
         .parent()
         .context("current executable has no parent directory")?;
-    let download_path = parent.join(format!(
-        ".meridian-flow-download-{}.tmp",
-        uuid::Uuid::new_v4()
-    ));
-    fs::write(&download_path, &bytes)
-        .with_context(|| format!("writing staged download to {}", download_path.display()))?;
-    Ok(Some((manifest.version, download_path)))
+    let flow_download = download_and_verify(
+        client,
+        &manifest.url,
+        &manifest.sha256,
+        parent,
+        "meridian-flow",
+    )
+    .await?;
+
+    let holder_download = if let Some(holder_url) = manifest.holder_url.as_deref() {
+        let Some(holder_sha) = manifest.holder_sha256.as_deref() else {
+            let _ = fs::remove_file(&flow_download);
+            anyhow::bail!("update manifest sets holder_url without holder_sha256");
+        };
+        match download_and_verify(client, holder_url, holder_sha, parent, "meridian-hold").await {
+            Ok(path) => Some(path),
+            Err(err) => {
+                let _ = fs::remove_file(&flow_download);
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
+    Ok(Some(StagedUpdate {
+        version: manifest.version,
+        flow_download,
+        holder_download,
+    }))
 }
 
 async fn wait_until_idle(
@@ -269,7 +363,7 @@ async fn wait_until_idle(
         if *shutdown_rx.borrow() {
             return false;
         }
-        if sessions.active_turns().await.is_empty() {
+        if !sessions.has_active_or_queued_turns().await {
             return true;
         }
         tokio::select! {
@@ -301,18 +395,34 @@ mod tests {
         sync::{Mutex, mpsc},
     };
 
-    struct DummySpawner;
+    struct DummySpawner {
+        log_txs: std::sync::Mutex<Vec<mpsc::UnboundedSender<LogRecord>>>,
+    }
+    impl DummySpawner {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                log_txs: std::sync::Mutex::new(Vec::new()),
+            })
+        }
+        fn finish_all(&self) {
+            for tx in self.log_txs.lock().unwrap().drain(..) {
+                let _ = tx.send(LogRecord::Exit(meridian_harness::Exit {
+                    code: Some(0),
+                    signal: None,
+                    incomplete_cleanup: false,
+                }));
+            }
+        }
+    }
     impl ProcessSpawner for DummySpawner {
         fn spawn(
             &self,
             _spec: SpawnSpec,
             log_tx: mpsc::UnboundedSender<LogRecord>,
         ) -> Result<ProcessHandle> {
+            self.log_txs.lock().unwrap().push(log_tx);
             let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<HolderAction>();
-            tokio::spawn(async move {
-                let _keep_log_open = log_tx;
-                while cmd_rx.recv().await.is_some() {}
-            });
+            tokio::spawn(async move { while cmd_rx.recv().await.is_some() {} });
             Ok(ProcessHandle { cmd_tx })
         }
     }
@@ -338,22 +448,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_update_defers_while_active_turns_exist_and_swaps_when_idle() {
+    async fn auto_update_defers_while_active_or_unwinding_and_swaps_flow_and_holder_when_idle() {
         let dir = tempfile::tempdir().unwrap();
         let current_exe = dir.path().join("meridian-flow");
+        let current_holder = sibling_holder_path(&current_exe).unwrap();
         fs::write(&current_exe, b"old-daemon-bin").unwrap();
+        fs::write(&current_holder, b"old-holder-bin").unwrap();
 
         let new_bytes = b"new-daemon-bin-v0.2.0".to_vec();
         let new_sha = hex::encode(Sha256::digest(&new_bytes));
+        let new_holder_bytes = b"new-holder-bin-v0.2.0".to_vec();
+        let new_holder_sha = hex::encode(Sha256::digest(&new_holder_bytes));
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let manifest_url = format!("http://{addr}/manifest.json");
         let bin_url = format!("http://{addr}/meridian-flow-bin");
+        let holder_url = format!("http://{addr}/meridian-hold-bin");
 
         let bin_for_srv = new_bytes.clone();
+        let holder_for_srv = new_holder_bytes.clone();
         let server = tokio::spawn(async move {
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = [0u8; 2048];
                 let n = sock.read(&mut buf).await.unwrap();
@@ -363,6 +479,8 @@ mod tests {
                         version: "0.2.0".into(),
                         url: bin_url.clone(),
                         sha256: new_sha.clone(),
+                        holder_url: Some(holder_url.clone()),
+                        holder_sha256: Some(new_holder_sha.clone()),
                     })
                     .unwrap();
                     let resp = format!(
@@ -378,10 +496,18 @@ mod tests {
                     );
                     sock.write_all(hdr.as_bytes()).await.unwrap();
                     sock.write_all(&bin_for_srv).await.unwrap();
+                } else if req.starts_with("GET /meridian-hold-bin ") {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        holder_for_srv.len()
+                    );
+                    sock.write_all(hdr.as_bytes()).await.unwrap();
+                    sock.write_all(&holder_for_srv).await.unwrap();
                 }
             }
         });
 
+        let spawner = DummySpawner::new();
         let outbox = Arc::new(Mutex::new(
             TurnOutbox::open(dir.path().join("outbox")).unwrap(),
         ));
@@ -395,12 +521,12 @@ mod tests {
                 warm_ttl: DEFAULT_WARM_TTL,
                 warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
             },
-            Arc::new(DummySpawner),
+            spawner.clone(),
             Arc::clone(&outbox),
             McpRouter::new(),
         );
 
-        // Start an active turn so `sessions.active_turns()` is non-empty.
+        // Start an active turn so `sessions.has_active_or_queued_turns()` is true.
         sessions
             .open_session(OpenSessionSpec {
                 thread_id: "thr_upd".into(),
@@ -423,7 +549,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert!(!sessions.active_turns().await.is_empty());
+        assert!(sessions.has_active_or_queued_turns().await);
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let handle = spawn_auto_update_loop_with_config(
@@ -439,7 +565,7 @@ mod tests {
             shutdown_rx.clone(),
         );
 
-        // Wait for manifest + binary download to finish, while turn is still active.
+        // Wait for manifest + both binary downloads to finish, while turn is still active.
         server.await.unwrap();
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(
@@ -452,17 +578,34 @@ mod tests {
             "must NOT signal shutdown while busy"
         );
 
-        // Cancel the active turn so daemon becomes idle.
+        // Cancel transitions to Unwinding — auto-update must STILL defer during unwind!
         sessions.cancel("thr_upd", "turn_upd").await.unwrap();
-        assert!(sessions.active_turns().await.is_empty());
+        assert!(sessions.has_active_or_queued_turns().await);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(
+            fs::read(&current_exe).unwrap(),
+            b"old-daemon-bin",
+            "auto-update must NOT swap binary while a session is unwinding"
+        );
 
-        // Auto-updater should now swap and signal shutdown!
+        // Finish the unwinding process so the daemon becomes genuinely idle.
+        spawner.finish_all();
+        for _ in 0..50 {
+            if !sessions.has_active_or_queued_turns().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!sessions.has_active_or_queued_turns().await);
+
+        // Auto-updater should now swap BOTH meridian-hold and meridian-flow and signal shutdown!
         tokio::time::timeout(Duration::from_secs(2), handle)
             .await
             .expect("auto-update loop should finish after swap")
             .unwrap();
 
         assert_eq!(fs::read(&current_exe).unwrap(), new_bytes);
+        assert_eq!(fs::read(&current_holder).unwrap(), new_holder_bytes);
         assert!(
             *shutdown_rx.borrow(),
             "must signal graceful shutdown after swap"

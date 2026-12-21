@@ -418,6 +418,18 @@ where
             };
         }
     };
+    if let Some(err) = &tools_resp.error {
+        return LocalTurnResult {
+            outcome: LocalTurnOutcome::Error(format!(
+                "MCP tools/list failed ({}): {}",
+                err.code, err.message
+            )),
+            messages,
+            accumulated_text: String::new(),
+            usage: RunnerUsage::default(),
+            model: model.to_owned(),
+        };
+    }
     let openai_tools = mcp_tools_to_openai(&tools_resp);
 
     let mut total_usage = RunnerUsage::default();
@@ -577,30 +589,52 @@ where
         ));
 
         for call in normalized_calls {
-            let parsed_args: Map<String, Value> = if call.function.arguments.trim().is_empty() {
-                Map::new()
-            } else {
-                match serde_json::from_str::<Value>(&call.function.arguments) {
-                    Ok(Value::Object(map)) => map,
-                    Ok(other) => {
-                        let mut m = Map::new();
-                        m.insert("value".into(), other);
-                        m
+            let parsed_args: Result<Map<String, Value>, String> =
+                if call.function.arguments.trim().is_empty() {
+                    Ok(Map::new())
+                } else {
+                    match serde_json::from_str::<Value>(&call.function.arguments) {
+                        Ok(Value::Object(map)) => Ok(map),
+                        Ok(_) => Err("expected JSON object".to_owned()),
+                        Err(err) => Err(err.to_string()),
                     }
-                    Err(_) => Map::new(),
+                };
+
+            let args = match parsed_args {
+                Ok(map) => map,
+                Err(err) => {
+                    emit(RunnerRuntimeEvent::ToolStart {
+                        call_id: call.id.clone(),
+                        name: call.function.name.clone(),
+                        input: Value::String(call.function.arguments.clone()),
+                    })
+                    .await;
+                    emit(RunnerRuntimeEvent::ToolEnd {
+                        call_id: call.id.clone(),
+                        name: call.function.name.clone(),
+                        is_error: true,
+                        summary: None,
+                        meta: None,
+                    })
+                    .await;
+                    messages.push(ChatMessage::tool(
+                        call.id,
+                        format!("Invalid JSON arguments: {err}"),
+                    ));
+                    continue;
                 }
             };
 
             emit(RunnerRuntimeEvent::ToolStart {
                 call_id: call.id.clone(),
                 name: call.function.name.clone(),
-                input: Value::Object(parsed_args.clone()),
+                input: Value::Object(args.clone()),
             })
             .await;
 
             let mut params = Map::new();
             params.insert("name".into(), Value::String(call.function.name.clone()));
-            params.insert("arguments".into(), Value::Object(parsed_args));
+            params.insert("arguments".into(), Value::Object(args));
 
             let mcp_resp = match await_or_cancel(
                 mcp_router.forward_from_local(thread_id, "tools/call", Some(params)),
@@ -848,5 +882,242 @@ mod tests {
                 .map(String::as_str),
             Some(format!("http://{addr}/v1").as_str())
         );
+    }
+
+    async fn read_http_body(sock: &mut tokio::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if header_end.is_none()
+                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                header_end = Some(pos + 4);
+                let headers = String::from_utf8_lossy(&buf[..pos]);
+                for line in headers.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+            }
+            if let Some(end) = header_end
+                && buf.len() >= end + content_len
+            {
+                break;
+            }
+        }
+        let start = header_end.unwrap_or(buf.len());
+        String::from_utf8_lossy(&buf[start..]).into_owned()
+    }
+
+    #[tokio::test]
+    async fn run_local_turn_rejects_malformed_tool_arguments_without_calling_mcp() {
+        use crate::protocol::RunnerClientFrame;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::sync::{Mutex, mpsc};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+
+        let second_req_body = Arc::new(Mutex::new(String::new()));
+        let second_req_body_srv = Arc::clone(&second_req_body);
+        let server = tokio::spawn(async move {
+            // Step 1: return two tool calls — one with malformed JSON, one with a JSON array (non-object).
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let _ = read_http_body(&mut sock1).await;
+            let sse1 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+                "{\"index\":0,\"id\":\"call_bad_json\",\"function\":{\"name\":\"search\",\"arguments\":\"{not json\"}},",
+                "{\"index\":1,\"id\":\"call_non_obj\",\"function\":{\"name\":\"search\",\"arguments\":\"[1,2]\"}}",
+                "]}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse1.len(),
+                sse1
+            );
+            sock1.write_all(resp1.as_bytes()).await.unwrap();
+
+            // Step 2: capture follow-up request and finish cleanly.
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            *second_req_body_srv.lock().await = read_http_body(&mut sock2).await;
+            let sse2 =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Fixed!\"}}]}\n\ndata: [DONE]\n\n";
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse2.len(),
+                sse2
+            );
+            sock2.write_all(resp2.as_bytes()).await.unwrap();
+        });
+
+        let mcp_router = McpRouter::new();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        mcp_router.attach_ws(ws_tx).await;
+        mcp_router.set_active_turn("thr_malformed", "turn_1").await;
+
+        let tool_call_count = Arc::new(AtomicUsize::new(0));
+        let tool_call_count_srv = Arc::clone(&tool_call_count);
+        let router_srv = mcp_router.clone();
+        let mcp_responder = tokio::spawn(async move {
+            while let Some(frame) = ws_rx.recv().await {
+                if let RunnerClientFrame::McpRequest {
+                    req_id,
+                    turn_id,
+                    payload,
+                    ..
+                } = frame
+                {
+                    if payload.method == "tools/call" {
+                        tool_call_count_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    router_srv
+                        .deliver_response(
+                            &req_id,
+                            &turn_id,
+                            JsonRpcResponse {
+                                jsonrpc: JsonRpcVersion,
+                                id: payload.id,
+                                result: Some(json!({
+                                    "tools": [{
+                                        "name": "search",
+                                        "description": "Search docs",
+                                        "inputSchema": { "type": "object", "properties": {} }
+                                    }]
+                                })),
+                                error: None,
+                            },
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let events = Arc::new(Mutex::new(Vec::<RunnerRuntimeEvent>::new()));
+        let events_cb = Arc::clone(&events);
+        let res = run_local_turn(
+            &endpoint,
+            "qwen3:32b",
+            "thr_malformed",
+            vec![ChatMessage::user("search")],
+            mcp_router,
+            cancel_rx,
+            move |ev| {
+                let events_cb = Arc::clone(&events_cb);
+                async move {
+                    events_cb.lock().await.push(ev);
+                }
+            },
+        )
+        .await;
+
+        server.await.unwrap();
+        mcp_responder.abort();
+
+        assert_eq!(res.outcome, LocalTurnOutcome::Completed);
+        assert_eq!(res.accumulated_text, "Fixed!");
+        assert_eq!(
+            tool_call_count.load(Ordering::SeqCst),
+            0,
+            "malformed tool calls must never be forwarded to MCP"
+        );
+
+        let recorded = events.lock().await;
+        assert!(recorded.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::ToolEnd { call_id, is_error: true, .. } if call_id == "call_bad_json"
+        )));
+        assert!(recorded.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::ToolEnd { call_id, is_error: true, .. } if call_id == "call_non_obj"
+        )));
+
+        let req2: Value = serde_json::from_str(&second_req_body.lock().await).unwrap();
+        let tool_msgs: Vec<&Value> = req2["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "tool")
+            .collect();
+        assert_eq!(tool_msgs.len(), 2);
+        assert!(
+            tool_msgs[0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("Invalid JSON arguments:")
+        );
+        assert!(
+            tool_msgs[1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Invalid JSON arguments: expected JSON object")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_local_turn_surfaces_tools_list_error() {
+        use crate::protocol::RunnerClientFrame;
+        use tokio::sync::mpsc;
+
+        let mcp_router = McpRouter::new();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        mcp_router.attach_ws(ws_tx).await;
+        mcp_router.set_active_turn("thr_err", "turn_1").await;
+
+        let router_srv = mcp_router.clone();
+        let mcp_responder = tokio::spawn(async move {
+            while let Some(frame) = ws_rx.recv().await {
+                if let RunnerClientFrame::McpRequest {
+                    req_id,
+                    turn_id,
+                    payload,
+                    ..
+                } = frame
+                {
+                    router_srv
+                        .deliver_response(
+                            &req_id,
+                            &turn_id,
+                            JsonRpcResponse::error(payload.id, -32000, "mcp unavailable"),
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let res = run_local_turn(
+            "http://127.0.0.1:1/v1",
+            "qwen3:32b",
+            "thr_err",
+            vec![ChatMessage::user("hi")],
+            mcp_router,
+            cancel_rx,
+            |_| async {},
+        )
+        .await;
+        mcp_responder.abort();
+
+        match res.outcome {
+            LocalTurnOutcome::Error(msg) => {
+                assert!(msg.contains("tools/list"), "unexpected error: {msg}");
+                assert!(msg.contains("mcp unavailable"), "unexpected error: {msg}");
+            }
+            other => panic!("expected Error, got {other:?}"),
+        }
     }
 }

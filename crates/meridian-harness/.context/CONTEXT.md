@@ -13,7 +13,7 @@ come from `specs/intent.qnt` at the repo root.
   lockdown settings files; the daemon applies all recipe files and environment
   changes. No prompt or settings content goes on argv. `acp::plan_launch` never emits
   `--dangerously-skip-permissions` and never edits user global settings. `codex::plan_launch`
-  invokes `codex app-server --stdio --strict-config` with TOML-quoted `-c mcp_servers.*`
+  invokes `codex app-server --stdio` with TOML-quoted `-c mcp_servers.*`
   overrides and read-only / no-shell lockdown flags when requested.
 - **The machine** (`StdioMachine::step`): `(state, input) -> (state, outputs)`, no I/O, no
   clock. Inputs are the holder's log records, the daemon's intents and `Restarted`.

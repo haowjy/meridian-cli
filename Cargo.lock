@@ -820,6 +820,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "url",
  "uuid",
 ]

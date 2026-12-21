@@ -89,6 +89,12 @@ pub struct InstallationCapabilities {
     pub mcp: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
+    #[serde(
+        rename = "modelNames",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub model_names: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -859,6 +865,7 @@ mod tests {
                             steer: None,
                             mcp: Some(true),
                             models: None,
+                            model_names: BTreeMap::new(),
                             extra: BTreeMap::new(),
                         },
                         verified_isolation: true,
@@ -1164,5 +1171,43 @@ mod tests {
     fn rejects_invalid_protocol_version() {
         let bad = json!({ "v": 2, "type": "seq.ack", "turnId": "t", "ackedSeq": 1 });
         assert!(serde_json::from_value::<RunnerServerFrame>(bad).is_err());
+    }
+
+    #[test]
+    fn installation_capabilities_model_names_omitted_when_empty_and_serialized_when_present() {
+        let empty = InstallationCapabilities {
+            streaming: Some(true),
+            models: Some(vec!["qwen2.5:32b".into()]),
+            ..Default::default()
+        };
+        let empty_val = serde_json::to_value(&empty).unwrap();
+        assert_eq!(
+            empty_val,
+            json!({
+                "streaming": true,
+                "models": ["qwen2.5:32b"]
+            })
+        );
+        assert!(empty_val.get("modelNames").is_none());
+
+        let populated = InstallationCapabilities {
+            streaming: Some(true),
+            models: Some(vec!["qwen2.5:32b".into()]),
+            model_names: BTreeMap::from([("qwen2.5:32b".into(), "Qwen 32B".into())]),
+            ..Default::default()
+        };
+        let pop_val = serde_json::to_value(&populated).unwrap();
+        assert_eq!(
+            pop_val,
+            json!({
+                "streaming": true,
+                "models": ["qwen2.5:32b"],
+                "modelNames": {
+                    "qwen2.5:32b": "Qwen 32B"
+                }
+            })
+        );
+        let roundtrip: InstallationCapabilities = serde_json::from_value(pop_val).unwrap();
+        assert_eq!(roundtrip, populated);
     }
 }

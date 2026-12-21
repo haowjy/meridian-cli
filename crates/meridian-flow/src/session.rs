@@ -1563,6 +1563,22 @@ impl SessionManager {
         }
         turns
     }
+
+    /// Returns `true` when any session is working or unwinding (including queued prompts),
+    /// or when the outbox still has unacked turns.
+    pub async fn has_active_or_queued_turns(&self) -> bool {
+        let sessions = self.sessions.lock().await;
+        if sessions.values().any(|s| {
+            matches!(
+                s.phase,
+                SessionPhase::Working { .. } | SessionPhase::Unwinding { .. }
+            )
+        }) {
+            return true;
+        }
+        let outbox = self.outbox.lock().await;
+        !outbox.turns().is_empty()
+    }
 }
 
 /// Best-effort startup recovery and stale artifact cleanup for `<home>/runs/*.log`.
@@ -1648,17 +1664,19 @@ fn prepare_local_turn(
     req: PromptSpec,
     is_cold: bool,
 ) -> (McpTurnSync, LocalTurnLaunch) {
-    if is_cold {
-        session.local_messages.clear();
+    // Build the turn's message snapshot without mutating `session.local_messages` so a
+    // cancelled or errored turn never leaves an orphaned `user` message in history.
+    let mut messages_snapshot = if is_cold {
+        let mut fresh = Vec::new();
         if !session.spec.agent_prompt.trim().is_empty() {
-            session
-                .local_messages
-                .push(ChatMessage::system(session.spec.agent_prompt.clone()));
+            fresh.push(ChatMessage::system(session.spec.agent_prompt.clone()));
         }
-    }
+        fresh
+    } else {
+        session.local_messages.clone()
+    };
     let prompt_text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), is_cold);
-    session.local_messages.push(ChatMessage::user(prompt_text));
-    let messages_snapshot = session.local_messages.clone();
+    messages_snapshot.push(ChatMessage::user(prompt_text));
 
     session.generation += 1;
     let generation = session.generation;
@@ -3252,6 +3270,208 @@ mod tests {
 
         server.await.unwrap();
         mcp_responder.abort();
+    }
+
+    #[tokio::test]
+    async fn local_harness_cancel_does_not_leave_orphaned_user_message_before_next_turn() {
+        use crate::protocol::{JsonRpcResponse, JsonRpcVersion, RunnerClientFrame};
+        use serde_json::{Value, json};
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+
+        let (turn2_started_tx, turn2_started_rx) = tokio::sync::oneshot::channel();
+        let turn3_body = Arc::new(Mutex::new(String::new()));
+        let turn3_body_srv = Arc::clone(&turn3_body);
+
+        let server = tokio::spawn(async move {
+            // Turn 1: completes normally.
+            let (mut sock1, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock1).await;
+            let sse1 =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"reply 1\"}}]}\n\ndata: [DONE]\n\n";
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse1.len(),
+                sse1
+            );
+            sock1.write_all(resp1.as_bytes()).await.unwrap();
+
+            // Turn 2: stalls after one chunk until cancelled.
+            let (mut sock2, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock2).await;
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let chunk_data = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+            let chunk = format!("{:x}\r\n{}\r\n", chunk_data.len(), chunk_data);
+            sock2.write_all(header.as_bytes()).await.unwrap();
+            sock2.write_all(chunk.as_bytes()).await.unwrap();
+            sock2.flush().await.unwrap();
+            let _ = turn2_started_tx.send(());
+
+            // Turn 3: capture request payload to verify no orphaned user message from Turn 2.
+            let (mut sock3, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("turn 3 should hit server")
+                .unwrap();
+            drop(sock2);
+            let (_, body3) = read_http_request(&mut sock3).await;
+            *turn3_body_srv.lock().await = body3;
+            let sse3 =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"reply 3\"}}]}\n\ndata: [DONE]\n\n";
+            let resp3 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse3.len(),
+                sse3
+            );
+            sock3.write_all(resp3.as_bytes()).await.unwrap();
+        });
+
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mcp_router = McpRouter::new();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        mcp_router.attach_ws(ws_tx).await;
+        let router_srv = mcp_router.clone();
+        let mcp_responder = tokio::spawn(async move {
+            while let Some(frame) = ws_rx.recv().await {
+                if let RunnerClientFrame::McpRequest {
+                    req_id,
+                    turn_id,
+                    payload,
+                    ..
+                } = frame
+                {
+                    router_srv
+                        .deliver_response(
+                            &req_id,
+                            &turn_id,
+                            JsonRpcResponse {
+                                jsonrpc: JsonRpcVersion,
+                                id: payload.id,
+                                result: Some(json!({ "tools": [] })),
+                                error: None,
+                            },
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            MockSpawner::new(),
+            Arc::clone(&outbox),
+            mcp_router,
+        );
+        mgr.update_local_model_endpoints(BTreeMap::from([("qwen3:32b".into(), endpoint)]))
+            .await;
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_local_hist".into(),
+            harness: "local".into(),
+            cwd_key: "novel/thr_local_hist".into(),
+            agent_prompt: "system prompt".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        // Turn 1 completes.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local_hist".into(),
+            turn_id: "h1".into(),
+            prompt: "turn 1".into(),
+            prior_conversation: None,
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+        for _ in 0..100 {
+            if mgr.warm_sessions().await[0].state == WarmSessionState::IdleWarm {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleWarm
+        );
+
+        // Turn 2 starts and is cancelled mid-stream.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local_hist".into(),
+            turn_id: "h2".into(),
+            prompt: "cancelled turn".into(),
+            prior_conversation: None,
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+        turn2_started_rx.await.unwrap();
+        mgr.cancel("thr_local_hist", "h2").await.unwrap();
+
+        // Turn 3 runs after cancel.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local_hist".into(),
+            turn_id: "h3".into(),
+            prompt: "turn 3".into(),
+            prior_conversation: None,
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+        for _ in 0..100 {
+            let events = outbox
+                .lock()
+                .await
+                .replay_after("h3", 0)
+                .unwrap_or_default();
+            if events.iter().any(|e| {
+                matches!(
+                    e.event,
+                    RunnerRuntimeEvent::RunEnded {
+                        status: RunEndedStatus::Ok,
+                        ..
+                    }
+                )
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        server.await.unwrap();
+        mcp_responder.abort();
+
+        let req3: Value = serde_json::from_str(&turn3_body.lock().await).unwrap();
+        let msgs = req3["messages"].as_array().unwrap();
+        let summary: Vec<(&str, Option<&str>)> = msgs
+            .iter()
+            .map(|m| {
+                (
+                    m["role"].as_str().unwrap(),
+                    m.get("content").and_then(Value::as_str),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("system", Some("system prompt")),
+                ("user", Some("turn 1")),
+                ("assistant", Some("reply 1")),
+                ("user", Some("turn 3")),
+            ],
+            "cancelled turn 2 must not leave an orphaned user message in local_messages"
+        );
     }
 
     #[tokio::test]
