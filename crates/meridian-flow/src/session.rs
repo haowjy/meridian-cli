@@ -420,7 +420,16 @@ impl SessionManager {
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get_mut(&spec.thread_id) {
             let harness_changed = existing.harness != harness;
-            let resume_changed = existing.spec.resume_session_id != spec.resume_session_id;
+            // Flow sends `resumeSessionId: None` on Turn 1 and `Some(native_id)` on Turn 2
+            // once `NativeBound` has bound `existing.session_id`; that confirms the same
+            // live session and must NOT evict the warm process.
+            let resume_changed = match spec.resume_session_id.as_deref() {
+                Some(id) => {
+                    id != existing.session_id
+                        && Some(id) != existing.spec.resume_session_id.as_deref()
+                }
+                None => existing.spec.resume_session_id.is_some(),
+            };
             existing.workspace = workspace;
             if (harness_changed || resume_changed)
                 && matches!(existing.phase, SessionPhase::IdleWarm { .. })
