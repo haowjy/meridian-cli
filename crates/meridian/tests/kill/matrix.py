@@ -94,10 +94,10 @@ class Matrix(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         self.home = self.root / "home"
         self.err = self.root / "diagnostics"
-        self.cli = self.root / "meridian-next"
+        self.cli = self.root / "meridian"
         self.holder = self.root / "meridian-hold-v1"
         self.delayed_holder = self.root / "delayed-meridian-hold"
-        self.binaries = ((self.cli, "meridian-next"), (self.holder, "meridian-hold"))
+        self.binaries = ((self.cli, "meridian"), (self.holder, "meridian-hold"))
         for exe, name in self.binaries:
             shutil.copy2(BIN / name, exe)
         self.mars = self.root / "mars"

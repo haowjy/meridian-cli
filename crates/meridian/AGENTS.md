@@ -1,4 +1,4 @@
-# meridian-next
+# meridian
 
 This proof runs beside Python Meridian, never against its state or sockets.
 Read [.context/CONTEXT.md](.context/CONTEXT.md) and

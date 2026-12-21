@@ -21,7 +21,7 @@ mod wire;
 
 #[derive(Parser)]
 #[command(
-    name = "meridian-next",
+    name = "meridian",
     version,
     about = "Run Claude agents through the Meridian daemon"
 )]
@@ -97,7 +97,7 @@ fn main() {
 #[cfg(not(unix))]
 fn main() {
     Cli::parse();
-    eprintln!("meridian-next is not supported on Windows yet");
+    eprintln!("meridian is not supported on Windows yet");
     std::process::exit(1);
 }
 
