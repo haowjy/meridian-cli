@@ -6,13 +6,15 @@ come from `specs/intent.qnt` at the repo root.
 
 ## The boundary
 
-- **Describe** (`claude::describe`, `acp::describe`): what the harness can do, as data.
-- **Plan a launch** (`claude::plan_launch`, `acp::plan_launch`): a pure function from a
+- **Describe** (`claude::describe`, `acp::describe`, `codex::describe`): what the harness can do, as data.
+- **Plan a launch** (`claude::plan_launch`, `acp::plan_launch`, `codex::plan_launch`): a pure function from a
   launch request to a `Recipe`. The environment is a launch-only projection, not journaled. In the
   step-1 lockdown the Claude adapter chooses the native flags and supplies empty MCP and
   lockdown settings files; the daemon applies all recipe files and environment
   changes. No prompt or settings content goes on argv. `acp::plan_launch` never emits
-  `--dangerously-skip-permissions` and never edits user global settings.
+  `--dangerously-skip-permissions` and never edits user global settings. `codex::plan_launch`
+  invokes `codex app-server --stdio --strict-config` with TOML-quoted `-c mcp_servers.*`
+  overrides and read-only / no-shell lockdown flags when requested.
 - **The machine** (`StdioMachine::step`): `(state, input) -> (state, outputs)`, no I/O, no
   clock. Inputs are the holder's log records, the daemon's intents and `Restarted`.
   Outputs are harness events, holder actions and intent state changes. An intent only
@@ -107,3 +109,31 @@ with no per-agent forks:
   and `agent_thought_chunk` map to `StreamKind::Text` and `StreamKind::Reasoning`.
   Updates outside an in-flight `session/prompt` are dropped: `session/load` replays the
   whole earlier conversation as updates, and none of it belongs to the new turn.
+- **OpenCode (`opencode acp`):** rides the generic `acp::Machine` directly with zero
+  custom driver code (launch `opencode acp`, never `--standalone`, inline `mcpServers`
+  on `session/new`). OpenCode 2.6.4 does not emit `session/request_permission` for native
+  tools, so Flow advertises it with `verifiedIsolation: false`.
+
+## Codex app-server (`src/codex/`)
+
+Dedicated NDJSON JSON-RPC driver (`codex::Machine`, `codex::plan_launch`, `codex::describe`)
+for `codex app-server --stdio`:
+
+- **Framing:** inbound Codex messages omit `"jsonrpc": "2.0"`, so the parser classifies
+  responses, notifications, and server-to-client requests by the presence of `id`, `method`,
+  `result`, and `error`. Server request IDs start at `0` and are preserved verbatim.
+- **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` -> `initialized`
+  -> `thread/resume` when `resume_thread_id` is set, falling back automatically to
+  `thread/start` on error -> `turn/start`). Notifications outside an active turn are dropped
+  so `thread/resume` history replay never leaks into a new turn.
+- **Lockdown & approvals:** `codex::plan_launch` with `lockdown: true` passes
+  `-c sandbox_mode="read-only"`, `-c approval_policy="on-request"`,
+  `-c features.shell_tool=false`, `-c features.unified_exec=false`,
+  `-c tools.web_search=false`, and `-c features.plugins=false`. In-band,
+  `mcpServer/elicitation/request` accepts only servers listed in `allowed_mcp_servers` and
+  declines all others; `*/requestApproval` (`fileChange`, `commandExecution`, etc.) always
+  replies `{"decision":"decline"}`; any other server request receives JSON-RPC `-32601`.
+- **Interrupt & usage:** `Intent::Interrupt` settles a queued turn immediately during
+  handshake (never sending `turn/start`) or sends `turn/interrupt` `{threadId, turnId}` once
+  active. Per-turn token usage is derived from the `thread/tokenUsage/updated` total delta
+  since turn start.

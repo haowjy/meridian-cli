@@ -1,0 +1,686 @@
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use meridian_harness::codex::{
+    self, CodexLaunchRequest, CodexMcpServer, CodexSessionConfig, Machine, is_mcp_server_allowed,
+};
+use meridian_harness::{
+    Connection, Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, IntentRef,
+    IntentState, LogRecord, Output, StdioMachine, StreamKind, TurnOutcome, Usage,
+};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone)]
+struct GoldenEntry {
+    dir: String,
+    msg: Value,
+}
+
+fn load_codex_golden() -> Vec<GoldenEntry> {
+    let path = format!(
+        "{}/tests/fixtures/codex/codex-0.179.0/golden.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).unwrap();
+            GoldenEntry {
+                dir: v["dir"].as_str().unwrap().to_owned(),
+                msg: v["msg"].clone(),
+            }
+        })
+        .collect()
+}
+
+fn step_machine(
+    machine: &mut Machine,
+    input: Input,
+    written: &mut Vec<Value>,
+    events: &mut Vec<HarnessEvent>,
+) {
+    let taken = std::mem::take(machine);
+    let (next, outputs) = taken.step(input);
+    *machine = next;
+    for out in outputs {
+        match out {
+            Output::Holder(HolderAction::WriteLine(line)) => {
+                written.push(serde_json::from_str(&line).expect("valid JSON-RPC line"));
+            }
+            Output::Event(ev) => events.push(ev),
+            Output::Holder(HolderAction::Control(_)) | Output::Intent { .. } => {}
+        }
+    }
+}
+
+fn stdout(msg: Value) -> Input {
+    Input::Log(LogRecord::Stdout(msg.to_string()))
+}
+
+#[test]
+fn replays_codex_0_179_0_golden_transcript_end_to_end() {
+    let entries = load_codex_golden();
+    assert_eq!(entries.len(), 106);
+
+    let prompts: Vec<String> = entries
+        .iter()
+        .filter(|e| {
+            e.dir == "out" && e.msg.get("method").and_then(Value::as_str) == Some("turn/start")
+        })
+        .map(|e| {
+            e.msg["params"]["input"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(prompts.len(), 3);
+
+    let mut machine = Machine::new(CodexSessionConfig {
+        cwd: PathBuf::from("/tmp/probe-slice3-p5283/codex-ws"),
+        model: None,
+        effort: None,
+        resume_thread_id: None,
+        allowed_mcp_servers: vec!["flow".into()],
+        client_name: "meridian-probe-p5283".into(),
+        client_version: "0.1.0".into(),
+    });
+
+    let mut written: Vec<Value> = Vec::new();
+    let mut events: Vec<HarnessEvent> = Vec::new();
+
+    // Turn 1 intent triggers `initialize` (id: 1).
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("turn-1".into()),
+            text: prompts[0].clone(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["method"], "initialize");
+    assert_eq!(written[0]["id"], 1);
+
+    // Map golden outbound RPC IDs to the machine's actual outbound RPC IDs
+    // (the probe script also sent a probe-only `mcpServerStatus/list` with id 3).
+    let mut golden_to_machine_id: HashMap<u64, u64> = HashMap::new();
+    golden_to_machine_id.insert(1, 1); // initialize
+    golden_to_machine_id.insert(2, 2); // thread/start
+
+    let mut turn_idx = 1usize; // Turn 1 already queued.
+    for entry in &entries {
+        if entry.dir == "in" {
+            let mut msg = entry.msg.clone();
+            let is_response =
+                msg.get("method").is_none() && msg.get("id").and_then(Value::as_u64).is_some();
+            if is_response {
+                let golden_id = msg["id"].as_u64().unwrap();
+                if golden_id == 3 {
+                    // Skip probe-only `mcpServerStatus/list` response.
+                    continue;
+                }
+                if let Some(&mapped_id) = golden_to_machine_id.get(&golden_id) {
+                    msg["id"] = json!(mapped_id);
+                }
+            }
+            step_machine(&mut machine, stdout(msg), &mut written, &mut events);
+
+            // Capture the machine's auto-dispatched Turn 1 `turn/start` id (golden id 4).
+            if is_response
+                && entry.msg["id"] == json!(2)
+                && let Some(last) = written.last()
+                && last.get("method").and_then(Value::as_str) == Some("turn/start")
+            {
+                golden_to_machine_id.insert(4, last["id"].as_u64().unwrap());
+            }
+        } else {
+            let method = entry.msg.get("method").and_then(Value::as_str);
+            match method {
+                Some("initialize" | "initialized" | "thread/start" | "mcpServerStatus/list")
+                | None => {}
+                Some("turn/start") => {
+                    let golden_id = entry.msg["id"].as_u64().unwrap();
+                    if golden_id > 4 {
+                        let text = prompts[turn_idx].clone();
+                        turn_idx += 1;
+                        let before = written.len();
+                        step_machine(
+                            &mut machine,
+                            Input::Intent(Intent::SendTurn {
+                                id: IntentId(format!("turn-{turn_idx}")),
+                                text,
+                            }),
+                            &mut written,
+                            &mut events,
+                        );
+                        let sent = &written[before];
+                        assert_eq!(sent["method"], "turn/start");
+                        golden_to_machine_id.insert(golden_id, sent["id"].as_u64().unwrap());
+                    }
+                }
+                Some("turn/interrupt") => {
+                    let golden_id = entry.msg["id"].as_u64().unwrap();
+                    let before = written.len();
+                    step_machine(
+                        &mut machine,
+                        Input::Intent(Intent::Interrupt {
+                            id: IntentId("cancel-2".into()),
+                        }),
+                        &mut written,
+                        &mut events,
+                    );
+                    let sent = &written[before];
+                    assert_eq!(sent["method"], "turn/interrupt");
+                    golden_to_machine_id.insert(golden_id, sent["id"].as_u64().unwrap());
+                }
+                other => panic!("unexpected outgoing method in golden: {other:?}"),
+            }
+        }
+    }
+
+    assert_eq!(machine.ignored().malformed, 0);
+    assert_eq!(machine.ignored().unknown, 0);
+    assert_eq!(
+        machine.native_id(),
+        Some("01a299dc-ae1b-7023-ab67-bcb8ff300c0f")
+    );
+
+    // Handshake sequence: initialize -> initialized -> thread/start -> turn/start.
+    let methods: Vec<Option<&str>> = written
+        .iter()
+        .map(|m| m.get("method").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        methods[0..4],
+        [
+            Some("initialize"),
+            Some("initialized"),
+            Some("thread/start"),
+            Some("turn/start"),
+        ]
+    );
+
+    // Elicitation reply for `flow` preserved exact integer id `0` and accepted.
+    let elicitation_reply = written
+        .iter()
+        .find(|m| m.get("method").is_none() && m.get("id") == Some(&json!(0)))
+        .expect("elicitation reply for id 0");
+    assert_eq!(elicitation_reply["result"]["action"], "accept");
+    assert_eq!(elicitation_reply["result"]["content"], json!({}));
+
+    // turn/interrupt was sent with exact threadId and turnId.
+    assert!(written.iter().any(|m| {
+        m.get("method").and_then(Value::as_str) == Some("turn/interrupt")
+            && m["params"]["threadId"] == "01a299dc-ae1b-7023-ab67-bcb8ff300c0f"
+            && m["params"]["turnId"] == "01a299dc-d14d-7f23-88bc-ba0b79ea4af2"
+    }));
+
+    // NativeBound emitted.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::NativeBound { native_id } if native_id == "01a299dc-ae1b-7023-ab67-bcb8ff300c0f"
+    )));
+
+    // MCP tool call `flow` / `ping` emitted ToolStart + ToolEnd(is_error=false).
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::ToolStart { name, .. } if name == "mcp__flow__ping"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::ToolEnd { tool_use_id, is_error: false }
+            if tool_use_id == "exec-88df0e6f-d076-4906-9e5b-2b7f7f39d58b"
+    )));
+
+    // All 3 turns ended with expected outcomes, text, and per-turn token usage deltas.
+    let turn_ends: Vec<(TurnOutcome, Option<String>, Usage)> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnded {
+                outcome,
+                final_text,
+                usage,
+                ..
+            } => Some((*outcome, final_text.clone(), *usage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turn_ends.len(), 3);
+    assert_eq!(turn_ends[0].0, TurnOutcome::Ok);
+    assert!(
+        turn_ends[0]
+            .1
+            .as_deref()
+            .is_some_and(|t| t.contains("PING_OK SHELL_BLOCKED READ_BLOCKED"))
+    );
+    assert_eq!(turn_ends[0].2.input_tokens, 77160);
+    assert_eq!(turn_ends[0].2.output_tokens, 197);
+    assert_eq!(turn_ends[0].2.cache_read_input_tokens, 62801);
+
+    assert_eq!(turn_ends[1].0, TurnOutcome::Interrupted);
+    assert_eq!(turn_ends[1].1.as_deref(), Some("1\n"));
+
+    assert_eq!(turn_ends[2].0, TurnOutcome::Ok);
+    assert_eq!(turn_ends[2].1.as_deref(), Some("TURN2_OK"));
+    assert_eq!(turn_ends[2].2.input_tokens, 23416);
+    assert_eq!(turn_ends[2].2.output_tokens, 7);
+    assert_eq!(turn_ends[2].2.cache_read_input_tokens, 23348);
+}
+
+#[test]
+fn elicitation_allows_only_configured_servers_and_approvals_always_decline() {
+    assert!(is_mcp_server_allowed("flow", &["flow".into()]));
+    assert!(!is_mcp_server_allowed("codex_apps", &["flow".into()]));
+    assert!(!is_mcp_server_allowed("", &["flow".into()]));
+    assert!(!is_mcp_server_allowed("flow", &[]));
+
+    let mut machine = Machine::new(CodexSessionConfig {
+        allowed_mcp_servers: vec!["flow".into()],
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    // Allowed MCP server (id: 0, no jsonrpc field).
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "mcpServer/elicitation/request",
+            "id": 0,
+            "params": { "serverName": "flow" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    // Disallowed MCP server (string id).
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "mcpServer/elicitation/request",
+            "id": "elic-2",
+            "params": { "serverName": "codex_apps" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    // fileChange approval -> always decline.
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "item/fileChange/requestApproval",
+            "id": 7,
+            "params": { "threadId": "t1" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    // commandExecution approval -> always decline.
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "item/commandExecution/requestApproval",
+            "id": "cmd-8",
+            "params": { "threadId": "t1" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    // Unknown server request -> -32601 so Codex never deadlocks.
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "unknown/serverRequest",
+            "id": 99,
+            "params": {}
+        })),
+        &mut written,
+        &mut events,
+    );
+
+    assert_eq!(written.len(), 5);
+    assert_eq!(written[0]["id"], json!(0));
+    assert_eq!(
+        written[0]["result"],
+        json!({"action": "accept", "content": {}})
+    );
+
+    assert_eq!(written[1]["id"], json!("elic-2"));
+    assert_eq!(written[1]["result"], json!({"action": "decline"}));
+
+    assert_eq!(written[2]["id"], json!(7));
+    assert_eq!(written[2]["result"], json!({"decision": "decline"}));
+
+    assert_eq!(written[3]["id"], json!("cmd-8"));
+    assert_eq!(written[3]["result"], json!({"decision": "decline"}));
+
+    assert_eq!(written[4]["id"], json!(99));
+    assert_eq!(written[4]["error"]["code"], json!(-32601));
+}
+
+#[test]
+fn interrupt_during_handshake_settles_immediately_and_never_starts_turn() {
+    let mut machine = Machine::default();
+    let (next, out1) = machine.step(Input::Intent(Intent::SendTurn {
+        id: IntentId("t1".into()),
+        text: "do not run".into(),
+    }));
+    machine = next;
+    assert!(out1.iter().any(|o| matches!(
+        o,
+        Output::Holder(HolderAction::WriteLine(s)) if s.contains("\"initialize\"")
+    )));
+
+    let (next, out2) = machine.step(Input::Intent(Intent::Interrupt {
+        id: IntentId("c1".into()),
+    }));
+    machine = next;
+    assert!(out2.contains(&Output::Intent {
+        intent: IntentRef::Interrupt(IntentId("c1".into())),
+        state: IntentState::Accepted,
+    }));
+    assert!(out2.iter().any(|o| matches!(
+        o,
+        Output::Event(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Interrupted,
+            intents,
+            ..
+        }) if intents == &[IntentId("t1".into())]
+    )));
+    assert!(!machine.turn_active());
+
+    // Completing initialize + thread/start must NOT dispatch turn/start.
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 2, "result": {"thread": {"id": "thr-1"}}})),
+        &mut written,
+        &mut events,
+    );
+    assert!(
+        !written
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str) == Some("turn/start")),
+        "cancelled turn must never dispatch turn/start: {written:?}"
+    );
+}
+
+#[test]
+fn thread_resume_error_falls_back_to_thread_start_and_drops_history_outside_turn() {
+    let mut machine = Machine::new(CodexSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        model: Some("gpt-6-luna".into()),
+        effort: Some("low".into()),
+        resume_thread_id: Some("stale-thread".into()),
+        allowed_mcp_servers: vec!["flow".into()],
+        client_name: "meridian-flow".into(),
+        client_version: "0.1.0".into(),
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hello".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    // initialize response (omitting jsonrpc)
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 1, "result": {"userAgent": "codex/0.179.0"}})),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written[1]["method"], "initialized");
+    assert_eq!(written[2]["method"], "thread/resume");
+    assert_eq!(written[2]["params"]["threadId"], "stale-thread");
+    assert_eq!(written[2]["params"]["model"], "gpt-6-luna");
+
+    // Any history replay notification before turn/start must be dropped.
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "item/agentMessage/delta",
+            "params": { "itemId": "old", "delta": "OLD_HISTORY" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    assert!(events.is_empty());
+
+    // thread/resume fails -> falls back to thread/start (id 3).
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "id": 2,
+            "error": { "code": -32000, "message": "thread not found" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written[3]["method"], "thread/start");
+    assert_eq!(written[3]["id"], 3);
+
+    // thread/start succeeds -> NativeBound + dispatches turn/start (id 4) with model & effort.
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "id": 3,
+            "result": { "thread": { "id": "fresh-thread" } }
+        })),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written[4]["method"], "turn/start");
+    assert_eq!(written[4]["params"]["threadId"], "fresh-thread");
+    assert_eq!(written[4]["params"]["model"], "gpt-6-luna");
+    assert_eq!(written[4]["params"]["effort"], "low");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::NativeBound { native_id } if native_id == "fresh-thread"
+    )));
+}
+
+#[test]
+fn reasoning_deltas_and_failed_turn_and_overlapping_turn_and_exit_work() {
+    let mut machine = Machine::default();
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "first".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    // Overlapping turn while queued -> NotSent.
+    let (next, dup_out) = machine.step(Input::Intent(Intent::SendTurn {
+        id: IntentId("t-dup".into()),
+        text: "dup".into(),
+    }));
+    machine = next;
+    assert!(dup_out.contains(&Output::Intent {
+        intent: IntentRef::Turn(IntentId("t-dup".into())),
+        state: IntentState::NotSent,
+    }));
+
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 2, "result": {"thread": {"id": "thr-1"}}})),
+        &mut written,
+        &mut events,
+    );
+    events.clear();
+
+    // Reasoning deltas (no jsonrpc field).
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "item/reasoning/textDelta",
+            "params": { "delta": "step 1..." }
+        })),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(
+        events,
+        vec![HarnessEvent::Stream {
+            kind: StreamKind::Reasoning,
+            text: "step 1...".into(),
+        }]
+    );
+
+    // Failed turn/completed -> TurnOutcome::Error, NO ResponseCompleted.
+    events.clear();
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "method": "turn/completed",
+            "params": {
+                "threadId": "thr-1",
+                "turn": {
+                    "id": "turn-1",
+                    "status": "failed",
+                    "error": { "message": "rate limited" }
+                }
+            }
+        })),
+        &mut written,
+        &mut events,
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::ResponseCompleted { .. }))
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Error,
+            reason: Some(r),
+            ..
+        } if r == "rate limited"
+    )));
+
+    // TruncatedStdout and Exit settle in-flight turns as Error.
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t2".into()),
+            text: "second".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    let (next, end_out) = machine.step(Input::Intent(Intent::End));
+    assert!(end_out.contains(&Output::Holder(HolderAction::Control(Control::CloseStdin))));
+    let (final_machine, exit_out) = next.step(Input::Log(LogRecord::Exit(Exit {
+        code: Some(1),
+        signal: None,
+        incomplete_cleanup: false,
+    })));
+    assert!(final_machine.exited());
+    assert!(exit_out.iter().any(|o| matches!(
+        o,
+        Output::Event(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Error,
+            ..
+        })
+    )));
+    assert!(
+        exit_out
+            .iter()
+            .any(|o| matches!(o, Output::Event(HarnessEvent::HarnessExited { .. })))
+    );
+}
+
+#[test]
+fn plan_launch_emits_toml_quoted_mcp_and_lockdown_flags() {
+    let req = CodexLaunchRequest {
+        program: OsString::from("/usr/local/bin/codex"),
+        cwd: PathBuf::from("/tmp/ws"),
+        log_dir: Some(PathBuf::from("/tmp/codex-logs")),
+        mcp_servers: vec![CodexMcpServer {
+            name: "flow".into(),
+            command: r#"C:\Program Files\meridian-flow.exe"#.into(),
+            args: vec![
+                "mcp-proxy".into(),
+                "--thread".into(),
+                "thr_1".into(),
+                "--socket".into(),
+                r#"/tmp/a "quoted" path.sock"#.into(),
+            ],
+        }],
+        lockdown: true,
+        env: BTreeMap::new(),
+        env_remove: Vec::new(),
+    };
+    let recipe = codex::plan_launch(&req);
+    assert_eq!(recipe.connection, Connection::Stdio);
+    assert_eq!(recipe.cwd, PathBuf::from("/tmp/ws"));
+    assert!(recipe.files.is_empty());
+
+    let args: Vec<String> = recipe
+        .argv
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        &args[0..6],
+        &[
+            "/usr/local/bin/codex",
+            "app-server",
+            "--stdio",
+            "--strict-config",
+            "--log-dir",
+            "/tmp/codex-logs",
+        ]
+    );
+    assert!(args.contains(
+        &r#"mcp_servers.flow.command="C:\\Program Files\\meridian-flow.exe""#.to_owned()
+    ));
+    assert!(args.contains(
+        &r#"mcp_servers.flow.args=["mcp-proxy", "--thread", "thr_1", "--socket", "/tmp/a \"quoted\" path.sock"]"#.to_owned()
+    ));
+    for expected in [
+        "sandbox_mode=\"read-only\"",
+        "approval_policy=\"on-request\"",
+        "features.shell_tool=false",
+        "features.unified_exec=false",
+        "tools.web_search=false",
+        "features.plugins=false",
+    ] {
+        assert!(args.contains(&expected.to_owned()), "missing {expected}");
+    }
+
+    let caps = codex::describe();
+    assert!(caps.resume);
+    assert!(caps.interrupt);
+    assert!(!caps.asks);
+    assert!(caps.sandbox);
+    assert!(caps.account);
+    assert!(!caps.mid_turn_message);
+}

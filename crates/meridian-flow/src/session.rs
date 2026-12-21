@@ -1,4 +1,4 @@
-//! Per-thread CLI session manager: holder lifecycle, `meridian_harness` (`claude` & `acp`),
+//! Per-thread CLI session manager: holder lifecycle, `meridian_harness` (`claude`, `acp`, `codex`),
 //! Stop unwind queue, warm-idle eviction, and `HarnessEvent` -> `RunnerRuntimeEvent` mapping.
 
 use std::{
@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use meridian_harness::{
     Control, HarnessEvent, HolderAction, Input, Intent, IntentId, LaunchRequest, LogRecord,
     NativeSession, Output, PermissionMode, Phase, PromptCache, StdioMachine as _, StreamKind,
-    TurnOutcome, acp, claude,
+    TurnOutcome, acp, claude, codex,
 };
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
@@ -39,6 +39,8 @@ pub const DEFAULT_WARM_IDLE_CAP: usize = 4;
 pub enum HarnessKind {
     Claude,
     Acp,
+    Codex,
+    OpenCode,
     Local,
 }
 
@@ -47,9 +49,11 @@ impl HarnessKind {
         match raw {
             "claude" => Ok(Self::Claude),
             "acp" | "agy" => Ok(Self::Acp),
+            "codex" => Ok(Self::Codex),
+            "opencode" => Ok(Self::OpenCode),
             "local" => Ok(Self::Local),
             other => anyhow::bail!(
-                "unsupported harness {other:?}: expected \"claude\", \"acp\", \"agy\", or \"local\""
+                "unsupported harness {other:?}: expected \"claude\", \"acp\", \"agy\", \"codex\", \"opencode\", or \"local\""
             ),
         }
     }
@@ -58,6 +62,8 @@ impl HarnessKind {
         match self {
             Self::Claude => "claude",
             Self::Acp => "acp",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
             Self::Local => "local",
         }
     }
@@ -128,10 +134,13 @@ pub trait ProcessSpawner: Send + Sync {
     ) -> Result<ProcessHandle>;
 }
 
-/// Production spawner backed by `meridian-hold-client` and `meridian_harness` (`claude` & `acp`).
+/// Production spawner backed by `meridian-hold-client` and `meridian_harness`
+/// (`claude`, `acp`, and `codex`).
 pub struct HolderProcessSpawner {
     pub home: PathBuf,
     pub holder_bin: PathBuf,
+    pub proxy_exe: PathBuf,
+    pub daemon_ipc: String,
 }
 
 impl ProcessSpawner for HolderProcessSpawner {
@@ -180,6 +189,36 @@ impl ProcessSpawner for HolderProcessSpawner {
                     env_remove: Vec::new(),
                 })
             }
+            HarnessKind::Codex => {
+                let log_dir = self.home.join("runs").join("codex-logs");
+                let _ = std::fs::create_dir_all(&log_dir);
+                codex::plan_launch(&codex::CodexLaunchRequest {
+                    program: crate::config::codex_binary().into(),
+                    cwd: spec.workspace.root.clone(),
+                    log_dir: Some(log_dir),
+                    mcp_servers: vec![codex::CodexMcpServer {
+                        name: "flow".into(),
+                        command: self.proxy_exe.to_string_lossy().into_owned(),
+                        args: vec![
+                            "mcp-proxy".into(),
+                            "--thread".into(),
+                            spec.thread_id.clone(),
+                            "--socket".into(),
+                            self.daemon_ipc.clone(),
+                        ],
+                    }],
+                    lockdown: true,
+                    env: BTreeMap::new(),
+                    env_remove: Vec::new(),
+                })
+            }
+            HarnessKind::OpenCode => acp::plan_launch(&acp::AcpLaunchRequest {
+                program: crate::config::opencode_binary().into(),
+                args: vec!["acp".into()],
+                cwd: spec.workspace.root.clone(),
+                env: BTreeMap::new(),
+                env_remove: Vec::new(),
+            }),
             HarnessKind::Local => {
                 anyhow::bail!("local harness runs in-process without meridian-hold")
             }
@@ -324,6 +363,7 @@ enum SessionPhase {
 enum HarnessMachine {
     Claude(Box<claude::Machine>),
     Acp(Box<acp::Machine>),
+    Codex(Box<codex::Machine>),
 }
 
 impl HarnessMachine {
@@ -336,6 +376,12 @@ impl HarnessMachine {
                 out
             }
             Self::Acp(m) => {
+                let taken = std::mem::take(m.as_mut());
+                let (next, out) = taken.step(input);
+                **m = next;
+                out
+            }
+            Self::Codex(m) => {
                 let taken = std::mem::take(m.as_mut());
                 let (next, out) = taken.step(input);
                 **m = next;
@@ -372,7 +418,7 @@ fn make_machine(
     daemon_ipc: &str,
 ) -> HarnessMachine {
     match harness {
-        HarnessKind::Acp => {
+        HarnessKind::Acp | HarnessKind::OpenCode => {
             HarnessMachine::Acp(Box::new(acp::Machine::new(acp::AcpSessionConfig {
                 cwd: workspace_root.to_path_buf(),
                 mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
@@ -380,6 +426,17 @@ fn make_machine(
                 model,
                 effort,
                 resume_session_id,
+                client_name: "meridian-flow".into(),
+                client_version: env!("CARGO_PKG_VERSION").into(),
+            })))
+        }
+        HarnessKind::Codex => {
+            HarnessMachine::Codex(Box::new(codex::Machine::new(codex::CodexSessionConfig {
+                cwd: workspace_root.to_path_buf(),
+                model,
+                effort,
+                resume_thread_id: resume_session_id,
+                allowed_mcp_servers: vec!["flow".to_string()],
                 client_name: "meridian-flow".into(),
                 client_version: env!("CARGO_PKG_VERSION").into(),
             })))
@@ -1792,6 +1849,8 @@ pub fn map_harness_event(
                 provider: match harness {
                     HarnessKind::Claude => "anthropic".into(),
                     HarnessKind::Acp => "acp".into(),
+                    HarnessKind::Codex => "openai".into(),
+                    HarnessKind::OpenCode => "opencode".into(),
                     HarnessKind::Local => "local".into(),
                 },
                 metering_status: None,
@@ -3193,5 +3252,359 @@ mod tests {
 
         server.await.unwrap();
         mcp_responder.abort();
+    }
+
+    #[tokio::test]
+    async fn codex_session_streams_handles_elicitation_cancels_and_stamps_installation_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), Duration::from_secs(5), DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            McpRouter::new(),
+        );
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_codex".into(),
+            harness: "codex".into(),
+            cwd_key: "novel/thr_codex".into(),
+            agent_prompt: "Write crisply.".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_codex".into(),
+            turn_id: "c1".into(),
+            prompt: "Hello Codex".into(),
+            prior_conversation: None,
+            model: Some("gpt-6-luna".into()),
+            effort: Some("low".into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            spawner.spawned.lock().unwrap()[0].harness,
+            HarnessKind::Codex
+        );
+
+        let send_stdout = |idx: usize, val: serde_json::Value| {
+            let procs = spawner.spawned.lock().unwrap();
+            procs[idx]
+                .log_tx
+                .send(LogRecord::Stdout(val.to_string()))
+                .unwrap();
+        };
+        let written_json = |idx: usize| -> Vec<serde_json::Value> {
+            let procs = spawner.spawned.lock().unwrap();
+            let cmds = procs[idx].commands.lock().unwrap();
+            cmds.iter()
+                .filter_map(|c| match c {
+                    HolderAction::WriteLine(s) => serde_json::from_str(s).ok(),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. initialize response (omitting jsonrpc) -> initialized + thread/start
+        send_stdout(0, serde_json::json!({ "id": 1, "result": {} }));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let cmds = written_json(0);
+        assert!(cmds.iter().any(|m| m["method"] == "initialized"));
+        assert!(cmds.iter().any(|m| m["method"] == "thread/start"));
+
+        // 2. thread/start response -> dispatches turn/start (id: 3)
+        send_stdout(
+            0,
+            serde_json::json!({ "id": 2, "result": { "thread": { "id": "codex-thr-1" } } }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            written_json(0).iter().any(|m| {
+                m["method"] == "turn/start" && m["params"]["threadId"] == "codex-thr-1"
+            })
+        );
+
+        // 3. turn/start response + elicitation (flow allowed) + fileChange (declined) + delta + completed
+        send_stdout(
+            0,
+            serde_json::json!({ "id": 3, "result": { "turn": { "id": "codex-turn-1" } } }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "method": "mcpServer/elicitation/request",
+                "id": 0,
+                "params": { "serverName": "flow" }
+            }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "method": "item/fileChange/requestApproval",
+                "id": 1,
+                "params": { "threadId": "codex-thr-1" }
+            }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "method": "item/agentMessage/delta",
+                "params": { "itemId": "msg-1", "delta": "Hello from Codex" }
+            }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "codex-thr-1",
+                    "turn": { "id": "codex-turn-1", "status": "completed" }
+                }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let cmds = written_json(0);
+        assert!(cmds.iter().any(|m| {
+            m.get("method").is_none() && m["id"] == 0 && m["result"]["action"] == "accept"
+        }));
+        assert!(cmds.iter().any(|m| {
+            m.get("method").is_none() && m["id"] == 1 && m["result"]["decision"] == "decline"
+        }));
+
+        let entries = outbox.lock().await.replay_after("c1", 0).unwrap();
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::Stream {
+                event: RunnerStreamEvent::TextDelta { text, .. }
+            } if text == "Hello from Codex"
+        )));
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::TurnCompleted {
+                runner_kind,
+                external_session_ref: Some(r),
+                ..
+            } if runner_kind == "codex"
+                && r.harness == "codex"
+                && r.session_id == "codex-thr-1"
+                && r.installation_id.as_deref().is_some_and(|id| id.starts_with("inst_codex_"))
+        )));
+
+        // 4. Turn 2 reuses warm process and cancels cleanly via turn/interrupt.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_codex".into(),
+            turn_id: "c2".into(),
+            prompt: "Count to 500".into(),
+            prior_conversation: None,
+            model: Some("gpt-6-luna".into()),
+            effort: Some("low".into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+        send_stdout(
+            0,
+            serde_json::json!({ "id": 4, "result": { "turn": { "id": "codex-turn-2" } } }),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        mgr.cancel("thr_codex", "c2").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(written_json(0).iter().any(|m| {
+            m["method"] == "turn/interrupt"
+                && m["params"]["threadId"] == "codex-thr-1"
+                && m["params"]["turnId"] == "codex-turn-2"
+        }));
+        send_stdout(
+            0,
+            serde_json::json!({
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "codex-thr-1",
+                    "turn": { "id": "codex-turn-2", "status": "interrupted" }
+                }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleWarm
+        );
+    }
+
+    #[tokio::test]
+    async fn opencode_session_reuses_acp_machine_streams_cancels_and_stamps_installation_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), Duration::from_secs(5), DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            McpRouter::new(),
+        );
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_oc".into(),
+            harness: "opencode".into(),
+            cwd_key: "novel/thr_oc".into(),
+            agent_prompt: "Write crisply.".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_oc".into(),
+            turn_id: "oc1".into(),
+            prompt: "Hello OpenCode".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            spawner.spawned.lock().unwrap()[0].harness,
+            HarnessKind::OpenCode
+        );
+
+        let send_stdout = |idx: usize, val: serde_json::Value| {
+            let procs = spawner.spawned.lock().unwrap();
+            procs[idx]
+                .log_tx
+                .send(LogRecord::Stdout(val.to_string()))
+                .unwrap();
+        };
+        let written_json = |idx: usize| -> Vec<serde_json::Value> {
+            let procs = spawner.spawned.lock().unwrap();
+            let cmds = procs[idx].commands.lock().unwrap();
+            cmds.iter()
+                .filter_map(|c| match c {
+                    HolderAction::WriteLine(s) => serde_json::from_str(s).ok(),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. ACP initialize -> initialized + session/new with inline flow MCP server.
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true }
+                }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let cmds = written_json(0);
+        let session_new = cmds
+            .iter()
+            .find(|m| m["method"] == "session/new")
+            .expect("session/new sent");
+        assert_eq!(session_new["params"]["mcpServers"][0]["name"], "flow");
+
+        // 2. session/new -> dispatches session/prompt (id: 3).
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "sessionId": "ses_opencode_1" }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // 3. Stream text + end turn.
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "ses_opencode_1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Hello from OpenCode" }
+                    }
+                }
+            }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": { "stopReason": "end_turn" }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let entries = outbox.lock().await.replay_after("oc1", 0).unwrap();
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::Stream {
+                event: RunnerStreamEvent::TextDelta { text, .. }
+            } if text == "Hello from OpenCode"
+        )));
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::TurnCompleted {
+                runner_kind,
+                external_session_ref: Some(r),
+                ..
+            } if runner_kind == "opencode"
+                && r.harness == "opencode"
+                && r.session_id == "ses_opencode_1"
+                && r.installation_id.as_deref().is_some_and(|id| id.starts_with("inst_opencode_"))
+        )));
+
+        // 4. Turn 2 reuses warm process and cancels cleanly via session/cancel.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_oc".into(),
+            turn_id: "oc2".into(),
+            prompt: "Long list".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+
+        mgr.cancel("thr_oc", "oc2").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(written_json(0).iter().any(|m| {
+            m["method"] == "session/cancel" && m["params"]["sessionId"] == "ses_opencode_1"
+        }));
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "result": { "stopReason": "cancelled" }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleWarm
+        );
     }
 }

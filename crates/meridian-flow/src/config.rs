@@ -241,6 +241,57 @@ pub fn acp_command() -> (String, Vec<String>) {
     ("agy".to_owned(), vec!["acp".into(), "--stdio".into()])
 }
 
+/// Resolves the `codex` binary path (preferring `PATH`, falling back to `~/.local/bin/codex` on Unix).
+pub fn codex_binary() -> String {
+    resolve_codex()
+        .map(|(bin, _)| bin)
+        .unwrap_or_else(|| "codex".into())
+}
+
+/// Resolves the `opencode` binary path (preferring `PATH`, falling back to `~/.opencode/bin/opencode` on Unix).
+pub fn opencode_binary() -> String {
+    resolve_opencode()
+        .map(|(bin, _)| bin)
+        .unwrap_or_else(|| "opencode".into())
+}
+
+fn resolve_codex() -> Option<(String, String)> {
+    if let Some(version) = probe_cli_version("codex") {
+        return Some(("codex".into(), version));
+    }
+    #[cfg(unix)]
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home).join(".local").join("bin").join("codex");
+        if candidate.is_file() {
+            let bin = candidate.to_string_lossy().into_owned();
+            if let Some(version) = probe_cli_version(&bin) {
+                return Some((bin, version));
+            }
+        }
+    }
+    None
+}
+
+fn resolve_opencode() -> Option<(String, String)> {
+    if let Some(version) = probe_cli_version("opencode") {
+        return Some(("opencode".into(), version));
+    }
+    #[cfg(unix)]
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home)
+            .join(".opencode")
+            .join("bin")
+            .join("opencode");
+        if candidate.is_file() {
+            let bin = candidate.to_string_lossy().into_owned();
+            if let Some(version) = probe_cli_version(&bin) {
+                return Some((bin, version));
+            }
+        }
+    }
+    None
+}
+
 pub fn detect_clis() -> Vec<DetectedCli> {
     let mut found = Vec::new();
     if let Some(version) = probe_cli_version("claude") {
@@ -249,6 +300,24 @@ pub fn detect_clis() -> Vec<DetectedCli> {
             binary: "claude".into(),
             version: Some(version),
             verified_isolation: true,
+        });
+    }
+
+    if let Some((binary, version)) = resolve_codex() {
+        found.push(DetectedCli {
+            harness: "codex",
+            binary,
+            version: Some(version),
+            verified_isolation: true,
+        });
+    }
+
+    if let Some((binary, version)) = resolve_opencode() {
+        found.push(DetectedCli {
+            harness: "opencode",
+            binary,
+            version: Some(version),
+            verified_isolation: false,
         });
     }
 
@@ -321,7 +390,10 @@ pub fn build_installations_with_local(
             binary_version: cli.version,
             capabilities: InstallationCapabilities {
                 streaming: Some(true),
-                resume: Some(cli.harness == "claude" || cli.harness == "acp"),
+                resume: Some(matches!(
+                    cli.harness,
+                    "claude" | "acp" | "codex" | "opencode"
+                )),
                 steer: Some(false),
                 mcp: Some(true),
                 models: None,

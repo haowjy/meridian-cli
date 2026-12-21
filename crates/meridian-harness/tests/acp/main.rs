@@ -1142,3 +1142,169 @@ fn permission_reply_prefers_one_shot_options_over_persistent_ones() {
     assert_eq!(written[0]["result"]["outcome"]["optionId"], "allow");
     assert_eq!(written[1]["result"]["outcome"]["optionId"], "deny");
 }
+
+#[test]
+fn replays_opencode_2_6_4_golden_transcript_end_to_end() {
+    let path = format!(
+        "{}/tests/fixtures/acp/opencode-2.6.4/golden.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let entries: Vec<GoldenEntry> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).unwrap();
+            GoldenEntry {
+                dir: v["dir"].as_str().unwrap().to_owned(),
+                msg: v["msg"].clone(),
+            }
+        })
+        .collect();
+    assert_eq!(entries.len(), 39);
+
+    let prompts: Vec<String> = entries
+        .iter()
+        .filter(|e| {
+            e.dir == "out" && e.msg.get("method").and_then(Value::as_str) == Some("session/prompt")
+        })
+        .map(|e| {
+            e.msg["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(prompts.len(), 3);
+
+    let mut machine = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/probe-slice3-p5283/opencode-ws"),
+        mcp_servers: vec![AcpMcpServer {
+            name: "flow".into(),
+            command: "python3".into(),
+            args: vec!["/tmp/probe-slice3-p5283/mcp_ping.py".into()],
+            env: Vec::new(),
+        }],
+        allowed_mcp_servers: vec!["flow".into()],
+        model: None,
+        effort: None,
+        resume_session_id: None,
+        client_name: "meridian-probe-p5283".into(),
+        client_version: "0.1.0".into(),
+    });
+
+    let mut written: Vec<Value> = Vec::new();
+    let mut events: Vec<HarnessEvent> = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("turn-1".into()),
+            text: prompts[0].clone(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["method"], "initialize");
+
+    let mut turn_idx = 1usize;
+    for entry in &entries {
+        if entry.dir == "in" {
+            step_machine(
+                &mut machine,
+                Input::Log(LogRecord::Stdout(entry.msg.to_string())),
+                &mut written,
+                &mut events,
+            );
+        } else {
+            let method = entry.msg.get("method").and_then(Value::as_str);
+            match method {
+                Some("initialize" | "initialized" | "session/new") | None => {}
+                Some("session/prompt") => {
+                    let rpc_id = entry.msg["id"].as_u64().unwrap();
+                    if rpc_id > 3 {
+                        let text = prompts[turn_idx].clone();
+                        turn_idx += 1;
+                        step_machine(
+                            &mut machine,
+                            Input::Intent(Intent::SendTurn {
+                                id: IntentId(format!("turn-{turn_idx}")),
+                                text,
+                            }),
+                            &mut written,
+                            &mut events,
+                        );
+                    }
+                }
+                Some("session/cancel") => {
+                    step_machine(
+                        &mut machine,
+                        Input::Intent(Intent::Interrupt {
+                            id: IntentId("cancel-2".into()),
+                        }),
+                        &mut written,
+                        &mut events,
+                    );
+                }
+                other => panic!("unexpected outgoing method in opencode golden: {other:?}"),
+            }
+        }
+    }
+
+    assert_eq!(machine.ignored().malformed, 0);
+    assert_eq!(machine.ignored().unknown, 0);
+    assert_eq!(machine.native_id(), Some("ses_d66224e38ffeHdEvgQwNPhQELx"));
+
+    // Verify handshake & inline mcpServers.
+    assert_eq!(written[0]["method"], "initialize");
+    assert_eq!(written[1]["method"], "initialized");
+    assert_eq!(written[2]["method"], "session/new");
+    assert_eq!(written[2]["params"]["mcpServers"][0]["name"], "flow");
+    assert_eq!(written[3]["method"], "session/prompt");
+
+    // Verify reasoning + text streaming and tool events.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::Stream {
+            kind: StreamKind::Reasoning,
+            text,
+        } if text.contains("lockout probe")
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::ToolStart { name, .. } if name == "execute"
+    )));
+
+    // Verify all 3 turns ended: Ok -> Interrupted -> Ok ("TURN2_OK").
+    let turn_ends: Vec<(TurnOutcome, Option<String>, Usage)> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnded {
+                outcome,
+                final_text,
+                usage,
+                ..
+            } => Some((*outcome, final_text.clone(), *usage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turn_ends.len(), 3);
+    assert_eq!(turn_ends[0].0, TurnOutcome::Ok);
+    assert!(
+        turn_ends[0]
+            .1
+            .as_deref()
+            .is_some_and(|t| t.contains("PING_OK"))
+    );
+    assert_eq!(turn_ends[0].2.input_tokens, 6633);
+    assert_eq!(turn_ends[0].2.output_tokens, 104);
+    assert_eq!(turn_ends[0].2.cache_read_input_tokens, 32512);
+
+    assert_eq!(turn_ends[1].0, TurnOutcome::Interrupted);
+
+    assert_eq!(turn_ends[2].0, TurnOutcome::Ok);
+    assert_eq!(turn_ends[2].1.as_deref(), Some("TURN2_OK"));
+    assert_eq!(turn_ends[2].2.input_tokens, 50);
+    assert_eq!(turn_ends[2].2.output_tokens, 4);
+}

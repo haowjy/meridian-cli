@@ -249,6 +249,8 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     let spawner = Arc::new(HolderProcessSpawner {
         home: home.clone(),
         holder_bin,
+        proxy_exe: proxy_exe.clone(),
+        daemon_ipc: ipc_endpoint.clone(),
     });
     let sessions = SessionManager::new(
         SessionConfig {
