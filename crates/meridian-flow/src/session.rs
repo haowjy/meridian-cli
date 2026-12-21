@@ -384,13 +384,11 @@ impl SessionManager {
                 match prev {
                     SessionPhase::IdleWarm { handle, .. } => {
                         let _ = handle.send(HolderAction::Control(Control::CloseStdin));
-                        session.machine = claude::Machine::default();
                         session.generation += 1;
                     }
                     SessionPhase::Working { handle, .. }
                     | SessionPhase::Unwinding { handle, .. } => {
                         let _ = handle.send(HolderAction::Control(Control::Stop));
-                        session.machine = claude::Machine::default();
                         session.generation += 1;
                     }
                     SessionPhase::IdleCold => {}
@@ -431,7 +429,6 @@ impl SessionManager {
                 SessionPhase::IdleWarm { handle, .. } if reuse_warm => (handle, false),
                 SessionPhase::IdleWarm { handle, .. } => {
                     let _ = handle.send(HolderAction::Control(Control::CloseStdin));
-                    session.machine = claude::Machine::default();
                     let fresh = self.spawn_for_session(
                         session,
                         session.spec.resume_session_id.clone(),
@@ -561,7 +558,6 @@ impl SessionManager {
 
             // Kill the stuck holder.
             let _ = handle.send(HolderAction::Control(Control::Stop));
-            session.machine = claude::Machine::default();
             session.generation += 1;
 
             if let Some(req) = queued {
@@ -593,6 +589,9 @@ impl SessionManager {
     ) -> Result<ProcessHandle> {
         session.generation += 1;
         let generation = session.generation;
+        // The machine tracks one CLI process; a stale one that saw its process close
+        // stdin or exit would never write the next turn to the new process.
+        session.machine = claude::Machine::default();
         let (log_tx, mut log_rx) = mpsc::unbounded_channel();
         let handle = self.spawner.spawn(
             SpawnSpec {
@@ -744,7 +743,6 @@ impl SessionManager {
                                     if let SessionPhase::Unwinding { queued, handle, .. } = old {
                                         if let Some(req) = queued {
                                             let (proc_handle, is_cold) = if exited {
-                                                session.machine = claude::Machine::default();
                                                 match self.spawn_for_session(
                                                     session,
                                                     None,
@@ -828,7 +826,6 @@ impl SessionManager {
                 SessionPhase::Unwinding { queued, .. } => queued.map(|req| req.turn_id),
                 SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => None,
             };
-            session.machine = claude::Machine::default();
             if let Some(turn_id) = ended_turn {
                 events.push(RunnerRuntimeEvent::RunEnded {
                     status: RunEndedStatus::Error,
@@ -1037,7 +1034,6 @@ fn evict_to_cold(session: &mut ThreadSession) {
     let (prev, _) = set_phase(session, SessionPhase::IdleCold);
     if let SessionPhase::IdleWarm { handle, .. } = prev {
         let _ = handle.send(HolderAction::Control(Control::CloseStdin));
-        session.machine = claude::Machine::default();
     }
 }
 
@@ -1560,5 +1556,81 @@ mod tests {
                 Control::CloseStdin
             ))));
         }
+    }
+
+    #[tokio::test]
+    async fn next_prompt_reaches_a_fresh_process_after_the_previous_one_exited() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::new(Mutex::new(
+                TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+            )),
+            McpRouter::new(),
+        );
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_1".into(),
+            harness: "claude".into(),
+            cwd_key: "novel/thr_1".into(),
+            agent_prompt: "p".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+        let prompt = |turn: &str| PromptSpec {
+            thread_id: "thr_1".into(),
+            turn_id: turn.into(),
+            prompt: "hi".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        };
+        let exit = || {
+            LogRecord::Exit(meridian_harness::Exit {
+                code: Some(0),
+                signal: None,
+                incomplete_cleanup: false,
+            })
+        };
+        let wrote_turn = |idx: usize| {
+            let procs = spawner.spawned.lock().unwrap();
+            let cmds = procs[idx].commands.lock().unwrap();
+            cmds.iter()
+                .any(|c| matches!(c, ProcessCommand::Action(HolderAction::WriteLine(_))))
+        };
+
+        // The CLI crashes mid-turn.
+        mgr.prompt(prompt("t1")).await.unwrap();
+        spawner.spawned.lock().unwrap()[0]
+            .log_tx
+            .send(exit())
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        mgr.prompt(prompt("t2")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(wrote_turn(1), "t2 must be written to the respawned CLI");
+
+        // The holder's warm deadline closes stdin of an idle CLI, which then exits.
+        {
+            let procs = spawner.spawned.lock().unwrap();
+            procs[1].log_tx.send(claude_result_line(false)).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        {
+            let procs = spawner.spawned.lock().unwrap();
+            procs[1]
+                .log_tx
+                .send(LogRecord::Control(Control::CloseStdin))
+                .unwrap();
+            procs[1].log_tx.send(exit()).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        mgr.prompt(prompt("t3")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 3);
+        assert!(wrote_turn(2), "t3 must be written to the respawned CLI");
     }
 }
