@@ -100,7 +100,7 @@ jobs:
 
       # Members that claim to build on Windows; checked, not linked or tested.
       - name: Windows compile check
-        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold -p meridian-harness -p meridian
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold -p meridian-hold-client -p meridian-harness -p meridian-flow -p meridian
 
   rust-windows:
     runs-on: windows-latest
@@ -120,10 +120,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Lint
-        run: cargo clippy --locked -p meridian-hold -p meridian-harness --all-targets -- -D warnings
+        run: cargo clippy --locked -p meridian-hold -p meridian-hold-client -p meridian-harness -p meridian-flow --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --locked -p meridian-hold -p meridian-harness
+        run: cargo test --locked -p meridian-hold -p meridian-hold-client -p meridian-harness -p meridian-flow
 
       - name: meridian-hold has no dependencies
         shell: bash

@@ -126,9 +126,14 @@ impl ProcessSpawner for HolderProcessSpawner {
             system_prompt_file: None,
             agent: None,
             permission_mode: PermissionMode::DontAsk,
+            permission_prompt_stdio: false,
+            include_partial_messages: true,
             tools: Some(Vec::new()),
+            allowed_tools: vec!["mcp__flow__*".to_string()],
             disallowed_tools: Vec::new(),
             mcp_config: Some(spec.workspace.mcp_config.clone()),
+            strict_mcp_config: true,
+            setting_sources: Some("project".to_string()),
             settings_file: None,
             lockdown_dir: None,
             prompt_cache: PromptCache::FiveMinutes,
@@ -136,17 +141,7 @@ impl ProcessSpawner for HolderProcessSpawner {
             // Never set CLAUDE_CONFIG_DIR in Flow writer-login mode.
             account_dir: None,
         };
-        let mut recipe = claude::plan_launch(&request);
-        // Temporary until Lane 1B convergence adds `include_partial_messages` / `allowed_tools`
-        // directly to `LaunchRequest`.
-        recipe.argv.extend([
-            OsString::from("--include-partial-messages"),
-            OsString::from("--strict-mcp-config"),
-            OsString::from("--setting-sources"),
-            OsString::from("project"),
-            OsString::from("--allowedTools"),
-            OsString::from("mcp__flow__*"),
-        ]);
+        let recipe = claude::plan_launch(&request);
 
         let run_dir = self.home.join("runs");
         std::fs::create_dir_all(&run_dir)?;
