@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.6] - 2026-12-21
+
+### Changed
+- Bundled `mars-agents` updated from `0.50.2` to `0.50.4` (`mars version --force` TTY progress clear, `mars outdated` duplicate transitive constraint deduplication, and replacing the 120-second model catalog JSON refresh-claim lease with a single OS `FileLock`).
+
 ## [0.42.5] - 2026-12-21
 
 ### Changed
