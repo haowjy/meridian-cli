@@ -12,9 +12,11 @@ from meridian.lib.config.harness_models import AgyHarnessProfileBase
 from meridian.lib.config.schema import declared_env_var
 from meridian.lib.core.permission_policy import (
     EnforcementReport,
+    Hosts,
     ReportLine,
     ReportStatus,
     complete_report,
+    network_policy_element,
 )
 from meridian.lib.core.refs import is_chat_id
 from meridian.lib.core.types import HarnessId, TransportId
@@ -369,6 +371,9 @@ _APPROVAL_LINES: dict[str, tuple[ReportStatus, str]] = {
 
 def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     policy = spec.permission_policy
+    assert isinstance(spec, AgyLaunchSpec)
+    unsandboxed_via_settings = bool(spec.permissions and spec.permissions.unsandboxed)
+    unsandboxed = policy.approval == "never" or unsandboxed_via_settings
     reported: list[ReportLine] = []
     if policy.approval in _APPROVAL_LINES:
         status, note = _APPROVAL_LINES[policy.approval]
@@ -387,7 +392,54 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
                 ),
             )
         )
-    assert isinstance(spec, AgyLaunchSpec)
+    elif policy.sandbox == "danger-full-access":
+        if policy.approval == "never":
+            status = "native"
+            note = "--dangerously-skip-permissions disables agy's terminal sandbox"
+        elif policy.approval == "default" and unsandboxed_via_settings:
+            status = "partial"
+            note = (
+                "--settings toolPermission=always-proceed disables agy's terminal sandbox "
+                "and skips approval prompts"
+            )
+        elif policy.approval == "default":
+            status = "unsupported"
+            note = (
+                "cannot merge toolPermission=always-proceed into unreadable --settings; "
+                "agy's default sandbox remains on"
+            )
+        elif policy.approval == "auto":
+            status = "unsupported"
+            note = (
+                "agy --mode auto requires the terminal sandbox; use approval: never or leave "
+                "approval unset for full access"
+            )
+        elif policy.approval == "confirm":
+            status = "unsupported"
+            note = "agy has no unsandboxed mode that keeps approval: confirm"
+        else:
+            status = "unsupported"
+            note = f"not projected for agy under approval: {policy.approval}"
+        reported.append(ReportLine("sandbox: danger-full-access", status, note))
+    if not unsandboxed:
+        if policy.network == Hosts():
+            reported.append(
+                ReportLine(
+                    network_policy_element(policy.network),
+                    "partial",
+                    "agy's terminal sandbox blocks shell network by default; "
+                    "settings.json read_url rules can still allow domains",
+                )
+            )
+        else:
+            reported.append(
+                ReportLine(
+                    network_policy_element(policy.network),
+                    "unsupported",
+                    "agy's terminal sandbox blocks shell network by default; "
+                    "Meridian does not project network rules for agy",
+                )
+            )
     if spec.permissions is not None:
         reported.extend(spec.permissions.lines)
     reported.append(

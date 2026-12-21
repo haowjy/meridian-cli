@@ -411,6 +411,10 @@ What Meridian maps for you:
   launch Meridian prepares, not to an `agy` you run by hand.
 - **Sandbox.** `--sandbox workspace-write` or `--sandbox read-only` passes `--sandbox`.
   It confines shell commands, but the project and `/tmp` stay writable; file tools are unverified.
+  `--sandbox danger-full-access` with unset `approval` adds `toolPermission: "always-proceed"`
+  to `--settings`, which disables `agy`'s default terminal sandbox and also skips approval
+  prompts (`deny` rules still apply). `approval: never` already disables the sandbox via
+  `--dangerously-skip-permissions`. Explicit `approval: auto` keeps the terminal sandbox on.
 - **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`,
   `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to
   `agy`. These refusals apply to interactive launches, not runner-owned spawns.
@@ -440,10 +444,14 @@ The plugin does not register a primary row, run an idle watcher, or send notices
 `approval: default` passes no permission flag. If agy auto-denies an approval-required
 action and returns no response, the spawn fails with an explanation instead of reporting
 an empty success. Scoped `ask` rules become denies so the model can report the refusal.
-`approval: never` skips permission prompts, but does not bypass deny rules.
-agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project
-and `/tmp` writes remain possible, but Meridian writes under `~/.meridian` fail
-read-only. Meridian registers the MCP tool and adds `mcp(meridian/meridian)` to
+`approval: never` skips permission prompts and disables the terminal sandbox, but does not
+bypass deny rules. `sandbox: danger-full-access` with `approval: default` adds
+`toolPermission: "always-proceed"` to `--settings`, which disables the default terminal
+sandbox and skips approval prompts (`deny` rules still apply); explicit `approval: auto`
+keeps the terminal sandbox on. Otherwise, agy 1.5.21 sandboxes shell commands by default,
+even without `--sandbox`; project and `/tmp` writes remain possible, but Meridian writes
+under `~/.meridian` fail read-only. Meridian registers the MCP tool and adds
+`mcp(meridian/meridian)` to
 `~/.gemini/antigravity-cli/settings.json` before starting agy, including for
 background spawns. For example:
 
