@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.5] - 2026-12-21
+
+### Changed
+- Bundled `mars-agents` updated from `0.50.1` to `0.50.2` (parallel frontier dependency resolution, shared HTTP connection pool, lock-free archive publishing, ephemeral `TempDir` staging, `mars upgrade --diff`, unified `mars outdated`, offline locked `mars sync`, and TTY `stderr` progress output).
+
 ## [0.42.4] - 2026-12-21
 
 ### Changed
