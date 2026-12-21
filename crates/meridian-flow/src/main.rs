@@ -71,7 +71,7 @@ enum Command {
         #[command(subcommand)]
         action: ServiceAction,
     },
-    /// Idle-only atomic-rename self-updater.
+    /// Atomic-rename self-updater.
     Update {
         #[arg(long)]
         binary: Option<PathBuf>,
@@ -167,14 +167,8 @@ async fn main() -> Result<()> {
                 anyhow::anyhow!("pass --binary <path> to stage an update, or --check")
             })?;
             let current_exe = std::env::current_exe()?;
-            match updater::stage_and_swap(&new_bin, &current_exe, 0)? {
-                updater::UpdateOutcome::Swapped => {
-                    println!("Updated {} successfully.", current_exe.display());
-                }
-                updater::UpdateOutcome::DeferredActiveTurns => {
-                    println!("Deferred update: active turns in flight.");
-                }
-            }
+            updater::stage_and_swap(&new_bin, &current_exe)?;
+            println!("Updated {} successfully.", current_exe.display());
             Ok(())
         }
         Command::Daemon {

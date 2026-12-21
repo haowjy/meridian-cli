@@ -1,9 +1,9 @@
-//! Idle-only atomic-rename self-updater.
+//! Atomic-rename self-updater.
 //!
-//! Never swaps while `active_turns > 0`. On Unix, stages a temp file in the
-//! same directory and atomically renames over `current_exe`. On Windows,
-//! renames the running executable aside to `.old.exe` before placing the new
-//! binary, and cleans up `.old.exe` on next startup.
+//! On Unix, stages a temp file in the same directory and atomically renames
+//! over `current_exe`. On Windows, renames the running executable aside to
+//! `.old.exe` before placing the new binary, and cleans up `.old.exe` on next
+//! startup.
 
 use std::{
     fs,
@@ -11,12 +11,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UpdateOutcome {
-    Swapped,
-    DeferredActiveTurns,
-}
 
 pub fn old_binary_path(current_exe: &Path) -> PathBuf {
     #[cfg(windows)]
@@ -37,15 +31,8 @@ pub fn cleanup_old_binary(current_exe: &Path) {
     }
 }
 
-/// Stages `new_binary` and atomically replaces `current_exe` only when `active_turns == 0`.
-pub fn stage_and_swap(
-    new_binary: &Path,
-    current_exe: &Path,
-    active_turns: usize,
-) -> Result<UpdateOutcome> {
-    if active_turns > 0 {
-        return Ok(UpdateOutcome::DeferredActiveTurns);
-    }
+/// Stages `new_binary` in `current_exe`'s directory and atomically replaces `current_exe`.
+pub fn stage_and_swap(new_binary: &Path, current_exe: &Path) -> Result<()> {
     ensure!(
         new_binary.is_file(),
         "update binary does not exist: {}",
@@ -81,7 +68,7 @@ pub fn stage_and_swap(
         }
     }
 
-    Ok(UpdateOutcome::Swapped)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -89,23 +76,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn updater_defers_when_active_turns_nonzero_and_swaps_when_idle() {
+    fn updater_swaps_binary_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let current = dir.path().join("meridian-flow");
         let next = dir.path().join("meridian-flow-new");
         fs::write(&current, b"old-bin").unwrap();
         fs::write(&next, b"new-bin").unwrap();
 
-        assert_eq!(
-            stage_and_swap(&next, &current, 1).unwrap(),
-            UpdateOutcome::DeferredActiveTurns
-        );
-        assert_eq!(fs::read(&current).unwrap(), b"old-bin");
-
-        assert_eq!(
-            stage_and_swap(&next, &current, 0).unwrap(),
-            UpdateOutcome::Swapped
-        );
+        stage_and_swap(&next, &current).unwrap();
         assert_eq!(fs::read(&current).unwrap(), b"new-bin");
     }
 }
