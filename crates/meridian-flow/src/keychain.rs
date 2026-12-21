@@ -13,7 +13,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+#[cfg(not(windows))]
 const SERVICE_NAME: &str = "meridian-flow";
+#[cfg(not(windows))]
 const ACCOUNT_NAME: &str = "oauth-tokens";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,18 +121,23 @@ fn load_file_fallback(home: &Path) -> Result<Option<StoredTokens>> {
 
 #[cfg(target_os = "macos")]
 fn macos_save(payload: &str) -> Result<()> {
-    let status = std::process::Command::new("security")
-        .args([
-            "add-generic-password",
-            "-U",
-            "-s",
-            SERVICE_NAME,
-            "-a",
-            ACCOUNT_NAME,
-            "-w",
-            payload,
-        ])
-        .status()?;
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    // Pass the payload via `security -i` stdin with `-X <hex>` so secrets never appear in argv / ps.
+    let mut child = Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let hex_payload = hex::encode(payload.as_bytes());
+        writeln!(
+            stdin,
+            "add-generic-password -U -s {SERVICE_NAME} -a {ACCOUNT_NAME} -X {hex_payload}"
+        )?;
+    }
+    let status = child.wait()?;
     anyhow::ensure!(status.success(), "security add-generic-password failed");
     Ok(())
 }

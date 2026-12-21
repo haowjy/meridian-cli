@@ -273,6 +273,7 @@ unsafe extern "system" {
         lp_total_bytes_avail: *mut u32,
         lp_bytes_left_this_message: *mut u32,
     ) -> Bool;
+    fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
     fn CancelIoEx(h_file: Handle, lp_overlapped: *const Overlapped) -> Bool;
     fn GetOverlappedResult(
         h_file: Handle,
@@ -585,6 +586,59 @@ fn build_command_line(args: &[OsString]) -> io::Result<Vec<u16>> {
     Ok(cmdline)
 }
 
+const SDDL_REVISION_1: u32 = 1;
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string_security_descriptor: *const u16,
+        string_sd_revision: u32,
+        security_descriptor: *mut *mut c_void,
+        security_descriptor_size: *mut u32,
+    ) -> Bool;
+}
+
+/// Protected DACL granting Generic All only to the object owner and LocalSystem,
+/// blocking other local users from connecting to or squatting our named pipes.
+struct OwnerOnlySd(*mut c_void);
+
+impl OwnerOnlySd {
+    fn new() -> io::Result<Self> {
+        let sddl = to_wide_nul(OsStr::new("D:P(A;;GA;;;OW)(A;;GA;;;SY)"))?;
+        let mut sd: *mut c_void = ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 || sd.is_null() {
+            return Err(last_err());
+        }
+        Ok(Self(sd))
+    }
+
+    fn security_attributes(&self) -> SecurityAttributes {
+        SecurityAttributes {
+            n_length: size_of::<SecurityAttributes>() as u32,
+            lp_security_descriptor: self.0,
+            b_inherit_handle: 0,
+        }
+    }
+}
+
+impl Drop for OwnerOnlySd {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+}
+
 fn create_stdio_pipe(inbound: bool) -> io::Result<(WinHandle, WinHandle)> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
@@ -600,6 +654,8 @@ fn create_stdio_pipe(inbound: bool) -> io::Result<(WinHandle, WinHandle)> {
         lp_security_descriptor: ptr::null_mut(),
         b_inherit_handle: 1,
     };
+    let sd = OwnerOnlySd::new()?;
+    let sa_pipe = sd.security_attributes();
     loop {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
         let name = OsString::from(format!(r"\\.\pipe\meridian-hold-stdio-{pid}-{id}"));
@@ -613,7 +669,7 @@ fn create_stdio_pipe(inbound: bool) -> io::Result<(WinHandle, WinHandle)> {
                 65536,
                 65536,
                 0,
-                ptr::null(),
+                &sa_pipe,
             )
         };
         if server == INVALID_HANDLE_VALUE {
@@ -1032,6 +1088,8 @@ struct PipeServer {
 
 impl PipeServer {
     fn create_instance(wide_name: &[u16], first: bool) -> io::Result<WinHandle> {
+        let sd = OwnerOnlySd::new()?;
+        let sa = sd.security_attributes();
         let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
         if first {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
@@ -1045,7 +1103,7 @@ impl PipeServer {
                 65536,
                 65536,
                 0,
-                ptr::null(),
+                &sa,
             )
         })
     }

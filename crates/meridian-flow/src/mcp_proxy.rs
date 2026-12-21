@@ -462,6 +462,7 @@ pub async fn spawn_ipc_server(
         use tokio::net::windows::named_pipe::ServerOptions;
         let mut server = ServerOptions::new()
             .first_pipe_instance(true)
+            .reject_remote_clients(true)
             .create(&endpoint)
             .with_context(|| format!("creating MCP named pipe {endpoint}"))?;
         let handle = tokio::spawn(async move {
@@ -470,7 +471,10 @@ pub async fn spawn_ipc_server(
                     break;
                 }
                 let connected = server;
-                match ServerOptions::new().create(&endpoint) {
+                match ServerOptions::new()
+                    .reject_remote_clients(true)
+                    .create(&endpoint)
+                {
                     Ok(next) => server = next,
                     Err(_) => break,
                 }

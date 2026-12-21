@@ -9,18 +9,18 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use meridian_harness::HolderAction;
 use tokio::{
     io::AsyncWriteExt,
     net::windows::named_pipe::{ClientOptions, NamedPipeClient},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_LOCK_VIOLATION, HANDLE},
+    Foundation::{ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY, HANDLE},
     Storage::FileSystem::{
         LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, UnlockFileEx,
     },
-    System::IO::OVERLAPPED,
+    System::{IO::OVERLAPPED, Pipes::GetNamedPipeServerProcessId},
 };
 
 use crate::{
@@ -141,17 +141,18 @@ pub async fn admit(pipe_name: &Path) -> Result<Option<Admission>> {
         Ok(Ok(admission)) => Ok(admission),
         Ok(Err(err))
             if err.downcast_ref::<io::Error>().is_some_and(|e| {
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::WouldBlock
-                        | io::ErrorKind::Interrupted
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::NotConnected
-                )
+                e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    || matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::ConnectionRefused
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::NotConnected
+                    )
             }) =>
         {
             Ok(None)
@@ -171,6 +172,14 @@ async fn admission(pipe_name: &Path) -> Result<Option<Admission>> {
     let Some((version, seq, end, identity)) = parse_admission_line(line)? else {
         return Ok(None);
     };
+    let mut server_pid: u32 = 0;
+    let ok = unsafe {
+        GetNamedPipeServerProcessId(reader.get_ref().as_raw_handle() as HANDLE, &mut server_pid)
+    };
+    ensure!(
+        ok != 0 && server_pid == identity.holder,
+        "admission does not match holder pipe server pid"
+    );
     Ok(Some(Admission {
         writer: Writer {
             pipe: reader.into_inner(),
