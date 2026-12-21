@@ -20,6 +20,7 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use crate::{
+    local_llm::{self, ChatMessage, LocalTurnOutcome, LocalTurnResult},
     mcp_proxy::McpRouter,
     outbox::{DeltaCoalescer, TurnOutbox},
     protocol::{
@@ -38,6 +39,7 @@ pub const DEFAULT_WARM_IDLE_CAP: usize = 4;
 pub enum HarnessKind {
     Claude,
     Acp,
+    Local,
 }
 
 impl HarnessKind {
@@ -45,8 +47,9 @@ impl HarnessKind {
         match raw {
             "claude" => Ok(Self::Claude),
             "acp" | "agy" => Ok(Self::Acp),
+            "local" => Ok(Self::Local),
             other => anyhow::bail!(
-                "unsupported harness {other:?}: expected \"claude\", \"acp\", or \"agy\""
+                "unsupported harness {other:?}: expected \"claude\", \"acp\", \"agy\", or \"local\""
             ),
         }
     }
@@ -55,6 +58,7 @@ impl HarnessKind {
         match self {
             Self::Claude => "claude",
             Self::Acp => "acp",
+            Self::Local => "local",
         }
     }
 }
@@ -176,6 +180,9 @@ impl ProcessSpawner for HolderProcessSpawner {
                     env_remove: Vec::new(),
                 })
             }
+            HarnessKind::Local => {
+                anyhow::bail!("local harness runs in-process without meridian-hold")
+            }
         };
 
         let run_dir = self.home.join("runs");
@@ -264,24 +271,53 @@ impl ProcessSpawner for HolderProcessSpawner {
     }
 }
 
+#[derive(Clone)]
+enum SessionHandle {
+    Process(ProcessHandle),
+    Local(Option<tokio::sync::watch::Sender<bool>>),
+}
+
+impl SessionHandle {
+    fn send_holder(&self, action: HolderAction) -> Result<()> {
+        match self {
+            Self::Process(h) => h.send(action),
+            Self::Local(_) => Ok(()),
+        }
+    }
+
+    fn cancel_local(&self) {
+        if let Self::Local(Some(tx)) = self {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+struct LocalTurnLaunch {
+    thread_id: String,
+    generation: u64,
+    model: Option<String>,
+    messages: Vec<ChatMessage>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
+}
+
 enum SessionPhase {
     IdleCold,
     IdleWarm {
         warm_until: DateTime<Utc>,
         last_active: Instant,
-        handle: ProcessHandle,
+        handle: SessionHandle,
     },
     Working {
         turn_id: String,
         model: Option<String>,
-        handle: ProcessHandle,
+        handle: SessionHandle,
         coalescer: DeltaCoalescer,
         accumulated_text: String,
     },
     Unwinding {
         since: Instant,
         queued: Option<PromptSpec>,
-        handle: ProcessHandle,
+        handle: SessionHandle,
     },
 }
 
@@ -349,6 +385,7 @@ fn make_machine(
             })))
         }
         HarnessKind::Claude => HarnessMachine::Claude(Box::default()),
+        HarnessKind::Local => unreachable!("local harness does not use StdioMachine"),
     }
 }
 
@@ -361,6 +398,7 @@ struct ThreadSession {
     active_model: Option<String>,
     active_effort: Option<String>,
     machine: Option<HarnessMachine>,
+    local_messages: Vec<ChatMessage>,
     phase: SessionPhase,
     generation: u64,
 }
@@ -371,6 +409,8 @@ pub struct SessionManager {
     outbox: Arc<Mutex<TurnOutbox>>,
     mcp_router: McpRouter,
     installation_ids: std::sync::Mutex<BTreeMap<HarnessKind, String>>,
+    local_endpoints_override: Mutex<Option<Vec<String>>>,
+    local_model_endpoints: Mutex<BTreeMap<String, String>>,
     /// Lock order: `sessions` before `outbox`. Events are appended while `sessions` is
     /// held so a coalescer flush can never overtake the event that preceded it.
     sessions: Mutex<HashMap<String, ThreadSession>>,
@@ -389,8 +429,18 @@ impl SessionManager {
             outbox,
             mcp_router,
             installation_ids: std::sync::Mutex::new(BTreeMap::new()),
+            local_endpoints_override: Mutex::new(None),
+            local_model_endpoints: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub async fn update_local_model_endpoints(&self, endpoints: BTreeMap<String, String>) {
+        *self.local_model_endpoints.lock().await = endpoints;
+    }
+
+    pub async fn set_local_endpoints(&self, endpoints: Vec<String>) {
+        *self.local_endpoints_override.lock().await = Some(endpoints);
     }
 
     fn installation_id_for(&self, harness: HarnessKind) -> Result<String> {
@@ -458,6 +508,7 @@ impl SessionManager {
                 active_model: None,
                 active_effort: None,
                 machine: None,
+                local_messages: Vec::new(),
                 phase: SessionPhase::IdleCold,
                 generation: 0,
             },
@@ -507,12 +558,15 @@ impl SessionManager {
                 mcp_syncs.push((thread_id.clone(), sync));
                 match prev {
                     SessionPhase::IdleWarm { handle, .. } => {
-                        let _ = handle.send(HolderAction::Control(Control::CloseStdin));
+                        let _ = handle.send_holder(HolderAction::Control(Control::CloseStdin));
+                        session.local_messages.clear();
                         session.generation += 1;
                     }
                     SessionPhase::Working { handle, .. }
                     | SessionPhase::Unwinding { handle, .. } => {
-                        let _ = handle.send(HolderAction::Control(Control::Stop));
+                        handle.cancel_local();
+                        let _ = handle.send_holder(HolderAction::Control(Control::Stop));
+                        session.local_messages.clear();
                         session.generation += 1;
                     }
                     SessionPhase::IdleCold => {}
@@ -528,7 +582,7 @@ impl SessionManager {
     /// Never refuses with `turn_in_flight` during Stop unwind.
     pub async fn prompt(self: &Arc<Self>, req: PromptSpec) -> Result<()> {
         let thread_id = req.thread_id.clone();
-        let mcp_sync = {
+        let (mcp_sync, local_launch) = {
             let mut sessions = self.sessions.lock().await;
             let session = sessions
                 .get_mut(&thread_id)
@@ -545,37 +599,47 @@ impl SessionManager {
                 SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => {}
             }
 
-            let reuse_warm = matches!(session.phase, SessionPhase::IdleWarm { .. })
-                && session.active_model == req.model
-                && session.active_effort == req.effort;
-            let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
-            let (handle, is_cold) = match prev {
-                SessionPhase::IdleWarm { handle, .. } if reuse_warm => (handle, false),
-                SessionPhase::IdleWarm { handle, .. } => {
-                    let _ = handle.send(HolderAction::Control(Control::CloseStdin));
-                    let fresh = self.spawn_for_session(
-                        session,
-                        session.spec.resume_session_id.clone(),
-                        req.model.clone(),
-                        req.effort.clone(),
-                    )?;
-                    (fresh, true)
-                }
-                SessionPhase::IdleCold => (
-                    self.spawn_for_session(
-                        session,
-                        session.spec.resume_session_id.clone(),
-                        req.model.clone(),
-                        req.effort.clone(),
-                    )?,
-                    true,
-                ),
-                _ => unreachable!(),
-            };
-            sync.merge(start_turn(session, handle, req, is_cold)?);
-            sync
+            if session.harness == HarnessKind::Local {
+                let is_cold = matches!(session.phase, SessionPhase::IdleCold)
+                    || session.local_messages.is_empty();
+                let (sync, launch) = prepare_local_turn(session, req, is_cold);
+                (sync, Some(launch))
+            } else {
+                let reuse_warm = matches!(session.phase, SessionPhase::IdleWarm { .. })
+                    && session.active_model == req.model
+                    && session.active_effort == req.effort;
+                let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
+                let (handle, is_cold) = match prev {
+                    SessionPhase::IdleWarm { handle, .. } if reuse_warm => (handle, false),
+                    SessionPhase::IdleWarm { handle, .. } => {
+                        let _ = handle.send_holder(HolderAction::Control(Control::CloseStdin));
+                        let fresh = self.spawn_for_session(
+                            session,
+                            session.spec.resume_session_id.clone(),
+                            req.model.clone(),
+                            req.effort.clone(),
+                        )?;
+                        (SessionHandle::Process(fresh), true)
+                    }
+                    SessionPhase::IdleCold => (
+                        SessionHandle::Process(self.spawn_for_session(
+                            session,
+                            session.spec.resume_session_id.clone(),
+                            req.model.clone(),
+                            req.effort.clone(),
+                        )?),
+                        true,
+                    ),
+                    _ => unreachable!(),
+                };
+                sync.merge(start_turn(session, handle, req, is_cold)?);
+                (sync, None)
+            }
         };
         self.apply_mcp_sync(&thread_id, mcp_sync).await;
+        if let Some(launch) = local_launch {
+            self.spawn_local_turn(launch);
+        }
         Ok(())
     }
 
@@ -608,28 +672,34 @@ impl SessionManager {
             // Flush any buffered deltas immediately on cancel.
             let flushed = coalescer.flush();
 
-            let outputs = session
-                .machine
-                .as_mut()
-                .map(|m| {
-                    m.step(Input::Intent(Intent::Interrupt {
-                        id: IntentId(format!("cancel-{turn_id}")),
-                    }))
-                })
-                .unwrap_or_default();
+            let settled_immediately = if matches!(handle, SessionHandle::Local(_)) {
+                handle.cancel_local();
+                false
+            } else {
+                let outputs = session
+                    .machine
+                    .as_mut()
+                    .map(|m| {
+                        m.step(Input::Intent(Intent::Interrupt {
+                            id: IntentId(format!("cancel-{turn_id}")),
+                        }))
+                    })
+                    .unwrap_or_default();
 
-            let mut settled_immediately = false;
-            for out in outputs {
-                match out {
-                    Output::Holder(action) => {
-                        let _ = handle.send(action);
+                let mut settled = false;
+                for out in outputs {
+                    match out {
+                        Output::Holder(action) => {
+                            let _ = handle.send_holder(action);
+                        }
+                        Output::Event(HarnessEvent::TurnEnded { .. }) => {
+                            settled = true;
+                        }
+                        _ => {}
                     }
-                    Output::Event(HarnessEvent::TurnEnded { .. }) => {
-                        settled_immediately = true;
-                    }
-                    _ => {}
                 }
-            }
+                settled
+            };
 
             let unwind_generation = if settled_immediately {
                 sync.merge(self.enter_idle_warm(session, handle));
@@ -679,7 +749,7 @@ impl SessionManager {
     /// Kills a stuck unwinding holder after `unwind_timeout` and dispatches any queued prompt
     /// on a fresh process seeded with `priorConversation`.
     pub async fn check_unwind_timeout(self: &Arc<Self>, thread_id: &str, expected_gen: u64) {
-        let mcp_sync = {
+        let (mcp_sync, local_launch) = {
             let mut sessions = self.sessions.lock().await;
             let Some(session) = sessions.get_mut(thread_id) else {
                 return;
@@ -699,29 +769,50 @@ impl SessionManager {
                 return;
             };
 
-            // Kill the stuck holder.
-            let _ = handle.send(HolderAction::Control(Control::Stop));
+            // Kill the stuck holder or cancel stuck local task.
+            handle.cancel_local();
+            let _ = handle.send_holder(HolderAction::Control(Control::Stop));
             session.machine = None;
+            session.local_messages.clear();
             session.generation += 1;
 
+            let mut local_launch = None;
             if let Some(req) = queued {
-                // Fresh process seeded with `priorConversation` (do not resume interrupted session).
-                match self.spawn_for_session(session, None, req.model.clone(), req.effort.clone()) {
-                    Ok(fresh) => match start_turn(session, fresh, req, true) {
-                        Ok(s) => sync.merge(s),
-                        Err(err) => {
-                            eprintln!("meridian-flow: failed starting queued turn: {err:#}");
+                if session.harness == HarnessKind::Local {
+                    let (s, launch) = prepare_local_turn(session, req, true);
+                    sync.merge(s);
+                    local_launch = Some(launch);
+                } else {
+                    // Fresh process seeded with `priorConversation` (do not resume interrupted session).
+                    match self.spawn_for_session(
+                        session,
+                        None,
+                        req.model.clone(),
+                        req.effort.clone(),
+                    ) {
+                        Ok(fresh) => {
+                            match start_turn(session, SessionHandle::Process(fresh), req, true) {
+                                Ok(s) => sync.merge(s),
+                                Err(err) => {
+                                    eprintln!(
+                                        "meridian-flow: failed starting queued turn: {err:#}"
+                                    );
+                                }
+                            }
                         }
-                    },
-                    Err(err) => {
-                        let mut outbox = self.outbox.lock().await;
-                        record_event(&mut outbox, thread_id, &req.turn_id, launch_failed(&err));
+                        Err(err) => {
+                            let mut outbox = self.outbox.lock().await;
+                            record_event(&mut outbox, thread_id, &req.turn_id, launch_failed(&err));
+                        }
                     }
                 }
             }
-            sync
+            (sync, local_launch)
         };
         self.apply_mcp_sync(thread_id, mcp_sync).await;
+        if let Some(launch) = local_launch {
+            self.spawn_local_turn(launch);
+        }
     }
 
     fn spawn_for_session(
@@ -772,7 +863,7 @@ impl SessionManager {
         Ok(handle)
     }
 
-    fn enter_idle_warm(&self, session: &mut ThreadSession, handle: ProcessHandle) -> McpTurnSync {
+    fn enter_idle_warm(&self, session: &mut ThreadSession, handle: SessionHandle) -> McpTurnSync {
         let warm_until = Utc::now()
             + chrono::Duration::from_std(self.config.warm_ttl)
                 .unwrap_or_else(|_| chrono::Duration::seconds(300));
@@ -785,6 +876,280 @@ impl SessionManager {
             },
         );
         sync
+    }
+
+    async fn resolve_local_model_endpoint(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<(String, String)> {
+        {
+            let cache = self.local_model_endpoints.lock().await;
+            if let Some(m) = requested
+                && let Some(ep) = cache.get(m)
+            {
+                return Ok((m.to_owned(), ep.clone()));
+            }
+            if requested.is_none()
+                && let Some((m, ep)) = cache.iter().next()
+            {
+                return Ok((m.clone(), ep.clone()));
+            }
+        }
+
+        let endpoints = match self.local_endpoints_override.lock().await.clone() {
+            Some(eps) => eps,
+            None => crate::config::local_endpoints(&self.config.home),
+        };
+        let discovered =
+            local_llm::discover_local_models(&endpoints, local_llm::DEFAULT_DISCOVERY_TIMEOUT)
+                .await;
+        if !discovered.model_endpoints.is_empty() {
+            let mut cache = self.local_model_endpoints.lock().await;
+            for (m, ep) in &discovered.model_endpoints {
+                cache.insert(m.clone(), ep.clone());
+            }
+        }
+
+        let cache = self.local_model_endpoints.lock().await;
+        if let Some(m) = requested {
+            if let Some(ep) = cache.get(m) {
+                return Ok((m.to_owned(), ep.clone()));
+            }
+            if let Some(first_ep) = endpoints
+                .iter()
+                .find_map(|e| local_llm::normalize_endpoint(e))
+            {
+                return Ok((m.to_owned(), first_ep));
+            }
+            anyhow::bail!("no local model endpoint available for model {m:?}");
+        }
+        if let Some((m, ep)) = cache.iter().next() {
+            return Ok((m.clone(), ep.clone()));
+        }
+        anyhow::bail!("no local open-weight models discovered on configured endpoints")
+    }
+
+    fn spawn_local_turn(self: &Arc<Self>, launch: LocalTurnLaunch) {
+        let mgr = Arc::clone(self);
+        tokio::spawn(async move {
+            let resolved = mgr
+                .resolve_local_model_endpoint(launch.model.as_deref())
+                .await;
+            let (model, endpoint) = match resolved {
+                Ok(pair) => pair,
+                Err(err) => {
+                    mgr.on_local_turn_finished(
+                        &launch.thread_id,
+                        launch.generation,
+                        LocalTurnResult {
+                            outcome: LocalTurnOutcome::Error(format!("{err:#}")),
+                            messages: launch.messages,
+                            accumulated_text: String::new(),
+                            usage: RunnerUsage::default(),
+                            model: launch.model.unwrap_or_else(|| "local".into()),
+                        },
+                    )
+                    .await;
+                    return;
+                }
+            };
+
+            let mgr_emit = Arc::clone(&mgr);
+            let tid_emit = launch.thread_id.clone();
+            let gen_emit = launch.generation;
+            let result = local_llm::run_local_turn(
+                &endpoint,
+                &model,
+                &launch.thread_id,
+                launch.messages,
+                mgr.mcp_router.clone(),
+                launch.cancel_rx,
+                move |ev| {
+                    let mgr_cb = Arc::clone(&mgr_emit);
+                    let tid_cb = tid_emit.clone();
+                    async move {
+                        mgr_cb.on_local_runtime_event(&tid_cb, gen_emit, ev).await;
+                    }
+                },
+            )
+            .await;
+
+            mgr.on_local_turn_finished(&launch.thread_id, launch.generation, result)
+                .await;
+        });
+    }
+
+    async fn on_local_runtime_event(
+        &self,
+        thread_id: &str,
+        generation: u64,
+        ev: RunnerRuntimeEvent,
+    ) {
+        let mut sessions = self.sessions.lock().await;
+        let Some(session) = sessions.get_mut(thread_id) else {
+            return;
+        };
+        if session.generation != generation {
+            return;
+        }
+        let SessionPhase::Working {
+            turn_id, coalescer, ..
+        } = &mut session.phase
+        else {
+            return;
+        };
+        let tid = turn_id.clone();
+        let ready = coalescer.push(ev, Instant::now());
+        if !ready.is_empty() {
+            let mut outbox = self.outbox.lock().await;
+            for item in ready {
+                record_event(&mut outbox, thread_id, &tid, item);
+            }
+        }
+    }
+
+    async fn on_local_turn_finished(
+        self: &Arc<Self>,
+        thread_id: &str,
+        generation: u64,
+        result: LocalTurnResult,
+    ) {
+        let mut mcp_sync = McpTurnSync::None;
+        let mut should_evict_idle = false;
+        let mut next_launch: Option<LocalTurnLaunch> = None;
+
+        {
+            let mut sessions = self.sessions.lock().await;
+            let Some(session) = sessions.get_mut(thread_id) else {
+                return;
+            };
+            if session.generation != generation {
+                return;
+            }
+
+            let mut to_emit: Vec<(String, RunnerRuntimeEvent)> = Vec::new();
+            let (prev, sync) = set_phase(session, SessionPhase::IdleCold);
+            mcp_sync.merge(sync);
+
+            match prev {
+                SessionPhase::Working {
+                    turn_id,
+                    mut coalescer,
+                    ..
+                } => {
+                    if let Some(flushed) = coalescer.flush() {
+                        to_emit.push((turn_id.clone(), flushed));
+                    }
+                    match result.outcome {
+                        LocalTurnOutcome::Completed => {
+                            session.local_messages = result.messages;
+                            to_emit.push((
+                                turn_id.clone(),
+                                RunnerRuntimeEvent::ResponseCompleted {
+                                    response: RunnerGenerateResult {
+                                        content: if result.accumulated_text.is_empty() {
+                                            vec![]
+                                        } else {
+                                            vec![RunnerContentPart::Text {
+                                                text: result.accumulated_text,
+                                                provider_options: None,
+                                            }]
+                                        },
+                                        tool_calls: vec![],
+                                        finish_reason: Some(FinishReason::EndTurn),
+                                        usage: result.usage,
+                                        model: result.model,
+                                        provider: "local".into(),
+                                        metering_status: None,
+                                        output_usage_incomplete: None,
+                                        timing: None,
+                                    },
+                                },
+                            ));
+                            to_emit.push((
+                                turn_id.clone(),
+                                RunnerRuntimeEvent::TurnCompleted {
+                                    turn_id: turn_id.clone(),
+                                    runner_kind: "local".into(),
+                                    external_session_ref: Some(ExternalSessionRef {
+                                        harness: "local".into(),
+                                        session_id: session.session_id.clone(),
+                                        through_turn_id: turn_id.clone(),
+                                        machine_id: Some(self.config.machine_id.clone()),
+                                        installation_id: Some(session.installation_id.clone()),
+                                    }),
+                                },
+                            ));
+                            to_emit.push((
+                                turn_id,
+                                RunnerRuntimeEvent::RunEnded {
+                                    status: RunEndedStatus::Ok,
+                                    finish_reason: Some("end_turn".into()),
+                                    error: None,
+                                },
+                            ));
+                            mcp_sync
+                                .merge(self.enter_idle_warm(session, SessionHandle::Local(None)));
+                            should_evict_idle = true;
+                        }
+                        LocalTurnOutcome::Cancelled => {
+                            to_emit.push((
+                                turn_id,
+                                RunnerRuntimeEvent::RunEnded {
+                                    status: RunEndedStatus::Cancelled,
+                                    finish_reason: None,
+                                    error: None,
+                                },
+                            ));
+                            mcp_sync
+                                .merge(self.enter_idle_warm(session, SessionHandle::Local(None)));
+                            should_evict_idle = true;
+                        }
+                        LocalTurnOutcome::Error(message) => {
+                            session.local_messages.clear();
+                            to_emit.push((
+                                turn_id,
+                                RunnerRuntimeEvent::RunEnded {
+                                    status: RunEndedStatus::Error,
+                                    finish_reason: Some("error".into()),
+                                    error: Some(RunnerErrorDetail {
+                                        code: "local_llm_error".into(),
+                                        message,
+                                    }),
+                                },
+                            ));
+                        }
+                    }
+                }
+                SessionPhase::Unwinding { queued, .. } => {
+                    if let Some(req) = queued {
+                        let is_cold = session.local_messages.is_empty();
+                        let (s, launch) = prepare_local_turn(session, req, is_cold);
+                        mcp_sync.merge(s);
+                        next_launch = Some(launch);
+                    } else {
+                        mcp_sync.merge(self.enter_idle_warm(session, SessionHandle::Local(None)));
+                        should_evict_idle = true;
+                    }
+                }
+                SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => {}
+            }
+
+            if !to_emit.is_empty() {
+                let mut outbox = self.outbox.lock().await;
+                for (tid, ev) in to_emit {
+                    record_event(&mut outbox, thread_id, &tid, ev);
+                }
+            }
+        }
+
+        self.apply_mcp_sync(thread_id, mcp_sync).await;
+        if let Some(launch) = next_launch {
+            self.spawn_local_turn(launch);
+        }
+        if should_evict_idle {
+            self.evict_idle_sessions().await;
+        }
     }
 
     async fn apply_mcp_sync(&self, thread_id: &str, sync: McpTurnSync) {
@@ -827,7 +1192,7 @@ impl SessionManager {
                         SessionPhase::Working { handle, .. }
                         | SessionPhase::Unwinding { handle, .. }
                         | SessionPhase::IdleWarm { handle, .. } => {
-                            let _ = handle.send(action);
+                            let _ = handle.send_holder(action);
                         }
                         SessionPhase::IdleCold => {}
                     },
@@ -890,7 +1255,7 @@ impl SessionManager {
                                         );
                                         if exited || errored {
                                             if !exited {
-                                                let _ = handle.send(HolderAction::Control(
+                                                let _ = handle.send_holder(HolderAction::Control(
                                                     Control::CloseStdin,
                                                 ));
                                             }
@@ -928,7 +1293,7 @@ impl SessionManager {
                                                     req.model.clone(),
                                                     req.effort.clone(),
                                                 ) {
-                                                    Ok(h) => (h, true),
+                                                    Ok(h) => (SessionHandle::Process(h), true),
                                                     Err(err) => {
                                                         to_emit.push((
                                                             req.turn_id,
@@ -950,7 +1315,7 @@ impl SessionManager {
                                             }
                                         } else if exited || errored {
                                             if !exited {
-                                                let _ = handle.send(HolderAction::Control(
+                                                let _ = handle.send_holder(HolderAction::Control(
                                                     Control::CloseStdin,
                                                 ));
                                             }
@@ -1221,9 +1586,55 @@ fn set_phase(session: &mut ThreadSession, next: SessionPhase) -> (SessionPhase, 
     (prev, sync)
 }
 
+fn prepare_local_turn(
+    session: &mut ThreadSession,
+    req: PromptSpec,
+    is_cold: bool,
+) -> (McpTurnSync, LocalTurnLaunch) {
+    if is_cold {
+        session.local_messages.clear();
+        if !session.spec.agent_prompt.trim().is_empty() {
+            session
+                .local_messages
+                .push(ChatMessage::system(session.spec.agent_prompt.clone()));
+        }
+    }
+    let prompt_text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), is_cold);
+    session.local_messages.push(ChatMessage::user(prompt_text));
+    let messages_snapshot = session.local_messages.clone();
+
+    session.generation += 1;
+    let generation = session.generation;
+    session.active_model = req.model.clone();
+    session.active_effort = req.effort.clone();
+
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let (_, sync) = set_phase(
+        session,
+        SessionPhase::Working {
+            turn_id: req.turn_id,
+            model: req.model.clone(),
+            handle: SessionHandle::Local(Some(cancel_tx)),
+            coalescer: DeltaCoalescer::default(),
+            accumulated_text: String::new(),
+        },
+    );
+
+    (
+        sync,
+        LocalTurnLaunch {
+            thread_id: session.spec.thread_id.clone(),
+            generation,
+            model: req.model,
+            messages: messages_snapshot,
+            cancel_rx,
+        },
+    )
+}
+
 fn start_turn(
     session: &mut ThreadSession,
-    handle: ProcessHandle,
+    handle: SessionHandle,
     req: PromptSpec,
     is_cold: bool,
 ) -> Result<McpTurnSync> {
@@ -1240,7 +1651,7 @@ fn start_turn(
 
     for out in outputs {
         if let Output::Holder(action) = out {
-            handle.send(action)?;
+            handle.send_holder(action)?;
         }
     }
 
@@ -1260,9 +1671,10 @@ fn start_turn(
 fn evict_to_cold(session: &mut ThreadSession) {
     let (prev, _) = set_phase(session, SessionPhase::IdleCold);
     if let SessionPhase::IdleWarm { handle, .. } = prev {
-        let _ = handle.send(HolderAction::Control(Control::CloseStdin));
+        let _ = handle.send_holder(HolderAction::Control(Control::CloseStdin));
     }
     session.machine = None;
+    session.local_messages.clear();
 }
 
 fn record_event(
@@ -1380,6 +1792,7 @@ pub fn map_harness_event(
                 provider: match harness {
                     HarnessKind::Claude => "anthropic".into(),
                     HarnessKind::Acp => "acp".into(),
+                    HarnessKind::Local => "local".into(),
                 },
                 metering_status: None,
                 output_usage_incomplete: None,
@@ -2297,5 +2710,488 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(spawner.count.load(Ordering::SeqCst), 2);
+    }
+
+    async fn read_http_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end;
+        loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP headers");
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = pos + 4;
+                break;
+            }
+        }
+        let headers_str = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let first_line = headers_str.lines().next().unwrap_or("").to_owned();
+        let content_len: usize = headers_str
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        while buf.len() < header_end + content_len {
+            let n = sock.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP body");
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len]).into_owned();
+        (first_line, body)
+    }
+
+    #[tokio::test]
+    async fn local_harness_multi_turn_sse_streaming_with_mcp_tool_loop() {
+        use crate::protocol::{JsonRpcResponse, JsonRpcVersion, RunnerClientFrame};
+        use serde_json::json;
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+
+        // Mock OpenAI-compatible server:
+        // 1) GET /v1/models
+        // 2) POST /v1/chat/completions (Turn 1 step 1 -> reasoning + text + streamed tool_call)
+        // 3) POST /v1/chat/completions (Turn 1 step 2 -> final text + usage)
+        // 4) POST /v1/chat/completions (Turn 2 warm -> checks prior assistant message is in history)
+        let server = tokio::spawn(async move {
+            // 1. /v1/models
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (req_line, _) = read_http_request(&mut sock).await;
+            assert!(req_line.starts_with("GET /v1/models "));
+            let models_body = r#"{"data":[{"id":"qwen3:32b"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                models_body.len(),
+                models_body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            drop(sock);
+
+            // 2. Turn 1 step 1
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (req_line, body) = read_http_request(&mut sock).await;
+            assert!(req_line.starts_with("POST /v1/chat/completions "));
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(parsed["model"], "qwen3:32b");
+            assert_eq!(parsed["stream"], true);
+            assert_eq!(parsed["messages"][0]["role"], "system");
+            assert_eq!(parsed["messages"][0]["content"], "You are an editor.");
+            assert_eq!(parsed["messages"][1]["role"], "user");
+            assert!(
+                parsed["messages"][1]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Earlier context")
+            );
+            assert_eq!(parsed["tools"][0]["function"]["name"], "read_draft");
+
+            let sse1 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Let me check the draft.\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Checking... \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_draft\",\"arguments\":\"{\\\"ch\"}}]}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"apter\\\":1}\"}}]}}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":8}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse1.len(),
+                sse1
+            );
+            sock.write_all(resp1.as_bytes()).await.unwrap();
+            drop(sock);
+
+            // 3. Turn 1 step 2 (after MCP tools/call result)
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_, body) = read_http_request(&mut sock).await;
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let msgs = parsed["messages"].as_array().unwrap();
+            assert!(
+                msgs.iter().any(|m| m["role"] == "tool"
+                    && m["tool_call_id"] == "call_1"
+                    && m["content"] == "Chapter 1 text"),
+                "expected tool result message in follow-up request: {msgs:?}"
+            );
+            let sse2 = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Done editing.\"}}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":5}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse2.len(),
+                sse2
+            );
+            sock.write_all(resp2.as_bytes()).await.unwrap();
+            drop(sock);
+
+            // 4. Turn 2 (warm multi-turn)
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (_, body) = read_http_request(&mut sock).await;
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let msgs = parsed["messages"].as_array().unwrap();
+            assert!(
+                msgs.iter()
+                    .any(|m| m["role"] == "assistant" && m["content"] == "Done editing."),
+                "warm turn 2 must retain prior assistant history: {msgs:?}"
+            );
+            assert_eq!(msgs.last().unwrap()["role"], "user");
+            assert_eq!(msgs.last().unwrap()["content"], "Follow up");
+            let sse3 = "data: {\"choices\":[{\"delta\":{\"content\":\"Turn 2 ok.\"}}]}\n\ndata: [DONE]\n\n";
+            let resp3 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse3.len(),
+                sse3
+            );
+            sock.write_all(resp3.as_bytes()).await.unwrap();
+        });
+
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mcp_router = McpRouter::new();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        mcp_router.attach_ws(ws_tx).await;
+
+        let router_srv = mcp_router.clone();
+        let mcp_responder = tokio::spawn(async move {
+            while let Some(frame) = ws_rx.recv().await {
+                if let RunnerClientFrame::McpRequest {
+                    req_id,
+                    turn_id,
+                    payload,
+                    ..
+                } = frame
+                {
+                    let result = match payload.method.as_str() {
+                        "tools/list" => json!({
+                            "tools": [{
+                                "name": "read_draft",
+                                "description": "Reads a chapter draft",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": { "chapter": { "type": "number" } }
+                                }
+                            }]
+                        }),
+                        "tools/call" => {
+                            let params = payload.params.unwrap_or_default();
+                            assert_eq!(
+                                params.get("name").and_then(|v| v.as_str()),
+                                Some("read_draft")
+                            );
+                            assert_eq!(params["arguments"]["chapter"], 1);
+                            json!({
+                                "content": [{ "type": "text", "text": "Chapter 1 text" }],
+                                "isError": false
+                            })
+                        }
+                        other => panic!("unexpected MCP method: {other}"),
+                    };
+                    router_srv
+                        .deliver_response(
+                            &req_id,
+                            &turn_id,
+                            JsonRpcResponse {
+                                jsonrpc: JsonRpcVersion,
+                                id: payload.id,
+                                result: Some(result),
+                                error: None,
+                            },
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            mcp_router.clone(),
+        );
+        mgr.set_local_endpoints(vec![endpoint]).await;
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_local".into(),
+            harness: "local".into(),
+            cwd_key: "novel/thr_local".into(),
+            agent_prompt: "You are an editor.".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local".into(),
+            turn_id: "turn_l1".into(),
+            prompt: "Edit chapter 1".into(),
+            prior_conversation: Some("Earlier context".into()),
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+
+        // Wait for Turn 1 to finish and enter IdleWarm.
+        let mut completed = false;
+        for _ in 0..100 {
+            if mgr.warm_sessions().await[0].state == WarmSessionState::IdleWarm {
+                completed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(completed, "Turn 1 should complete and enter IdleWarm");
+        assert_eq!(
+            spawner.count.load(Ordering::SeqCst),
+            0,
+            "local harness must never spawn a holder process"
+        );
+
+        let events1: Vec<RunnerRuntimeEvent> = outbox
+            .lock()
+            .await
+            .replay_after("turn_l1", 0)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.event)
+            .collect();
+        assert!(events1.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::Stream {
+                event: RunnerStreamEvent::ReasoningDelta { text, .. }
+            } if text.contains("Let me check")
+        )));
+        assert!(events1.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::Stream {
+                event: RunnerStreamEvent::TextDelta { text, .. }
+            } if text.contains("Done editing.")
+        )));
+        assert!(events1.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::ToolStart { name, .. } if name == "read_draft"
+        )));
+        assert!(events1.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::ToolEnd { name, is_error: false, .. } if name == "read_draft"
+        )));
+        assert!(events1.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::ResponseCompleted { response }
+                if response.provider == "local"
+                    && response.model == "qwen3:32b"
+                    && response.usage.input_tokens == 50
+                    && response.usage.output_tokens == 13
+        )));
+        assert!(events1.iter().any(|e| matches!(
+            e,
+            RunnerRuntimeEvent::TurnCompleted {
+                runner_kind,
+                external_session_ref: Some(ext),
+                ..
+            } if runner_kind == "local"
+                && ext.harness == "local"
+                && ext
+                    .installation_id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("inst_local_"))
+        )));
+        assert!(matches!(
+            events1.last(),
+            Some(RunnerRuntimeEvent::RunEnded {
+                status: RunEndedStatus::Ok,
+                ..
+            })
+        ));
+
+        // Turn 2 (warm): reuses in-memory conversation history.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local".into(),
+            turn_id: "turn_l2".into(),
+            prompt: "Follow up".into(),
+            prior_conversation: None,
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+
+        let mut completed2 = false;
+        for _ in 0..100 {
+            if mgr.warm_sessions().await[0].state == WarmSessionState::IdleWarm {
+                completed2 = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(completed2, "Turn 2 should complete and enter IdleWarm");
+
+        server.await.unwrap();
+        mcp_responder.abort();
+    }
+
+    #[tokio::test]
+    async fn local_harness_cancel_aborts_in_flight_sse_stream_and_runs_queued_prompt() {
+        use crate::protocol::{JsonRpcResponse, JsonRpcVersion, RunnerClientFrame};
+        use serde_json::json;
+        use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = format!("http://{addr}/v1");
+
+        let (stream_started_tx, stream_started_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            // Request 1: send headers + 1 SSE delta, then stall until client aborts.
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut sock).await;
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+            let chunk_data = "data: {\"choices\":[{\"delta\":{\"content\":\"Streaming...\"}}]}\n\n";
+            let chunk = format!("{:x}\r\n{}\r\n", chunk_data.len(), chunk_data);
+            sock.write_all(header.as_bytes()).await.unwrap();
+            sock.write_all(chunk.as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+            let _ = stream_started_tx.send(());
+
+            // Hold sock open until request 2 arrives (or timeout).
+            let (mut sock2, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .expect("queued prompt should hit server after cancel")
+                .unwrap();
+            drop(sock);
+            let _ = read_http_request(&mut sock2).await;
+            let sse2 = "data: {\"choices\":[{\"delta\":{\"content\":\"After cancel.\"}}]}\n\ndata: [DONE]\n\n";
+            let resp2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse2.len(),
+                sse2
+            );
+            sock2.write_all(resp2.as_bytes()).await.unwrap();
+        });
+
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mcp_router = McpRouter::new();
+        let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
+        mcp_router.attach_ws(ws_tx).await;
+        let router_srv = mcp_router.clone();
+        let mcp_responder = tokio::spawn(async move {
+            while let Some(frame) = ws_rx.recv().await {
+                if let RunnerClientFrame::McpRequest {
+                    req_id,
+                    turn_id,
+                    payload,
+                    ..
+                } = frame
+                {
+                    router_srv
+                        .deliver_response(
+                            &req_id,
+                            &turn_id,
+                            JsonRpcResponse {
+                                jsonrpc: JsonRpcVersion,
+                                id: payload.id,
+                                result: Some(json!({ "tools": [] })),
+                                error: None,
+                            },
+                        )
+                        .await;
+                }
+            }
+        });
+
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            MockSpawner::new(),
+            Arc::clone(&outbox),
+            mcp_router.clone(),
+        );
+        mgr.update_local_model_endpoints(BTreeMap::from([("qwen3:32b".into(), endpoint)]))
+            .await;
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_local_cancel".into(),
+            harness: "local".into(),
+            cwd_key: "novel/thr_local_cancel".into(),
+            agent_prompt: "prompt".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local_cancel".into(),
+            turn_id: "turn_c1".into(),
+            prompt: "hang please".into(),
+            prior_conversation: None,
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+
+        // Wait until the SSE stream is actively open and stalled.
+        stream_started_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Cancel in-flight SSE stream and immediately send a follow-up prompt.
+        mgr.cancel("thr_local_cancel", "turn_c1").await.unwrap();
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_local_cancel".into(),
+            turn_id: "turn_c2".into(),
+            prompt: "next turn".into(),
+            prior_conversation: None,
+            model: Some("qwen3:32b".into()),
+            effort: None,
+        })
+        .await
+        .unwrap();
+
+        // Verify turn_c2 completes quickly and settles to IdleWarm!
+        let mut settled = false;
+        for _ in 0..100 {
+            let events = outbox
+                .lock()
+                .await
+                .replay_after("turn_c2", 0)
+                .unwrap_or_default();
+            if events.iter().any(|e| {
+                matches!(
+                    e.event,
+                    RunnerRuntimeEvent::RunEnded {
+                        status: RunEndedStatus::Ok,
+                        ..
+                    }
+                )
+            }) && mgr.warm_sessions().await[0].state == WarmSessionState::IdleWarm
+            {
+                settled = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            settled,
+            "queued turn_c2 must complete cleanly after cancelling in-flight SSE stream"
+        );
+
+        server.await.unwrap();
+        mcp_responder.abort();
     }
 }

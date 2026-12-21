@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod keychain;
+pub mod local_llm;
 pub mod mcp_proxy;
 pub mod outbox;
 pub mod protocol;

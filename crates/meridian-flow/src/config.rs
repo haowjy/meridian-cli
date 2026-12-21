@@ -14,6 +14,145 @@ use crate::protocol::{InstallationCapabilities, InstallationInfo, WarmSessionInf
 
 pub const DEFAULT_SERVER_URL: &str = "https://meridianflow.app";
 
+pub const DEFAULT_LOCAL_ENDPOINTS: &[&str] = &[
+    "http://127.0.0.1:11434/v1",
+    "http://127.0.0.1:8080/v1",
+    "http://127.0.0.1:8000/v1",
+];
+
+/// Resolves configured OpenAI-compatible local model endpoints in precedence order:
+/// 1. `MERIDIAN_FLOW_LOCAL_ENDPOINTS` env var (comma-separated URLs)
+/// 2. `<home>/config.toml` (`local_endpoints = ["http://127.0.0.1:11434/v1", ...]`)
+/// 3. Default probe list (Ollama 11434, llama.cpp 8080, mlx-lm 8000)
+pub fn local_endpoints(home: &Path) -> Vec<String> {
+    if let Ok(raw) = std::env::var("MERIDIAN_FLOW_LOCAL_ENDPOINTS") {
+        let parsed: Vec<String> = raw
+            .split(',')
+            .filter_map(crate::local_llm::normalize_endpoint)
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    if let Some(from_file) = read_config_local_endpoints(&home.join("config.toml")) {
+        return from_file;
+    }
+    DEFAULT_LOCAL_ENDPOINTS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
+/// Reads `local_endpoints = [...]` from a top-level TOML file without requiring an extra
+/// crate dependency. Returns `None` if the file or key does not exist.
+fn read_config_local_endpoints(path: &Path) -> Option<Vec<String>> {
+    let raw = fs::read_to_string(path).ok()?;
+    parse_local_endpoints_toml(&raw)
+}
+
+fn parse_local_endpoints_toml(raw: &str) -> Option<Vec<String>> {
+    // Strip `# ...` comments outside quoted strings and locate top-level `local_endpoints = [...]`.
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut in_table = false;
+    for line in raw.lines() {
+        let stripped = strip_toml_comment(line);
+        let trimmed = stripped.trim();
+        if trimmed.starts_with('[') && !trimmed.starts_with("[[") && trimmed.ends_with(']') {
+            in_table = true;
+            continue;
+        }
+        if !in_table {
+            cleaned.push_str(stripped);
+            cleaned.push('\n');
+        }
+    }
+
+    let bytes = cleaned.as_bytes();
+    let key = "local_endpoints";
+    let mut offset = 0;
+    while let Some(rel) = cleaned[offset..].find(key) {
+        let start = offset + rel;
+        let line_start = cleaned[..start].rfind('\n').map_or(0, |i| i + 1);
+        if cleaned[line_start..start].trim().is_empty() {
+            let after_key = cleaned[start + key.len()..].trim_start();
+            if let Some(after_eq) = after_key.strip_prefix('=') {
+                let after_eq = after_eq.trim_start();
+                if let Some(rest) = after_eq.strip_prefix('[') {
+                    return parse_toml_string_array(rest);
+                }
+            }
+        }
+        offset = start + key.len();
+        if offset >= bytes.len() {
+            break;
+        }
+    }
+    None
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => escaped = true,
+            '"' if !in_single => in_double = !in_double,
+            '\'' if !in_double => in_single = !in_single,
+            '#' if !in_double && !in_single => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_toml_string_array(rest: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        match ch {
+            ' ' | '\t' | '\r' | '\n' | ',' => {
+                chars.next();
+            }
+            ']' => return Some(out),
+            '"' | '\'' => {
+                let quote = chars.next()?;
+                let mut value = String::new();
+                let mut escaped = false;
+                let mut closed = false;
+                for c in chars.by_ref() {
+                    if escaped {
+                        value.push(c);
+                        escaped = false;
+                        continue;
+                    }
+                    if quote == '"' && c == '\\' {
+                        escaped = true;
+                        continue;
+                    }
+                    if c == quote {
+                        closed = true;
+                        break;
+                    }
+                    value.push(c);
+                }
+                if !closed {
+                    return None;
+                }
+                if let Some(norm) = crate::local_llm::normalize_endpoint(&value) {
+                    out.push(norm);
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub fn default_home() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("MERIDIAN_FLOW_HOME") {
         return Ok(PathBuf::from(dir));
@@ -146,10 +285,30 @@ fn probe_cli_version(binary: &str) -> Option<String> {
     }
 }
 
-pub fn build_installations(
+pub async fn build_installations(
     home: &Path,
     machine_id: &str,
     warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
+) -> Result<Vec<InstallationInfo>> {
+    let endpoints = local_endpoints(home);
+    let discovered = crate::local_llm::discover_local_models(
+        &endpoints,
+        crate::local_llm::DEFAULT_DISCOVERY_TIMEOUT,
+    )
+    .await;
+    build_installations_with_local(
+        home,
+        machine_id,
+        warm_sessions_by_harness,
+        &discovered.models,
+    )
+}
+
+pub fn build_installations_with_local(
+    home: &Path,
+    machine_id: &str,
+    warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
+    local_models: &[String],
 ) -> Result<Vec<InstallationInfo>> {
     let detected = detect_clis();
     let mut out = Vec::new();
@@ -175,6 +334,28 @@ pub fn build_installations(
                 .unwrap_or_default(),
         });
     }
+    if !local_models.is_empty() {
+        let installation_id = load_or_create_installation_id(home, "local")?;
+        out.push(InstallationInfo {
+            machine_id: machine_id.to_owned(),
+            installation_id,
+            harness: "local".into(),
+            binary_version: Some("openai-compatible".into()),
+            capabilities: InstallationCapabilities {
+                streaming: Some(true),
+                resume: Some(true),
+                steer: Some(false),
+                mcp: Some(true),
+                models: Some(local_models.to_vec()),
+                extra: BTreeMap::new(),
+            },
+            verified_isolation: true,
+            warm_sessions: warm_sessions_by_harness
+                .get("local")
+                .cloned()
+                .unwrap_or_default(),
+        });
+    }
     Ok(out)
 }
 
@@ -194,4 +375,98 @@ pub fn find_holder_binary() -> PathBuf {
         }
     }
     PathBuf::from("meridian-hold")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn parses_local_endpoints_from_config_toml() {
+        let toml = r#"
+# User config
+local_endpoints = [
+  "http://127.0.0.1:11434/v1/", # Ollama
+  'http://127.0.0.1:8080/v1',
+]
+[other]
+local_endpoints = ["http://ignored:9999/v1"]
+"#;
+        assert_eq!(
+            parse_local_endpoints_toml(toml),
+            Some(vec![
+                "http://127.0.0.1:11434/v1".to_owned(),
+                "http://127.0.0.1:8080/v1".to_owned(),
+            ])
+        );
+        assert_eq!(
+            parse_local_endpoints_toml("local_endpoints = []"),
+            Some(vec![])
+        );
+        assert_eq!(parse_local_endpoints_toml("# nothing here"), None);
+    }
+
+    #[tokio::test]
+    async fn build_installations_advertises_discovered_local_models_with_verified_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let body = r#"{"data":[{"id":"qwen3:32b"},{"id":"gemma3:27b"}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let config_path = dir.path().join("config.toml");
+        fs::write(
+            &config_path,
+            format!("local_endpoints = [\"http://{addr}/v1\"]\n"),
+        )
+        .unwrap();
+
+        let discovered = crate::local_llm::discover_local_models(
+            &read_config_local_endpoints(&config_path).unwrap(),
+            crate::local_llm::DEFAULT_DISCOVERY_TIMEOUT,
+        )
+        .await;
+        server.await.unwrap();
+
+        let installations = build_installations_with_local(
+            dir.path(),
+            "mach_local",
+            &BTreeMap::new(),
+            &discovered.models,
+        )
+        .unwrap();
+        let local_inst = installations
+            .iter()
+            .find(|i| i.harness == "local")
+            .expect("expected local installation to be advertised");
+        assert!(local_inst.verified_isolation);
+        assert!(local_inst.installation_id.starts_with("inst_local_"));
+        assert_eq!(
+            local_inst.binary_version.as_deref(),
+            Some("openai-compatible")
+        );
+        assert_eq!(local_inst.capabilities.streaming, Some(true));
+        assert_eq!(local_inst.capabilities.resume, Some(true));
+        assert_eq!(local_inst.capabilities.steer, Some(false));
+        assert_eq!(local_inst.capabilities.mcp, Some(true));
+        assert_eq!(
+            local_inst.capabilities.models,
+            Some(vec!["qwen3:32b".into(), "gemma3:27b".into()])
+        );
+    }
 }

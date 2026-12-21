@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use tokio::sync::Mutex;
 
 use meridian_flow::{
-    auth, config, keychain, mcp_proxy,
+    auth, config, keychain, local_llm, mcp_proxy,
     outbox::TurnOutbox,
     service,
     session::{
@@ -118,6 +118,11 @@ async fn main() -> Result<()> {
             let machine_id = config::load_or_create_machine_id(&home)?;
             let logged_in = keychain::load_tokens(&home)?.is_some();
             let clis = config::detect_clis();
+            let local_models = local_llm::discover_local_models(
+                &config::local_endpoints(&home),
+                local_llm::DEFAULT_DISCOVERY_TIMEOUT,
+            )
+            .await;
             let svc = service::status().unwrap_or_else(|e| format!("unavailable ({e})"));
             println!("machineId:   {machine_id}");
             println!("machineName: {}", config::machine_name());
@@ -137,6 +142,11 @@ async fn main() -> Result<()> {
                         cli.verified_isolation
                     );
                 }
+            }
+            if local_models.models.is_empty() {
+                println!("localModels: none detected");
+            } else {
+                println!("localModels: {}", local_models.models.join(", "));
             }
             Ok(())
         }
@@ -257,9 +267,22 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let housekeeping = sessions.spawn_housekeeping(shutdown_rx.clone());
+    let auto_updater = std::env::var("MERIDIAN_FLOW_UPDATE_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(|url| {
+            updater::spawn_auto_update_loop(
+                url,
+                Arc::clone(&sessions),
+                shutdown_tx.clone(),
+                shutdown_rx.clone(),
+            )
+        });
+    let signal_shutdown_tx = shutdown_tx.clone();
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;
-        let _ = shutdown_tx.send(true);
+        let _ = signal_shutdown_tx.send(true);
     });
 
     let mut attempt: u32 = 0;
@@ -290,10 +313,19 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
                 }
             };
 
-        let installations = config::build_installations(
+        let discovered_local = local_llm::discover_local_models(
+            &config::local_endpoints(&home),
+            local_llm::DEFAULT_DISCOVERY_TIMEOUT,
+        )
+        .await;
+        sessions
+            .update_local_model_endpoints(discovered_local.model_endpoints)
+            .await;
+        let installations = config::build_installations_with_local(
             &home,
             &machine_id,
             &sessions.warm_sessions_by_harness().await,
+            &discovered_local.models,
         )?;
         let ws_cfg = WsClientConfig {
             server_url: server_url.clone(),
@@ -346,5 +378,8 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     tokio::time::sleep(Duration::from_millis(100)).await;
     ipc_server.abort();
     housekeeping.abort();
+    if let Some(handle) = auto_updater {
+        handle.abort();
+    }
     Ok(())
 }
