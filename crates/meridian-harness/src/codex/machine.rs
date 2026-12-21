@@ -288,7 +288,11 @@ impl Machine {
                     write_line(out, wire::method_not_found_response(&id));
                 }
             }
-            IncomingMessage::Notification(notif) => self.on_notification(notif, out),
+            IncomingMessage::Notification { thread_id, notif } => {
+                if thread_id.is_none_or(|id| self.owns_thread(&id)) {
+                    self.on_notification(notif, out);
+                }
+            }
             IncomingMessage::OtherNotification => {
                 self.ignored.unknown += 1;
             }
@@ -502,6 +506,19 @@ impl Machine {
         );
     }
 
+    /// Whether `thread_id` is this session's thread: the bound thread once ready, or the
+    /// thread being resumed while `thread/resume` replays it. Subagent threads the model
+    /// spawns report on the same connection and must not touch this turn or its usage.
+    fn owns_thread(&self, thread_id: &str) -> bool {
+        match &self.handshake {
+            Handshake::Ready { thread_id: own } => own == thread_id,
+            Handshake::StartingThread {
+                is_resume: true, ..
+            } => self.config.resume_thread_id.as_deref() == Some(thread_id),
+            _ => false,
+        }
+    }
+
     fn on_notification(&mut self, notif: Notification, out: &mut Vec<Output>) {
         // Track cumulative thread usage even outside an active turn (e.g. during
         // `thread/resume` replay) so the next turn's delta starts from the resumed total.
@@ -600,10 +617,17 @@ impl Machine {
                 }
             }
             Notification::TurnCompleted {
+                turn_id,
                 status,
                 error_message,
                 usage,
             } => {
+                let other_turn = self.active_turn.as_ref().is_some_and(
+                    |turn| matches!((&turn.turn_id, &turn_id), (Some(own), Some(id)) if own != id),
+                );
+                if other_turn {
+                    return;
+                }
                 let Some(turn) = self.active_turn.take() else {
                     return;
                 };

@@ -42,8 +42,11 @@ pub fn local_endpoints(home: &Path) -> Vec<String> {
             return parsed;
         }
     }
-    if let Some(from_file) = read_config_local_endpoints(&home.join("config.toml")) {
-        return from_file;
+    if let Some(from_file) = read_user_config(&home.join("config.toml")).local_endpoints {
+        return from_file
+            .iter()
+            .filter_map(|e| crate::local_llm::normalize_endpoint(e))
+            .collect();
     }
     DEFAULT_LOCAL_ENDPOINTS
         .iter()
@@ -51,25 +54,18 @@ pub fn local_endpoints(home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Reads `<home>/config.toml`. A missing file is an empty config; a file that does not
+/// parse is reported and then treated as empty, so a typo never stops the daemon.
 fn read_user_config(path: &Path) -> UserConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return UserConfig::default();
     };
-    parse_user_config_toml(&raw).unwrap_or_default()
-}
-
-fn parse_user_config_toml(raw: &str) -> Option<UserConfig> {
-    toml::from_str(raw).ok()
-}
-
-fn read_config_local_endpoints(path: &Path) -> Option<Vec<String>> {
-    let raw = fs::read_to_string(path).ok()?;
-    let cfg = parse_user_config_toml(&raw)?;
-    cfg.local_endpoints.map(|endpoints| {
-        endpoints
-            .into_iter()
-            .filter_map(|e| crate::local_llm::normalize_endpoint(&e))
-            .collect()
+    toml::from_str(&raw).unwrap_or_else(|err| {
+        eprintln!(
+            "meridian-flow: ignoring {} because it is not valid: {err}",
+            path.display()
+        );
+        UserConfig::default()
     })
 }
 
@@ -228,7 +224,9 @@ pub fn detect_clis() -> Vec<DetectedCli> {
             harness: "codex",
             binary,
             version: Some(version),
-            verified_isolation: true,
+            // Codex 0.179 runs any MCP tool annotated `readOnlyHint` (from the user's own
+            // `~/.codex/config.toml` servers) without an elicitation the driver could decline.
+            verified_isolation: false,
         });
     }
 
@@ -404,7 +402,7 @@ local_endpoints = [
 [other]
 local_endpoints = ["http://ignored:9999/v1"]
 "#;
-        let cfg = parse_user_config_toml(toml).expect("valid config.toml");
+        let cfg = toml::from_str::<UserConfig>(toml).expect("valid config.toml");
         let normalized: Vec<String> = cfg
             .local_endpoints
             .unwrap()
@@ -426,11 +424,11 @@ local_endpoints = ["http://ignored:9999/v1"]
             ])
         );
 
-        let empty = parse_user_config_toml("local_endpoints = []").unwrap();
+        let empty = toml::from_str::<UserConfig>("local_endpoints = []").unwrap();
         assert_eq!(empty.local_endpoints, Some(vec![]));
         assert!(empty.local_model_names.is_empty());
 
-        let blank = parse_user_config_toml("# nothing here").unwrap();
+        let blank = toml::from_str::<UserConfig>("# nothing here").unwrap();
         assert_eq!(blank.local_endpoints, None);
         assert!(blank.local_model_names.is_empty());
     }
@@ -464,7 +462,7 @@ local_endpoints = ["http://ignored:9999/v1"]
         .unwrap();
 
         let discovered = crate::local_llm::discover_local_models(
-            &read_config_local_endpoints(&config_path).unwrap(),
+            &local_endpoints(dir.path()),
             crate::local_llm::DEFAULT_DISCOVERY_TIMEOUT,
         )
         .await;

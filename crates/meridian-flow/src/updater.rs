@@ -22,7 +22,7 @@ use crate::session::SessionManager;
 pub const DEFAULT_AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const DEFAULT_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Update manifest served at `--update-url`.
+/// Update manifest served at `MERIDIAN_FLOW_UPDATE_URL`.
 ///
 /// Both `url` and `holder_url` point directly to raw platform binaries (for example
 /// `meridian-flow-<target>[.exe]` and `meridian-hold-<target>[.exe]`), not `.tar.gz`/`.zip`

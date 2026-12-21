@@ -499,6 +499,80 @@ fn thread_resume_error_falls_back_to_thread_start_and_drops_history_outside_turn
 }
 
 #[test]
+fn subagent_thread_notifications_never_touch_the_parent_turn() {
+    let mut machine = Machine::default();
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "spawn a subagent".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 2, "result": {"thread": {"id": "thr-parent"}}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 3, "result": {"turn": {"id": "turn-parent"}}})),
+        &mut written,
+        &mut events,
+    );
+    events.clear();
+
+    // Codex 0.179 reports a `collaboration.spawn_agent` subagent's own thread on the same
+    // connection while the parent turn is still running.
+    for msg in [
+        json!({"method": "turn/started", "params": {"threadId": "thr-sub", "turn": {"id": "turn-sub", "status": "inProgress"}}}),
+        json!({"method": "item/agentMessage/delta", "params": {"threadId": "thr-sub", "turnId": "turn-sub", "itemId": "m-sub", "delta": "SUB_OK"}}),
+        json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "thr-sub", "turnId": "turn-sub", "tokenUsage": {"total": {"inputTokens": 900, "outputTokens": 90}}}}),
+        json!({"method": "turn/completed", "params": {"threadId": "thr-sub", "turn": {"id": "turn-sub", "status": "completed", "items": []}}}),
+    ] {
+        step_machine(&mut machine, stdout(msg), &mut written, &mut events);
+    }
+    assert!(events.is_empty(), "subagent events leaked: {events:?}");
+    assert!(machine.turn_active());
+
+    for msg in [
+        json!({"method": "item/agentMessage/delta", "params": {"threadId": "thr-parent", "turnId": "turn-parent", "itemId": "m-1", "delta": "PARENT"}}),
+        json!({"method": "thread/tokenUsage/updated", "params": {"threadId": "thr-parent", "turnId": "turn-parent", "tokenUsage": {"total": {"inputTokens": 10, "outputTokens": 2}}}}),
+        json!({"method": "turn/completed", "params": {"threadId": "thr-parent", "turn": {"id": "turn-parent", "status": "completed", "items": []}}}),
+    ] {
+        step_machine(&mut machine, stdout(msg), &mut written, &mut events);
+    }
+    let ended = events
+        .iter()
+        .find_map(|ev| match ev {
+            HarnessEvent::TurnEnded {
+                outcome,
+                final_text,
+                usage,
+                ..
+            } => Some((*outcome, final_text.clone(), *usage)),
+            _ => None,
+        })
+        .expect("parent turn ends on its own turn/completed");
+    assert_eq!(ended.0, TurnOutcome::Ok);
+    assert_eq!(ended.1.as_deref(), Some("PARENT"));
+    assert_eq!(ended.2.input_tokens, 10);
+    assert_eq!(ended.2.output_tokens, 2);
+    assert!(!machine.turn_active());
+}
+
+#[test]
 fn reasoning_deltas_and_failed_turn_and_overlapping_turn_and_exit_work() {
     let mut machine = Machine::default();
     let mut written = Vec::new();
@@ -675,6 +749,7 @@ fn plan_launch_emits_toml_quoted_mcp_and_lockdown_flags() {
         "features.unified_exec=false",
         "tools.web_search=false",
         "features.plugins=false",
+        "features.apps=false",
     ] {
         assert!(args.contains(&expected.to_owned()), "missing {expected}");
     }

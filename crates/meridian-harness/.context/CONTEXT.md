@@ -129,10 +129,22 @@ for `codex app-server --stdio`:
 - **Lockdown & approvals:** `codex::plan_launch` with `lockdown: true` passes
   `-c sandbox_mode="read-only"`, `-c approval_policy="on-request"`,
   `-c features.shell_tool=false`, `-c features.unified_exec=false`,
-  `-c tools.web_search=false`, and `-c features.plugins=false`. In-band,
-  `mcpServer/elicitation/request` accepts only servers listed in `allowed_mcp_servers` and
-  declines all others; `*/requestApproval` (`fileChange`, `commandExecution`, etc.) always
-  replies `{"decision":"decline"}`; any other server request receives JSON-RPC `-32601`.
+  `-c tools.web_search=false`, `-c features.plugins=false`, and `-c features.apps=false`
+  (without it the ChatGPT connectors in `codex_apps` — Gmail, Drive, GitHub — run with no
+  approval). In-band, `mcpServer/elicitation/request` accepts only servers listed in
+  `allowed_mcp_servers` and declines all others; `*/requestApproval` (`fileChange`,
+  `commandExecution`, etc.) always replies `{"decision":"decline"}`; any other server
+  request receives JSON-RPC `-32601`.
+- **Not isolated:** Codex 0.179 calls an MCP tool annotated `readOnlyHint` with no
+  elicitation, so a read-only tool on a server in the user's own `~/.codex/config.toml`
+  runs unasked, and the user's `~/.codex/AGENTS.md` is still injected. Flow advertises
+  Codex with `verifiedIsolation: false`. Passing Flow's tools as `dynamicTools` on a
+  `thread/start` with `isolatedDynamicTools: true` would strip inherited MCP servers and
+  could earn the badge; that is not built.
+- **Thread filter:** one app-server connection reports every thread it loaded, including
+  subagent threads the model starts with `collaboration.spawn_agent`. Notifications whose
+  `threadId` is not this session's thread are dropped, and `turn/completed` must name the
+  active turn, so a subagent's turn never ends or bills the parent's.
 - **Interrupt & usage:** `Intent::Interrupt` settles a queued turn immediately during
   handshake (never sending `turn/start`) or sends `turn/interrupt` `{threadId, turnId}` once
   active. Per-turn token usage is derived from the `thread/tokenUsage/updated` total delta

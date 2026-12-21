@@ -14,10 +14,24 @@ pub enum Parsed<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum IncomingMessage {
     Response(RpcResponse),
-    McpElicitationRequest { id: Value, server_name: String },
-    ApprovalRequest { id: Value, method: String },
-    OtherRequest { id: Value, method: String },
-    Notification(Notification),
+    McpElicitationRequest {
+        id: Value,
+        server_name: String,
+    },
+    ApprovalRequest {
+        id: Value,
+        method: String,
+    },
+    OtherRequest {
+        id: Value,
+        method: String,
+    },
+    /// `thread_id` is the notification's `params.threadId`. One app-server connection
+    /// carries every thread it loaded, including subagent threads the model spawns.
+    Notification {
+        thread_id: Option<String>,
+        notif: Notification,
+    },
     OtherNotification,
 }
 
@@ -40,6 +54,7 @@ pub enum Notification {
         turn_id: Option<String>,
     },
     TurnCompleted {
+        turn_id: Option<String>,
         status: String,
         error_message: Option<String>,
         usage: Option<Usage>,
@@ -119,7 +134,10 @@ pub fn parse_incoming(line: &str) -> Parsed<IncomingMessage> {
         (Some(method), None) => {
             let params = obj.get("params");
             match parse_notification(method, params) {
-                Some(notif) => Parsed::Line(IncomingMessage::Notification(notif)),
+                Some(notif) => Parsed::Line(IncomingMessage::Notification {
+                    thread_id: params.and_then(|p| str_field(p, "threadId")),
+                    notif,
+                }),
                 None => Parsed::Line(IncomingMessage::OtherNotification),
             }
         }
@@ -153,6 +171,9 @@ fn parse_notification(method: &str, params: Option<&Value>) -> Option<Notificati
         }
         "turn/completed" => {
             let turn = params.and_then(|p| p.get("turn"));
+            let turn_id = turn
+                .and_then(|t| str_field(t, "id"))
+                .filter(|s| !s.is_empty());
             let status = turn
                 .and_then(|t| str_field(t, "status"))
                 .unwrap_or_else(|| "failed".to_owned());
@@ -169,6 +190,7 @@ fn parse_notification(method: &str, params: Option<&Value>) -> Option<Notificati
                 .and_then(|t| t.get("usage"))
                 .and_then(parse_usage_object);
             Some(Notification::TurnCompleted {
+                turn_id,
                 status,
                 error_message,
                 usage,

@@ -127,6 +127,7 @@ pub fn plan_launch(req: &CodexLaunchRequest) -> Recipe {
             "features.unified_exec=false",
             "tools.web_search=false",
             "features.plugins=false",
+            "features.apps=false",
         ] {
             argv.push(OsString::from("-c"));
             argv.push(OsString::from(flag));
