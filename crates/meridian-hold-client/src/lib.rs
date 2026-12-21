@@ -275,7 +275,13 @@ fn parse_record(line: &[u8]) -> Result<(u64, Body)> {
         "exit" => {
             let mut fields = std::str::from_utf8(bytes)?.split_whitespace();
             let kind = fields.next().context("invalid exit")?;
-            let n = fields.next().context("missing exit status")?.parse()?;
+            // Windows exit codes are a DWORD (NTSTATUS crash codes exceed i32::MAX); keep
+            // their bit pattern, as Windows itself does when it reports them signed.
+            let raw = fields.next().context("missing exit status")?;
+            let n = match raw.parse::<i32>() {
+                Ok(n) => n,
+                Err(_) => raw.parse::<u32>()? as i32,
+            };
             let incomplete_cleanup = match (fields.next(), fields.next(), fields.next()) {
                 (Some("group"), Some("clean"), None) => false,
                 (Some("group"), Some("left"), None) | (None, None, None) => true,
@@ -399,6 +405,15 @@ mod tests {
         // Partial tail returns Ok(None)
         assert!(reader.next_record().unwrap().is_none());
         assert_eq!(reader.seq, 6);
+    }
+
+    #[test]
+    fn windows_ntstatus_exit_code_parses() {
+        let (_, body) = parse_record(b"7 exit 27\tcode 3221225786 group clean\t!\n").unwrap();
+        match body {
+            Body::Log(LogRecord::Exit(exit)) => assert_eq!(exit.code, Some(0xC000_013Au32 as i32)),
+            other => panic!("expected exit record, got {other:?}"),
+        }
     }
 
     #[test]

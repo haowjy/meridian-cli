@@ -1,11 +1,14 @@
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs::{File, OpenOptions},
+    fs::{self, DirBuilder, File, OpenOptions, Permissions},
     io,
     os::{
         fd::AsRawFd,
-        unix::{fs::OpenOptionsExt, process::CommandExt},
+        unix::{
+            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+            process::CommandExt,
+        },
     },
     path::Path,
     process::{Child, Command, Stdio},
@@ -34,6 +37,7 @@ pub fn start(
     argv: &[String],
     env: BTreeMap<String, OsString>,
 ) -> Result<Launch> {
+    prepare_socket_dir(socket)?;
     let file = OpenOptions::new()
         .create_new(true)
         .read(true)
@@ -74,6 +78,33 @@ pub fn start(
         .spawn()
         .with_context(|| format!("starting {}", holder.display()))?;
     Ok(Launch { child, _lock: file })
+}
+
+/// The holder refuses to bind unless the socket's directory is owned by this user with
+/// mode exactly 0700, so the launcher creates it that way (and repairs an older 0755 one).
+fn prepare_socket_dir(socket: &Path) -> Result<()> {
+    let dir = socket
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .context("holder socket path has no directory")?;
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    ensure!(
+        meta.is_dir() && meta.uid() == unsafe { libc::geteuid() },
+        "holder socket directory {} is not a directory owned by this user",
+        dir.display()
+    );
+    if meta.mode() & 0o7777 != 0o700 {
+        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 pub fn lock_status(log: &Path) -> Result<Lock> {
@@ -177,4 +208,23 @@ pub async fn warm_deadline(socket: &mut UnixStream, deadline_ms: u64) -> Result<
         return Err(err);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_dir_is_created_or_repaired_to_0700() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fresh = tmp.path().join("run/hold");
+        prepare_socket_dir(&fresh.join("x.sock")).unwrap();
+        assert_eq!(fs::metadata(&fresh).unwrap().mode() & 0o7777, 0o700);
+
+        let loose = tmp.path().join("loose");
+        fs::create_dir(&loose).unwrap();
+        fs::set_permissions(&loose, Permissions::from_mode(0o755)).unwrap();
+        prepare_socket_dir(&loose.join("x.sock")).unwrap();
+        assert_eq!(fs::metadata(&loose).unwrap().mode() & 0o7777, 0o700);
+    }
 }
