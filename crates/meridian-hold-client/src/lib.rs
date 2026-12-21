@@ -91,8 +91,8 @@ pub fn socket_path_for_log(socket_dir: &Path, log: &Path) -> PathBuf {
 }
 
 /// Spawns `meridian-hold`, polls for admission while watching for early holder exit,
-/// drops the launcher lock immediately upon admission, and reaps the holder child in
-/// the background when it exits so no zombies accumulate.
+/// drops the launcher lock once admission settles, and reaps the holder child in the
+/// background when it exits so no zombies accumulate.
 pub async fn spawn_and_admit(
     holder: &Path,
     log: &Path,
@@ -102,44 +102,51 @@ pub async fn spawn_and_admit(
     env: BTreeMap<String, OsString>,
     timeout: Duration,
 ) -> Result<Admission> {
-    let mut launch = start(holder, log, endpoint, cwd, argv, env)?;
+    let Launch { mut child, _lock } = start(holder, log, endpoint, cwd, argv, env)?;
+    let admitted = admit_spawned(&mut child, log, endpoint, timeout).await;
+    // The holder owns the run log lock from here on.
+    drop(_lock);
+    tokio::task::spawn_blocking(move || {
+        let _ = child.wait();
+    });
+    admitted
+}
+
+async fn admit_spawned(
+    child: &mut std::process::Child,
+    log: &Path,
+    endpoint: &Path,
+    timeout: Duration,
+) -> Result<Admission> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(adm) = admit(endpoint).await? {
-            // Release the launcher's copy of the lock fd immediately on admission;
-            // the holder now owns the run log lock.
-            drop(launch._lock);
-            let mut child = launch.child;
-            tokio::task::spawn_blocking(move || {
-                let _ = child.wait();
-            });
+            // The endpoint's peer pid is checked against the pid the greeting reports;
+            // only the pid we spawned proves the greeting came from our holder.
+            ensure!(
+                adm.identity.holder == child.id(),
+                "holder admission came from pid {}, not the spawned holder {}",
+                adm.identity.holder,
+                child.id()
+            );
             return Ok(adm);
         }
-        if let Some(status) = launch.child.try_wait()? {
-            let diag = read_holder_stderr(log);
-            if diag.is_empty() {
-                bail!("meridian-hold exited before admission ({status})");
-            }
-            bail!("meridian-hold exited before admission ({status}): {diag}");
-        }
-        if Instant::now() >= deadline {
-            let mut child = launch.child;
-            tokio::task::spawn_blocking(move || {
-                let _ = child.wait();
-            });
-            let diag = read_holder_stderr(log);
-            if diag.is_empty() {
-                bail!(
-                    "timed out waiting for meridian-hold admission after {} ms",
-                    timeout.as_millis()
-                );
-            }
-            bail!(
-                "timed out waiting for meridian-hold admission after {} ms: {diag}",
+        let failure = if let Some(status) = child.try_wait()? {
+            format!("meridian-hold exited before admission ({status})")
+        } else if Instant::now() >= deadline {
+            format!(
+                "timed out waiting for meridian-hold admission after {} ms",
                 timeout.as_millis()
-            );
+            )
+        } else {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
+        };
+        let diag = read_holder_stderr(log);
+        if diag.is_empty() {
+            bail!("{failure}");
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        bail!("{failure}: {diag}");
     }
 }
 
