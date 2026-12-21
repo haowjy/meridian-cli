@@ -12,7 +12,7 @@ workspace = true
 crash-points = []
 
 [[bin]]
-name = "meridian"
+name = "meridian-next"
 path = "src/main.rs"
 
 [[bin]]
