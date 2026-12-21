@@ -1,5 +1,5 @@
 use crate::{
-    log::{CAP, Input, Log},
+    log::{Input, Lines, Log},
     platform::{self, Harness, PollFd},
 };
 use std::io::{self, Read, Write};
@@ -9,55 +9,38 @@ use std::os::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[derive(Default)]
-struct Lines {
-    prefix: Vec<u8>,
-    len: u64,
-    eof: bool,
+fn read_lines(
+    lines: &mut Lines,
+    pipe: &mut impl Read,
+    max: usize,
+    kind: &str,
+    log: &mut Log,
+) -> io::Result<usize> {
+    let mut buf = [0; 16384];
+    let limit = max.min(buf.len());
+    let n = pipe.read(&mut buf[..limit])?;
+    lines.eof = n == 0;
+    lines.push_bytes(&buf[..n], kind, log)?;
+    Ok(n)
 }
-impl Lines {
-    fn read(
-        &mut self,
-        pipe: &mut impl Read,
-        max: usize,
-        kind: &str,
-        log: &mut Log,
-    ) -> io::Result<usize> {
-        let mut buf = [0; 16384];
-        let limit = max.min(buf.len());
-        let n = pipe.read(&mut buf[..limit])?;
-        self.eof = n == 0;
-        for part in buf[..n].split_inclusive(|&b| b == b'\n') {
-            let bytes = part.strip_suffix(b"\n").unwrap_or(part);
-            self.len += bytes.len() as u64;
-            self.prefix
-                .extend_from_slice(&bytes[..bytes.len().min(CAP - self.prefix.len())]);
-            if bytes.len() != part.len() {
-                log.record(kind, self.len, &self.prefix)?;
-                self.len = 0;
-                self.prefix.clear();
-            }
+
+fn drain_harness(
+    lines: &mut Lines,
+    pipe: &mut (impl Read + AsRawFd),
+    kind: &str,
+    log: &mut Log,
+) -> io::Result<()> {
+    // A descendant can keep writing forever: only bytes already queued at
+    // exit can belong to the harness, and waiting for EOF can deadlock.
+    let mut n = platform::queued(pipe.as_raw_fd())?;
+    while n > 0 {
+        let count = read_lines(lines, pipe, n, kind, log)?;
+        if count == 0 {
+            break;
         }
-        Ok(n)
+        n -= count;
     }
-    fn drain_harness(
-        &mut self,
-        pipe: &mut (impl Read + AsRawFd),
-        kind: &str,
-        log: &mut Log,
-    ) -> io::Result<()> {
-        // A descendant can keep writing forever: only bytes already queued at
-        // exit can belong to the harness, and waiting for EOF can deadlock.
-        let mut n = platform::queued(pipe.as_raw_fd())?;
-        while n > 0 {
-            let count = self.read(pipe, n, kind, log)?;
-            if count == 0 {
-                break;
-            }
-            n -= count;
-        }
-        Ok(())
-    }
+    Ok(())
 }
 
 struct Writer {
@@ -165,8 +148,8 @@ pub fn run(
     let mut check_path = Instant::now();
     loop {
         if let Some(status) = group.exited()? {
-            out.drain_harness(&mut stdout, "out", log)?;
-            err.drain_harness(&mut stderr, "err", log)?;
+            drain_harness(&mut out, &mut stdout, "out", log)?;
+            drain_harness(&mut err, &mut stderr, "err", log)?;
             let outcome = match group.finish() {
                 Ok(true) => "clean",
                 Ok(false) => "left",
@@ -231,10 +214,10 @@ pub fn run(
             }
         }
         if fds[1].ready() {
-            out.read(&mut stdout, usize::MAX, "out", log)?;
+            read_lines(&mut out, &mut stdout, usize::MAX, "out", log)?;
         }
         if fds[2].ready() {
-            err.read(&mut stderr, usize::MAX, "err", log)?;
+            read_lines(&mut err, &mut stderr, usize::MAX, "err", log)?;
         }
         if fds[3].ready() {
             let w = writer.as_mut().unwrap();

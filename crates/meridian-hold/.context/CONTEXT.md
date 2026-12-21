@@ -48,7 +48,7 @@ invalidate it: merely adding LF could complete a record that never committed.
 
 | Kind | Bytes |
 |---|---|
-| start | `holder_pid holder_birth harness_pid harness_birth pgid`; space-separated ASCII. Holder PID also names its session and its own group; pgid names the separate harness group. Linux birth is boot UUID:start ticks; Darwin is seconds:zero-padded microseconds since epoch. |
+| start | `holder_pid holder_birth harness_pid harness_birth pgid`; space-separated ASCII. Holder PID also names its session and its own group; pgid names the separate harness group (on Windows, `harness_pid`). Linux birth is `boot_uuid:start_ticks`; Darwin is `seconds:zero-padded_microseconds`; Windows is `ft:<u64>` (64-bit `FILETIME` from `GetProcessTimes`). |
 | in | Accepted stdin payload without LF; no truncation. Acceptance does **not** prove delivery. |
 | out, err | Harness stdout or stderr. Cross-stream order is handling order, not a reconstructed emission time. |
 | close, stop | Empty. |
@@ -136,6 +136,18 @@ If the holder dies before logging exit, status cannot be recovered.
 | A surviving group member prevents cleanup certification | failed_group_cleanup_is_recorded |
 | A Linux worker that starts its own session survives | adopted_detached_worker_survives |
 
-Windows compiles a refusal, not a weaker protocol: suspended creation and
-resume, job assignment, lock-byte handoff and local IPC must work together
-before it can launch a harness there.
+## Windows
+
+Launch `meridian-hold LOG_PATH PIPE_NAME -- PROGRAM [ARG...]`.
+
+**Ownership (two-byte `LockFileEx` handoff).** Windows does not share Unix `flock` across inherited handles cleanly, so ownership uses two non-blocking exclusive 1-byte `LockFileEx` (`LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY`) locks at fixed high offsets past any log data:
+- Byte A (`u64::MAX - 2`, `0xFFFF_FFFF_FFFF_FFFD`): held by the launcher.
+- Byte B (`u64::MAX - 1`, `0xFFFF_FFFF_FFFF_FFFE`): held by `meridian-hold`.
+
+The launcher creates/opens `LOG_PATH` with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`, locks byte A, and starts `meridian-hold`. `meridian-hold` opens `LOG_PATH` with the same share mode (non-inheritable), locks byte B, then probes byte A: if byte A is already free, the launcher died before handoff and `meridian-hold` aborts without starting the harness. After receiving its first `OK 2 ...` admission reply (or observing holder exit), the launcher drops byte A. Any client checks liveness by probing both byte A and byte B non-blocking: `ERROR_LOCK_VIOLATION` on either means the launcher or holder is alive.
+
+**Start fence and Job Object.** `meridian-hold` binds the named pipe (`PIPE_NAME`, `PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED`, `FILE_FLAG_FIRST_PIPE_INSTANCE` on the initial instance, `PIPE_REJECT_REMOTE_CLIENTS`, unlimited instances so a concurrent writer receives `BUSY\n` and is disconnected while the active writer remains connected). It creates a Job Object with `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, creates overlapped internal stdio pipes whose child ends are restricted via `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` (the log handle is never inherited), spawns the harness with `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, assigns it to the Job Object, records `start` (with `ft:<u64>` birth times), and only then calls `ResumeThread`.
+
+**Signals and exit fence.** Protocol v2 framing (`I`, `C`, `D`, `S`, `T`), log format, and handoff fence match Unix. `S 9` calls `TerminateJobObject`; `S 2`/`S 15` attempt `GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, harness_pid)`; `T` appends `stop`, attempts graceful stop, and escalates to `TerminateJobObject` after the grace period. When the harness process exits (`GetExitCodeProcess`), the holder cancels pending output reads (harvesting completed bytes), drains already-buffered bytes via `PeekNamedPipe`, calls `TerminateJobObject` and polls `JobObjectBasicAccountingInformation.ActiveProcesses == 0` up to 200 ms (`clean` vs `left`), appends `exit` (`code N group RESULT`), flushes (`FlushFileBuffers`), and releases byte B.
+
+Windows proofs live in `tests/windows.rs` (`cargo test --locked -p meridian-hold` on Windows): `start_fence_and_io_frames`, `concurrent_writer_refused_and_stop_escalates`, `launcher_dead_before_handoff_aborts`, `lock_handoff_and_alive_check`, `job_object_cleans_up_descendants`, `cache_deadline_closes_stdin`, `close_frame_drains_queued_inputs`.

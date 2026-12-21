@@ -1,4 +1,3 @@
-#[cfg(unix)]
 mod log;
 mod platform;
 #[cfg(unix)]
