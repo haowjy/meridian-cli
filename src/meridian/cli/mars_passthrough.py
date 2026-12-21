@@ -13,7 +13,6 @@ from typing import TextIO
 
 from meridian.lib.catalog.mars_cli import (
     MARS_SYNCING_COMMANDS,
-    MARS_UPGRADE_HINT,
     is_project_not_found,
     mars_content_args,
     mars_location,
@@ -44,7 +43,6 @@ class MarsPassthroughRequest:
     # ``mars_env(delivers_agents=...)``: from config only for a command that syncs, so a
     # malformed Meridian config cannot break the read-only ones used to repair it.
     delivers_agents: tuple[str, ...] | None = None
-    user_scope: bool = False
     # Where Mars's walk-up starts (``--root X``, typed or Meridian's project), for the probe.
     root_args: tuple[str, ...] = ()
     needs_project: bool = False
@@ -141,7 +139,6 @@ def parse_mars_passthrough(
         mars_args=tuple(mars_args),
         wants_json=wants_json,
         cwd=location.cwd,
-        user_scope=user_scope,
         root_args=root_args,
         needs_project=not user_scope and not wants_help and subcommand in _AUTO_INIT_COMMANDS,
         delivers_agents=delivers_agents,
@@ -174,18 +171,6 @@ def _refusal(
     wants_meta = any(arg in {"-h", "--help", "-V", "--version"} for arg in request.mars_args)
     if not wants_meta and (version_err := mars_version_error(request.command[0])) is not None:
         return version_err
-    if request.user_scope:
-        # An older Mars rejects the flag with clap's usage error; say what to upgrade instead.
-        probe = run(
-            [request.command[0], "--user", "--help"],
-            cwd=request.cwd,
-            env=mars_env(),
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if probe.returncode != 0:
-            return f"the installed Mars does not accept --user. {MARS_UPGRADE_HINT}"
     if request.needs_project:
         # `doctor` writes nothing and, like every command that is not a lookup, fails with
         # `project_not_found` when no project encloses where Mars looks.
