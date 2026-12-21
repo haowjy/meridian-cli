@@ -413,7 +413,8 @@ What Meridian maps for you:
   It confines shell commands, but the project and `/tmp` stay writable; file tools are unverified.
   `--sandbox danger-full-access` with unset `approval` adds `toolPermission: "always-proceed"`
   to `--settings`, which disables `agy`'s default terminal sandbox and also skips approval
-  prompts (`deny` rules still apply). `approval: never` already disables the sandbox via
+  prompts (`deny` rules still apply). A `toolPermission` you pass in your own `--settings`
+  after `--` wins. `approval: never` already disables the sandbox via
   `--dangerously-skip-permissions`. Explicit `approval: auto` keeps the terminal sandbox on.
 - **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`,
   `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to

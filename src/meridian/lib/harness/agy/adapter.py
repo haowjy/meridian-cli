@@ -369,11 +369,23 @@ _APPROVAL_LINES: dict[str, tuple[ReportStatus, str]] = {
 }
 
 
+_FULL_ACCESS_LINES: dict[str, tuple[ReportStatus, str]] = {
+    "never": ("native", "--dangerously-skip-permissions disables agy's terminal sandbox"),
+    "auto": (
+        "unsupported",
+        "agy --mode auto requires the terminal sandbox; use approval: never or leave "
+        "approval unset for full access",
+    ),
+    "confirm": ("unsupported", "agy has no unsandboxed mode that keeps approval: confirm"),
+}
+
+
 def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     policy = spec.permission_policy
     assert isinstance(spec, AgyLaunchSpec)
-    unsandboxed_via_settings = bool(spec.permissions and spec.permissions.unsandboxed)
-    unsandboxed = policy.approval == "never" or unsandboxed_via_settings
+    unsandboxed = policy.approval == "never" or bool(
+        spec.permissions and spec.permissions.unsandboxed
+    )
     reported: list[ReportLine] = []
     if policy.approval in _APPROVAL_LINES:
         status, note = _APPROVAL_LINES[policy.approval]
@@ -392,37 +404,13 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
                 ),
             )
         )
-    elif policy.sandbox == "danger-full-access":
-        if policy.approval == "never":
-            status = "native"
-            note = "--dangerously-skip-permissions disables agy's terminal sandbox"
-        elif policy.approval == "default" and unsandboxed_via_settings:
-            status = "partial"
-            note = (
-                "--settings toolPermission=always-proceed disables agy's terminal sandbox "
-                "and skips approval prompts"
-            )
-        elif policy.approval == "default":
-            status = "unsupported"
-            note = (
-                "cannot merge toolPermission=always-proceed into unreadable --settings; "
-                "agy's default sandbox remains on"
-            )
-        elif policy.approval == "auto":
-            status = "unsupported"
-            note = (
-                "agy --mode auto requires the terminal sandbox; use approval: never or leave "
-                "approval unset for full access"
-            )
-        elif policy.approval == "confirm":
-            status = "unsupported"
-            note = "agy has no unsandboxed mode that keeps approval: confirm"
-        else:
-            status = "unsupported"
-            note = f"not projected for agy under approval: {policy.approval}"
+    elif policy.sandbox == "danger-full-access" and policy.approval in _FULL_ACCESS_LINES:
+        # Under approval: default the compile reports it: it knows what --settings carried.
+        status, note = _FULL_ACCESS_LINES[policy.approval]
         reported.append(ReportLine("sandbox: danger-full-access", status, note))
     if not unsandboxed:
-        if policy.network == Hosts():
+        network = policy.network
+        if isinstance(network, Hosts) and not network.allow - network.deny:
             reported.append(
                 ReportLine(
                     network_policy_element(policy.network),

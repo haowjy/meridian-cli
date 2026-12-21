@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
-from meridian.lib.core.permission_policy import Allow, Hosts, PermissionPolicy
+from meridian.lib.core.permission_policy import Allow, Host, Hosts, PermissionPolicy
 from meridian.lib.core.tools import ToolAction, ToolRule
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.agy import permissions as agy_permissions
@@ -215,3 +215,25 @@ def test_read_only_sandbox_deny_network_is_partial(tmp_path: Path) -> None:
     report = _report_by_element(spec)
     assert report["sandbox: read-only"][0] == "partial"
     assert report["network: deny"][0] == "partial"
+
+
+def test_danger_full_access_keeps_users_tool_permission(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="danger-full-access", approval="default"),
+            extra_args=("--settings", '{"toolPermission":"strict"}'),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.settings == '{"toolPermission":"strict"}'
+    assert spec.permissions.unsandboxed is False
+    report = _report_by_element(spec)
+    assert report["sandbox: danger-full-access"][0] == "unsupported"
+    assert report["network: allow"][0] == "unsupported"
+
+
+def test_sandboxed_deny_only_hosts_is_partial(tmp_path: Path) -> None:
+    network = Hosts(deny=frozenset({Host("example.com")}))
+    spec = _bind(_spec(PermissionPolicy(sandbox="workspace-write", network=network)), tmp_path)
+    assert _report_by_element(spec)["network: deny (deny=1 [example.com])"][0] == "partial"

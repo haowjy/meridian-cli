@@ -26,6 +26,7 @@ from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 # ``agy`` ignores ``ask`` under ``--dangerously-skip-permissions`` (approval ``never``).
 _ASK_IGNORED = "agy ignores ask rules under --dangerously-skip-permissions"
 _ASK_IGNORED_ALWAYS_PROCEED = "agy ignores ask rules under toolPermission: always-proceed"
+_FULL_ACCESS = "sandbox: danger-full-access"
 
 
 @dataclass(frozen=True)
@@ -96,9 +97,10 @@ def compile_agy_permissions(
     """The one ``--settings`` value (``None`` when nothing needs one), the other extra args and
     report lines.
 
-    The lines name each carried rule, a rule ``approval: never`` leaves out, and a settings
-    source of the person's that could not be merged (their ``--settings`` stays as they gave
-    it, and ``settings.json`` is left out of ours).
+    The lines name each carried rule, a rule ``approval: never`` or ``toolPermission:
+    always-proceed`` leaves out, ``sandbox: danger-full-access`` under ``approval: default``,
+    and a settings source of the person's that could not be merged (their ``--settings``
+    stays as they gave it, and ``settings.json`` is left out of ours).
     """
 
     policy = spec.permission_policy
@@ -186,7 +188,16 @@ def compile_agy_permissions(
                     f"cannot read {given}: {exc}; passed as given, {omitted}",
                 )
             )
-            return AgyPermissions(given, extra_args, tuple(lines), unsandboxed=False)
+            if unsandbox_via_always_proceed:
+                lines.append(
+                    ReportLine(
+                        _FULL_ACCESS,
+                        "unsupported",
+                        "cannot merge toolPermission=always-proceed into unreadable --settings; "
+                        "agy's default sandbox remains on",
+                    )
+                )
+            return AgyPermissions(given, extra_args, tuple(lines))
     for problem in problems:
         lines.append(
             ReportLine(
@@ -207,11 +218,29 @@ def compile_agy_permissions(
             theirs = _strings(_permissions_of(source), action)
             permissions[action] = list(dict.fromkeys([*theirs, *ours]))
         merged["permissions"] = permissions
+    unsandboxed = False
     if unsandbox_via_always_proceed:
-        merged["toolPermission"] = "always-proceed"
+        # A toolPermission the person passed in --settings is theirs to keep.
+        tool_permission = merged.setdefault("toolPermission", "always-proceed")
+        unsandboxed = tool_permission == "always-proceed"
+        lines.append(
+            ReportLine(
+                _FULL_ACCESS,
+                "partial",
+                "--settings toolPermission=always-proceed disables agy's terminal sandbox "
+                "and skips approval prompts",
+            )
+            if unsandboxed
+            else ReportLine(
+                _FULL_ACCESS,
+                "unsupported",
+                f"your --settings sets toolPermission={tool_permission}; "
+                "agy's terminal sandbox stays on",
+            )
+        )
     return AgyPermissions(
         json.dumps(merged, separators=(",", ":")),
         extra_args,
         tuple(lines),
-        unsandboxed=unsandbox_via_always_proceed,
+        unsandboxed=unsandboxed,
     )
