@@ -146,7 +146,10 @@ quotes a guidance heading cannot suppress the guidance.
 `agy/permissions.py` turns the bundle's uncovered `deny`/`ask` rules that carry `native_permission`
 (Mars's `agy` permission strings; read as given, no shape filter) into one inline
 `--settings '{"permissions":...}'`, compiled once per launch in `bind_agy_spec` (argv and the
-report read the result) on launch and `--continue`. `agy` uses the last `--settings` and
+report read the result) on launch and `--continue`. When `sandbox: danger-full-access` and
+`approval: default`, it also sets `toolPermission: "always-proceed"` in that `--settings`, unless
+the person's own `--settings` sets `toolPermission` (without reading `settings.json` or emitting
+`permissions` when no rules are carried). `agy` uses the last `--settings` and
 `--settings` replaces a list, so ours are added to the list agy would have used: the person's
 `--settings` (inline JSON or file path; its other keys stay) if it has that list, else their
 `settings.json`. Lists we add nothing to (`allow` always) are left as agy reads them; don't union

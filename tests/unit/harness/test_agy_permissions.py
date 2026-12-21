@@ -1,0 +1,239 @@
+"""agy permission projection and report for sandbox, network, and rule handling."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+from meridian.lib.core.permission_policy import Allow, Host, Hosts, PermissionPolicy
+from meridian.lib.core.tools import ToolAction, ToolRule
+from meridian.lib.core.types import HarnessId
+from meridian.lib.harness.agy import permissions as agy_permissions
+from meridian.lib.harness.agy.adapter import (
+    AgyLaunchSpec,
+    agy_permission_report,
+    project_agy_spec_to_cli_args,
+)
+from meridian.lib.harness.agy.permissions import compile_agy_permissions
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
+
+
+def _rule(action: ToolAction, permission: str, *, pattern: str = "git reset") -> ToolRule:
+    return ToolRule(
+        capability="bash",
+        native=("run_command",),
+        action=action,
+        pattern=pattern,
+        native_permission=(permission,),
+    )
+
+
+def _spec(
+    policy: PermissionPolicy,
+    *,
+    interactive: bool = False,
+    extra_args: tuple[str, ...] = (),
+) -> AgyLaunchSpec:
+    return AgyLaunchSpec(
+        harness=HarnessId.AGY,
+        permission_policy=policy,
+        interactive=interactive,
+        extra_args=extra_args,
+    )
+
+
+def _bind(spec: AgyLaunchSpec, cwd: Path) -> AgyLaunchSpec:
+    compiled = compile_agy_permissions(spec, cwd)
+    return spec.model_copy(update={"permissions": compiled, "extra_args": compiled.extra_args})
+
+
+def _report_by_element(spec: AgyLaunchSpec) -> dict[str, tuple[str, str]]:
+    return {line.element: (line.status, line.note) for line in agy_permission_report(spec)}
+
+
+def test_danger_full_access_default_approval_emits_tool_permission_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _must_not_read() -> Path:
+        raise AssertionError("settings.json should not be read when no rules are carried")
+
+    monkeypatch.setattr(agy_permissions, "user_settings_path", _must_not_read)
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="danger-full-access", approval="default")),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings == '{"toolPermission":"always-proceed"}'
+    assert "permissions" not in json.loads(spec.permissions.settings)
+
+    report = _report_by_element(spec)
+    assert report["sandbox: danger-full-access"][0] == "partial"
+    assert "toolPermission=always-proceed" in report["sandbox: danger-full-access"][1]
+    assert report["network: allow"][0] == "native"
+
+
+def test_danger_full_access_default_approval_merges_deny_and_user_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_settings = tmp_path / "settings.json"
+    user_settings.write_text(json.dumps({"permissions": {"deny": ["command(rm -rf /)"]}}))
+    monkeypatch.setattr(agy_permissions, "user_settings_path", lambda: user_settings)
+
+    spec = _bind(
+        _spec(
+            PermissionPolicy(
+                sandbox="danger-full-access",
+                approval="default",
+                rules=(_rule("deny", "command(git reset --hard)", pattern="git reset --hard"),),
+            ),
+            extra_args=("--settings", '{"customKey":true}'),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings is not None
+    payload = json.loads(spec.permissions.settings)
+    assert payload == {
+        "customKey": True,
+        "permissions": {"deny": ["command(rm -rf /)", "command(git reset --hard)"]},
+        "toolPermission": "always-proceed",
+    }
+
+
+def test_danger_full_access_default_approval_unreadable_user_settings(
+    tmp_path: Path,
+) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="danger-full-access", approval="default"),
+            extra_args=("--settings", "{bad json"),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.settings == "{bad json"
+
+    report = _report_by_element(spec)
+    assert report["agy --settings"][0] == "partial"
+    assert "toolPermission=always-proceed" in report["agy --settings"][1]
+    assert "rules" not in report["agy --settings"][1]
+    assert report["sandbox: danger-full-access"][0] == "unsupported"
+    assert report["network: allow"][0] == "unsupported"
+
+
+def test_danger_full_access_default_approval_ask_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agy_permissions, "user_settings_path", lambda: tmp_path / "missing.json")
+    ask = _rule("ask", "command(git push)", pattern="git push")
+
+    interactive = _bind(
+        _spec(
+            PermissionPolicy(
+                sandbox="danger-full-access",
+                approval="default",
+                rules=(ask,),
+            ),
+            interactive=True,
+        ),
+        tmp_path,
+    )
+    assert interactive.permissions is not None
+    assert interactive.permissions.settings == '{"toolPermission":"always-proceed"}'
+    interactive_report = _report_by_element(interactive)
+    assert interactive_report["tools: bash(git push) = ask"] == (
+        "unsupported",
+        "agy ignores ask rules under toolPermission: always-proceed",
+    )
+
+    headless = _bind(
+        _spec(
+            PermissionPolicy(
+                sandbox="danger-full-access",
+                approval="default",
+                rules=(ask,),
+            ),
+            interactive=False,
+        ),
+        tmp_path,
+    )
+    assert headless.permissions is not None
+    assert headless.permissions.settings is not None
+    assert json.loads(headless.permissions.settings) == {
+        "permissions": {"deny": ["command(git push)"]},
+        "toolPermission": "always-proceed",
+    }
+    headless_report = _report_by_element(headless)
+    assert headless_report["tools: bash(git push) = ask"][0] == "partial"
+
+
+def test_danger_full_access_never_approval_uses_skip_permissions(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="danger-full-access", approval="never")),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.settings is None
+    assert spec.permissions.unsandboxed is False
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert "--dangerously-skip-permissions" in argv
+    assert "--settings" not in argv
+
+    report = _report_by_element(spec)
+    assert report["sandbox: danger-full-access"][0] == "native"
+    assert report["network: allow"][0] == "native"
+
+
+def test_danger_full_access_auto_approval_keeps_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="danger-full-access", approval="auto", network=Allow())),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.settings is None
+    assert spec.permissions.unsandboxed is False
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--mode", "auto"]
+
+    report = _report_by_element(spec)
+    assert report["sandbox: danger-full-access"][0] == "unsupported"
+    assert report["network: allow"][0] == "unsupported"
+
+
+def test_read_only_sandbox_deny_network_is_partial(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="read-only", network=Hosts())),
+        tmp_path,
+    )
+    report = _report_by_element(spec)
+    assert report["sandbox: read-only"][0] == "partial"
+    assert report["network: deny"][0] == "partial"
+
+
+def test_danger_full_access_keeps_users_tool_permission(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="danger-full-access", approval="default"),
+            extra_args=("--settings", '{"toolPermission":"strict"}'),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.settings == '{"toolPermission":"strict"}'
+    assert spec.permissions.unsandboxed is False
+    report = _report_by_element(spec)
+    assert report["sandbox: danger-full-access"][0] == "unsupported"
+    assert report["network: allow"][0] == "unsupported"
+
+
+def test_sandboxed_deny_only_hosts_is_partial(tmp_path: Path) -> None:
+    network = Hosts(deny=frozenset({Host("example.com")}))
+    spec = _bind(_spec(PermissionPolicy(sandbox="workspace-write", network=network)), tmp_path)
+    assert _report_by_element(spec)["network: deny (deny=1 [example.com])"][0] == "partial"

@@ -458,7 +458,8 @@ agy headless spawns:
 | `approval: default` | Person's agy settings | No flag. Auto-denied actions with an empty response fail the spawn. |
 | `approval: confirm` | **Not enforced** | No mode asks before every edit. |
 | `sandbox: workspace-write` / `read-only` | **Partial** | `--sandbox` confines shell only; project and `/tmp` remain writable. Meridian write commands cannot reach its state. |
-| `network` | **Not enforced** except unrestricted allow | No carrier. |
+| `sandbox: danger-full-access` | **Native** with `approval: never`; **Partial** with `approval: default`; **Not enforced** with `auto` / `confirm` | `approval: never` disables the terminal sandbox via `--dangerously-skip-permissions`. With `approval: default`, `--settings toolPermission=always-proceed` disables it and also skips approval prompts (`deny` rules still apply). `approval: auto` requires the terminal sandbox. |
+| `network` | **Not enforced** except unrestricted allow when unsandboxed, or `deny` when sandboxed (**Partial**) | When the terminal sandbox is active, it blocks shell network by default, though `settings.json` `read_url` rules can still allow domains. Meridian projects no network rules. |
 | Platform rules | **Not enforced** | No carrier for built-in-agent denies or Meridian command grants. |
 
 agy may sandbox shell commands even without Meridian's `--sandbox` flag, through its own

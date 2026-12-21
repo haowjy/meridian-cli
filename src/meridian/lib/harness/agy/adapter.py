@@ -12,9 +12,11 @@ from meridian.lib.config.harness_models import AgyHarnessProfileBase
 from meridian.lib.config.schema import declared_env_var
 from meridian.lib.core.permission_policy import (
     EnforcementReport,
+    Hosts,
     ReportLine,
     ReportStatus,
     complete_report,
+    network_policy_element,
 )
 from meridian.lib.core.refs import is_chat_id
 from meridian.lib.core.types import HarnessId, TransportId
@@ -367,8 +369,23 @@ _APPROVAL_LINES: dict[str, tuple[ReportStatus, str]] = {
 }
 
 
+_FULL_ACCESS_LINES: dict[str, tuple[ReportStatus, str]] = {
+    "never": ("native", "--dangerously-skip-permissions disables agy's terminal sandbox"),
+    "auto": (
+        "unsupported",
+        "agy --mode auto requires the terminal sandbox; use approval: never or leave "
+        "approval unset for full access",
+    ),
+    "confirm": ("unsupported", "agy has no unsandboxed mode that keeps approval: confirm"),
+}
+
+
 def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     policy = spec.permission_policy
+    assert isinstance(spec, AgyLaunchSpec)
+    unsandboxed = policy.approval == "never" or bool(
+        spec.permissions and spec.permissions.unsandboxed
+    )
     reported: list[ReportLine] = []
     if policy.approval in _APPROVAL_LINES:
         status, note = _APPROVAL_LINES[policy.approval]
@@ -387,7 +404,30 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
                 ),
             )
         )
-    assert isinstance(spec, AgyLaunchSpec)
+    elif policy.sandbox == "danger-full-access" and policy.approval in _FULL_ACCESS_LINES:
+        # Under approval: default the compile reports it: it knows what --settings carried.
+        status, note = _FULL_ACCESS_LINES[policy.approval]
+        reported.append(ReportLine("sandbox: danger-full-access", status, note))
+    if not unsandboxed:
+        network = policy.network
+        if isinstance(network, Hosts) and not network.allow - network.deny:
+            reported.append(
+                ReportLine(
+                    network_policy_element(policy.network),
+                    "partial",
+                    "agy's terminal sandbox blocks shell network by default; "
+                    "settings.json read_url rules can still allow domains",
+                )
+            )
+        else:
+            reported.append(
+                ReportLine(
+                    network_policy_element(policy.network),
+                    "unsupported",
+                    "agy's terminal sandbox blocks shell network by default; "
+                    "Meridian does not project network rules for agy",
+                )
+            )
     if spec.permissions is not None:
         reported.extend(spec.permissions.lines)
     reported.append(
