@@ -6,7 +6,7 @@ come from `specs/intent.qnt` at the repo root.
 
 ## The boundary
 
-- **Describe** (`claude::describe`, `acp::capabilities`): what the harness can do, as data.
+- **Describe** (`claude::describe`, `acp::describe`): what the harness can do, as data.
 - **Plan a launch** (`claude::plan_launch`, `acp::plan_launch`): a pure function from a
   launch request to a `Recipe`. The environment is a launch-only projection, not journaled. In the
   step-1 lockdown the Claude adapter chooses the native flags and supplies empty MCP and
@@ -84,18 +84,23 @@ as live; the complete input proves it was not lost before send.
 ## ACP v1 (`src/acp/`)
 
 One strict generic ACP v1 stdio driver (`acp::Machine`, `acp::plan_launch`,
-`acp::capabilities`) capability-probed from `initialize` and `session/new` responses,
+`acp::describe`) capability-probed from `initialize` and `session/new` responses,
 with no per-agent forks:
 
 - **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` ->
   `initialized` -> `session/load` when `resume_session_id` is set and
   `agentCapabilities.loadSession` is true, falling back automatically to `session/new`
   on error -> optional `session/set_config_option` for advertised `model`/`thought_level`
-  or `effort` -> `session/prompt`). Subsequent turns dispatch `session/prompt` directly.
+  or `effort`, waiting for all config RPC responses before dispatching `session/prompt`).
+  Subsequent turns dispatch `session/prompt` directly; `session/new` errors drop back to
+  `Initialized` so the next turn retries `session/new` without re-initializing.
 - **Strict permission policy:** answers `session/request_permission` synchronously,
-  preserving the exact JSON-RPC `id` (string or integer). Allows only Flow MCP calls
-  (`call_mcp_tool` targeting `"flow"` or `"flow_*"` to cover inline `session/new.mcpServers`
-  hashing, or `mcp__flow__*`); denies every native tool and non-Flow MCP server.
-- **Cancel & stream:** `Intent::Interrupt` sends `session/cancel`; `stopReason: "cancelled"`
-  maps to `TurnOutcome::Interrupted`. `agent_message_chunk` and `agent_thought_chunk`
-  map to `StreamKind::Text` and `StreamKind::Reasoning`.
+  preserving the exact JSON-RPC `id` (string or integer). Allows only MCP calls matching
+  `AcpSessionConfig::allowed_mcp_servers` (`call_mcp_tool` targeting `<s>` or
+  `<s>_<8 lowercase hex>`, or `mcp__<s>__*`); denies every native tool and every other
+  MCP server. Unrecognized server-to-client requests receive JSON-RPC `-32601`, and
+  malformed permission requests receive `cancelled`.
+- **Cancel & stream:** `Intent::Interrupt` settles a queued turn immediately during
+  handshake (never sending `session/prompt`) or sends `session/cancel` once ready;
+  `stopReason: "cancelled"` maps to `TurnOutcome::Interrupted`. `agent_message_chunk`
+  and `agent_thought_chunk` map to `StreamKind::Text` and `StreamKind::Reasoning`.

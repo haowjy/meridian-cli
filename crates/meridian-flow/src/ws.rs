@@ -360,7 +360,6 @@ mod tests {
             SessionConfig {
                 home: dir.path().to_path_buf(),
                 machine_id: "mach_e2e".into(),
-                installation_id: "inst_e2e".into(),
                 proxy_exe: std::path::PathBuf::from("meridian-flow"),
                 daemon_ipc: ipc_endpoint.clone(),
                 unwind_timeout: DEFAULT_UNWIND_TIMEOUT,

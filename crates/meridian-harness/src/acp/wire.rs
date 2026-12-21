@@ -16,6 +16,7 @@ pub enum Parsed<T> {
 pub enum IncomingMessage {
     Response(RpcResponse),
     PermissionRequest(PermissionRequest),
+    MalformedPermissionRequest { id: Value },
     SessionUpdate(SessionUpdate),
     OtherRequest { id: Value, method: String },
     OtherNotification,
@@ -45,7 +46,6 @@ pub struct PermissionRequest {
 pub struct PermissionToolCall {
     pub tool_call_id: String,
     pub name: String,
-    pub title: String,
     pub args: Value,
     pub raw_input: Value,
 }
@@ -53,7 +53,6 @@ pub struct PermissionToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionOption {
     pub option_id: String,
-    pub name: String,
     pub kind: String,
 }
 
@@ -104,20 +103,47 @@ pub struct PromptResult {
     pub usage: Option<Usage>,
 }
 
-/// Strict Flow runner permission policy:
-/// allows ONLY Flow MCP tool calls (`call_mcp_tool` targeting `"flow"` or `"flow_*"`,
-/// or `mcp__flow__*`), and denies every native tool and non-Flow MCP server.
-pub fn is_flow_mcp_tool_allowed(tool_call: &PermissionToolCall) -> bool {
-    if tool_call.name.starts_with("mcp__flow__") {
-        return true;
+/// Strict MCP permission policy:
+/// allows ONLY MCP tool calls targeting a server in `allowed_servers`:
+/// - `call_mcp_tool` whose `ServerName` (in `args` or `rawInput`) matches an entry `s`
+///   either exactly (`server_name == s`) or with an 8-lowercase-hex suffix (`{s}_<8hex>`), OR
+/// - `mcp__{s}__*`.
+///
+/// Denies every native tool and every other MCP server.
+pub fn is_mcp_tool_allowed(tool_call: &PermissionToolCall, allowed_servers: &[String]) -> bool {
+    if allowed_servers.is_empty() {
+        return false;
+    }
+    if let Some(after_mcp) = tool_call.name.strip_prefix("mcp__") {
+        return allowed_servers.iter().any(|s| {
+            !s.is_empty()
+                && after_mcp
+                    .strip_prefix(s.as_str())
+                    .is_some_and(|rest| rest.starts_with("__"))
+        });
     }
     if tool_call.name == "call_mcp_tool" {
-        let server_name = tool_call
+        let Some(server_name) = tool_call
             .args
             .get("ServerName")
             .or_else(|| tool_call.raw_input.get("ServerName"))
-            .and_then(Value::as_str);
-        return server_name.is_some_and(|s| s == "flow" || s.starts_with("flow_"));
+            .and_then(Value::as_str)
+        else {
+            return false;
+        };
+        return allowed_servers.iter().any(|s| {
+            !s.is_empty()
+                && (server_name == s
+                    || server_name
+                        .strip_prefix(s.as_str())
+                        .and_then(|rest| rest.strip_prefix('_'))
+                        .is_some_and(|hex| {
+                            hex.len() == 8
+                                && hex
+                                    .bytes()
+                                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        }))
+        });
     }
     false
 }
@@ -136,14 +162,15 @@ pub fn parse_incoming(line: &str) -> Parsed<IncomingMessage> {
 
     match (method, id) {
         (Some("session/request_permission"), Some(id)) => {
-            let Some(params) = obj.get("params") else {
-                return Parsed::Unknown;
+            let Some(params) = obj.get("params").and_then(Value::as_object) else {
+                return Parsed::Line(IncomingMessage::MalformedPermissionRequest { id });
             };
-            let tool_call_val = params.get("toolCall").unwrap_or(&Value::Null);
+            let Some(tool_call_val) = params.get("toolCall").filter(|v| v.is_object()) else {
+                return Parsed::Line(IncomingMessage::MalformedPermissionRequest { id });
+            };
             let tool_call = PermissionToolCall {
                 tool_call_id: str_field(tool_call_val, "toolCallId").unwrap_or_default(),
                 name: str_field(tool_call_val, "name").unwrap_or_default(),
-                title: str_field(tool_call_val, "title").unwrap_or_default(),
                 args: tool_call_val.get("args").cloned().unwrap_or(Value::Null),
                 raw_input: tool_call_val
                     .get("rawInput")
@@ -157,13 +184,8 @@ pub fn parse_incoming(line: &str) -> Parsed<IncomingMessage> {
                     arr.iter()
                         .filter_map(|opt| {
                             let option_id = str_field(opt, "optionId")?;
-                            let name = str_field(opt, "name").unwrap_or_default();
                             let kind = str_field(opt, "kind").unwrap_or_default();
-                            Some(PermissionOption {
-                                option_id,
-                                name,
-                                kind,
-                            })
+                            Some(PermissionOption { option_id, kind })
                         })
                         .collect()
                 })
@@ -502,6 +524,18 @@ pub fn permission_cancelled_response(id: &Value) -> String {
             "outcome": {
                 "outcome": "cancelled",
             }
+        }
+    })
+    .to_string()
+}
+
+pub fn method_not_found_response(id: &Value) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32601,
+            "message": "method not found",
         }
     })
     .to_string()

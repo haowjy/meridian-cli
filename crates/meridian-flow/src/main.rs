@@ -228,7 +228,6 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     std::fs::create_dir_all(&home)?;
     session::sweep_orphaned_holders(&home).await;
     let machine_id = config::load_or_create_machine_id(&home)?;
-    let claude_installation_id = config::load_or_create_installation_id(&home, "claude")?;
     let ipc_endpoint = mcp_proxy::default_ipc_endpoint(&home);
     let proxy_exe = std::env::current_exe()?;
     let holder_bin = config::find_holder_binary();
@@ -245,7 +244,6 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
         SessionConfig {
             home: home.clone(),
             machine_id: machine_id.clone(),
-            installation_id: claude_installation_id,
             proxy_exe,
             daemon_ipc: ipc_endpoint,
             unwind_timeout: DEFAULT_UNWIND_TIMEOUT,

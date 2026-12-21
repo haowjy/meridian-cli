@@ -34,11 +34,35 @@ pub const DEFAULT_UNWIND_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_WARM_TTL: Duration = Duration::from_secs(300);
 pub const DEFAULT_WARM_IDLE_CAP: usize = 4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum HarnessKind {
+    Claude,
+    Acp,
+}
+
+impl HarnessKind {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "claude" => Ok(Self::Claude),
+            "acp" | "agy" => Ok(Self::Acp),
+            other => anyhow::bail!(
+                "unsupported harness {other:?}: expected \"claude\", \"acp\", or \"agy\""
+            ),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Acp => "acp",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub home: PathBuf,
     pub machine_id: String,
-    pub installation_id: String,
     pub proxy_exe: PathBuf,
     pub daemon_ipc: String,
     pub unwind_timeout: Duration,
@@ -83,7 +107,7 @@ impl ProcessHandle {
 
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
-    pub harness: String,
+    pub harness: HarnessKind,
     pub thread_id: String,
     pub workspace: PreparedWorkspace,
     pub resume_session_id: Option<String>,
@@ -112,8 +136,8 @@ impl ProcessSpawner for HolderProcessSpawner {
         spec: SpawnSpec,
         log_tx: mpsc::UnboundedSender<LogRecord>,
     ) -> Result<ProcessHandle> {
-        let recipe = match spec.harness.as_str() {
-            "claude" => {
+        let recipe = match spec.harness {
+            HarnessKind::Claude => {
                 let request = LaunchRequest {
                     cwd: spec.workspace.root.clone(),
                     model: spec.model,
@@ -142,7 +166,7 @@ impl ProcessSpawner for HolderProcessSpawner {
                 };
                 claude::plan_launch(&request)
             }
-            "acp" | "agy" => {
+            HarnessKind::Acp => {
                 let (program, args) = crate::config::acp_command();
                 acp::plan_launch(&acp::AcpLaunchRequest {
                     program: program.into(),
@@ -152,7 +176,6 @@ impl ProcessSpawner for HolderProcessSpawner {
                     env_remove: Vec::new(),
                 })
             }
-            other => anyhow::bail!("unsupported harness {other:?}"),
         };
 
         let run_dir = self.home.join("runs");
@@ -263,31 +286,27 @@ enum SessionPhase {
 }
 
 enum HarnessMachine {
-    Claude(claude::Machine),
-    Acp(acp::Machine),
+    Claude(Box<claude::Machine>),
+    Acp(Box<acp::Machine>),
 }
 
 impl HarnessMachine {
     fn step(&mut self, input: Input) -> Vec<Output> {
         match self {
             Self::Claude(m) => {
-                let taken = std::mem::take(m);
+                let taken = std::mem::take(m.as_mut());
                 let (next, out) = taken.step(input);
-                *m = next;
+                **m = next;
                 out
             }
             Self::Acp(m) => {
-                let taken = std::mem::take(m);
+                let taken = std::mem::take(m.as_mut());
                 let (next, out) = taken.step(input);
-                *m = next;
+                **m = next;
                 out
             }
         }
     }
-}
-
-pub fn canonical_installation_harness(harness: &str) -> &str {
-    if harness == "agy" { "acp" } else { harness }
 }
 
 fn flow_acp_mcp_server(thread_id: &str, proxy_exe: &Path, daemon_ipc: &str) -> acp::AcpMcpServer {
@@ -307,7 +326,7 @@ fn flow_acp_mcp_server(thread_id: &str, proxy_exe: &Path, daemon_ipc: &str) -> a
 
 #[allow(clippy::too_many_arguments)]
 fn make_machine(
-    harness: &str,
+    harness: HarnessKind,
     thread_id: &str,
     workspace_root: &Path,
     resume_session_id: Option<String>,
@@ -317,26 +336,31 @@ fn make_machine(
     daemon_ipc: &str,
 ) -> HarnessMachine {
     match harness {
-        "acp" | "agy" => HarnessMachine::Acp(acp::Machine::new(acp::AcpSessionConfig {
-            cwd: workspace_root.to_path_buf(),
-            mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
-            model,
-            effort,
-            resume_session_id,
-            client_name: "meridian-flow".into(),
-            client_version: env!("CARGO_PKG_VERSION").into(),
-        })),
-        _ => HarnessMachine::Claude(claude::Machine::default()),
+        HarnessKind::Acp => {
+            HarnessMachine::Acp(Box::new(acp::Machine::new(acp::AcpSessionConfig {
+                cwd: workspace_root.to_path_buf(),
+                mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
+                allowed_mcp_servers: vec!["flow".to_string()],
+                model,
+                effort,
+                resume_session_id,
+                client_name: "meridian-flow".into(),
+                client_version: env!("CARGO_PKG_VERSION").into(),
+            })))
+        }
+        HarnessKind::Claude => HarnessMachine::Claude(Box::default()),
     }
 }
 
 struct ThreadSession {
     spec: OpenSessionSpec,
+    harness: HarnessKind,
+    installation_id: String,
     workspace: PreparedWorkspace,
     session_id: String,
     active_model: Option<String>,
     active_effort: Option<String>,
-    machine: HarnessMachine,
+    machine: Option<HarnessMachine>,
     phase: SessionPhase,
     generation: u64,
 }
@@ -346,6 +370,7 @@ pub struct SessionManager {
     spawner: Arc<dyn ProcessSpawner>,
     outbox: Arc<Mutex<TurnOutbox>>,
     mcp_router: McpRouter,
+    installation_ids: std::sync::Mutex<BTreeMap<HarnessKind, String>>,
     /// Lock order: `sessions` before `outbox`. Events are appended while `sessions` is
     /// held so a coalescer flush can never overtake the event that preceded it.
     sessions: Mutex<HashMap<String, ThreadSession>>,
@@ -363,17 +388,26 @@ impl SessionManager {
             spawner,
             outbox,
             mcp_router,
+            installation_ids: std::sync::Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(HashMap::new()),
         })
     }
 
+    fn installation_id_for(&self, harness: HarnessKind) -> Result<String> {
+        let mut cache = self.installation_ids.lock().unwrap();
+        if let Some(id) = cache.get(&harness) {
+            return Ok(id.clone());
+        }
+        let id =
+            crate::config::load_or_create_installation_id(&self.config.home, harness.as_str())?;
+        cache.insert(harness, id.clone());
+        Ok(id)
+    }
+
     /// Prepares the managed workspace and records/updates the thread session.
     pub async fn open_session(&self, spec: OpenSessionSpec) -> Result<()> {
-        anyhow::ensure!(
-            matches!(spec.harness.as_str(), "claude" | "acp" | "agy"),
-            "unsupported harness {:?}: expected \"claude\", \"acp\", or \"agy\"",
-            spec.harness
-        );
+        let harness = HarnessKind::parse(&spec.harness)?;
+        let installation_id = self.installation_id_for(harness)?;
         let workspace = prepare_workspace(
             &self.config.home,
             &spec.cwd_key,
@@ -385,19 +419,17 @@ impl SessionManager {
         )?;
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get_mut(&spec.thread_id) {
-            let harness_changed = existing.spec.harness != spec.harness;
+            let harness_changed = existing.harness != harness;
+            let resume_changed = existing.spec.resume_session_id != spec.resume_session_id;
             existing.workspace = workspace;
-            if harness_changed && matches!(existing.phase, SessionPhase::IdleCold) {
-                existing.machine = make_machine(
-                    &spec.harness,
-                    &spec.thread_id,
-                    &existing.workspace.root,
-                    spec.resume_session_id.clone(),
-                    None,
-                    None,
-                    &self.config.proxy_exe,
-                    &self.config.daemon_ipc,
-                );
+            if (harness_changed || resume_changed)
+                && matches!(existing.phase, SessionPhase::IdleWarm { .. })
+            {
+                evict_to_cold(existing);
+            }
+            if harness_changed {
+                existing.harness = harness;
+                existing.installation_id = installation_id;
             }
             existing.spec = spec;
             return Ok(());
@@ -406,25 +438,17 @@ impl SessionManager {
             .resume_session_id
             .clone()
             .unwrap_or_else(|| format!("sess_{}", Uuid::new_v4()));
-        let machine = make_machine(
-            &spec.harness,
-            &spec.thread_id,
-            &workspace.root,
-            spec.resume_session_id.clone(),
-            None,
-            None,
-            &self.config.proxy_exe,
-            &self.config.daemon_ipc,
-        );
         sessions.insert(
             spec.thread_id.clone(),
             ThreadSession {
                 spec,
+                harness,
+                installation_id,
                 workspace,
                 session_id,
                 active_model: None,
                 active_effort: None,
-                machine,
+                machine: None,
                 phase: SessionPhase::IdleCold,
                 generation: 0,
             },
@@ -470,6 +494,7 @@ impl SessionManager {
             let mut sessions = self.sessions.lock().await;
             for (thread_id, session) in sessions.iter_mut() {
                 let (prev, sync) = set_phase(session, SessionPhase::IdleCold);
+                session.machine = None;
                 mcp_syncs.push((thread_id.clone(), sync));
                 match prev {
                     SessionPhase::IdleWarm { handle, .. } => {
@@ -547,7 +572,7 @@ impl SessionManager {
 
     /// Cancels an active turn by sending in-band `Intent::Interrupt` and transitioning to `Unwinding`.
     pub async fn cancel(self: &Arc<Self>, thread_id: &str, turn_id: &str) -> Result<()> {
-        let (mcp_sync, generation) = {
+        let (mcp_sync, unwind_generation) = {
             let mut sessions = self.sessions.lock().await;
             let Some(session) = sessions.get_mut(thread_id) else {
                 return Ok(());
@@ -574,27 +599,46 @@ impl SessionManager {
             // Flush any buffered deltas immediately on cancel.
             let flushed = coalescer.flush();
 
-            let outputs = session.machine.step(Input::Intent(Intent::Interrupt {
-                id: IntentId(format!("cancel-{turn_id}")),
-            }));
+            let outputs = session
+                .machine
+                .as_mut()
+                .map(|m| {
+                    m.step(Input::Intent(Intent::Interrupt {
+                        id: IntentId(format!("cancel-{turn_id}")),
+                    }))
+                })
+                .unwrap_or_default();
 
+            let mut settled_immediately = false;
             for out in outputs {
-                if let Output::Holder(action) = out {
-                    let _ = handle.send(action);
+                match out {
+                    Output::Holder(action) => {
+                        let _ = handle.send(action);
+                    }
+                    Output::Event(HarnessEvent::TurnEnded { .. }) => {
+                        settled_immediately = true;
+                    }
+                    _ => {}
                 }
             }
 
-            let since = Instant::now();
-            let generation = session.generation;
-            let (_, unwind_sync) = set_phase(
-                session,
-                SessionPhase::Unwinding {
-                    since,
-                    queued: None,
-                    handle,
-                },
-            );
-            sync.merge(unwind_sync);
+            let unwind_generation = if settled_immediately {
+                sync.merge(self.enter_idle_warm(session, handle));
+                None
+            } else {
+                let since = Instant::now();
+                let generation = session.generation;
+                let (_, unwind_sync) = set_phase(
+                    session,
+                    SessionPhase::Unwinding {
+                        since,
+                        queued: None,
+                        handle,
+                    },
+                );
+                sync.merge(unwind_sync);
+                Some(generation)
+            };
             {
                 // Flow settles a stopped turn on its own and drops later events for it, so the
                 // last delta goes out now and the turn's outbox is done.
@@ -604,19 +648,21 @@ impl SessionManager {
                 }
                 outbox.discard(std::slice::from_ref(&turn_id));
             }
-            (sync, generation)
+            (sync, unwind_generation)
         };
 
         self.apply_mcp_sync(thread_id, mcp_sync).await;
 
-        // Schedule unwind timeout watchdog (5 s default).
-        let mgr = Arc::clone(self);
-        let tid = thread_id.to_owned();
-        let timeout = self.config.unwind_timeout;
-        tokio::spawn(async move {
-            tokio::time::sleep(timeout).await;
-            mgr.check_unwind_timeout(&tid, generation).await;
-        });
+        if let Some(generation) = unwind_generation {
+            // Schedule unwind timeout watchdog (5 s default).
+            let mgr = Arc::clone(self);
+            let tid = thread_id.to_owned();
+            let timeout = self.config.unwind_timeout;
+            tokio::spawn(async move {
+                tokio::time::sleep(timeout).await;
+                mgr.check_unwind_timeout(&tid, generation).await;
+            });
+        }
 
         Ok(())
     }
@@ -646,6 +692,7 @@ impl SessionManager {
 
             // Kill the stuck holder.
             let _ = handle.send(HolderAction::Control(Control::Stop));
+            session.machine = None;
             session.generation += 1;
 
             if let Some(req) = queued {
@@ -679,8 +726,8 @@ impl SessionManager {
         let generation = session.generation;
         // The machine tracks one CLI process; a stale one that saw its process close
         // stdin or exit would never write the next turn to the new process.
-        session.machine = make_machine(
-            &session.spec.harness,
+        session.machine = Some(make_machine(
+            session.harness,
             &session.spec.thread_id,
             &session.workspace.root,
             resume_session_id.clone(),
@@ -688,11 +735,11 @@ impl SessionManager {
             effort.clone(),
             &self.config.proxy_exe,
             &self.config.daemon_ipc,
-        );
+        ));
         let (log_tx, mut log_rx) = mpsc::unbounded_channel();
         let handle = self.spawner.spawn(
             SpawnSpec {
-                harness: session.spec.harness.clone(),
+                harness: session.harness,
                 thread_id: session.spec.thread_id.clone(),
                 workspace: session.workspace.clone(),
                 resume_session_id,
@@ -759,7 +806,10 @@ impl SessionManager {
                 return;
             }
 
-            let outputs = session.machine.step(Input::Log(record));
+            let Some(machine) = session.machine.as_mut() else {
+                return;
+            };
+            let outputs = machine.step(Input::Log(record));
 
             let now = Instant::now();
             for out in outputs {
@@ -794,16 +844,14 @@ impl SessionManager {
                                 {
                                     accumulated_text.push_str(text);
                                 }
-                                let canonical_harness =
-                                    canonical_installation_harness(&session.spec.harness);
                                 let mapped = map_harness_event(
                                     &ev,
-                                    canonical_harness,
+                                    session.harness,
                                     &tid,
                                     &session.session_id,
                                     &self.config.machine_id,
-                                    &self.config.installation_id,
-                                    model.as_deref().unwrap_or(canonical_harness),
+                                    &session.installation_id,
+                                    model.as_deref().unwrap_or(session.harness.as_str()),
                                     accumulated_text,
                                 );
                                 for runtime_ev in mapped {
@@ -821,11 +869,27 @@ impl SessionManager {
                                     }
                                     let (old, sync) = set_phase(session, SessionPhase::IdleCold);
                                     mcp_sync.merge(sync);
-                                    if let SessionPhase::Working { handle, .. } = old
-                                        && !matches!(ev, HarnessEvent::HarnessExited { .. })
-                                    {
-                                        mcp_sync.merge(self.enter_idle_warm(session, handle));
-                                        should_evict_idle = true;
+                                    if let SessionPhase::Working { handle, .. } = old {
+                                        let exited =
+                                            matches!(ev, HarnessEvent::HarnessExited { .. });
+                                        let errored = matches!(
+                                            ev,
+                                            HarnessEvent::TurnEnded {
+                                                outcome: TurnOutcome::Error,
+                                                ..
+                                            }
+                                        );
+                                        if exited || errored {
+                                            if !exited {
+                                                let _ = handle.send(HolderAction::Control(
+                                                    Control::CloseStdin,
+                                                ));
+                                            }
+                                            session.machine = None;
+                                        } else {
+                                            mcp_sync.merge(self.enter_idle_warm(session, handle));
+                                            should_evict_idle = true;
+                                        }
                                     }
                                 }
                             }
@@ -836,11 +900,19 @@ impl SessionManager {
                                         | HarnessEvent::HarnessExited { .. }
                                 ) {
                                     let exited = matches!(ev, HarnessEvent::HarnessExited { .. });
+                                    let errored = matches!(
+                                        ev,
+                                        HarnessEvent::TurnEnded {
+                                            outcome: TurnOutcome::Error,
+                                            ..
+                                        }
+                                    );
                                     let (old, sync) = set_phase(session, SessionPhase::IdleCold);
                                     mcp_sync.merge(sync);
                                     if let SessionPhase::Unwinding { queued, handle, .. } = old {
                                         if let Some(req) = queued {
                                             let (proc_handle, is_cold) = if exited {
+                                                session.machine = None;
                                                 match self.spawn_for_session(
                                                     session,
                                                     None,
@@ -867,7 +939,14 @@ impl SessionManager {
                                                     );
                                                 }
                                             }
-                                        } else if !exited {
+                                        } else if exited || errored {
+                                            if !exited {
+                                                let _ = handle.send(HolderAction::Control(
+                                                    Control::CloseStdin,
+                                                ));
+                                            }
+                                            session.machine = None;
+                                        } else {
                                             mcp_sync.merge(self.enter_idle_warm(session, handle));
                                             should_evict_idle = true;
                                         }
@@ -878,6 +957,7 @@ impl SessionManager {
                                 if matches!(ev, HarnessEvent::HarnessExited { .. }) {
                                     let (_, sync) = set_phase(session, SessionPhase::IdleCold);
                                     mcp_sync.merge(sync);
+                                    session.machine = None;
                                 }
                             }
                             SessionPhase::IdleCold => {}
@@ -912,6 +992,7 @@ impl SessionManager {
             }
             let mut events = Vec::new();
             let (prev, sync) = set_phase(session, SessionPhase::IdleCold);
+            session.machine = None;
             let ended_turn = match prev {
                 SessionPhase::Working {
                     turn_id,
@@ -1023,7 +1104,7 @@ impl SessionManager {
         let sessions = self.sessions.lock().await;
         let mut by_harness: BTreeMap<String, Vec<WarmSessionInfo>> = BTreeMap::new();
         for s in sessions.values() {
-            let key = canonical_installation_harness(&s.spec.harness).to_owned();
+            let key = s.harness.as_str().to_owned();
             by_harness
                 .entry(key)
                 .or_default()
@@ -1142,7 +1223,11 @@ fn start_turn(
         id: IntentId(req.turn_id.clone()),
         text,
     };
-    let outputs = session.machine.step(Input::Intent(intent));
+    let outputs = session
+        .machine
+        .as_mut()
+        .context("session machine not initialized")?
+        .step(Input::Intent(intent));
 
     for out in outputs {
         if let Output::Holder(action) = out {
@@ -1168,6 +1253,7 @@ fn evict_to_cold(session: &mut ThreadSession) {
     if let SessionPhase::IdleWarm { handle, .. } = prev {
         let _ = handle.send(HolderAction::Control(Control::CloseStdin));
     }
+    session.machine = None;
 }
 
 fn record_event(
@@ -1232,7 +1318,7 @@ fn session_warm_info(s: &ThreadSession) -> WarmSessionInfo {
 #[allow(clippy::too_many_arguments)]
 pub fn map_harness_event(
     event: &HarnessEvent,
-    harness: &str,
+    harness: HarnessKind,
     turn_id: &str,
     session_id: &str,
     machine_id: &str,
@@ -1240,6 +1326,7 @@ pub fn map_harness_event(
     model: &str,
     accumulated_text: &str,
 ) -> Vec<RunnerRuntimeEvent> {
+    let harness_str = harness.as_str();
     match event {
         HarnessEvent::Phase { phase } => vec![RunnerRuntimeEvent::Phase {
             phase: match phase {
@@ -1281,10 +1368,9 @@ pub fn map_harness_event(
                     cache_write_long_tokens: None,
                 },
                 model: model.to_owned(),
-                provider: if harness == "claude" {
-                    "anthropic".into()
-                } else {
-                    harness.to_owned()
+                provider: match harness {
+                    HarnessKind::Claude => "anthropic".into(),
+                    HarnessKind::Acp => "acp".into(),
                 },
                 metering_status: None,
                 output_usage_incomplete: None,
@@ -1299,9 +1385,9 @@ pub fn map_harness_event(
                 TurnOutcome::Ok => {
                     out.push(RunnerRuntimeEvent::TurnCompleted {
                         turn_id: turn_id.to_owned(),
-                        runner_kind: harness.to_owned(),
+                        runner_kind: harness_str.to_owned(),
                         external_session_ref: Some(ExternalSessionRef {
-                            harness: harness.to_owned(),
+                            harness: harness_str.to_owned(),
                             session_id: session_id.to_owned(),
                             through_turn_id: turn_id.to_owned(),
                             machine_id: Some(machine_id.to_owned()),
@@ -1355,6 +1441,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockProcess {
+        harness: HarnessKind,
         commands: Arc<std::sync::Mutex<Vec<HolderAction>>>,
         log_tx: mpsc::UnboundedSender<LogRecord>,
     }
@@ -1376,7 +1463,7 @@ mod tests {
     impl ProcessSpawner for MockSpawner {
         fn spawn(
             &self,
-            _spec: SpawnSpec,
+            spec: SpawnSpec,
             log_tx: mpsc::UnboundedSender<LogRecord>,
         ) -> Result<ProcessHandle> {
             let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
@@ -1388,10 +1475,11 @@ mod tests {
                 }
             });
             self.count.fetch_add(1, Ordering::SeqCst);
-            self.spawned
-                .lock()
-                .unwrap()
-                .push(MockProcess { commands, log_tx });
+            self.spawned.lock().unwrap().push(MockProcess {
+                harness: spec.harness,
+                commands,
+                log_tx,
+            });
             Ok(ProcessHandle { cmd_tx })
         }
     }
@@ -1405,7 +1493,6 @@ mod tests {
         SessionConfig {
             home: dir.to_path_buf(),
             machine_id: "mach_1".into(),
-            installation_id: "inst_1".into(),
             proxy_exe: PathBuf::from("meridian-flow"),
             daemon_ipc: "/tmp/test.sock".into(),
             unwind_timeout,
@@ -1615,7 +1702,10 @@ mod tests {
                 runner_kind,
                 external_session_ref: Some(r),
                 ..
-            } if runner_kind == "acp" && r.harness == "acp" && r.session_id == "acp-sess-1"
+            } if runner_kind == "acp"
+                && r.harness == "acp"
+                && r.session_id == "acp-sess-1"
+                && r.installation_id.as_deref().is_some_and(|id| id.starts_with("inst_acp_"))
         )));
         assert!(entries.iter().any(|e| matches!(
             &e.event,
@@ -2027,5 +2117,176 @@ mod tests {
         #[cfg(unix)]
         assert!(!sock_path.exists(), "stale holder socket must be removed");
         assert!(unrelated.exists(), "unrelated files must be left alone");
+    }
+
+    #[tokio::test]
+    async fn open_session_switching_harness_evicts_idle_warm_and_spawns_new_harness() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            McpRouter::new(),
+        );
+
+        // Start on Claude and finish a turn so the process sits in IdleWarm.
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_switch".into(),
+            harness: "claude".into(),
+            cwd_key: "novel/thr_switch".into(),
+            agent_prompt: "prompt".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_switch".into(),
+            turn_id: "t1".into(),
+            prompt: "hi claude".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        spawner.spawned.lock().unwrap()[0]
+            .log_tx
+            .send(claude_result_line(false))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let t1_entries = outbox.lock().await.replay_after("t1", 0).unwrap();
+        assert!(t1_entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::TurnCompleted {
+                external_session_ref: Some(r),
+                ..
+            } if r.installation_id.as_deref().is_some_and(|id| id.starts_with("inst_claude_"))
+        )));
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleWarm
+        );
+
+        // Switch the same thread to ACP -> must evict the IdleWarm Claude process!
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_switch".into(),
+            harness: "acp".into(),
+            cwd_key: "novel/thr_switch".into(),
+            agent_prompt: "prompt".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        {
+            let procs = spawner.spawned.lock().unwrap();
+            assert_eq!(procs[0].harness, HarnessKind::Claude);
+            assert!(
+                procs[0]
+                    .commands
+                    .lock()
+                    .unwrap()
+                    .contains(&HolderAction::Control(Control::CloseStdin)),
+                "old Claude warm process must receive CloseStdin on harness switch"
+            );
+        }
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleCold
+        );
+
+        // Next prompt must spawn a fresh ACP process!
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_switch".into(),
+            turn_id: "t2".into(),
+            prompt: "hi acp".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 2);
+        assert_eq!(spawner.spawned.lock().unwrap()[1].harness, HarnessKind::Acp);
+    }
+
+    #[tokio::test]
+    async fn turn_ended_error_drops_process_to_idle_cold_instead_of_idle_warm() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            McpRouter::new(),
+        );
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_err".into(),
+            harness: "claude".into(),
+            cwd_key: "novel/thr_err".into(),
+            agent_prompt: "prompt".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_err".into(),
+            turn_id: "t1".into(),
+            prompt: "boom".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+
+        // Turn ends with TurnOutcome::Error.
+        spawner.spawned.lock().unwrap()[0]
+            .log_tx
+            .send(claude_result_line(true))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleCold
+        );
+        {
+            let procs = spawner.spawned.lock().unwrap();
+            assert!(
+                procs[0]
+                    .commands
+                    .lock()
+                    .unwrap()
+                    .contains(&HolderAction::Control(Control::CloseStdin)),
+                "errored process must receive CloseStdin"
+            );
+        }
+
+        // Next prompt spawns a fresh process instead of reusing the errored one.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_err".into(),
+            turn_id: "t2".into(),
+            prompt: "retry".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 2);
     }
 }

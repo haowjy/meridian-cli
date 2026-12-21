@@ -1,8 +1,8 @@
 //! Managed per-chat workspace (`<home>/workspaces/<cwdKey>/`).
 //!
 //! Writes `CLAUDE.md`, `.claude/skills/<slug>/SKILL.md`, `mcp-config.json` (for Claude)
-//! and `AGENTS.md`, `.agents/skills/<slug>/SKILL.md`, `.agents/mcp_config.json` (for ACP)
-//! pointing to `meridian-flow mcp-proxy`. Never writes Space documents to disk.
+//! and `AGENTS.md`, `.agents/skills/<slug>/SKILL.md` (for ACP; MCP servers are injected
+//! inline via ACP `session/new.mcpServers`). Never writes Space documents to disk.
 
 use std::{
     collections::HashSet,
@@ -58,7 +58,6 @@ pub fn prepare_workspace(
     sync_skills_dir(&root.join(".agents").join("skills"), &validated_skills)?;
 
     let mcp_config = root.join("mcp-config.json");
-    let acp_mcp_config = root.join(".agents").join("mcp_config.json");
     let config_json = json!({
         "mcpServers": {
             "flow": {
@@ -75,7 +74,6 @@ pub fn prepare_workspace(
     });
     let serialized = serde_json::to_vec_pretty(&config_json)?;
     atomic_write(&mcp_config, &serialized)?;
-    atomic_write(&acp_mcp_config, &serialized)?;
 
     Ok(PreparedWorkspace { root, mcp_config })
 }
@@ -383,24 +381,9 @@ mod tests {
             "keep-me"
         );
         assert!(ws.root.join(".agents/skills/removed/SKILL.md").exists());
-
-        let acp_mcp: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(ws.root.join(".agents/mcp_config.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            acp_mcp["mcpServers"]["flow"]["command"],
-            "/usr/local/bin/meridian-flow"
-        );
-        assert_eq!(
-            acp_mcp["mcpServers"]["flow"]["args"],
-            json!([
-                "mcp-proxy",
-                "--thread",
-                "thr_acp",
-                "--socket",
-                "/tmp/flow-mcp.sock"
-            ])
+        assert!(
+            !ws.root.join(".agents/mcp_config.json").exists(),
+            "ACP MCP servers are injected inline via session/new.mcpServers, not .agents/mcp_config.json"
         );
 
         // Re-prepare with updated prompt and pruned skills.

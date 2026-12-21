@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use meridian_harness::acp::{
     self, AcpEnvVar, AcpLaunchRequest, AcpMcpServer, AcpSessionConfig, Machine, PermissionToolCall,
-    is_flow_mcp_tool_allowed,
+    is_mcp_tool_allowed,
 };
 use meridian_harness::{
-    Connection, Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, LogRecord,
-    Output, StdioMachine, StreamKind, TurnOutcome, Usage,
+    Connection, Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, IntentRef,
+    IntentState, LogRecord, Output, StdioMachine, StreamKind, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -79,6 +79,7 @@ fn replays_agy_1_6_1_golden_transcript_end_to_end() {
     let mut machine = Machine::new(AcpSessionConfig {
         cwd: PathBuf::from("/tmp/probe-agy-p5174/ws"),
         mcp_servers: Vec::new(),
+        allowed_mcp_servers: vec!["flow".into()],
         model: None,
         effort: Some("low".into()),
         resume_session_id: None,
@@ -260,58 +261,98 @@ fn replays_agy_1_6_1_golden_transcript_end_to_end() {
 }
 
 #[test]
-fn permission_policy_allows_only_flow_mcp_tools() {
+fn permission_policy_allows_only_configured_mcp_servers() {
     let make_call = |name: &str, args: Value, raw_input: Value| PermissionToolCall {
         tool_call_id: "call_1".into(),
         name: name.into(),
-        title: String::new(),
         args,
         raw_input,
     };
+    let allowed = vec!["flow".to_string()];
 
-    // Allowed: call_mcp_tool targeting "flow" or "flow_<8hex>" (in args or rawInput), and mcp__flow__*.
-    assert!(is_flow_mcp_tool_allowed(&make_call(
-        "call_mcp_tool",
-        json!({"ServerName": "flow", "ToolName": "ping"}),
-        Value::Null,
-    )));
-    assert!(is_flow_mcp_tool_allowed(&make_call(
-        "call_mcp_tool",
-        Value::Null,
-        json!({"ServerName": "flow_057f0ad9", "ToolName": "ping"}),
-    )));
-    assert!(is_flow_mcp_tool_allowed(&make_call(
-        "mcp__flow__write",
-        json!({}),
-        Value::Null,
-    )));
+    // Allowed: call_mcp_tool targeting "flow" or "flow_<8 lowercase hex>" (in args or rawInput),
+    // and mcp__flow__*.
+    assert!(is_mcp_tool_allowed(
+        &make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        &allowed,
+    ));
+    assert!(is_mcp_tool_allowed(
+        &make_call(
+            "call_mcp_tool",
+            Value::Null,
+            json!({"ServerName": "flow_057f0ad9", "ToolName": "ping"}),
+        ),
+        &allowed,
+    ));
+    assert!(is_mcp_tool_allowed(
+        &make_call("mcp__flow__write", json!({}), Value::Null),
+        &allowed,
+    ));
 
-    // Denied: native tools, non-flow MCP servers, missing ServerName, prefix spoofing.
-    assert!(!is_flow_mcp_tool_allowed(&make_call(
-        "run_command",
-        json!({"CommandLine": "ls"}),
-        Value::Null,
-    )));
-    assert!(!is_flow_mcp_tool_allowed(&make_call(
-        "write_file",
-        json!({"Path": "/tmp/a"}),
-        Value::Null,
-    )));
-    assert!(!is_flow_mcp_tool_allowed(&make_call(
-        "call_mcp_tool",
-        json!({"ServerName": "meridian", "ToolName": "spawn"}),
-        Value::Null,
-    )));
-    assert!(!is_flow_mcp_tool_allowed(&make_call(
-        "call_mcp_tool",
-        json!({"ToolName": "ping"}),
-        Value::Null,
-    )));
-    assert!(!is_flow_mcp_tool_allowed(&make_call(
-        "call_mcp_tool",
-        json!({"ServerName": "flowchart", "ToolName": "ping"}),
-        Value::Null,
-    )));
+    // Empty allowlist denies everything.
+    assert!(!is_mcp_tool_allowed(
+        &make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        &[],
+    ));
+    assert!(!is_mcp_tool_allowed(
+        &make_call("mcp__flow__write", json!({}), Value::Null),
+        &[],
+    ));
+
+    // Denied: native tools, non-allowed MCP servers, missing ServerName, prefix/suffix spoofing.
+    for denied in [
+        make_call("run_command", json!({"CommandLine": "ls"}), Value::Null),
+        make_call("write_file", json!({"Path": "/tmp/a"}), Value::Null),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "meridian", "ToolName": "spawn"}),
+            Value::Null,
+        ),
+        make_call("call_mcp_tool", json!({"ToolName": "ping"}), Value::Null),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flowchart", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow_prod", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow_admin", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow_1234567", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow_ABCDEF01", "ToolName": "ping"}),
+            Value::Null,
+        ),
+        make_call(
+            "call_mcp_tool",
+            json!({"ServerName": "flow_057f0ad90", "ToolName": "ping"}),
+            Value::Null,
+        ),
+    ] {
+        assert!(
+            !is_mcp_tool_allowed(&denied, &allowed),
+            "must deny {denied:?}"
+        );
+    }
 }
 
 #[test]
@@ -362,6 +403,7 @@ fn session_load_error_automatically_falls_back_to_session_new() {
                 value: "1".into(),
             }],
         }],
+        allowed_mcp_servers: vec!["flow".into()],
         model: None,
         effort: None,
         resume_session_id: Some("stale-session-id".into()),
@@ -480,10 +522,10 @@ fn plan_launch_never_emits_dangerously_skip_permissions() {
     );
     assert!(recipe.files.is_empty());
 
-    let caps = acp::capabilities();
+    let caps = acp::describe();
     assert!(caps.resume);
     assert!(caps.interrupt);
-    assert!(caps.asks);
+    assert!(!caps.asks);
     assert!(!caps.sandbox);
     assert!(!caps.account);
 }
@@ -525,4 +567,428 @@ fn exit_and_end_settle_inflight_turn_cleanly() {
             .iter()
             .any(|o| matches!(o, Output::Event(HarnessEvent::HarnessExited { .. })))
     );
+}
+
+#[test]
+fn interrupt_during_handshake_settles_immediately_and_never_sends_prompt() {
+    // Case A: Interrupt during Initializing.
+    {
+        let mut machine = Machine::default();
+        let (next, out1) = machine.step(Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "do not run".into(),
+        }));
+        machine = next;
+        assert!(out1.iter().any(|o| matches!(
+            o,
+            Output::Holder(HolderAction::WriteLine(s)) if s.contains("\"initialize\"")
+        )));
+
+        let (next, out2) = machine.step(Input::Intent(Intent::Interrupt {
+            id: IntentId("c1".into()),
+        }));
+        machine = next;
+        assert!(out2.contains(&Output::Intent {
+            intent: IntentRef::Interrupt(IntentId("c1".into())),
+            state: IntentState::Accepted,
+        }));
+        assert!(out2.iter().any(|o| matches!(
+            o,
+            Output::Event(HarnessEvent::TurnEnded {
+                outcome: TurnOutcome::Interrupted,
+                intents,
+                ..
+            }) if intents == &[IntentId("t1".into())]
+        )));
+        assert!(!machine.turn_active());
+
+        // Completing initialize + session/new must NOT dispatch session/prompt.
+        let mut written = Vec::new();
+        let mut events = Vec::new();
+        step_machine(
+            &mut machine,
+            Input::Log(LogRecord::Stdout(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}).to_string(),
+            )),
+            &mut written,
+            &mut events,
+        );
+        step_machine(
+            &mut machine,
+            Input::Log(LogRecord::Stdout(
+                json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}).to_string(),
+            )),
+            &mut written,
+            &mut events,
+        );
+        assert!(
+            !written
+                .iter()
+                .any(|m| m.get("method").and_then(Value::as_str) == Some("session/prompt")),
+            "cancelled turn must never send session/prompt: {written:?}"
+        );
+    }
+
+    // Case B: Interrupt during Configuring (waiting on session/set_config_option).
+    {
+        let mut machine = Machine::new(AcpSessionConfig {
+            effort: Some("low".into()),
+            ..Default::default()
+        });
+        let mut written = Vec::new();
+        let mut events = Vec::new();
+        step_machine(
+            &mut machine,
+            Input::Intent(Intent::SendTurn {
+                id: IntentId("t1".into()),
+                text: "do not run".into(),
+            }),
+            &mut written,
+            &mut events,
+        );
+        step_machine(
+            &mut machine,
+            Input::Log(LogRecord::Stdout(
+                json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}).to_string(),
+            )),
+            &mut written,
+            &mut events,
+        );
+        step_machine(
+            &mut machine,
+            Input::Log(LogRecord::Stdout(
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "result":{
+                        "sessionId":"s1",
+                        "configOptions":[{"id":"thought_level","category":"thought_level","options":[{"value":"low"}]}]
+                    }
+                })
+                .to_string(),
+            )),
+            &mut written,
+            &mut events,
+        );
+        // Now in Configuring; interrupt before set_config_option returns.
+        let (next, out) = machine.step(Input::Intent(Intent::Interrupt {
+            id: IntentId("c2".into()),
+        }));
+        machine = next;
+        assert!(out.contains(&Output::Intent {
+            intent: IntentRef::Interrupt(IntentId("c2".into())),
+            state: IntentState::Accepted,
+        }));
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Output::Event(HarnessEvent::TurnEnded {
+                outcome: TurnOutcome::Interrupted,
+                intents,
+                ..
+            }) if intents == &[IntentId("t1".into())]
+        )));
+
+        // Config RPC response finishes -> Ready, still no session/prompt!
+        step_machine(
+            &mut machine,
+            Input::Log(LogRecord::Stdout(
+                json!({"jsonrpc":"2.0","id":3,"result":{}}).to_string(),
+            )),
+            &mut written,
+            &mut events,
+        );
+        assert!(
+            !written
+                .iter()
+                .any(|m| m.get("method").and_then(Value::as_str) == Some("session/prompt")),
+            "cancelled turn must never send session/prompt after config RPC: {written:?}"
+        );
+    }
+}
+
+#[test]
+fn session_prompt_waits_for_set_config_option_response_before_dispatching() {
+    let mut machine = Machine::new(AcpSessionConfig {
+        model: Some("gemini-4-neon".into()),
+        effort: Some("low".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hello".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc":"2.0",
+                "id":2,
+                "result":{
+                    "sessionId":"s1",
+                    "configOptions":[
+                        {"id":"model","category":"model","options":[{"value":"gemini-4-neon"}]},
+                        {"id":"thought_level","category":"thought_level","options":[{"value":"low"}]}
+                    ]
+                }
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+
+    // Both config RPCs sent (id 3 and 4), but session/prompt MUST NOT be sent yet!
+    assert_eq!(machine.native_id(), Some("s1"));
+    assert_eq!(
+        written
+            .iter()
+            .filter(|m| m.get("method").and_then(Value::as_str) == Some("session/set_config_option"))
+            .count(),
+        2
+    );
+    assert!(
+        !written
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str) == Some("session/prompt"))
+    );
+
+    // First config RPC completes -> still waiting for second.
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":3,"result":{}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    assert!(
+        !written
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str) == Some("session/prompt"))
+    );
+
+    // Second config RPC completes -> now session/prompt dispatches!
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":4,"result":{}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    assert!(
+        written
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str) == Some("session/prompt"))
+    );
+}
+
+#[test]
+fn other_request_and_malformed_permission_request_receive_jsonrpc_replies() {
+    let mut machine = Machine::default();
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc": "2.0",
+                "id": "srv-7",
+                "method": "fs/read_text_file",
+                "params": { "path": "/etc/passwd" }
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "session/request_permission"
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0]["id"], json!("srv-7"));
+    assert_eq!(written[0]["error"]["code"], json!(-32601));
+    assert_eq!(written[1]["id"], json!(99));
+    assert_eq!(written[1]["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn overlapping_send_turn_emits_not_sent_without_clobbering_inflight_turn() {
+    let mut machine = Machine::default();
+
+    // First turn starts handshake.
+    let (next, _) = machine.step(Input::Intent(Intent::SendTurn {
+        id: IntentId("t1".into()),
+        text: "first".into(),
+    }));
+    machine = next;
+
+    // Overlapping turn during handshake is rejected as NotSent.
+    let (next, out_dup1) = machine.step(Input::Intent(Intent::SendTurn {
+        id: IntentId("t2".into()),
+        text: "second".into(),
+    }));
+    machine = next;
+    assert!(out_dup1.contains(&Output::Intent {
+        intent: IntentRef::Turn(IntentId("t2".into())),
+        state: IntentState::NotSent,
+    }));
+
+    // Finish handshake -> t1 (not t2) is dispatched.
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    let prompt = written
+        .iter()
+        .find(|m| m.get("method").and_then(Value::as_str) == Some("session/prompt"))
+        .expect("t1 prompt dispatched");
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "first");
+
+    // Overlapping turn while t1 is active is also rejected as NotSent.
+    let (_next, out_dup2) = machine.step(Input::Intent(Intent::SendTurn {
+        id: IntentId("t3".into()),
+        text: "third".into(),
+    }));
+    assert!(out_dup2.contains(&Output::Intent {
+        intent: IntentRef::Turn(IntentId("t3".into())),
+        state: IntentState::NotSent,
+    }));
+}
+
+#[test]
+fn session_new_error_retries_session_new_and_prompt_error_skips_response_completed() {
+    let mut machine = Machine::default();
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "first".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    // session/new fails -> drops to Initialized, ends t1 with Error.
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"transient"}})
+                .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+
+    // Next turn retries session/new directly (NO second initialize!).
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t2".into()),
+            text: "second".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(
+        written
+            .iter()
+            .filter(|m| m.get("method").and_then(Value::as_str) == Some("initialize"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        written
+            .iter()
+            .filter(|m| m.get("method").and_then(Value::as_str) == Some("session/new"))
+            .count(),
+        2
+    );
+
+    // Second session/new succeeds -> dispatches session/prompt (id: 4).
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":3,"result":{"sessionId":"s1"}}).to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    events.clear();
+
+    // session/prompt returns RPC error -> TurnEnded(Error), NO ResponseCompleted!
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({"jsonrpc":"2.0","id":4,"error":{"code":-32603,"message":"internal"}})
+                .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::ResponseCompleted { .. })),
+        "ResponseCompleted must not be emitted on RPC error: {events:?}"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Error,
+            ..
+        }
+    )));
 }

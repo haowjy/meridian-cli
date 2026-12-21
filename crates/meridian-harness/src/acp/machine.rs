@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::AcpSessionConfig;
 use super::wire::{
     self, ConfigOption, IncomingMessage, Parsed, PermissionRequest, RpcResponse, SessionUpdate,
-    is_flow_mcp_tool_allowed,
+    is_mcp_tool_allowed,
 };
 use crate::{
     Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, IntentRef, IntentState,
@@ -40,9 +40,13 @@ enum Handshake {
     Initializing {
         rpc_id: u64,
     },
+    Initialized,
     CreatingSession {
         rpc_id: u64,
         is_load: bool,
+    },
+    Configuring {
+        session_id: String,
     },
     Ready {
         session_id: String,
@@ -110,7 +114,9 @@ impl Machine {
 
     pub fn native_id(&self) -> Option<&str> {
         match &self.handshake {
-            Handshake::Ready { session_id } => Some(session_id.as_str()),
+            Handshake::Configuring { session_id } | Handshake::Ready { session_id } => {
+                Some(session_id.as_str())
+            }
             _ => None,
         }
     }
@@ -141,7 +147,7 @@ impl Machine {
         let writable = self.process == Process::Running;
         match intent {
             Intent::SendTurn { id, text } => {
-                if !writable {
+                if !writable || self.queued_turn.is_some() || self.active_turn.is_some() {
                     report(out, IntentRef::Turn(id), IntentState::NotSent);
                     return;
                 }
@@ -159,7 +165,13 @@ impl Machine {
                             ),
                         );
                     }
-                    Handshake::Initializing { .. } | Handshake::CreatingSession { .. } => {
+                    Handshake::Initialized => {
+                        self.queued_turn = Some(QueuedTurn { id, text });
+                        self.send_session_new(out);
+                    }
+                    Handshake::Initializing { .. }
+                    | Handshake::CreatingSession { .. }
+                    | Handshake::Configuring { .. } => {
                         self.queued_turn = Some(QueuedTurn { id, text });
                     }
                     Handshake::Ready { session_id } => {
@@ -173,7 +185,20 @@ impl Machine {
                     report(out, IntentRef::Interrupt(id), IntentState::NotSent);
                     return;
                 }
-                if let Handshake::Ready { session_id } = &self.handshake {
+                if let Some(queued) = self.queued_turn.take() {
+                    report(out, IntentRef::Interrupt(id), IntentState::Accepted);
+                    event(
+                        out,
+                        HarnessEvent::TurnEnded {
+                            outcome: TurnOutcome::Interrupted,
+                            intents: vec![queued.id],
+                            usage: Usage::default(),
+                            cost_usd: None,
+                            final_text: None,
+                            reason: None,
+                        },
+                    );
+                } else if let Handshake::Ready { session_id } = &self.handshake {
                     write_line(out, wire::session_cancel_notification(session_id));
                     report(out, IntentRef::Interrupt(id), IntentState::Sent);
                 } else {
@@ -232,8 +257,20 @@ impl Machine {
         match msg {
             IncomingMessage::Response(resp) => self.on_response(resp, out),
             IncomingMessage::PermissionRequest(req) => self.on_permission_request(req, out),
+            IncomingMessage::MalformedPermissionRequest { id } => {
+                self.ignored.unknown += 1;
+                if self.process == Process::Running {
+                    write_line(out, wire::permission_cancelled_response(&id));
+                }
+            }
             IncomingMessage::SessionUpdate(update) => self.on_session_update(update, out),
-            IncomingMessage::OtherRequest { .. } | IncomingMessage::OtherNotification => {
+            IncomingMessage::OtherRequest { id, .. } => {
+                self.ignored.unknown += 1;
+                if self.process == Process::Running {
+                    write_line(out, wire::method_not_found_response(&id));
+                }
+            }
+            IncomingMessage::OtherNotification => {
                 self.ignored.unknown += 1;
             }
         }
@@ -246,6 +283,16 @@ impl Machine {
         };
 
         if self.pending_config_rpcs.remove(&resp_id) {
+            if self.pending_config_rpcs.is_empty()
+                && let Handshake::Configuring { session_id } = self.handshake.clone()
+            {
+                self.handshake = Handshake::Ready {
+                    session_id: session_id.clone(),
+                };
+                if let Some(queued) = self.queued_turn.take() {
+                    self.dispatch_prompt(&session_id, queued.id, queued.text, out);
+                }
+            }
             return;
         }
 
@@ -264,7 +311,6 @@ impl Machine {
                 self.load_session_supported = init.load_session;
                 write_line(out, wire::initialized_notification());
 
-                let next_id = self.alloc_rpc_id();
                 if let Some(resume_id) = self
                     .config
                     .resume_session_id
@@ -272,6 +318,7 @@ impl Machine {
                     .filter(|id| !id.is_empty())
                     && self.load_session_supported
                 {
+                    let next_id = self.alloc_rpc_id();
                     self.handshake = Handshake::CreatingSession {
                         rpc_id: next_id,
                         is_load: true,
@@ -286,18 +333,7 @@ impl Machine {
                         ),
                     );
                 } else {
-                    self.handshake = Handshake::CreatingSession {
-                        rpc_id: next_id,
-                        is_load: false,
-                    };
-                    write_line(
-                        out,
-                        wire::session_new_request(
-                            next_id,
-                            &self.config.cwd,
-                            &self.config.mcp_servers,
-                        ),
-                    );
+                    self.send_session_new(out);
                 }
                 return;
             }
@@ -305,21 +341,9 @@ impl Machine {
                 if let Some(err) = resp.error {
                     if is_load {
                         // Fall back automatically from session/load to session/new.
-                        let next_id = self.alloc_rpc_id();
-                        self.handshake = Handshake::CreatingSession {
-                            rpc_id: next_id,
-                            is_load: false,
-                        };
-                        write_line(
-                            out,
-                            wire::session_new_request(
-                                next_id,
-                                &self.config.cwd,
-                                &self.config.mcp_servers,
-                            ),
-                        );
+                        self.send_session_new(out);
                     } else {
-                        self.handshake = Handshake::Idle;
+                        self.handshake = Handshake::Initialized;
                         self.fail_inflight_turn(
                             format!("ACP session/new failed ({}): {}", err.code, err.message),
                             out,
@@ -338,7 +362,7 @@ impl Machine {
                     }
                 });
                 let Some(session_id) = session_id else {
-                    self.handshake = Handshake::Idle;
+                    self.handshake = Handshake::Initialized;
                     self.fail_inflight_turn(
                         "ACP session creation returned no sessionId".into(),
                         out,
@@ -346,9 +370,6 @@ impl Machine {
                     return;
                 };
 
-                self.handshake = Handshake::Ready {
-                    session_id: session_id.clone(),
-                };
                 event(
                     out,
                     HarnessEvent::NativeBound {
@@ -358,8 +379,15 @@ impl Machine {
 
                 self.apply_config_options(&session_id, &created.config_options, out);
 
-                if let Some(queued) = self.queued_turn.take() {
-                    self.dispatch_prompt(&session_id, queued.id, queued.text, out);
+                if self.pending_config_rpcs.is_empty() {
+                    self.handshake = Handshake::Ready {
+                        session_id: session_id.clone(),
+                    };
+                    if let Some(queued) = self.queued_turn.take() {
+                        self.dispatch_prompt(&session_id, queued.id, queued.text, out);
+                    }
+                } else {
+                    self.handshake = Handshake::Configuring { session_id };
                 }
                 return;
             }
@@ -372,28 +400,16 @@ impl Machine {
             let turn = self.active_turn.take().expect("checked above");
             if let Some(err) = resp.error {
                 let usage = turn.last_usage.unwrap_or_default();
-                let final_text = if turn.accumulated_text.is_empty() {
-                    None
-                } else {
-                    Some(turn.accumulated_text)
-                };
-                self.totals.turns += 1;
-                self.totals.usage += usage;
-                self.totals.unpriced_turns += 1;
-                event(out, HarnessEvent::ResponseCompleted { usage });
-                event(
+                self.finish_active_turn(
+                    turn,
+                    TurnOutcome::Error,
+                    usage,
+                    false,
+                    Some(format!(
+                        "ACP session/prompt failed ({}): {}",
+                        err.code, err.message
+                    )),
                     out,
-                    HarnessEvent::TurnEnded {
-                        outcome: TurnOutcome::Error,
-                        intents: vec![turn.intent_id],
-                        usage,
-                        cost_usd: None,
-                        final_text,
-                        reason: Some(format!(
-                            "ACP session/prompt failed ({}): {}",
-                            err.code, err.message
-                        )),
-                    },
                 );
                 return;
             }
@@ -404,30 +420,56 @@ impl Machine {
                 Some("cancelled") => TurnOutcome::Interrupted,
                 _ => TurnOutcome::Ok,
             };
-            let final_text = if turn.accumulated_text.is_empty() {
-                None
-            } else {
-                Some(turn.accumulated_text)
-            };
-            self.totals.turns += 1;
-            self.totals.usage += usage;
-            self.totals.unpriced_turns += 1;
-            event(out, HarnessEvent::ResponseCompleted { usage });
-            event(
-                out,
-                HarnessEvent::TurnEnded {
-                    outcome,
-                    intents: vec![turn.intent_id],
-                    usage,
-                    cost_usd: None,
-                    final_text,
-                    reason: None,
-                },
-            );
+            self.finish_active_turn(turn, outcome, usage, true, None, out);
             return;
         }
 
         self.ignored.unknown += 1;
+    }
+
+    fn send_session_new(&mut self, out: &mut Vec<Output>) {
+        let next_id = self.alloc_rpc_id();
+        self.handshake = Handshake::CreatingSession {
+            rpc_id: next_id,
+            is_load: false,
+        };
+        write_line(
+            out,
+            wire::session_new_request(next_id, &self.config.cwd, &self.config.mcp_servers),
+        );
+    }
+
+    fn finish_active_turn(
+        &mut self,
+        turn: ActiveTurn,
+        outcome: TurnOutcome,
+        usage: Usage,
+        emit_response_completed: bool,
+        reason: Option<String>,
+        out: &mut Vec<Output>,
+    ) {
+        let final_text = if turn.accumulated_text.is_empty() {
+            None
+        } else {
+            Some(turn.accumulated_text)
+        };
+        self.totals.turns += 1;
+        self.totals.usage += usage;
+        self.totals.unpriced_turns += 1;
+        if emit_response_completed {
+            event(out, HarnessEvent::ResponseCompleted { usage });
+        }
+        event(
+            out,
+            HarnessEvent::TurnEnded {
+                outcome,
+                intents: vec![turn.intent_id],
+                usage,
+                cost_usd: None,
+                final_text,
+                reason,
+            },
+        );
     }
 
     fn apply_config_options(
@@ -507,7 +549,7 @@ impl Machine {
         if self.process != Process::Running {
             return;
         }
-        let allowed = is_flow_mcp_tool_allowed(&req.tool_call);
+        let allowed = is_mcp_tool_allowed(&req.tool_call, &self.config.allowed_mcp_servers);
         let chosen = if allowed {
             req.options
                 .iter()

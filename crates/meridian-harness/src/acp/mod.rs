@@ -2,7 +2,7 @@ mod machine;
 mod wire;
 
 pub use machine::{Ignored, Machine};
-pub use wire::{PermissionOption, PermissionToolCall, is_flow_mcp_tool_allowed};
+pub use wire::{PermissionOption, PermissionToolCall, is_mcp_tool_allowed};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -45,6 +45,7 @@ pub struct AcpLaunchRequest {
 pub struct AcpSessionConfig {
     pub cwd: PathBuf,
     pub mcp_servers: Vec<AcpMcpServer>,
+    pub allowed_mcp_servers: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub resume_session_id: Option<String>,
@@ -57,6 +58,7 @@ impl Default for AcpSessionConfig {
         Self {
             cwd: PathBuf::new(),
             mcp_servers: Vec::new(),
+            allowed_mcp_servers: Vec::new(),
             model: None,
             effort: None,
             resume_session_id: None,
@@ -66,13 +68,13 @@ impl Default for AcpSessionConfig {
     }
 }
 
-pub fn capabilities() -> Capabilities {
+pub fn describe() -> Capabilities {
     Capabilities {
         resume: true,
         fork: false,
         mid_turn_message: false,
         interrupt: true,
-        asks: true,
+        asks: false,
         draft: false,
         attach_tui: false,
         sandbox: false,
