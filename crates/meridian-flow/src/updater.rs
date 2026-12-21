@@ -72,7 +72,8 @@ pub fn is_auto_update_disabled(current_exe: &Path) -> bool {
             return true;
         }
     }
-    let path_str = current_exe.to_string_lossy();
+    let resolved = std::fs::canonicalize(current_exe).unwrap_or_else(|_| current_exe.to_path_buf());
+    let path_str = resolved.to_string_lossy();
     path_str.starts_with("/opt/homebrew/") || path_str.contains("/Cellar/")
 }
 

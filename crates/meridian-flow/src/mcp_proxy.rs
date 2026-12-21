@@ -460,11 +460,30 @@ pub async fn spawn_ipc_server(
     #[cfg(windows)]
     {
         use tokio::net::windows::named_pipe::ServerOptions;
-        let mut server = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(&endpoint)
-            .with_context(|| format!("creating MCP named pipe {endpoint}"))?;
+        // Retry briefly when the previous daemon instance is still winding down after
+        // an auto-update respawn or crash-restart and still holds the first pipe instance.
+        let mut server = {
+            let mut attempt = 0u32;
+            loop {
+                match ServerOptions::new()
+                    .first_pipe_instance(true)
+                    .reject_remote_clients(true)
+                    .create(&endpoint)
+                {
+                    Ok(s) => break s,
+                    Err(err)
+                        if attempt < 50 && matches!(err.raw_os_error(), Some(5) | Some(231)) =>
+                    {
+                        attempt += 1;
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    Err(err) => {
+                        return Err(err)
+                            .with_context(|| format!("creating MCP named pipe {endpoint}"));
+                    }
+                }
+            }
+        };
         let handle = tokio::spawn(async move {
             loop {
                 if server.connect().await.is_err() {
