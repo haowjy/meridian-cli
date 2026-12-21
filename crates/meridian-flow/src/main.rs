@@ -1,0 +1,282 @@
+use std::{path::PathBuf, sync::Arc};
+
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use tokio::sync::Mutex;
+
+use meridian_flow::{
+    auth, config, keychain, mcp_proxy,
+    outbox::TurnOutbox,
+    service,
+    session::{
+        DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, HolderProcessSpawner,
+        SessionConfig, SessionManager,
+    },
+    updater,
+    ws::{self, WsClientConfig, WsSessionOutcome},
+};
+
+#[derive(Parser)]
+#[command(
+    name = "meridian-flow",
+    version,
+    about = "Meridian Flow local CLI runner daemon and MCP proxy"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the local runner daemon connected to Meridian Flow over outbound WSS.
+    Daemon {
+        #[arg(long, default_value = config::DEFAULT_SERVER_URL)]
+        server: String,
+        #[arg(long)]
+        home: Option<PathBuf>,
+        #[arg(long)]
+        dev_token: Option<String>,
+    },
+    /// Thin stdio MCP forwarder invoked by local CLIs.
+    McpProxy {
+        #[arg(long)]
+        thread: String,
+        #[arg(long)]
+        socket: String,
+    },
+    /// Sign in with WorkOS AuthKit OAuth + PKCE and save tokens in the OS Keychain.
+    Login {
+        #[arg(long, default_value = config::DEFAULT_SERVER_URL)]
+        server: String,
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+    /// Clear saved OAuth tokens from the OS Keychain.
+    Logout {
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+    /// Show machineId, login state, detected CLIs, and background service status.
+    Status {
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+    /// Install, remove, or inspect the OS background service.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+    /// Idle-only atomic-rename self-updater.
+    Update {
+        #[arg(long)]
+        binary: Option<PathBuf>,
+        #[arg(long)]
+        check: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServiceAction {
+    Install {
+        #[arg(long, default_value = config::DEFAULT_SERVER_URL)]
+        server: String,
+        #[arg(long)]
+        home: Option<PathBuf>,
+    },
+    Uninstall,
+    Status,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    if let Ok(exe) = std::env::current_exe() {
+        updater::cleanup_old_binary(&exe);
+    }
+
+    let cli = Cli::parse();
+    match cli.command {
+        Command::McpProxy { thread, socket } => mcp_proxy::run_proxy(thread, socket).await,
+        Command::Login { server, home } => {
+            let home = resolve_home(home)?;
+            let tokens = auth::login(&home, &server).await?;
+            println!("Signed in to {}.", tokens.server_url);
+            Ok(())
+        }
+        Command::Logout { home } => {
+            let home = resolve_home(home)?;
+            keychain::delete_tokens(&home)?;
+            println!("Cleared saved Meridian Flow credentials.");
+            Ok(())
+        }
+        Command::Status { home } => {
+            let home = resolve_home(home)?;
+            let machine_id = config::load_or_create_machine_id(&home)?;
+            let logged_in = keychain::load_tokens(&home)?.is_some();
+            let clis = config::detect_clis();
+            let svc = service::status().unwrap_or_else(|e| format!("unavailable ({e})"));
+            println!("machineId:   {machine_id}");
+            println!("machineName: {}", config::machine_name());
+            println!("home:        {}", home.display());
+            println!("loggedIn:    {logged_in}");
+            println!("service:     {svc}");
+            if clis.is_empty() {
+                println!("clis:        none detected");
+            } else {
+                println!("clis:");
+                for cli in clis {
+                    println!(
+                        "  - {} ({}) version={} verifiedIsolation={}",
+                        cli.harness,
+                        cli.binary,
+                        cli.version.as_deref().unwrap_or("unknown"),
+                        cli.verified_isolation
+                    );
+                }
+            }
+            Ok(())
+        }
+        Command::Service { action } => match action {
+            ServiceAction::Install { server, home } => {
+                let home = resolve_home(home)?;
+                let msg = service::install(&server, &home)?;
+                println!("{msg}");
+                Ok(())
+            }
+            ServiceAction::Uninstall => {
+                let msg = service::uninstall()?;
+                println!("{msg}");
+                Ok(())
+            }
+            ServiceAction::Status => {
+                let msg = service::status()?;
+                println!("{msg}");
+                Ok(())
+            }
+        },
+        Command::Update { binary, check } => {
+            if check {
+                println!("meridian-flow {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            let new_bin = binary.ok_or_else(|| {
+                anyhow::anyhow!("pass --binary <path> to stage an update, or --check")
+            })?;
+            let current_exe = std::env::current_exe()?;
+            match updater::stage_and_swap(&new_bin, &current_exe, 0)? {
+                updater::UpdateOutcome::Swapped => {
+                    println!("Updated {} successfully.", current_exe.display());
+                }
+                updater::UpdateOutcome::DeferredActiveTurns => {
+                    println!("Deferred update: active turns in flight.");
+                }
+            }
+            Ok(())
+        }
+        Command::Daemon {
+            server,
+            home,
+            dev_token,
+        } => run_daemon(server, resolve_home(home)?, dev_token).await,
+    }
+}
+
+fn resolve_home(home: Option<PathBuf>) -> Result<PathBuf> {
+    match home {
+        Some(h) => Ok(h),
+        None => config::default_home(),
+    }
+}
+
+async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>) -> Result<()> {
+    std::fs::create_dir_all(&home)?;
+    let machine_id = config::load_or_create_machine_id(&home)?;
+    let claude_installation_id = config::load_or_create_installation_id(&home, "claude")?;
+    let ipc_endpoint = mcp_proxy::default_ipc_endpoint(&home);
+    let proxy_exe = std::env::current_exe()?;
+    let holder_bin = config::find_holder_binary();
+
+    let outbox = Arc::new(Mutex::new(TurnOutbox::open(home.join("outbox"))?));
+    let mcp_router = mcp_proxy::McpRouter::new();
+    let _ipc_server = mcp_proxy::spawn_ipc_server(ipc_endpoint.clone(), mcp_router.clone()).await?;
+
+    let spawner = Arc::new(HolderProcessSpawner {
+        home: home.clone(),
+        holder_bin: holder_bin.clone(),
+    });
+    let sessions = SessionManager::new(
+        SessionConfig {
+            home: home.clone(),
+            machine_id: machine_id.clone(),
+            installation_id: claude_installation_id,
+            proxy_exe,
+            daemon_ipc: ipc_endpoint,
+            holder_bin,
+            unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
+            warm_ttl: DEFAULT_WARM_TTL,
+            warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
+        },
+        spawner,
+        Arc::clone(&outbox),
+        mcp_router.clone(),
+    );
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = shutdown_tx.send(true);
+    });
+
+    let mut attempt: u32 = 0;
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        let token = match auth::ensure_valid_access_token(&home, dev_token.as_deref()).await {
+            Ok(t) => t,
+            Err(err) => {
+                eprintln!("meridian-flow: auth error: {err}");
+                tokio::time::sleep(ws::backoff_delay(attempt)).await;
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+        };
+
+        let installations =
+            config::build_installations(&home, &machine_id, sessions.warm_sessions().await)?;
+        let ws_cfg = WsClientConfig {
+            server_url: server_url.clone(),
+            machine_id: machine_id.clone(),
+            machine_name: config::machine_name(),
+            runner_version: env!("CARGO_PKG_VERSION").into(),
+            os: config::os_name().into(),
+            installations,
+        };
+
+        match ws::run_once(
+            &ws_cfg,
+            &token,
+            Arc::clone(&sessions),
+            Arc::clone(&outbox),
+            mcp_router.clone(),
+            shutdown_rx.clone(),
+        )
+        .await
+        {
+            Ok(WsSessionOutcome::Revoked) | Ok(WsSessionOutcome::Shutdown) => break,
+            Ok(WsSessionOutcome::Disconnected) => {
+                attempt = 0;
+                let delay = ws::backoff_delay(attempt);
+                tokio::time::sleep(delay).await;
+            }
+            Err(err) => {
+                eprintln!("meridian-flow: connection error: {err}");
+                let delay = ws::backoff_delay(attempt);
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+
+    Ok(())
+}
