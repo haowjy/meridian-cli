@@ -142,6 +142,33 @@ jobs:
           sha256sum meridian-flow-* meridian-hold-* > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Generate per-target update manifests
+        working-directory: release-artifacts
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${RELEASE_TAG#meridian-flow-v}"
+          BASE_URL="https://github.com/${REPO}/releases/download/${RELEASE_TAG}"
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            EXT=""
+            if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+              EXT=".exe"
+            fi
+            FLOW_BIN="meridian-flow-${TARGET}${EXT}"
+            HOLD_BIN="meridian-hold-${TARGET}${EXT}"
+            FLOW_SHA="$(sha256sum "$FLOW_BIN" | awk '{print $1}')"
+            HOLD_SHA="$(sha256sum "$HOLD_BIN" | awk '{print $1}')"
+            jq -n \
+              --arg version "$VERSION" \
+              --arg url "${BASE_URL}/${FLOW_BIN}" \
+              --arg sha256 "$FLOW_SHA" \
+              --arg holder_url "${BASE_URL}/${HOLD_BIN}" \
+              --arg holder_sha256 "$HOLD_SHA" \
+              '{version: $version, url: $url, sha256: $sha256, holder_url: $holder_url, holder_sha256: $holder_sha256}' \
+              > "manifest-${TARGET}.json"
+            cat "manifest-${TARGET}.json"
+          done
+
       - name: Publish GitHub Release
         if: startsWith(env.RELEASE_TAG, 'meridian-flow-v')
         env:

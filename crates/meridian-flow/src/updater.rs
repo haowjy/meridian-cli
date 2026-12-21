@@ -21,6 +21,111 @@ use crate::session::SessionManager;
 
 pub const DEFAULT_AUTO_UPDATE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const DEFAULT_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(500);
+pub const DEFAULT_GITHUB_RELEASES_API_URL: &str =
+    "https://api.github.com/repos/haowjy/meridian-cli/releases?per_page=100";
+
+/// Returns the release target triple for the current binary.
+pub fn current_target_triple() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        "aarch64-pc-windows-msvc"
+    }
+    #[cfg(not(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
+    )))]
+    {
+        "unknown"
+    }
+}
+
+/// Returns `true` when self-updates are opted out via `MERIDIAN_FLOW_NO_AUTO_UPDATE`
+/// or when the binary is managed by Homebrew.
+pub fn is_auto_update_disabled(current_exe: &Path) -> bool {
+    if let Ok(val) = std::env::var("MERIDIAN_FLOW_NO_AUTO_UPDATE") {
+        let norm = val.trim().to_ascii_lowercase();
+        if norm == "1" || norm == "true" {
+            return true;
+        }
+    }
+    let path_str = current_exe.to_string_lossy();
+    path_str.starts_with("/opt/homebrew/") || path_str.contains("/Cellar/")
+}
+
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Finds the `manifest-<target>.json` download URL from the first non-draft,
+/// non-prerelease `meridian-flow-v*` release in a GitHub Releases API response.
+pub fn find_manifest_asset_url(releases_json: &str, target: &str) -> Option<String> {
+    let releases: Vec<GitHubRelease> = serde_json::from_str(releases_json).ok()?;
+    let asset_name = format!("manifest-{target}.json");
+    releases
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease && r.tag_name.starts_with("meridian-flow-v"))
+        .find_map(|r| {
+            r.assets
+                .into_iter()
+                .find(|a| a.name == asset_name)
+                .map(|a| a.browser_download_url)
+        })
+}
+
+/// Resolves the latest release's `manifest-<target>.json` URL from GitHub Releases.
+pub async fn resolve_default_manifest_url(client: &reqwest::Client) -> Result<Option<String>> {
+    let resp = client
+        .get(DEFAULT_GITHUB_RELEASES_API_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "meridian-flow")
+        .send()
+        .await
+        .context("fetching GitHub releases list")?;
+    ensure!(
+        resp.status().is_success(),
+        "GitHub releases API returned HTTP {}",
+        resp.status()
+    );
+    let body = resp.text().await.context("reading GitHub releases body")?;
+    Ok(find_manifest_asset_url(&body, current_target_triple()))
+}
 
 /// Update manifest served at `MERIDIAN_FLOW_UPDATE_URL`.
 ///
@@ -44,7 +149,8 @@ pub struct UpdateManifest {
 
 #[derive(Debug, Clone)]
 pub struct AutoUpdateConfig {
-    pub update_url: String,
+    /// Explicit manifest URL override; when `None`, resolves via GitHub Releases API.
+    pub update_url: Option<String>,
     pub current_version: String,
     pub current_exe: PathBuf,
     pub poll_interval: Duration,
@@ -149,7 +255,7 @@ pub fn stage_and_swap(new_binary: &Path, current_exe: &Path) -> Result<()> {
 
 /// Spawns the background daemon idle-only auto-update loop using the default 6-hour poll interval.
 pub fn spawn_auto_update_loop(
-    update_url: String,
+    update_url: Option<String>,
     sessions: Arc<SessionManager>,
     shutdown_tx: watch::Sender<bool>,
     shutdown_rx: watch::Receiver<bool>,
@@ -219,6 +325,23 @@ pub fn spawn_auto_update_loop_with_config(
                                         "meridian-flow: applied update to v{}; triggering graceful restart.",
                                         staged.version
                                     );
+                                    #[cfg(windows)]
+                                    {
+                                        use std::os::windows::process::CommandExt;
+                                        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                                        const DETACHED_PROCESS: u32 = 0x0000_0008;
+                                        if let Err(err) = std::process::Command::new(&cfg.current_exe)
+                                            .args(std::env::args_os().skip(1))
+                                            .creation_flags(
+                                                CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS,
+                                            )
+                                            .spawn()
+                                        {
+                                            eprintln!(
+                                                "meridian-flow: failed to respawn updated binary: {err}"
+                                            );
+                                        }
+                                    }
                                     let _ = shutdown_tx.send(true);
                                     break;
                                 }
@@ -303,11 +426,18 @@ async fn try_download_update(
     client: &reqwest::Client,
     cfg: &AutoUpdateConfig,
 ) -> Result<Option<StagedUpdate>> {
+    let manifest_url = match cfg.update_url.as_deref() {
+        Some(url) => url.to_owned(),
+        None => match resolve_default_manifest_url(client).await? {
+            Some(url) => url,
+            None => return Ok(None),
+        },
+    };
     let resp = client
-        .get(&cfg.update_url)
+        .get(&manifest_url)
         .send()
         .await
-        .with_context(|| format!("fetching update manifest {}", cfg.update_url))?;
+        .with_context(|| format!("fetching update manifest {manifest_url}"))?;
     ensure!(
         resp.status().is_success(),
         "update manifest returned HTTP {}",
@@ -554,7 +684,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let handle = spawn_auto_update_loop_with_config(
             AutoUpdateConfig {
-                update_url: manifest_url,
+                update_url: Some(manifest_url),
                 current_version: "0.1.0".into(),
                 current_exe: current_exe.clone(),
                 poll_interval: Duration::from_secs(60),
@@ -609,6 +739,85 @@ mod tests {
         assert!(
             *shutdown_rx.borrow(),
             "must signal graceful shutdown after swap"
+        );
+    }
+
+    #[test]
+    fn auto_update_disabled_for_homebrew_paths() {
+        assert!(is_auto_update_disabled(Path::new(
+            "/opt/homebrew/Cellar/meridian-flow/0.1.0/bin/meridian-flow"
+        )));
+        assert!(is_auto_update_disabled(Path::new(
+            "/opt/homebrew/bin/meridian-flow"
+        )));
+        assert!(is_auto_update_disabled(Path::new(
+            "/usr/local/Cellar/meridian-flow/0.1.0/bin/meridian-flow"
+        )));
+        assert!(!is_auto_update_disabled(Path::new(
+            "/Users/alice/.local/bin/meridian-flow"
+        )));
+    }
+
+    #[test]
+    fn find_manifest_asset_url_filters_releases_and_matches_target() {
+        let releases = r#"[
+            {
+                "tag_name": "v0.9.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "manifest-aarch64-apple-darwin.json",
+                        "browser_download_url": "https://example.invalid/wrong-cli-tag"
+                    }
+                ]
+            },
+            {
+                "tag_name": "meridian-flow-v0.3.0-draft",
+                "draft": true,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "manifest-aarch64-apple-darwin.json",
+                        "browser_download_url": "https://example.invalid/draft"
+                    }
+                ]
+            },
+            {
+                "tag_name": "meridian-flow-v0.3.0-rc.1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [
+                    {
+                        "name": "manifest-aarch64-apple-darwin.json",
+                        "browser_download_url": "https://example.invalid/prerelease"
+                    }
+                ]
+            },
+            {
+                "tag_name": "meridian-flow-v0.2.0",
+                "draft": false,
+                "prerelease": false,
+                "assets": [
+                    {
+                        "name": "manifest-x86_64-unknown-linux-gnu.json",
+                        "browser_download_url": "https://example.invalid/linux"
+                    },
+                    {
+                        "name": "manifest-aarch64-apple-darwin.json",
+                        "browser_download_url": "https://example.invalid/darwin-arm64"
+                    }
+                ]
+            }
+        ]"#;
+
+        assert_eq!(
+            find_manifest_asset_url(releases, "aarch64-apple-darwin").as_deref(),
+            Some("https://example.invalid/darwin-arm64")
+        );
+        assert_eq!(
+            find_manifest_asset_url(releases, "x86_64-pc-windows-msvc"),
+            None
         );
     }
 }

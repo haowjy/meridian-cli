@@ -30,6 +30,7 @@ class MeridianFlow < Formula
 
   service do
     run [opt_bin/"meridian-flow", "daemon"]
+    environment_variables MERIDIAN_FLOW_NO_AUTO_UPDATE: "1"
     keep_alive true
     log_path var/"log/meridian-flow.log"
     error_log_path var/"log/meridian-flow.err.log"

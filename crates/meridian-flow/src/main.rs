@@ -256,7 +256,7 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
         SessionConfig {
             home: home.clone(),
             machine_id: machine_id.clone(),
-            proxy_exe,
+            proxy_exe: proxy_exe.clone(),
             daemon_ipc: ipc_endpoint,
             unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
             warm_ttl: DEFAULT_WARM_TTL,
@@ -269,18 +269,22 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let housekeeping = sessions.spawn_housekeeping(shutdown_rx.clone());
-    let auto_updater = std::env::var("MERIDIAN_FLOW_UPDATE_URL")
+    let explicit_update_url = std::env::var("MERIDIAN_FLOW_UPDATE_URL")
         .ok()
         .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .map(|url| {
-            updater::spawn_auto_update_loop(
-                url,
-                Arc::clone(&sessions),
-                shutdown_tx.clone(),
-                shutdown_rx.clone(),
-            )
-        });
+        .filter(|s| !s.is_empty());
+    let auto_updater = if !updater::is_auto_update_disabled(&proxy_exe)
+        && (explicit_update_url.is_some() || dev_token.is_none())
+    {
+        Some(updater::spawn_auto_update_loop(
+            explicit_update_url,
+            Arc::clone(&sessions),
+            shutdown_tx.clone(),
+            shutdown_rx.clone(),
+        ))
+    } else {
+        None
+    };
     let signal_shutdown_tx = shutdown_tx.clone();
     tokio::spawn(async move {
         wait_for_shutdown_signal().await;

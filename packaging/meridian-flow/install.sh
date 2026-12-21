@@ -75,12 +75,29 @@ fetch_stdout() {
 
 resolve_latest_tag() {
   releases_url="https://api.github.com/repos/${REPO}/releases?per_page=100"
-  tag="$(fetch_stdout "$releases_url" \
-    | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"meridian-flow-v[^"]*"' \
-    | head -n 1 \
-    | sed 's/.*"meridian-flow-v/meridian-flow-v/; s/"$//' || true)"
+  json="$(fetch_stdout "$releases_url")"
+  if command -v jq >/dev/null 2>&1; then
+    tag="$(printf '%s' "$json" \
+      | jq -r 'map(select(.draft == false and .prerelease == false and (.tag_name | startswith("meridian-flow-v")))) | .[0].tag_name // empty')"
+  elif command -v python3 >/dev/null 2>&1; then
+    tag="$(printf '%s' "$json" \
+      | python3 -c 'import json, sys; print(next((r["tag_name"] for r in json.load(sys.stdin) if not r.get("draft") and not r.get("prerelease") and r.get("tag_name", "").startswith("meridian-flow-v")), ""))')"
+  else
+    tag="$(printf '%s' "$json" \
+      | awk '
+        /"tag_name"[[:space:]]*:/ {
+          val = $0
+          sub(/.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", val)
+          sub(/".*/, "", val)
+          tag = val; draft = ""; pre = ""
+        }
+        /"draft"[[:space:]]*:/ { draft = ($0 ~ /true/) ? "1" : "0" }
+        /"prerelease"[[:space:]]*:/ { pre = ($0 ~ /true/) ? "1" : "0" }
+        draft == "0" && pre == "0" && tag ~ /^meridian-flow-v/ { print tag; exit }
+      ' || true)"
+  fi
   if [ -z "$tag" ]; then
-    printf 'Error: could not find any meridian-flow-v* release in %s\n' "$REPO" >&2
+    printf 'Error: could not find any non-prerelease meridian-flow-v* release in %s\n' "$REPO" >&2
     exit 1
   fi
   printf '%s' "$tag"

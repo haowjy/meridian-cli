@@ -74,7 +74,13 @@ try {
         if (-not (Test-Path -Path $Src -PathType Leaf)) {
             throw "Archive is missing expected binary $Bin"
         }
-        Copy-Item -Path $Src -Destination (Join-Path $InstallDir $Bin) -Force
+        $Dest = Join-Path $InstallDir $Bin
+        if (Test-Path -Path $Dest -PathType Leaf) {
+            $OldDest = [System.IO.Path]::ChangeExtension($Dest, '.old.exe')
+            Remove-Item -Path $OldDest -Force -ErrorAction SilentlyContinue
+            Move-Item -Path $Dest -Destination $OldDest -Force
+        }
+        Copy-Item -Path $Src -Destination $Dest -Force
     }
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
