@@ -550,15 +550,16 @@ impl Machine {
             return;
         }
         let allowed = is_mcp_tool_allowed(&req.tool_call, &self.config.allowed_mcp_servers);
-        let chosen = if allowed {
-            req.options
-                .iter()
-                .find(|o| matches!(o.kind.as_str(), "allow_once" | "allow_always"))
+        // Prefer the one-shot kind: an `*_always` choice can persist a rule in the agent's
+        // own settings, outliving this session and this policy.
+        let kinds = if allowed {
+            ["allow_once", "allow_always"]
         } else {
-            req.options
-                .iter()
-                .find(|o| matches!(o.kind.as_str(), "reject_once" | "reject_always"))
+            ["reject_once", "reject_always"]
         };
+        let chosen = kinds
+            .iter()
+            .find_map(|kind| req.options.iter().find(|o| o.kind == *kind));
         let reply = match chosen {
             Some(opt) => wire::permission_selected_response(&req.id, &opt.option_id),
             None => wire::permission_cancelled_response(&req.id),
@@ -567,6 +568,11 @@ impl Machine {
     }
 
     fn on_session_update(&mut self, update: SessionUpdate, out: &mut Vec<Output>) {
+        // `session/load` replays the whole earlier conversation as updates before it
+        // responds; only updates inside a `session/prompt` belong to the current turn.
+        if self.active_turn.is_none() {
+            return;
+        }
         match update {
             SessionUpdate::AgentMessageChunk { text } if !text.is_empty() => {
                 if let Some(turn) = &mut self.active_turn {

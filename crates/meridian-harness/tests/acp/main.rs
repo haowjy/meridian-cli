@@ -355,11 +355,43 @@ fn permission_policy_allows_only_configured_mcp_servers() {
     }
 }
 
+fn stdout(msg: Value) -> Input {
+    Input::Log(LogRecord::Stdout(msg.to_string()))
+}
+
+/// Drives `machine` through `initialize` and `session/new` until turn `t1` is dispatched.
+fn start_turn(machine: &mut Machine, written: &mut Vec<Value>, events: &mut Vec<HarnessEvent>) {
+    step_machine(
+        machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hello".into(),
+        }),
+        written,
+        events,
+    );
+    step_machine(
+        machine,
+        stdout(json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1 } })),
+        written,
+        events,
+    );
+    step_machine(
+        machine,
+        stdout(json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "s1" } })),
+        written,
+        events,
+    );
+    assert_eq!(written.last().unwrap()["method"], "session/prompt");
+    events.clear();
+}
+
 #[test]
 fn agent_thought_chunk_maps_to_reasoning_stream() {
     let mut machine = Machine::default();
     let mut written = Vec::new();
     let mut events = Vec::new();
+    start_turn(&mut machine, &mut written, &mut events);
 
     step_machine(
         &mut machine,
@@ -991,4 +1023,122 @@ fn session_new_error_retries_session_new_and_prompt_error_skips_response_complet
             ..
         }
     )));
+}
+
+#[test]
+fn session_load_history_replay_never_reaches_the_new_turn() {
+    let mut machine = Machine::new(AcpSessionConfig {
+        resume_session_id: Some("old-session".into()),
+        ..AcpSessionConfig::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "next".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "agentCapabilities": { "loadSession": true } }
+        })),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.last().unwrap()["method"], "session/load");
+
+    // ACP v1: the agent replays the earlier conversation before answering `session/load`.
+    for update in [
+        json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "old ask" } }),
+        json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "OLD REPLY" } }),
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "old-tool", "title": "old tool" }),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "old-tool", "status": "completed" }),
+    ] {
+        step_machine(
+            &mut machine,
+            stdout(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": "old-session", "update": update }
+            })),
+            &mut written,
+            &mut events,
+        );
+    }
+    assert!(events.is_empty(), "replayed history leaked: {events:?}");
+
+    step_machine(
+        &mut machine,
+        stdout(json!({ "jsonrpc": "2.0", "id": 2, "result": {} })),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.last().unwrap()["method"], "session/prompt");
+    step_machine(
+        &mut machine,
+        stdout(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "old-session",
+                "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "NEW" } }
+            }
+        })),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "end_turn" } })),
+        &mut written,
+        &mut events,
+    );
+    let final_text = events.iter().find_map(|e| match e {
+        HarnessEvent::TurnEnded { final_text, .. } => Some(final_text.clone()),
+        _ => None,
+    });
+    assert_eq!(final_text, Some(Some("NEW".to_owned())));
+}
+
+#[test]
+fn permission_reply_prefers_one_shot_options_over_persistent_ones() {
+    let mut machine = Machine::new(AcpSessionConfig {
+        allowed_mcp_servers: vec!["flow".into()],
+        ..AcpSessionConfig::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    let options = json!([
+        { "optionId": "always-allow", "kind": "allow_always" },
+        { "optionId": "never", "kind": "reject_always" },
+        { "optionId": "allow", "kind": "allow_once" },
+        { "optionId": "deny", "kind": "reject_once" }
+    ]);
+    for (id, name) in [(1, "mcp__flow__ping"), (2, "run_command")] {
+        step_machine(
+            &mut machine,
+            stdout(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "s1",
+                    "toolCall": { "toolCallId": "c", "name": name },
+                    "options": options
+                }
+            })),
+            &mut written,
+            &mut events,
+        );
+    }
+    assert_eq!(written[0]["result"]["outcome"]["optionId"], "allow");
+    assert_eq!(written[1]["result"]["outcome"]["optionId"], "deny");
 }

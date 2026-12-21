@@ -98,9 +98,12 @@ with no per-agent forks:
   preserving the exact JSON-RPC `id` (string or integer). Allows only MCP calls matching
   `AcpSessionConfig::allowed_mcp_servers` (`call_mcp_tool` targeting `<s>` or
   `<s>_<8 lowercase hex>`, or `mcp__<s>__*`); denies every native tool and every other
-  MCP server. Unrecognized server-to-client requests receive JSON-RPC `-32601`, and
+  MCP server. It picks `allow_once` / `reject_once` over the `*_always` kinds, which can
+  persist a rule in the agent's own settings. Unrecognized server-to-client requests receive JSON-RPC `-32601`, and
   malformed permission requests receive `cancelled`.
 - **Cancel & stream:** `Intent::Interrupt` settles a queued turn immediately during
   handshake (never sending `session/prompt`) or sends `session/cancel` once ready;
   `stopReason: "cancelled"` maps to `TurnOutcome::Interrupted`. `agent_message_chunk`
   and `agent_thought_chunk` map to `StreamKind::Text` and `StreamKind::Reasoning`.
+  Updates outside an in-flight `session/prompt` are dropped: `session/load` replays the
+  whole earlier conversation as updates, and none of it belongs to the new turn.
