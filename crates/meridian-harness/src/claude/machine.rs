@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::wire::{self, Block, Content, InLine, OutLine, Parsed};
+use super::wire::{self, Block, Content, InLine, OutLine, Parsed, StreamDelta, StreamEventBody};
 use crate::{
     Ask, AskClosed, AskId, Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId,
     IntentRef, IntentState, LogRecord, Output, Phase, StdioMachine, StreamKind, Totals,
@@ -35,7 +35,15 @@ struct Turn {
     phase: Phase,
     compacting: bool,
     /// The model call whose lines are arriving; Claude writes one line per content block.
-    response: Option<(String, Usage)>,
+    response: Option<Response>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Response {
+    id: String,
+    usage: Usage,
+    streamed_text: bool,
+    streamed_reasoning: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,22 +267,88 @@ impl Machine {
                     _ => {}
                 }
             }
-            OutLine::Assistant(assistant) => {
-                let message = assistant.message;
-                if let (Some(turn), Some(id)) = (&mut self.turn, message.id) {
-                    let usage = Usage::from(message.usage);
-                    match &mut turn.response {
-                        Some((current, latest)) if *current == id => *latest = usage,
-                        _ => {
-                            if let Some((_, usage)) = turn.response.replace((id, usage)) {
-                                event(out, HarnessEvent::ResponseCompleted { usage });
-                            }
+            OutLine::StreamEvent(stream) => {
+                if stream.parent_tool_use_id.is_some() {
+                    return;
+                }
+                match stream.event {
+                    StreamEventBody::MessageStart {
+                        message: Some(message),
+                    } => {
+                        if let Some(id) = message.id {
+                            self.update_response(id, Usage::from(message.usage), out);
                         }
                     }
+                    StreamEventBody::ContentBlockDelta { delta } => match delta {
+                        StreamDelta::TextDelta { text } if !text.is_empty() => {
+                            if let Some(response) =
+                                self.turn.as_mut().and_then(|turn| turn.response.as_mut())
+                            {
+                                response.streamed_text = true;
+                            }
+                            event(
+                                out,
+                                HarnessEvent::Stream {
+                                    kind: StreamKind::Text,
+                                    text,
+                                },
+                            );
+                        }
+                        StreamDelta::ThinkingDelta { thinking } if !thinking.is_empty() => {
+                            if let Some(response) =
+                                self.turn.as_mut().and_then(|turn| turn.response.as_mut())
+                            {
+                                response.streamed_reasoning = true;
+                            }
+                            event(
+                                out,
+                                HarnessEvent::Stream {
+                                    kind: StreamKind::Reasoning,
+                                    text: thinking,
+                                },
+                            );
+                        }
+                        StreamDelta::TextDelta { .. }
+                        | StreamDelta::ThinkingDelta { .. }
+                        | StreamDelta::InputJsonDelta
+                        | StreamDelta::SignatureDelta
+                        | StreamDelta::Other => {}
+                    },
+                    StreamEventBody::MessageDelta { usage: Some(usage) } => {
+                        if let Some(response) =
+                            self.turn.as_mut().and_then(|turn| turn.response.as_mut())
+                        {
+                            response.usage = Usage::from(usage);
+                        }
+                    }
+                    StreamEventBody::MessageStart { message: None }
+                    | StreamEventBody::ContentBlockStart
+                    | StreamEventBody::ContentBlockStop
+                    | StreamEventBody::MessageDelta { usage: None }
+                    | StreamEventBody::MessageStop
+                    | StreamEventBody::Other => {}
+                }
+            }
+            OutLine::Assistant(assistant) => {
+                let message = assistant.message;
+                if let Some(id) = message.id.clone() {
+                    self.update_response(id, Usage::from(message.usage), out);
                 }
                 if assistant.parent_tool_use_id.is_none() {
+                    let (skip_text, skip_reasoning) = match (&self.turn, &message.id) {
+                        (
+                            Some(Turn {
+                                response: Some(response),
+                                ..
+                            }),
+                            Some(id),
+                        ) if response.id == *id => {
+                            (response.streamed_text, response.streamed_reasoning)
+                        }
+                        _ => (false, false),
+                    };
                     for block in message.content {
-                        assistant_block(block, out);
+                        assistant_block(block, skip_text, skip_reasoning, out);
                     }
                 }
             }
@@ -432,9 +506,38 @@ impl Machine {
         }
     }
 
+    fn update_response(&mut self, id: String, usage: Usage, out: &mut Vec<Output>) {
+        if let Some(turn) = &mut self.turn {
+            match &mut turn.response {
+                Some(current) if current.id == id => current.usage = usage,
+                _ => {
+                    let next = Response {
+                        id,
+                        usage,
+                        streamed_text: false,
+                        streamed_reasoning: false,
+                    };
+                    if let Some(previous) = turn.response.replace(next) {
+                        event(
+                            out,
+                            HarnessEvent::ResponseCompleted {
+                                usage: previous.usage,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn finish_response(&mut self, out: &mut Vec<Output>) {
-        if let Some((_, usage)) = self.turn.as_mut().and_then(|turn| turn.response.take()) {
-            event(out, HarnessEvent::ResponseCompleted { usage });
+        if let Some(response) = self.turn.as_mut().and_then(|turn| turn.response.take()) {
+            event(
+                out,
+                HarnessEvent::ResponseCompleted {
+                    usage: response.usage,
+                },
+            );
         }
     }
 
@@ -493,16 +596,16 @@ impl Machine {
     }
 }
 
-fn assistant_block(block: Block, out: &mut Vec<Output>) {
+fn assistant_block(block: Block, skip_text: bool, skip_reasoning: bool, out: &mut Vec<Output>) {
     match block {
-        Block::Text { text } if !text.is_empty() => event(
+        Block::Text { text } if !skip_text && !text.is_empty() => event(
             out,
             HarnessEvent::Stream {
                 kind: StreamKind::Text,
                 text,
             },
         ),
-        Block::Thinking { thinking } if !thinking.is_empty() => event(
+        Block::Thinking { thinking } if !skip_reasoning && !thinking.is_empty() => event(
             out,
             HarnessEvent::Stream {
                 kind: StreamKind::Reasoning,

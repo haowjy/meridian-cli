@@ -11,6 +11,7 @@ stream-json --verbose`, recorded 2026-12-11.
 |---|---|---|
 | `late-answer`, `interrupt-control`, `sigint`, `deny`, `holder-daemon-restart` | probe p23345, `work/rust-step1/probe-control-request/` in the docs repo | `can_use_tool` asks: a late answer with an unknown and a repeated one, an `interrupt` and SIGINT while one is open, a deny, and an ask answered by a second daemon after the first was killed |
 | `midturn`, `resume` | probe p23279, `rust-rewrite/findings/probe-design-assumptions.md` section 5 | a message sent mid-turn merging into the running turn; a second process after `--resume` |
+| `flow-partial-stream` | probe p5173 (Claude Code 2.1.353), `probes/claude-2.1.353/` | `--include-partial-messages` live deltas, `--tools ""` + `--allowedTools mcp__flow__*` + `--permission-mode dontAsk`, in-band interrupt, and warm turn 4 after late `command_lifecycle` `cancelled` |
 
 Stdout and stdin were recorded separately; the order comes from each probe's timeline
 (`late-answer` … `deny`), or from its driver's notes (`holder-daemon-restart`: `initialize`
