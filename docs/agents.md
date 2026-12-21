@@ -16,7 +16,7 @@ meridian spawn -a explorer -m opus -p "Review the diff on this branch" --bg
 
 `meridian spawn subagents --all` lists every agent the project has, one line each, then what each
 alias it names is for (the lines below are shortened; `meridian-base` gives `cold-reader`,
-`explorer`, `kb-lead`, `kb-maintainer`, `session-miner` and `subagent`):
+`explorer`, `kb-lead`, `session-miner` and `subagent`):
 
 ```
 - explorer [luna → haiku]: Spawn to find what bears on a question in an area of files and history too large to search yourself; ...
