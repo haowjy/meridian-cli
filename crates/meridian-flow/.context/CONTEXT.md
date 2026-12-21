@@ -31,3 +31,33 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
 - `agy` fails open on missing or invalid hook JSON, so `hook-guard` always prints a valid
   deny JSON line on malformed input, missing `toolCall.name`, unknown harness, or stdin
   read errors.
+
+## Per-Harness Model Discovery (`model_discovery.rs`)
+
+- **Cache-first startup:** `ModelDiscoveryStore` loads `<home>/model-cache.json` on startup
+  (tolerating missing, empty, or corrupt files) and publishes initial `Vec<InstallationInfo>`
+  immediately over a `tokio::sync::watch` channel so `register` never blocks on CLI probes.
+  Cache writes are atomic (`temp file -> flush -> sync_all -> rename`).
+- **Probe protocols (bounded to 8 s, explicit kill + reap on completion/error/timeout):**
+  - `codex`: spawns `<codex_bin> app-server --listen stdio://`, runs JSON-RPC `initialize` ->
+    `initialized` -> paginated `model/list` (up to 10 pages via `nextCursor`), skipping
+    `hidden: true` entries and recording `displayName` in `modelNames`.
+  - `opencode`: runs `<opencode_bin> models`, strips ANSI escapes, keeps unique trimmed
+    `provider/model` IDs with no internal whitespace.
+  - `acp`: spawns `<acp_bin> <acp_args>` in an isolated temp dir, runs `initialize`
+    (`fs: false`, `terminal: false`) -> `initialized` -> `session/new`, and parses via
+    `meridian_harness::acp::wire::parse_session_created_result` (preferring
+    `configOptions[category="model" | id="model"]`, falling back to `models.availableModels`).
+    Live `session/new` responses in `SessionManager` also emit `HarnessEvent::ModelsDiscovered`
+    and feed directly into `ModelDiscoveryStore`.
+  - `claude`: never probed (`capabilities.models = None`).
+  - `local`: refreshed alongside CLI probes via `local_llm::discover_local_models`, updating
+    both `SessionManager::update_local_model_endpoints` and advertised `installations`.
+- **Background refresh & mid-connection re-register (`ws::run_once`):**
+  - Runs an immediate concurrent probe pass after startup, then refreshes every 15 minutes,
+    on `SIGHUP` (Unix), and on WS reconnect. Probe failures/timeouts preserve the harness's
+    last known cached models.
+  - `ws::run_once` re-sends `register` (with current `activeTurns` and `warmSessions`) only
+    after the initial `hello.ack` has been received and only when `installations` changed.
+    Subsequent `hello.ack` frames on the same open WS only update `heartbeat_ms` and never
+    re-attach the outbox or abandon active turns.

@@ -199,6 +199,25 @@ fn replays_agy_1_6_1_golden_transcript_end_to_end() {
         HarnessEvent::NativeBound { native_id } if native_id == "63b9e823-0935-434f-92c1-4ce0cff0a8d3"
     )));
 
+    // Verify ModelsDiscovered prefers configOptions[category="model"] base IDs over availableModels.
+    let discovered = events.iter().find_map(|e| match e {
+        HarnessEvent::ModelsDiscovered {
+            models,
+            model_names,
+        } => Some((models, model_names)),
+        _ => None,
+    });
+    let (models, model_names) = discovered.expect("expected ModelsDiscovered from session/new");
+    assert_eq!(models.first().map(String::as_str), Some("gemini-4-neon"));
+    assert_eq!(
+        model_names.get("gemini-4-neon").map(String::as_str),
+        Some("Gemini Neon")
+    );
+    assert!(
+        !models.iter().any(|m| m == "gemini-4-neon-high"),
+        "must prefer configOptions base IDs over expanded availableModels"
+    );
+
     // Verify streamed text chunks for Turn 1 ("NO_FLOW") and Turn 4 ("AFTER_CANCEL").
     let text_chunks: Vec<&str> = events
         .iter()
@@ -1340,4 +1359,65 @@ fn initialize_declares_no_client_fs_or_terminal_capabilities() {
     assert_eq!(caps["fs"]["readTextFile"], false);
     assert_eq!(caps["fs"]["writeTextFile"], false);
     assert_eq!(caps["terminal"], false);
+}
+
+#[test]
+fn parse_session_created_result_prefers_config_options_and_falls_back_to_available_models() {
+    // 1. Prefers configOptions[category="model"] over models.availableModels.
+    let both = json!({
+        "sessionId": "s1",
+        "models": {
+            "availableModels": [
+                { "modelId": "expanded-high", "name": "Expanded (High)" }
+            ]
+        },
+        "configOptions": [
+            {
+                "id": "thought_level",
+                "category": "thought_level",
+                "options": [{ "value": "low", "name": "Low" }]
+            },
+            {
+                "id": "custom_model_cfg",
+                "category": "model",
+                "options": [
+                    { "value": "  gemini-4-neon  ", "name": "  Gemini Neon  " },
+                    { "value": "gemini-4-neon", "name": "Duplicate Ignored" },
+                    { "value": "   ", "name": "Blank Ignored" },
+                    { "value": "claude-opus-5-5", "name": "" }
+                ]
+            }
+        ]
+    });
+    let parsed = acp::parse_session_created_result(&both);
+    assert_eq!(parsed.models, vec!["gemini-4-neon", "claude-opus-5-5"]);
+    assert_eq!(
+        parsed.model_names,
+        BTreeMap::from([("gemini-4-neon".into(), "Gemini Neon".into())])
+    );
+
+    // 2. Falls back to models.availableModels when configOptions has no model options.
+    let fallback = json!({
+        "sessionId": "s2",
+        "configOptions": [
+            { "id": "model", "category": "model", "options": [] }
+        ],
+        "models": {
+            "availableModels": [
+                { "modelId": "m-alpha", "name": "Alpha" },
+                { "id": "m-beta", "name": "Beta" },
+                { "modelId": "m-alpha", "name": "Alpha Dup" },
+                { "modelId": "   ", "name": "Blank" }
+            ]
+        }
+    });
+    let parsed_fb = acp::parse_session_created_result(&fallback);
+    assert_eq!(parsed_fb.models, vec!["m-alpha", "m-beta"]);
+    assert_eq!(
+        parsed_fb.model_names,
+        BTreeMap::from([
+            ("m-alpha".into(), "Alpha".into()),
+            ("m-beta".into(), "Beta".into()),
+        ])
+    );
 }

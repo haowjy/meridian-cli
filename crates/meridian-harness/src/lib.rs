@@ -224,6 +224,11 @@ pub enum HolderAction {
 pub enum HarnessEvent {
     #[serde(rename = "native.bound")]
     NativeBound { native_id: String },
+    #[serde(rename = "models.discovered")]
+    ModelsDiscovered {
+        models: Vec<String>,
+        model_names: BTreeMap<String, String>,
+    },
     #[serde(rename = "turn.started")]
     TurnStarted { intent: Option<IntentId> },
     #[serde(rename = "phase")]

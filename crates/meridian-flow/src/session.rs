@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::{
     local_llm::{self, ChatMessage, LocalTurnOutcome, LocalTurnResult},
     mcp_proxy::McpRouter,
+    model_discovery::{DiscoveredHarnessModels, ModelDiscoveryStore},
     outbox::{DeltaCoalescer, TurnOutbox},
     protocol::{
         ActiveTurnRef, ExternalSessionRef, FinishReason, RunEndedStatus, RunnerContentPart,
@@ -539,6 +540,7 @@ pub struct SessionManager {
     outbox: Arc<Mutex<TurnOutbox>>,
     mcp_router: McpRouter,
     installation_ids: std::sync::Mutex<BTreeMap<HarnessKind, String>>,
+    model_discovery: std::sync::Mutex<Option<Arc<ModelDiscoveryStore>>>,
     local_endpoints_override: Mutex<Option<Vec<String>>>,
     local_model_endpoints: Mutex<BTreeMap<String, String>>,
     /// Lock order: `sessions` before `outbox`. Events are appended while `sessions` is
@@ -559,10 +561,15 @@ impl SessionManager {
             outbox,
             mcp_router,
             installation_ids: std::sync::Mutex::new(BTreeMap::new()),
+            model_discovery: std::sync::Mutex::new(None),
             local_endpoints_override: Mutex::new(None),
             local_model_endpoints: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn set_model_discovery(&self, store: Arc<ModelDiscoveryStore>) {
+        *self.model_discovery.lock().unwrap() = Some(store);
     }
 
     pub async fn update_local_model_endpoints(&self, endpoints: BTreeMap<String, String>) {
@@ -1300,6 +1307,7 @@ impl SessionManager {
         let mut to_emit: Vec<(String, RunnerRuntimeEvent)> = Vec::new();
         let mut mcp_sync = McpTurnSync::None;
         let mut should_evict_idle = false;
+        let mut discovered_models: Option<(&'static str, DiscoveredHarnessModels)> = None;
 
         {
             let mut sessions = self.sessions.lock().await;
@@ -1330,6 +1338,21 @@ impl SessionManager {
                     Output::Event(ev) => {
                         if let HarnessEvent::NativeBound { ref native_id } = ev {
                             session.session_id = native_id.clone();
+                        }
+                        if session.harness == HarnessKind::Acp
+                            && let HarnessEvent::ModelsDiscovered {
+                                ref models,
+                                ref model_names,
+                            } = ev
+                            && !models.is_empty()
+                        {
+                            discovered_models = Some((
+                                session.harness.as_str(),
+                                DiscoveredHarnessModels {
+                                    models: models.clone(),
+                                    model_names: model_names.clone(),
+                                },
+                            ));
                         }
 
                         match &mut session.phase {
@@ -1477,6 +1500,12 @@ impl SessionManager {
         }
 
         self.apply_mcp_sync(thread_id, mcp_sync).await;
+        if let Some((harness, discovered)) = discovered_models {
+            let store = self.model_discovery.lock().unwrap().clone();
+            if let Some(store) = store {
+                store.record_live_models(harness, discovered).await;
+            }
+        }
         if should_evict_idle {
             self.evict_idle_sessions().await;
         }

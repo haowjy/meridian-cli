@@ -220,9 +220,9 @@ pub fn show(output: &Output) -> String {
                     format!("{outcome:?} {}", ids.join(","))
                 }
                 HarnessEvent::HarnessExited { exit } => format!("{:?}", exit.code),
-                HarnessEvent::NativeBound { .. } | HarnessEvent::ResponseCompleted { .. } => {
-                    String::new()
-                }
+                HarnessEvent::NativeBound { .. }
+                | HarnessEvent::ModelsDiscovered { .. }
+                | HarnessEvent::ResponseCompleted { .. } => String::new(),
             };
             format!("{name} {detail}").trim_end().to_string()
         }

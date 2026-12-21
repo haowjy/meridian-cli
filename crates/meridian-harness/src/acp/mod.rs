@@ -1,8 +1,11 @@
 mod machine;
-mod wire;
+pub mod wire;
 
 pub use machine::{Ignored, Machine};
-pub use wire::{PermissionOption, PermissionToolCall, is_mcp_tool_allowed};
+pub use wire::{
+    ConfigOption, PermissionOption, PermissionToolCall, SessionCreatedResult, is_mcp_tool_allowed,
+    parse_session_created_result,
+};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

@@ -377,6 +377,16 @@ impl Machine {
                     },
                 );
 
+                if !created.models.is_empty() {
+                    event(
+                        out,
+                        HarnessEvent::ModelsDiscovered {
+                            models: created.models,
+                            model_names: created.model_names,
+                        },
+                    );
+                }
+
                 self.apply_config_options(&session_id, &created.config_options, out);
 
                 if self.pending_config_rpcs.is_empty() {

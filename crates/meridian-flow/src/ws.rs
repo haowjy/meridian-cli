@@ -38,7 +38,6 @@ pub struct WsClientConfig {
     pub machine_name: String,
     pub runner_version: String,
     pub os: String,
-    pub installations: Vec<InstallationInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,13 +76,48 @@ pub fn backoff_delay(attempt: u32) -> Duration {
     Duration::from_millis((base_ms + jitter_ms).min(30_000))
 }
 
+async fn send_register<S>(
+    sink: &mut S,
+    cfg: &WsClientConfig,
+    base_installations: &[InstallationInfo],
+    sessions: &SessionManager,
+) -> Result<()>
+where
+    S: SinkExt<Message> + Unpin,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    let mut installations = base_installations.to_vec();
+    let warm_by_harness = sessions.warm_sessions_by_harness().await;
+    for inst in &mut installations {
+        inst.warm_sessions = warm_by_harness
+            .get(&inst.harness)
+            .cloned()
+            .unwrap_or_default();
+    }
+    let active_turns = sessions.active_turns().await;
+    let register = RunnerClientFrame::Register {
+        v: ProtocolV1,
+        machine_id: cfg.machine_id.clone(),
+        machine_name: cfg.machine_name.clone(),
+        runner_version: cfg.runner_version.clone(),
+        os: cfg.os.clone(),
+        installations,
+        active_turns,
+    };
+    sink.send(Message::Text(serde_json::to_string(&register)?.into()))
+        .await
+        .map_err(|err| anyhow::anyhow!("failed sending register frame: {err}"))
+}
+
 /// Runs a single WebSocket connection lifecycle until revoked, disconnected, or shutdown.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_once(
     cfg: &WsClientConfig,
     token: &str,
     sessions: Arc<SessionManager>,
     outbox: Arc<Mutex<TurnOutbox>>,
     mcp_router: McpRouter,
+    mut installations_rx: tokio::sync::watch::Receiver<Vec<InstallationInfo>>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<WsSessionOutcome> {
     let ws_url = build_ws_url(&cfg.server_url, &cfg.machine_id)?;
@@ -105,27 +139,11 @@ pub async fn run_once(
     mcp_router.attach_ws(tx.clone()).await;
 
     // 1. Send `register` as the first frame.
-    let mut installations = cfg.installations.clone();
-    let warm_by_harness = sessions.warm_sessions_by_harness().await;
-    for inst in &mut installations {
-        inst.warm_sessions = warm_by_harness
-            .get(&inst.harness)
-            .cloned()
-            .unwrap_or_default();
-    }
-    let active_turns = sessions.active_turns().await;
-    let register = RunnerClientFrame::Register {
-        v: ProtocolV1,
-        machine_id: cfg.machine_id.clone(),
-        machine_name: cfg.machine_name.clone(),
-        runner_version: cfg.runner_version.clone(),
-        os: cfg.os.clone(),
-        installations,
-        active_turns,
-    };
-    sink.send(Message::Text(serde_json::to_string(&register)?.into()))
-        .await?;
+    let initial_installations = installations_rx.borrow_and_update().clone();
+    send_register(&mut sink, cfg, &initial_installations, &sessions).await?;
 
+    let mut initial_hello_acked = false;
+    let mut installations_watch_open = true;
     let mut heartbeat_ms: u64 = 15_000;
     let mut heartbeat_tick = tokio::time::interval(Duration::from_millis(heartbeat_ms));
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -137,6 +155,19 @@ pub async fn run_once(
                 if *shutdown.borrow() {
                     let _ = sink.send(Message::Close(None)).await;
                     break WsSessionOutcome::Shutdown;
+                }
+            }
+            res = installations_rx.changed(), if initial_hello_acked && installations_watch_open => {
+                match res {
+                    Ok(()) => {
+                        let latest = installations_rx.borrow_and_update().clone();
+                        if send_register(&mut sink, cfg, &latest, &sessions).await.is_err() {
+                            break WsSessionOutcome::Disconnected;
+                        }
+                    }
+                    Err(_) => {
+                        installations_watch_open = false;
+                    }
                 }
             }
             Some(frame) = rx.recv() => {
@@ -178,16 +209,19 @@ pub async fn run_once(
                                     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                                     heartbeat_tick.tick().await;
                                 }
-                                let attached = outbox.lock().await.attach(
-                                    tx.clone(),
-                                    &active_turn_cursors,
-                                    &terminal_turn_ids,
-                                );
-                                if let Err(err) = attached {
-                                    eprintln!("meridian-flow: outbox replay failed: {err:#}");
-                                    break WsSessionOutcome::Disconnected;
+                                if !initial_hello_acked {
+                                    initial_hello_acked = true;
+                                    let attached = outbox.lock().await.attach(
+                                        tx.clone(),
+                                        &active_turn_cursors,
+                                        &terminal_turn_ids,
+                                    );
+                                    if let Err(err) = attached {
+                                        eprintln!("meridian-flow: outbox replay failed: {err:#}");
+                                        break WsSessionOutcome::Disconnected;
+                                    }
+                                    sessions.abandon_turns(&terminal_turn_ids).await;
                                 }
-                                sessions.abandon_turns(&terminal_turn_ids).await;
                             }
                             RunnerServerFrame::SessionOpen {
                                 req_id,
@@ -377,21 +411,21 @@ mod tests {
             machine_name: "TestMac".into(),
             runner_version: "0.1.0".into(),
             os: "macos".into(),
-            installations: vec![InstallationInfo {
-                machine_id: "mach_e2e".into(),
-                installation_id: "inst_e2e".into(),
-                harness: "claude".into(),
-                binary_version: Some("2.1.353".into()),
-                capabilities: InstallationCapabilities {
-                    streaming: Some(true),
-                    resume: Some(true),
-                    mcp: Some(true),
-                    ..Default::default()
-                },
-                verified_isolation: true,
-                warm_sessions: vec![],
-            }],
         };
+        let (_inst_tx, inst_rx) = tokio::sync::watch::channel(vec![InstallationInfo {
+            machine_id: "mach_e2e".into(),
+            installation_id: "inst_e2e".into(),
+            harness: "claude".into(),
+            binary_version: Some("2.1.353".into()),
+            capabilities: InstallationCapabilities {
+                streaming: Some(true),
+                resume: Some(true),
+                mcp: Some(true),
+                ..Default::default()
+            },
+            verified_isolation: true,
+            warm_sessions: vec![],
+        }]);
 
         // Server task handling Connection #1 (full flow) and Connection #2 (reconnect replay).
         let log_txs_srv = Arc::clone(&log_txs);
@@ -671,6 +705,7 @@ mod tests {
             Arc::clone(&sessions),
             Arc::clone(&outbox),
             mcp_router.clone(),
+            inst_rx.clone(),
             shutdown_rx.clone(),
         )
         .await
@@ -684,6 +719,7 @@ mod tests {
             Arc::clone(&sessions),
             Arc::clone(&outbox),
             mcp_router.clone(),
+            inst_rx,
             shutdown_rx,
         )
         .await
@@ -696,5 +732,202 @@ mod tests {
         ipc_server.abort();
         // Silence unused import warning for McpIpcRequest / RunnerStreamEvent if any.
         let _ = std::any::type_name::<(McpIpcRequest, RunnerStreamEvent)>();
+    }
+
+    #[tokio::test]
+    async fn mid_connection_reregister_updates_models_without_replaying_outbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_url = format!("http://{addr}");
+
+        let ipc_endpoint = default_ipc_endpoint(dir.path());
+        let mcp_router = McpRouter::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        // Seed one unacked outbox event so initial hello.ack replays it once;
+        // the second hello.ack after mid-connection register MUST NOT replay it again.
+        {
+            let mut ob = outbox.lock().await;
+            ob.append(
+                "thr_rereg",
+                "turn_rereg",
+                RunnerRuntimeEvent::Phase {
+                    phase: crate::protocol::RunnerPhase::Generating,
+                },
+            )
+            .unwrap();
+        }
+
+        let log_txs = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let spawner = Arc::new(ScriptedSpawner {
+            log_txs: Arc::clone(&log_txs),
+        });
+        let sessions = SessionManager::new(
+            SessionConfig {
+                home: dir.path().to_path_buf(),
+                machine_id: "mach_rereg".into(),
+                proxy_exe: std::path::PathBuf::from("meridian-flow"),
+                daemon_ipc: ipc_endpoint,
+                unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
+                warm_ttl: DEFAULT_WARM_TTL,
+                warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
+            },
+            spawner,
+            Arc::clone(&outbox),
+            mcp_router.clone(),
+        );
+
+        let initial_insts = vec![InstallationInfo {
+            machine_id: "mach_rereg".into(),
+            installation_id: "inst_codex".into(),
+            harness: "codex".into(),
+            binary_version: Some("0.179".into()),
+            capabilities: InstallationCapabilities {
+                streaming: Some(true),
+                resume: Some(true),
+                mcp: Some(true),
+                models: None,
+                model_names: BTreeMap::new(),
+                ..Default::default()
+            },
+            verified_isolation: false,
+            warm_sessions: vec![],
+        }];
+        let updated_insts = vec![InstallationInfo {
+            machine_id: "mach_rereg".into(),
+            installation_id: "inst_codex".into(),
+            harness: "codex".into(),
+            binary_version: Some("0.179".into()),
+            capabilities: InstallationCapabilities {
+                streaming: Some(true),
+                resume: Some(true),
+                mcp: Some(true),
+                models: Some(vec!["gpt-5.4".into()]),
+                model_names: BTreeMap::from([("gpt-5.4".into(), "GPT-5.4".into())]),
+                ..Default::default()
+            },
+            verified_isolation: false,
+            warm_sessions: vec![],
+        }];
+
+        let (inst_tx, inst_rx) = tokio::sync::watch::channel(initial_insts);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let cfg = WsClientConfig {
+            server_url,
+            machine_id: "mach_rereg".into(),
+            machine_name: "TestMac".into(),
+            runner_version: "0.1.0".into(),
+            os: "macos".into(),
+        };
+
+        let server_task = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let (mut s_tx, mut s_rx) = ws.split();
+
+            // 1. Receive initial register (models = None).
+            let reg1: RunnerClientFrame =
+                serde_json::from_str(s_rx.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            match reg1 {
+                RunnerClientFrame::Register { installations, .. } => {
+                    assert_eq!(installations[0].capabilities.models, None);
+                }
+                other => panic!("expected initial register, got {other:?}"),
+            }
+
+            // Send initial hello.ack (does not ack seq 1, so outbox replays seq 1 once).
+            let hello1 = RunnerServerFrame::HelloAck {
+                v: ProtocolV1,
+                server_time: "2026-12-21T00:00:00Z".into(),
+                heartbeat_ms: 15_000,
+                active_turn_cursors: BTreeMap::new(),
+                terminal_turn_ids: vec![],
+            };
+            s_tx.send(Message::Text(
+                serde_json::to_string(&hello1).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+
+            // Receive the single replayed event (seq 1).
+            let ev1: RunnerClientFrame =
+                serde_json::from_str(s_rx.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            assert!(
+                matches!(ev1, RunnerClientFrame::Event { seq: 1, ref turn_id, .. } if turn_id == "turn_rereg"),
+                "expected replayed event seq 1, got {ev1:?}"
+            );
+
+            // Trigger mid-connection installation update.
+            inst_tx.send(updated_insts).unwrap();
+
+            // Receive second register with discovered models + active_turns preserved.
+            let reg2: RunnerClientFrame =
+                serde_json::from_str(s_rx.next().await.unwrap().unwrap().to_text().unwrap())
+                    .unwrap();
+            match reg2 {
+                RunnerClientFrame::Register {
+                    installations,
+                    active_turns,
+                    ..
+                } => {
+                    assert_eq!(
+                        installations[0].capabilities.models,
+                        Some(vec!["gpt-5.4".into()])
+                    );
+                    assert_eq!(
+                        installations[0].capabilities.model_names,
+                        BTreeMap::from([("gpt-5.4".into(), "GPT-5.4".into())])
+                    );
+                    assert!(
+                        active_turns.iter().any(|t| t.turn_id == "turn_rereg"),
+                        "re-sent register must preserve activeTurns: {active_turns:?}"
+                    );
+                }
+                other => panic!("expected second register, got {other:?}"),
+            }
+
+            // Send second hello.ack (reply to re-sent register) with updated heartbeat_ms.
+            let hello2 = RunnerServerFrame::HelloAck {
+                v: ProtocolV1,
+                server_time: "2026-12-21T00:00:02Z".into(),
+                heartbeat_ms: 20_000,
+                active_turn_cursors: BTreeMap::new(),
+                terminal_turn_ids: vec![],
+            };
+            s_tx.send(Message::Text(
+                serde_json::to_string(&hello2).unwrap().into(),
+            ))
+            .await
+            .unwrap();
+
+            // Verify NO duplicate outbox event is replayed after the second hello.ack!
+            let extra = tokio::time::timeout(Duration::from_millis(120), s_rx.next()).await;
+            assert!(
+                extra.is_err(),
+                "second hello.ack must not replay outbox events, got {extra:?}"
+            );
+
+            let _ = shutdown_tx.send(true);
+            // Keep the server half open until the client closes cleanly on shutdown.
+            let _ = s_rx.next().await;
+        });
+
+        let outcome = run_once(
+            &cfg,
+            "dev:user_1",
+            Arc::clone(&sessions),
+            Arc::clone(&outbox),
+            mcp_router,
+            inst_rx,
+            shutdown_rx,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, WsSessionOutcome::Shutdown);
+        server_task.await.unwrap();
     }
 }

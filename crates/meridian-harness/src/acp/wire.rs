@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -88,6 +89,8 @@ pub struct InitializeResult {
 pub struct SessionCreatedResult {
     pub session_id: Option<String>,
     pub config_options: Vec<ConfigOption>,
+    pub models: Vec<String>,
+    pub model_names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,24 +329,58 @@ pub fn parse_session_created_result(result: &Value) -> SessionCreatedResult {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let config_options = result
+
+    let mut models = Vec::new();
+    let mut model_names = BTreeMap::new();
+
+    let raw_config_options = result
         .get("configOptions")
         .or_else(|| result.get("config_options"))
-        .and_then(Value::as_array)
+        .and_then(Value::as_array);
+
+    let config_options = raw_config_options
         .map(|arr| {
             arr.iter()
                 .filter_map(|opt| {
                     let id = str_field(opt, "id")?;
                     let category = str_field(opt, "category");
-                    let options = opt
-                        .get("options")
-                        .and_then(Value::as_array)
+                    let raw_vals = opt.get("options").and_then(Value::as_array);
+                    let options = raw_vals
                         .map(|vals| {
                             vals.iter()
                                 .filter_map(|v| str_field(v, "value"))
                                 .collect::<Vec<_>>()
                         })
                         .unwrap_or_default();
+
+                    if models.is_empty()
+                        && (category.as_deref() == Some("model") || id == "model")
+                        && let Some(vals) = raw_vals
+                    {
+                        let mut seen = HashSet::new();
+                        for v in vals {
+                            let Some(model_id) = v
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            else {
+                                continue;
+                            };
+                            if seen.insert(model_id.to_owned()) {
+                                models.push(model_id.to_owned());
+                                if let Some(name) = v
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    model_names.insert(model_id.to_owned(), name.to_owned());
+                                }
+                            }
+                        }
+                    }
+
                     Some(ConfigOption {
                         id,
                         category,
@@ -353,9 +390,47 @@ pub fn parse_session_created_result(result: &Value) -> SessionCreatedResult {
                 .collect()
         })
         .unwrap_or_default();
+
+    if models.is_empty()
+        && let Some(available) = result
+            .get("models")
+            .and_then(|m| {
+                m.get("availableModels")
+                    .or_else(|| m.get("available_models"))
+            })
+            .and_then(Value::as_array)
+    {
+        let mut seen = HashSet::new();
+        for item in available {
+            let Some(model_id) = item
+                .get("modelId")
+                .or_else(|| item.get("model_id"))
+                .or_else(|| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if seen.insert(model_id.to_owned()) {
+                models.push(model_id.to_owned());
+                if let Some(name) = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    model_names.insert(model_id.to_owned(), name.to_owned());
+                }
+            }
+        }
+    }
+
     SessionCreatedResult {
         session_id,
         config_options,
+        models,
+        model_names,
     }
 }
 

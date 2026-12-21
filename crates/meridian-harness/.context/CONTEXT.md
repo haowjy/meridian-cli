@@ -97,6 +97,11 @@ with no per-agent forks:
   or `effort`, waiting for all config RPC responses before dispatching `session/prompt`).
   Subsequent turns dispatch `session/prompt` directly; `session/new` errors drop back to
   `Initialized` so the next turn retries `session/new` without re-initializing.
+- **Model discovery (`acp::wire::parse_session_created_result`):** extracts `models` and
+  `model_names` from `session/new` (and `session/load`) results, preferring
+  `configOptions` entries with `category == "model"` or `id == "model"` over expanded
+  `models.availableModels`. `acp::Machine` emits `HarnessEvent::ModelsDiscovered` when
+  non-empty so callers can refresh their advertised model list from live sessions.
 - **Strict permission policy:** answers `session/request_permission` synchronously,
   preserving the exact JSON-RPC `id` (string or integer). Allows only MCP calls matching
   `AcpSessionConfig::allowed_mcp_servers` (`call_mcp_tool` targeting `<s>` or

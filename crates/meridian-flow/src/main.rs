@@ -10,6 +10,7 @@ use tokio::sync::Mutex;
 
 use meridian_flow::{
     auth, config, hook_guard, keychain, local_llm, mcp_proxy,
+    model_discovery::{self, ModelDiscoveryStore},
     outbox::TurnOutbox,
     service,
     session::{
@@ -125,6 +126,7 @@ async fn main() -> Result<()> {
             let machine_id = config::load_or_create_machine_id(&home)?;
             let logged_in = keychain::load_tokens(&home)?.is_some();
             let clis = config::detect_clis();
+            let model_cache = model_discovery::load_cache(&home);
             let local_models = local_llm::discover_local_models(
                 &config::local_endpoints(&home),
                 local_llm::DEFAULT_DISCOVERY_TIMEOUT,
@@ -148,6 +150,15 @@ async fn main() -> Result<()> {
                         cli.version.as_deref().unwrap_or("unknown"),
                         cli.verified_isolation
                     );
+                    if let Some(cached) = model_cache.harnesses.get(cli.harness)
+                        && !cached.models.is_empty()
+                    {
+                        println!(
+                            "    models ({}): {}",
+                            cached.models.len(),
+                            cached.models.join(", ")
+                        );
+                    }
                 }
             }
             if local_models.models.is_empty() {
@@ -275,6 +286,10 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     );
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let model_discovery = ModelDiscoveryStore::new(home.clone(), machine_id.clone())?;
+    sessions.set_model_discovery(Arc::clone(&model_discovery));
+    let model_discovery_task =
+        model_discovery.spawn_refresh_loop(Arc::clone(&sessions), shutdown_rx.clone());
     let housekeeping = sessions.spawn_housekeeping(shutdown_rx.clone());
     let explicit_update_url = std::env::var("MERIDIAN_FLOW_UPDATE_URL")
         .ok()
@@ -298,7 +313,16 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
         let _ = signal_shutdown_tx.send(true);
     });
 
+    let ws_cfg = WsClientConfig {
+        server_url: server_url.clone(),
+        machine_id: machine_id.clone(),
+        machine_name: config::machine_name(),
+        runner_version: env!("CARGO_PKG_VERSION").into(),
+        os: config::os_name().into(),
+    };
+
     let mut attempt: u32 = 0;
+    let mut has_connected = false;
     // Set after a `4401`: the next connection uses a freshly refreshed token, and a
     // second `4401` on that token means the runner really was revoked.
     let mut retrying_after_4401 = false;
@@ -326,28 +350,10 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
                 }
             };
 
-        let discovered_local = local_llm::discover_local_models(
-            &config::local_endpoints(&home),
-            local_llm::DEFAULT_DISCOVERY_TIMEOUT,
-        )
-        .await;
-        sessions
-            .update_local_model_endpoints(discovered_local.model_endpoints)
-            .await;
-        let installations = config::build_installations_with_local(
-            &home,
-            &machine_id,
-            &sessions.warm_sessions_by_harness().await,
-            &discovered_local.models,
-        )?;
-        let ws_cfg = WsClientConfig {
-            server_url: server_url.clone(),
-            machine_id: machine_id.clone(),
-            machine_name: config::machine_name(),
-            runner_version: env!("CARGO_PKG_VERSION").into(),
-            os: config::os_name().into(),
-            installations,
-        };
+        if has_connected {
+            model_discovery.trigger_refresh();
+        }
+        has_connected = true;
 
         let started_at = Instant::now();
         match ws::run_once(
@@ -356,6 +362,7 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
             Arc::clone(&sessions),
             Arc::clone(&outbox),
             mcp_router.clone(),
+            model_discovery.subscribe(),
             shutdown_rx.clone(),
         )
         .await
@@ -391,6 +398,7 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     tokio::time::sleep(Duration::from_millis(100)).await;
     ipc_server.abort();
     housekeeping.abort();
+    model_discovery_task.abort();
     if let Some(handle) = auto_updater {
         handle.abort();
     }

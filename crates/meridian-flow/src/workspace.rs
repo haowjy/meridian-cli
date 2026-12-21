@@ -246,12 +246,21 @@ pub fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
         path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
         uuid::Uuid::new_v4()
     ));
-    {
+    let write_res = (|| -> Result<()> {
         let mut file = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
         file.write_all(contents)?;
         file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
     }
-    fs::rename(&tmp, path)?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 

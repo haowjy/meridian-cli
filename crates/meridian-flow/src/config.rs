@@ -298,14 +298,42 @@ pub fn build_installations_with_local(
     local_models: &[String],
 ) -> Result<Vec<InstallationInfo>> {
     let detected = detect_clis();
+    let cache = crate::model_discovery::load_cache(home);
+    build_installations_from_detected(
+        home,
+        machine_id,
+        &detected,
+        &cache,
+        warm_sessions_by_harness,
+        local_models,
+    )
+}
+
+pub fn build_installations_from_detected(
+    home: &Path,
+    machine_id: &str,
+    detected: &[DetectedCli],
+    cached_models: &crate::model_discovery::ModelCache,
+    warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
+    local_models: &[String],
+) -> Result<Vec<InstallationInfo>> {
     let mut out = Vec::new();
     for cli in detected {
         let installation_id = load_or_create_installation_id(home, cli.harness)?;
+        let (models, model_names) = if cli.harness == "claude" {
+            (None, BTreeMap::new())
+        } else if let Some(entry) = cached_models.harnesses.get(cli.harness)
+            && !entry.models.is_empty()
+        {
+            (Some(entry.models.clone()), entry.model_names.clone())
+        } else {
+            (None, BTreeMap::new())
+        };
         out.push(InstallationInfo {
             machine_id: machine_id.to_owned(),
             installation_id,
             harness: cli.harness.to_owned(),
-            binary_version: cli.version,
+            binary_version: cli.version.clone(),
             capabilities: InstallationCapabilities {
                 streaming: Some(true),
                 resume: Some(matches!(
@@ -314,8 +342,8 @@ pub fn build_installations_with_local(
                 )),
                 steer: Some(false),
                 mcp: Some(true),
-                models: None,
-                model_names: BTreeMap::new(),
+                models,
+                model_names,
                 extra: BTreeMap::new(),
             },
             verified_isolation: cli.verified_isolation,
