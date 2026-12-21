@@ -219,7 +219,7 @@ impl ProcessSpawner for HolderProcessSpawner {
                     args: vec!["acp".into()],
                     cwd: spec.workspace.root.clone(),
                     env,
-                    env_remove: Vec::new(),
+                    env_remove: OPENCODE_ENV_REMOVE.iter().map(|k| (*k).into()).collect(),
                 })
             }
             HarnessKind::Local => {
@@ -328,6 +328,10 @@ const OPENCODE_DENIED_ACTIONS: &[&str] = &[
 ];
 
 const OPENCODE_EMPTY_MCP_CONFIG: &[u8] = b"{\"mcp\":{}}";
+
+// OpenCode merges an `OPENCODE_CONFIG` file's MCP servers on top of the overlay; an
+// empty `mcp` in `OPENCODE_CONFIG_CONTENT` does not remove them.
+const OPENCODE_ENV_REMOVE: &[&str] = &["OPENCODE_CONFIG"];
 
 /// Ensures `<home>/opencode-config/opencode.json` contains an empty MCP table and builds
 /// the launch environment overrides that isolate `opencode acp` from user-global and
