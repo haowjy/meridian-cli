@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.4] - 2026-12-21
+
+### Changed
+- `meridian mars --user ...` no longer spawns an extra `mars --user --help` probe subprocess before forwarding the command (`--user` is guaranteed by the Mars `>= 0.50.0` minimum version check).
+
 ## [0.42.3] - 2026-12-20
 
 ### Changed
