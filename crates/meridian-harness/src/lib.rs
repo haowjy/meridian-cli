@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod claude;
 
 use std::collections::BTreeMap;

@@ -1,0 +1,528 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use meridian_harness::acp::{
+    self, AcpEnvVar, AcpLaunchRequest, AcpMcpServer, AcpSessionConfig, Machine, PermissionToolCall,
+    is_flow_mcp_tool_allowed,
+};
+use meridian_harness::{
+    Connection, Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, LogRecord,
+    Output, StdioMachine, StreamKind, TurnOutcome, Usage,
+};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone)]
+struct GoldenEntry {
+    dir: String,
+    msg: Value,
+}
+
+fn load_agy_golden() -> Vec<GoldenEntry> {
+    let path = format!(
+        "{}/tests/fixtures/acp/agy-1.6.1/golden.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            let v: Value = serde_json::from_str(line).unwrap();
+            GoldenEntry {
+                dir: v["dir"].as_str().unwrap().to_owned(),
+                msg: v["msg"].clone(),
+            }
+        })
+        .collect()
+}
+
+fn step_machine(
+    machine: &mut Machine,
+    input: Input,
+    written: &mut Vec<Value>,
+    events: &mut Vec<HarnessEvent>,
+) {
+    let taken = std::mem::take(machine);
+    let (next, outputs) = taken.step(input);
+    *machine = next;
+    for out in outputs {
+        match out {
+            Output::Holder(HolderAction::WriteLine(line)) => {
+                written.push(serde_json::from_str(&line).expect("valid JSON-RPC line"));
+            }
+            Output::Event(ev) => events.push(ev),
+            Output::Holder(HolderAction::Control(_)) | Output::Intent { .. } => {}
+        }
+    }
+}
+
+#[test]
+fn replays_agy_1_6_1_golden_transcript_end_to_end() {
+    let entries = load_agy_golden();
+    assert_eq!(entries.len(), 40);
+
+    // Extract the 4 prompt texts from the golden transcript so Turn 1..4 match identically.
+    let prompts: Vec<String> = entries
+        .iter()
+        .filter(|e| {
+            e.dir == "out" && e.msg.get("method").and_then(Value::as_str) == Some("session/prompt")
+        })
+        .map(|e| {
+            e.msg["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(prompts.len(), 4);
+
+    let mut machine = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/probe-agy-p5174/ws"),
+        mcp_servers: Vec::new(),
+        model: None,
+        effort: Some("low".into()),
+        resume_session_id: None,
+        client_name: "meridian-probe-p5174".into(),
+        client_version: "0.1.0".into(),
+    });
+
+    let mut written: Vec<Value> = Vec::new();
+    let mut events: Vec<HarnessEvent> = Vec::new();
+
+    // Turn 1 intent triggers `initialize` (id: 1).
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("turn-1".into()),
+            text: prompts[0].clone(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["method"], "initialize");
+    assert_eq!(written[0]["id"], 1);
+
+    let mut turn_idx = 1usize; // Turn 1 already submitted.
+    for entry in &entries {
+        if entry.dir == "in" {
+            step_machine(
+                &mut machine,
+                Input::Log(LogRecord::Stdout(entry.msg.to_string())),
+                &mut written,
+                &mut events,
+            );
+        } else {
+            let method = entry.msg.get("method").and_then(Value::as_str);
+            match method {
+                // Handshake & permission replies are emitted automatically by the machine.
+                Some(
+                    "initialize" | "initialized" | "session/new" | "session/set_config_option",
+                )
+                | None => {}
+                Some("session/prompt") => {
+                    // Turn 1 was sent before `initialize`; Turns 2..4 are sent when the golden log sends them.
+                    let rpc_id = entry.msg["id"].as_u64().unwrap();
+                    if rpc_id > 4 {
+                        let text = prompts[turn_idx].clone();
+                        turn_idx += 1;
+                        step_machine(
+                            &mut machine,
+                            Input::Intent(Intent::SendTurn {
+                                id: IntentId(format!("turn-{turn_idx}")),
+                                text,
+                            }),
+                            &mut written,
+                            &mut events,
+                        );
+                    }
+                }
+                Some("session/cancel") => {
+                    step_machine(
+                        &mut machine,
+                        Input::Intent(Intent::Interrupt {
+                            id: IntentId("cancel-3".into()),
+                        }),
+                        &mut written,
+                        &mut events,
+                    );
+                }
+                other => panic!("unexpected outgoing method in golden: {other:?}"),
+            }
+        }
+    }
+
+    assert_eq!(machine.ignored().malformed, 0);
+    assert_eq!(machine.ignored().unknown, 0);
+    assert_eq!(
+        machine.native_id(),
+        Some("63b9e823-0935-434f-92c1-4ce0cff0a8d3")
+    );
+
+    // Verify handshake sequence: initialize -> initialized -> session/new -> set_config_option -> prompt.
+    let methods: Vec<Option<&str>> = written
+        .iter()
+        .map(|m| m.get("method").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        methods[0..5],
+        [
+            Some("initialize"),
+            Some("initialized"),
+            Some("session/new"),
+            Some("session/set_config_option"),
+            Some("session/prompt"),
+        ]
+    );
+
+    // Verify permission replies preserve exact string JSON-RPC IDs ("1" -> allow, "2" -> deny).
+    let perm_replies: Vec<&Value> = written
+        .iter()
+        .filter(|m| m.get("method").is_none() && m.get("result").is_some())
+        .collect();
+    assert_eq!(perm_replies.len(), 2);
+    assert_eq!(perm_replies[0]["id"], json!("1"));
+    assert_eq!(perm_replies[0]["result"]["outcome"]["optionId"], "allow");
+    assert_eq!(perm_replies[1]["id"], json!("2"));
+    assert_eq!(perm_replies[1]["result"]["outcome"]["optionId"], "deny");
+
+    // Verify session/cancel notification was emitted.
+    assert!(written.iter().any(|m| {
+        m.get("method").and_then(Value::as_str) == Some("session/cancel")
+            && m["params"]["sessionId"] == "63b9e823-0935-434f-92c1-4ce0cff0a8d3"
+    }));
+
+    // Verify NativeBound.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::NativeBound { native_id } if native_id == "63b9e823-0935-434f-92c1-4ce0cff0a8d3"
+    )));
+
+    // Verify streamed text chunks for Turn 1 ("NO_FLOW") and Turn 4 ("AFTER_CANCEL").
+    let text_chunks: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::Stream {
+                kind: StreamKind::Text,
+                text,
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_chunks, vec!["NO_FLOW", "AFTER_CANCEL"]);
+
+    // Verify ToolStart / ToolEnd events for Turn 2.
+    let tool_starts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::ToolStart { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tool_starts,
+        vec!["call_mcp_tool", "read_file", "run_command"]
+    );
+
+    let tool_ends: Vec<bool> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::ToolEnd { is_error, .. } => Some(*is_error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tool_ends, vec![false, false, true]);
+
+    // Verify all 4 turns ended with expected outcomes and usage.
+    let turn_ends: Vec<(TurnOutcome, Option<String>, Usage)> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::TurnEnded {
+                outcome,
+                final_text,
+                usage,
+                ..
+            } => Some((*outcome, final_text.clone(), *usage)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turn_ends.len(), 4);
+    assert_eq!(turn_ends[0].0, TurnOutcome::Ok);
+    assert_eq!(turn_ends[0].1.as_deref(), Some("NO_FLOW"));
+    assert_eq!(turn_ends[0].2.input_tokens, 13805);
+    assert_eq!(turn_ends[0].2.output_tokens, 118);
+
+    assert_eq!(turn_ends[1].0, TurnOutcome::Ok);
+    assert_eq!(turn_ends[2].0, TurnOutcome::Interrupted);
+    assert_eq!(turn_ends[3].0, TurnOutcome::Ok);
+    assert_eq!(turn_ends[3].1.as_deref(), Some("AFTER_CANCEL"));
+    assert_eq!(turn_ends[3].2.cache_read_input_tokens, 12175);
+}
+
+#[test]
+fn permission_policy_allows_only_flow_mcp_tools() {
+    let make_call = |name: &str, args: Value, raw_input: Value| PermissionToolCall {
+        tool_call_id: "call_1".into(),
+        name: name.into(),
+        title: String::new(),
+        args,
+        raw_input,
+    };
+
+    // Allowed: call_mcp_tool targeting "flow" or "flow_<8hex>" (in args or rawInput), and mcp__flow__*.
+    assert!(is_flow_mcp_tool_allowed(&make_call(
+        "call_mcp_tool",
+        json!({"ServerName": "flow", "ToolName": "ping"}),
+        Value::Null,
+    )));
+    assert!(is_flow_mcp_tool_allowed(&make_call(
+        "call_mcp_tool",
+        Value::Null,
+        json!({"ServerName": "flow_057f0ad9", "ToolName": "ping"}),
+    )));
+    assert!(is_flow_mcp_tool_allowed(&make_call(
+        "mcp__flow__write",
+        json!({}),
+        Value::Null,
+    )));
+
+    // Denied: native tools, non-flow MCP servers, missing ServerName, prefix spoofing.
+    assert!(!is_flow_mcp_tool_allowed(&make_call(
+        "run_command",
+        json!({"CommandLine": "ls"}),
+        Value::Null,
+    )));
+    assert!(!is_flow_mcp_tool_allowed(&make_call(
+        "write_file",
+        json!({"Path": "/tmp/a"}),
+        Value::Null,
+    )));
+    assert!(!is_flow_mcp_tool_allowed(&make_call(
+        "call_mcp_tool",
+        json!({"ServerName": "meridian", "ToolName": "spawn"}),
+        Value::Null,
+    )));
+    assert!(!is_flow_mcp_tool_allowed(&make_call(
+        "call_mcp_tool",
+        json!({"ToolName": "ping"}),
+        Value::Null,
+    )));
+    assert!(!is_flow_mcp_tool_allowed(&make_call(
+        "call_mcp_tool",
+        json!({"ServerName": "flowchart", "ToolName": "ping"}),
+        Value::Null,
+    )));
+}
+
+#[test]
+fn agent_thought_chunk_maps_to_reasoning_stream() {
+    let mut machine = Machine::default();
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "agent_thought_chunk",
+                        "content": { "type": "text", "text": "Thinking through options..." }
+                    }
+                }
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+
+    assert_eq!(
+        events,
+        vec![HarnessEvent::Stream {
+            kind: StreamKind::Reasoning,
+            text: "Thinking through options...".into(),
+        }]
+    );
+}
+
+#[test]
+fn session_load_error_automatically_falls_back_to_session_new() {
+    let mut machine = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        mcp_servers: vec![AcpMcpServer {
+            name: "flow".into(),
+            command: "meridian-flow".into(),
+            args: vec!["mcp-proxy".into()],
+            env: vec![AcpEnvVar {
+                name: "FLOW_TEST".into(),
+                value: "1".into(),
+            }],
+        }],
+        model: None,
+        effort: None,
+        resume_session_id: Some("stale-session-id".into()),
+        client_name: "meridian-flow".into(),
+        client_version: "0.1.0".into(),
+    });
+
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    // 1. SendTurn -> initialize (id: 1)
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hello".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["method"], "initialize");
+
+    // 2. initialize result advertising loadSession: true -> initialized + session/load (id: 2)
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true }
+                }
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 3);
+    assert_eq!(written[1]["method"], "initialized");
+    assert_eq!(written[2]["method"], "session/load");
+    assert_eq!(written[2]["params"]["sessionId"], "stale-session-id");
+
+    // 3. session/load returns error -> automatically falls back to session/new (id: 3)
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "error": { "code": -32000, "message": "session not found" }
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 4);
+    assert_eq!(written[3]["method"], "session/new");
+    assert_eq!(written[3]["id"], 3);
+
+    // 4. session/new succeeds -> NativeBound + dispatches queued session/prompt (id: 4)
+    step_machine(
+        &mut machine,
+        Input::Log(LogRecord::Stdout(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": { "sessionId": "fresh-session-id" }
+            })
+            .to_string(),
+        )),
+        &mut written,
+        &mut events,
+    );
+    assert_eq!(written.len(), 5);
+    assert_eq!(written[4]["method"], "session/prompt");
+    assert_eq!(written[4]["params"]["sessionId"], "fresh-session-id");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        HarnessEvent::NativeBound { native_id } if native_id == "fresh-session-id"
+    )));
+}
+
+#[test]
+fn plan_launch_never_emits_dangerously_skip_permissions() {
+    let req = AcpLaunchRequest {
+        program: OsString::from("agy"),
+        args: vec![
+            OsString::from("acp"),
+            OsString::from("--stdio"),
+            OsString::from("--dangerously-skip-permissions"),
+        ],
+        cwd: PathBuf::from("/tmp/ws"),
+        env: BTreeMap::new(),
+        env_remove: Vec::new(),
+    };
+    let recipe = acp::plan_launch(&req);
+    assert_eq!(recipe.connection, Connection::Stdio);
+    assert_eq!(recipe.cwd, PathBuf::from("/tmp/ws"));
+    assert_eq!(
+        recipe.argv,
+        vec![
+            OsString::from("agy"),
+            OsString::from("acp"),
+            OsString::from("--stdio"),
+        ]
+    );
+    assert!(
+        !recipe
+            .argv
+            .iter()
+            .any(|a| a.to_string_lossy().contains("dangerously-skip-permissions"))
+    );
+    assert!(recipe.files.is_empty());
+
+    let caps = acp::capabilities();
+    assert!(caps.resume);
+    assert!(caps.interrupt);
+    assert!(caps.asks);
+    assert!(!caps.sandbox);
+    assert!(!caps.account);
+}
+
+#[test]
+fn exit_and_end_settle_inflight_turn_cleanly() {
+    let mut machine = Machine::default();
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hi".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+
+    let (next, end_out) = machine.step(Input::Intent(Intent::End));
+    assert!(end_out.contains(&Output::Holder(HolderAction::Control(Control::CloseStdin))));
+
+    let (final_machine, exit_out) = next.step(Input::Log(LogRecord::Exit(Exit {
+        code: Some(1),
+        signal: None,
+        incomplete_cleanup: false,
+    })));
+    assert!(final_machine.exited());
+    assert!(exit_out.iter().any(|o| matches!(
+        o,
+        Output::Event(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Error,
+            ..
+        })
+    )));
+    assert!(
+        exit_out
+            .iter()
+            .any(|o| matches!(o, Output::Event(HarnessEvent::HarnessExited { .. })))
+    );
+}

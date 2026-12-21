@@ -292,8 +292,11 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
                 }
             };
 
-        let installations =
-            config::build_installations(&home, &machine_id, sessions.warm_sessions().await)?;
+        let installations = config::build_installations(
+            &home,
+            &machine_id,
+            &sessions.warm_sessions_by_harness().await,
+        )?;
         let ws_cfg = WsClientConfig {
             server_url: server_url.clone(),
             machine_id: machine_id.clone(),

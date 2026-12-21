@@ -1,4 +1,4 @@
-//! Per-thread CLI session manager: holder lifecycle, `meridian_harness::claude::Machine`,
+//! Per-thread CLI session manager: holder lifecycle, `meridian_harness` (`claude` & `acp`),
 //! Stop unwind queue, warm-idle eviction, and `HarnessEvent` -> `RunnerRuntimeEvent` mapping.
 
 use std::{
@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use meridian_harness::{
     Control, HarnessEvent, HolderAction, Input, Intent, IntentId, LaunchRequest, LogRecord,
     NativeSession, Output, PermissionMode, Phase, PromptCache, StdioMachine as _, StreamKind,
-    TurnOutcome, claude,
+    TurnOutcome, acp, claude,
 };
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
@@ -83,6 +83,8 @@ impl ProcessHandle {
 
 #[derive(Debug, Clone)]
 pub struct SpawnSpec {
+    pub harness: String,
+    pub thread_id: String,
     pub workspace: PreparedWorkspace,
     pub resume_session_id: Option<String>,
     pub model: Option<String>,
@@ -98,7 +100,7 @@ pub trait ProcessSpawner: Send + Sync {
     ) -> Result<ProcessHandle>;
 }
 
-/// Production spawner backed by `meridian-hold-client` and `meridian_harness::claude`.
+/// Production spawner backed by `meridian-hold-client` and `meridian_harness` (`claude` & `acp`).
 pub struct HolderProcessSpawner {
     pub home: PathBuf,
     pub holder_bin: PathBuf,
@@ -110,33 +112,48 @@ impl ProcessSpawner for HolderProcessSpawner {
         spec: SpawnSpec,
         log_tx: mpsc::UnboundedSender<LogRecord>,
     ) -> Result<ProcessHandle> {
-        let request = LaunchRequest {
-            cwd: spec.workspace.root.clone(),
-            model: spec.model,
-            effort: spec.effort,
-            session: match spec.resume_session_id {
-                Some(id) => NativeSession::Resume { id, fork: false },
-                None => NativeSession::New { id: None },
-            },
-            system_prompt_file: None,
-            agent: None,
-            permission_mode: PermissionMode::DontAsk,
-            permission_prompt_stdio: false,
-            include_partial_messages: true,
-            tools: Some(Vec::new()),
-            allowed_tools: vec!["mcp__flow__*".to_string()],
-            disallowed_tools: Vec::new(),
-            mcp_config: Some(spec.workspace.mcp_config.clone()),
-            strict_mcp_config: true,
-            setting_sources: Some("project".to_string()),
-            settings_file: None,
-            lockdown_dir: None,
-            prompt_cache: PromptCache::FiveMinutes,
-            autocompact_pct: None,
-            // Never set CLAUDE_CONFIG_DIR in Flow writer-login mode.
-            account_dir: None,
+        let recipe = match spec.harness.as_str() {
+            "claude" => {
+                let request = LaunchRequest {
+                    cwd: spec.workspace.root.clone(),
+                    model: spec.model,
+                    effort: spec.effort,
+                    session: match spec.resume_session_id {
+                        Some(id) => NativeSession::Resume { id, fork: false },
+                        None => NativeSession::New { id: None },
+                    },
+                    system_prompt_file: None,
+                    agent: None,
+                    permission_mode: PermissionMode::DontAsk,
+                    permission_prompt_stdio: false,
+                    include_partial_messages: true,
+                    tools: Some(Vec::new()),
+                    allowed_tools: vec!["mcp__flow__*".to_string()],
+                    disallowed_tools: Vec::new(),
+                    mcp_config: Some(spec.workspace.mcp_config.clone()),
+                    strict_mcp_config: true,
+                    setting_sources: Some("project".to_string()),
+                    settings_file: None,
+                    lockdown_dir: None,
+                    prompt_cache: PromptCache::FiveMinutes,
+                    autocompact_pct: None,
+                    // Never set CLAUDE_CONFIG_DIR in Flow writer-login mode.
+                    account_dir: None,
+                };
+                claude::plan_launch(&request)
+            }
+            "acp" | "agy" => {
+                let (program, args) = crate::config::acp_command();
+                acp::plan_launch(&acp::AcpLaunchRequest {
+                    program: program.into(),
+                    args: args.into_iter().map(Into::into).collect(),
+                    cwd: spec.workspace.root.clone(),
+                    env: BTreeMap::new(),
+                    env_remove: Vec::new(),
+                })
+            }
+            other => anyhow::bail!("unsupported harness {other:?}"),
         };
-        let recipe = claude::plan_launch(&request);
 
         let run_dir = self.home.join("runs");
         std::fs::create_dir_all(&run_dir)?;
@@ -245,13 +262,81 @@ enum SessionPhase {
     },
 }
 
+enum HarnessMachine {
+    Claude(claude::Machine),
+    Acp(acp::Machine),
+}
+
+impl HarnessMachine {
+    fn step(&mut self, input: Input) -> Vec<Output> {
+        match self {
+            Self::Claude(m) => {
+                let taken = std::mem::take(m);
+                let (next, out) = taken.step(input);
+                *m = next;
+                out
+            }
+            Self::Acp(m) => {
+                let taken = std::mem::take(m);
+                let (next, out) = taken.step(input);
+                *m = next;
+                out
+            }
+        }
+    }
+}
+
+pub fn canonical_installation_harness(harness: &str) -> &str {
+    if harness == "agy" { "acp" } else { harness }
+}
+
+fn flow_acp_mcp_server(thread_id: &str, proxy_exe: &Path, daemon_ipc: &str) -> acp::AcpMcpServer {
+    acp::AcpMcpServer {
+        name: "flow".into(),
+        command: proxy_exe.to_string_lossy().into_owned(),
+        args: vec![
+            "mcp-proxy".into(),
+            "--thread".into(),
+            thread_id.to_owned(),
+            "--socket".into(),
+            daemon_ipc.to_owned(),
+        ],
+        env: Vec::new(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_machine(
+    harness: &str,
+    thread_id: &str,
+    workspace_root: &Path,
+    resume_session_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    proxy_exe: &Path,
+    daemon_ipc: &str,
+) -> HarnessMachine {
+    match harness {
+        "acp" | "agy" => HarnessMachine::Acp(acp::Machine::new(acp::AcpSessionConfig {
+            cwd: workspace_root.to_path_buf(),
+            mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
+            model,
+            effort,
+            resume_session_id,
+            client_name: "meridian-flow".into(),
+            client_version: env!("CARGO_PKG_VERSION").into(),
+        })),
+        _ => HarnessMachine::Claude(claude::Machine::default()),
+    }
+}
+
 struct ThreadSession {
     spec: OpenSessionSpec,
     workspace: PreparedWorkspace,
     session_id: String,
     active_model: Option<String>,
     active_effort: Option<String>,
-    machine: claude::Machine,
+    machine: HarnessMachine,
     phase: SessionPhase,
     generation: u64,
 }
@@ -285,8 +370,8 @@ impl SessionManager {
     /// Prepares the managed workspace and records/updates the thread session.
     pub async fn open_session(&self, spec: OpenSessionSpec) -> Result<()> {
         anyhow::ensure!(
-            spec.harness == "claude",
-            "unsupported harness {:?}: only \"claude\" is supported",
+            matches!(spec.harness.as_str(), "claude" | "acp" | "agy"),
+            "unsupported harness {:?}: expected \"claude\", \"acp\", or \"agy\"",
             spec.harness
         );
         let workspace = prepare_workspace(
@@ -300,7 +385,20 @@ impl SessionManager {
         )?;
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get_mut(&spec.thread_id) {
+            let harness_changed = existing.spec.harness != spec.harness;
             existing.workspace = workspace;
+            if harness_changed && matches!(existing.phase, SessionPhase::IdleCold) {
+                existing.machine = make_machine(
+                    &spec.harness,
+                    &spec.thread_id,
+                    &existing.workspace.root,
+                    spec.resume_session_id.clone(),
+                    None,
+                    None,
+                    &self.config.proxy_exe,
+                    &self.config.daemon_ipc,
+                );
+            }
             existing.spec = spec;
             return Ok(());
         }
@@ -308,6 +406,16 @@ impl SessionManager {
             .resume_session_id
             .clone()
             .unwrap_or_else(|| format!("sess_{}", Uuid::new_v4()));
+        let machine = make_machine(
+            &spec.harness,
+            &spec.thread_id,
+            &workspace.root,
+            spec.resume_session_id.clone(),
+            None,
+            None,
+            &self.config.proxy_exe,
+            &self.config.daemon_ipc,
+        );
         sessions.insert(
             spec.thread_id.clone(),
             ThreadSession {
@@ -316,7 +424,7 @@ impl SessionManager {
                 session_id,
                 active_model: None,
                 active_effort: None,
-                machine: claude::Machine::default(),
+                machine,
                 phase: SessionPhase::IdleCold,
                 generation: 0,
             },
@@ -466,11 +574,9 @@ impl SessionManager {
             // Flush any buffered deltas immediately on cancel.
             let flushed = coalescer.flush();
 
-            let machine = std::mem::take(&mut session.machine);
-            let (next_machine, outputs) = machine.step(Input::Intent(Intent::Interrupt {
+            let outputs = session.machine.step(Input::Intent(Intent::Interrupt {
                 id: IntentId(format!("cancel-{turn_id}")),
             }));
-            session.machine = next_machine;
 
             for out in outputs {
                 if let Output::Holder(action) = out {
@@ -573,10 +679,21 @@ impl SessionManager {
         let generation = session.generation;
         // The machine tracks one CLI process; a stale one that saw its process close
         // stdin or exit would never write the next turn to the new process.
-        session.machine = claude::Machine::default();
+        session.machine = make_machine(
+            &session.spec.harness,
+            &session.spec.thread_id,
+            &session.workspace.root,
+            resume_session_id.clone(),
+            model.clone(),
+            effort.clone(),
+            &self.config.proxy_exe,
+            &self.config.daemon_ipc,
+        );
         let (log_tx, mut log_rx) = mpsc::unbounded_channel();
         let handle = self.spawner.spawn(
             SpawnSpec {
+                harness: session.spec.harness.clone(),
+                thread_id: session.spec.thread_id.clone(),
                 workspace: session.workspace.clone(),
                 resume_session_id,
                 model: model.clone(),
@@ -642,9 +759,7 @@ impl SessionManager {
                 return;
             }
 
-            let machine = std::mem::take(&mut session.machine);
-            let (next_machine, outputs) = machine.step(Input::Log(record));
-            session.machine = next_machine;
+            let outputs = session.machine.step(Input::Log(record));
 
             let now = Instant::now();
             for out in outputs {
@@ -679,13 +794,16 @@ impl SessionManager {
                                 {
                                     accumulated_text.push_str(text);
                                 }
+                                let canonical_harness =
+                                    canonical_installation_harness(&session.spec.harness);
                                 let mapped = map_harness_event(
                                     &ev,
+                                    canonical_harness,
                                     &tid,
                                     &session.session_id,
                                     &self.config.machine_id,
                                     &self.config.installation_id,
-                                    model.as_deref().unwrap_or("claude"),
+                                    model.as_deref().unwrap_or(canonical_harness),
                                     accumulated_text,
                                 );
                                 for runtime_ev in mapped {
@@ -898,29 +1016,20 @@ impl SessionManager {
 
     pub async fn warm_sessions(&self) -> Vec<WarmSessionInfo> {
         let sessions = self.sessions.lock().await;
-        sessions
-            .values()
-            .map(|s| match &s.phase {
-                SessionPhase::Working { .. } | SessionPhase::Unwinding { .. } => WarmSessionInfo {
-                    thread_id: s.spec.thread_id.clone(),
-                    session_id: s.session_id.clone(),
-                    state: WarmSessionState::Working,
-                    warm_until: None,
-                },
-                SessionPhase::IdleWarm { warm_until, .. } => WarmSessionInfo {
-                    thread_id: s.spec.thread_id.clone(),
-                    session_id: s.session_id.clone(),
-                    state: WarmSessionState::IdleWarm,
-                    warm_until: Some(warm_until.to_rfc3339()),
-                },
-                SessionPhase::IdleCold => WarmSessionInfo {
-                    thread_id: s.spec.thread_id.clone(),
-                    session_id: s.session_id.clone(),
-                    state: WarmSessionState::IdleCold,
-                    warm_until: None,
-                },
-            })
-            .collect()
+        sessions.values().map(session_warm_info).collect()
+    }
+
+    pub async fn warm_sessions_by_harness(&self) -> BTreeMap<String, Vec<WarmSessionInfo>> {
+        let sessions = self.sessions.lock().await;
+        let mut by_harness: BTreeMap<String, Vec<WarmSessionInfo>> = BTreeMap::new();
+        for s in sessions.values() {
+            let key = canonical_installation_harness(&s.spec.harness).to_owned();
+            by_harness
+                .entry(key)
+                .or_default()
+                .push(session_warm_info(s));
+        }
+        by_harness
     }
 
     /// Working turns plus every turn the outbox still holds (one that ended while
@@ -1033,9 +1142,7 @@ fn start_turn(
         id: IntentId(req.turn_id.clone()),
         text,
     };
-    let machine = std::mem::take(&mut session.machine);
-    let (next_machine, outputs) = machine.step(Input::Intent(intent));
-    session.machine = next_machine;
+    let outputs = session.machine.step(Input::Intent(intent));
 
     for out in outputs {
         if let Output::Holder(action) = out {
@@ -1099,8 +1206,33 @@ fn build_prompt_text(
     prompt.to_owned()
 }
 
+fn session_warm_info(s: &ThreadSession) -> WarmSessionInfo {
+    match &s.phase {
+        SessionPhase::Working { .. } | SessionPhase::Unwinding { .. } => WarmSessionInfo {
+            thread_id: s.spec.thread_id.clone(),
+            session_id: s.session_id.clone(),
+            state: WarmSessionState::Working,
+            warm_until: None,
+        },
+        SessionPhase::IdleWarm { warm_until, .. } => WarmSessionInfo {
+            thread_id: s.spec.thread_id.clone(),
+            session_id: s.session_id.clone(),
+            state: WarmSessionState::IdleWarm,
+            warm_until: Some(warm_until.to_rfc3339()),
+        },
+        SessionPhase::IdleCold => WarmSessionInfo {
+            thread_id: s.spec.thread_id.clone(),
+            session_id: s.session_id.clone(),
+            state: WarmSessionState::IdleCold,
+            warm_until: None,
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn map_harness_event(
     event: &HarnessEvent,
+    harness: &str,
     turn_id: &str,
     session_id: &str,
     machine_id: &str,
@@ -1149,7 +1281,11 @@ pub fn map_harness_event(
                     cache_write_long_tokens: None,
                 },
                 model: model.to_owned(),
-                provider: "anthropic".into(),
+                provider: if harness == "claude" {
+                    "anthropic".into()
+                } else {
+                    harness.to_owned()
+                },
                 metering_status: None,
                 output_usage_incomplete: None,
                 timing: None,
@@ -1163,9 +1299,9 @@ pub fn map_harness_event(
                 TurnOutcome::Ok => {
                     out.push(RunnerRuntimeEvent::TurnCompleted {
                         turn_id: turn_id.to_owned(),
-                        runner_kind: "claude".into(),
+                        runner_kind: harness.to_owned(),
                         external_session_ref: Some(ExternalSessionRef {
-                            harness: "claude".into(),
+                            harness: harness.to_owned(),
                             session_id: session_id.to_owned(),
                             through_turn_id: turn_id.to_owned(),
                             machine_id: Some(machine_id.to_owned()),
@@ -1292,7 +1428,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn open_session_rejects_non_claude_harness() {
+    async fn open_session_rejects_unknown_harness() {
         let dir = tempfile::tempdir().unwrap();
         let mgr = SessionManager::new(
             test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
@@ -1304,9 +1440,9 @@ mod tests {
         );
         let err = mgr
             .open_session(OpenSessionSpec {
-                thread_id: "thr_acp".into(),
-                harness: "acp".into(),
-                cwd_key: "novel/thr_acp".into(),
+                thread_id: "thr_unknown".into(),
+                harness: "unknown-cli".into(),
+                cwd_key: "novel/thr_unknown".into(),
                 agent_prompt: "prompt".into(),
                 skills: vec![],
                 resume_session_id: None,
@@ -1314,6 +1450,221 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("unsupported harness"));
+    }
+
+    #[tokio::test]
+    async fn acp_session_streams_denies_native_tools_cancels_and_reuses_warm_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), Duration::from_secs(5), DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            McpRouter::new(),
+        );
+
+        // Open with "agy" (also accepts "acp") -> attributed to canonical "acp" installation.
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_acp".into(),
+            harness: "agy".into(),
+            cwd_key: "novel/thr_acp".into(),
+            agent_prompt: "Write crisply.".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        // Turn 1: triggers ACP initialize handshake.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_acp".into(),
+            turn_id: "t1".into(),
+            prompt: "Hello ACP".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+
+        let send_stdout = |idx: usize, val: serde_json::Value| {
+            let procs = spawner.spawned.lock().unwrap();
+            procs[idx]
+                .log_tx
+                .send(LogRecord::Stdout(val.to_string()))
+                .unwrap();
+        };
+        let written_json = |idx: usize| -> Vec<serde_json::Value> {
+            let procs = spawner.spawned.lock().unwrap();
+            let cmds = procs[idx].commands.lock().unwrap();
+            cmds.iter()
+                .filter_map(|c| match c {
+                    HolderAction::WriteLine(s) => serde_json::from_str(s).ok(),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // 1. initialize -> initialized + session/new (with inline flow MCP server).
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": {
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": true }
+                }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let cmds = written_json(0);
+        assert!(cmds.iter().any(|m| m["method"] == "initialized"));
+        let session_new = cmds
+            .iter()
+            .find(|m| m["method"] == "session/new")
+            .expect("session/new must be sent");
+        assert_eq!(session_new["params"]["mcpServers"][0]["name"], "flow");
+
+        // 2. session/new -> dispatches session/prompt (id: 3).
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": { "sessionId": "acp-sess-1" }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            written_json(0).iter().any(
+                |m| m["method"] == "session/prompt" && m["params"]["sessionId"] == "acp-sess-1"
+            )
+        );
+
+        // 3. Stream text delta + native tool permission ask (must be denied!).
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "acp-sess-1",
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": { "type": "text", "text": "Hello from ACP" }
+                    }
+                }
+            }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": "perm-9",
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "acp-sess-1",
+                    "toolCall": {
+                        "toolCallId": "tc1",
+                        "name": "run_command",
+                        "args": { "CommandLine": "rm -rf /" }
+                    },
+                    "options": [
+                        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "deny", "name": "Deny", "kind": "reject_once" }
+                    ]
+                }
+            }),
+        );
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "result": {
+                    "stopReason": "end_turn",
+                    "usage": { "inputTokens": 42, "outputTokens": 7 }
+                }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // Verify permission denial reply preserved string id "perm-9".
+        let cmds = written_json(0);
+        assert!(
+            cmds.iter()
+                .any(|m| { m["id"] == "perm-9" && m["result"]["outcome"]["optionId"] == "deny" })
+        );
+
+        // Verify outbox received streamed text, TurnCompleted (harness = "acp"), and RunEnded(Ok).
+        let entries = outbox.lock().await.replay_after("t1", 0).unwrap();
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::Stream {
+                event: RunnerStreamEvent::TextDelta { text, .. }
+            } if text == "Hello from ACP"
+        )));
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::TurnCompleted {
+                runner_kind,
+                external_session_ref: Some(r),
+                ..
+            } if runner_kind == "acp" && r.harness == "acp" && r.session_id == "acp-sess-1"
+        )));
+        assert!(entries.iter().any(|e| matches!(
+            &e.event,
+            RunnerRuntimeEvent::RunEnded {
+                status: RunEndedStatus::Ok,
+                ..
+            }
+        )));
+
+        // Verify warm_sessions_by_harness attributes it to "acp", not "claude".
+        let by_harness = mgr.warm_sessions_by_harness().await;
+        assert!(!by_harness.contains_key("claude"));
+        let acp_warm = by_harness.get("acp").expect("acp warm session");
+        assert_eq!(acp_warm.len(), 1);
+        assert_eq!(acp_warm[0].state, WarmSessionState::IdleWarm);
+        assert_eq!(acp_warm[0].session_id, "acp-sess-1");
+
+        // Turn 2: reuses the SAME warm ACP process (spawn count stays 1), then cancels.
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_acp".into(),
+            turn_id: "t2".into(),
+            prompt: "Count to 200".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+
+        mgr.cancel("thr_acp", "t2").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(
+            written_json(0).iter().any(
+                |m| m["method"] == "session/cancel" && m["params"]["sessionId"] == "acp-sess-1"
+            )
+        );
+
+        send_stdout(
+            0,
+            serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "result": { "stopReason": "cancelled" }
+            }),
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let acp_warm = &mgr.warm_sessions_by_harness().await["acp"];
+        assert_eq!(acp_warm[0].state, WarmSessionState::IdleWarm);
     }
 
     #[tokio::test]

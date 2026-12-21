@@ -106,11 +106,12 @@ pub async fn run_once(
 
     // 1. Send `register` as the first frame.
     let mut installations = cfg.installations.clone();
-    let warm_sessions = sessions.warm_sessions().await;
+    let warm_by_harness = sessions.warm_sessions_by_harness().await;
     for inst in &mut installations {
-        if inst.harness == "claude" {
-            inst.warm_sessions = warm_sessions.clone();
-        }
+        inst.warm_sessions = warm_by_harness
+            .get(&inst.harness)
+            .cloned()
+            .unwrap_or_default();
     }
     let active_turns = sessions.active_turns().await;
     let register = RunnerClientFrame::Register {

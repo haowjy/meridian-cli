@@ -6,12 +6,13 @@ come from `specs/intent.qnt` at the repo root.
 
 ## The boundary
 
-- **Describe** (`claude::describe`): what the harness can do, as data.
-- **Plan a launch** (`claude::plan_launch`): a pure function from a `LaunchRequest` to a
-  `Recipe`. The environment is a launch-only projection, not journaled. In the
-  step-1 lockdown the adapter chooses the native flags and supplies empty MCP and
+- **Describe** (`claude::describe`, `acp::capabilities`): what the harness can do, as data.
+- **Plan a launch** (`claude::plan_launch`, `acp::plan_launch`): a pure function from a
+  launch request to a `Recipe`. The environment is a launch-only projection, not journaled. In the
+  step-1 lockdown the Claude adapter chooses the native flags and supplies empty MCP and
   lockdown settings files; the daemon applies all recipe files and environment
-  changes. No prompt or settings content goes on argv.
+  changes. No prompt or settings content goes on argv. `acp::plan_launch` never emits
+  `--dangerously-skip-permissions` and never edits user global settings.
 - **The machine** (`StdioMachine::step`): `(state, input) -> (state, outputs)`, no I/O, no
   clock. Inputs are the holder's log records, the daemon's intents and `Restarted`.
   Outputs are harness events, holder actions and intent state changes. An intent only
@@ -79,3 +80,22 @@ reserving the ask ID**. A fresh caller intent can answer that same open ask.
 Once an answer appears in the holder log, its ask ID cannot be used again.
 If the answer was logged after the ask closed, it is unknown on replay as well
 as live; the complete input proves it was not lost before send.
+
+## ACP v1 (`src/acp/`)
+
+One strict generic ACP v1 stdio driver (`acp::Machine`, `acp::plan_launch`,
+`acp::capabilities`) capability-probed from `initialize` and `session/new` responses,
+with no per-agent forks:
+
+- **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` ->
+  `initialized` -> `session/load` when `resume_session_id` is set and
+  `agentCapabilities.loadSession` is true, falling back automatically to `session/new`
+  on error -> optional `session/set_config_option` for advertised `model`/`thought_level`
+  or `effort` -> `session/prompt`). Subsequent turns dispatch `session/prompt` directly.
+- **Strict permission policy:** answers `session/request_permission` synchronously,
+  preserving the exact JSON-RPC `id` (string or integer). Allows only Flow MCP calls
+  (`call_mcp_tool` targeting `"flow"` or `"flow_*"` to cover inline `session/new.mcpServers`
+  hashing, or `mcp__flow__*`); denies every native tool and non-Flow MCP server.
+- **Cancel & stream:** `Intent::Interrupt` sends `session/cancel`; `stopReason: "cancelled"`
+  maps to `TurnOutcome::Interrupted`. `agent_message_chunk` and `agent_thought_chunk`
+  map to `StreamKind::Text` and `StreamKind::Reasoning`.

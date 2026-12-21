@@ -85,24 +85,50 @@ pub fn os_name() -> &'static str {
 #[derive(Debug, Clone)]
 pub struct DetectedCli {
     pub harness: &'static str,
-    pub binary: &'static str,
+    pub binary: String,
     pub version: Option<String>,
     pub verified_isolation: bool,
 }
 
-pub fn detect_clis() -> Vec<DetectedCli> {
-    let candidates = [("claude", "claude", true), ("acp", "agy", false)];
-    let mut found = Vec::new();
-    for (harness, binary, verified) in candidates {
-        if let Some(version) = probe_cli_version(binary) {
-            found.push(DetectedCli {
-                harness,
-                binary,
-                version: Some(version),
-                verified_isolation: verified,
-            });
+/// Resolves the ACP v1 stdio command from `MERIDIAN_FLOW_ACP_CMD` (whitespace-split),
+/// falling back to `["agy", "acp", "--stdio"]`.
+pub fn acp_command() -> (String, Vec<String>) {
+    if let Ok(raw) = std::env::var("MERIDIAN_FLOW_ACP_CMD") {
+        let mut parts = raw.split_whitespace();
+        if let Some(program) = parts.next() {
+            return (program.to_owned(), parts.map(str::to_owned).collect());
         }
     }
+    ("agy".to_owned(), vec!["acp".into(), "--stdio".into()])
+}
+
+pub fn detect_clis() -> Vec<DetectedCli> {
+    let mut found = Vec::new();
+    if let Some(version) = probe_cli_version("claude") {
+        found.push(DetectedCli {
+            harness: "claude",
+            binary: "claude".into(),
+            version: Some(version),
+            verified_isolation: true,
+        });
+    }
+
+    let custom_acp = std::env::var("MERIDIAN_FLOW_ACP_CMD")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .is_some();
+    let (acp_bin, _) = acp_command();
+    let acp_version = probe_cli_version(&acp_bin)
+        .or_else(|| (custom_acp && Path::new(&acp_bin).is_file()).then(|| "custom".into()));
+    if let Some(version) = acp_version {
+        found.push(DetectedCli {
+            harness: "acp",
+            binary: acp_bin,
+            version: Some(version),
+            verified_isolation: false,
+        });
+    }
+
     found
 }
 
@@ -123,7 +149,7 @@ fn probe_cli_version(binary: &str) -> Option<String> {
 pub fn build_installations(
     home: &Path,
     machine_id: &str,
-    warm_sessions: Vec<WarmSessionInfo>,
+    warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
 ) -> Result<Vec<InstallationInfo>> {
     let detected = detect_clis();
     let mut out = Vec::new();
@@ -136,18 +162,17 @@ pub fn build_installations(
             binary_version: cli.version,
             capabilities: InstallationCapabilities {
                 streaming: Some(true),
-                resume: Some(cli.harness == "claude"),
+                resume: Some(cli.harness == "claude" || cli.harness == "acp"),
                 steer: Some(false),
                 mcp: Some(true),
                 models: None,
                 extra: BTreeMap::new(),
             },
             verified_isolation: cli.verified_isolation,
-            warm_sessions: if cli.harness == "claude" {
-                warm_sessions.clone()
-            } else {
-                Vec::new()
-            },
+            warm_sessions: warm_sessions_by_harness
+                .get(cli.harness)
+                .cloned()
+                .unwrap_or_default(),
         });
     }
     Ok(out)

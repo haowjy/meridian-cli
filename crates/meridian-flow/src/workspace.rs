@@ -1,8 +1,8 @@
 //! Managed per-chat workspace (`<home>/workspaces/<cwdKey>/`).
 //!
-//! Writes only `CLAUDE.md`, `.claude/skills/<slug>/SKILL.md` (+ skill files),
-//! and `mcp-config.json` pointing to `meridian-flow mcp-proxy`. Never writes
-//! Space documents to disk.
+//! Writes `CLAUDE.md`, `.claude/skills/<slug>/SKILL.md`, `mcp-config.json` (for Claude)
+//! and `AGENTS.md`, `.agents/skills/<slug>/SKILL.md`, `.agents/mcp_config.json` (for ACP)
+//! pointing to `meridian-flow mcp-proxy`. Never writes Space documents to disk.
 
 use std::{
     collections::HashSet,
@@ -51,48 +51,14 @@ pub fn prepare_workspace(
 
     let claude_md = root.join("CLAUDE.md");
     atomic_write(&claude_md, agent_prompt.as_bytes())?;
+    let agents_md = root.join("AGENTS.md");
+    atomic_write(&agents_md, agent_prompt.as_bytes())?;
 
-    let skills_root = root.join(".claude").join("skills");
-    fs::create_dir_all(&skills_root)?;
-    let mut expected_slugs = HashSet::with_capacity(validated_skills.len());
-    for (slug, content, files) in validated_skills {
-        expected_slugs.insert(slug.to_owned());
-        let skill_dir = skills_root.join(slug);
-        fs::create_dir_all(&skill_dir)?;
-
-        let mut expected_files = HashSet::with_capacity(files.len() + 1);
-        let skill_md = skill_dir.join("SKILL.md");
-        atomic_write(&skill_md, content)?;
-        expected_files.insert(PathBuf::from("SKILL.md"));
-
-        for (rel, bytes) in files {
-            let dest = skill_dir.join(&rel);
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            atomic_write(&dest, bytes)?;
-            expected_files.insert(rel);
-        }
-        prune_stale_files(&skill_dir, Path::new(""), &expected_files)?;
-    }
-
-    for entry in fs::read_dir(&skills_root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let keep = name
-            .to_str()
-            .is_some_and(|slug| expected_slugs.contains(slug));
-        if !keep {
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                fs::remove_dir_all(&path)?;
-            } else {
-                fs::remove_file(&path)?;
-            }
-        }
-    }
+    sync_skills_dir(&root.join(".claude").join("skills"), &validated_skills)?;
+    sync_skills_dir(&root.join(".agents").join("skills"), &validated_skills)?;
 
     let mcp_config = root.join("mcp-config.json");
+    let acp_mcp_config = root.join(".agents").join("mcp_config.json");
     let config_json = json!({
         "mcpServers": {
             "flow": {
@@ -109,8 +75,53 @@ pub fn prepare_workspace(
     });
     let serialized = serde_json::to_vec_pretty(&config_json)?;
     atomic_write(&mcp_config, &serialized)?;
+    atomic_write(&acp_mcp_config, &serialized)?;
 
     Ok(PreparedWorkspace { root, mcp_config })
+}
+
+type ValidatedSkill<'a> = (&'a str, &'a [u8], Vec<(PathBuf, &'a [u8])>);
+
+fn sync_skills_dir(skills_root: &Path, validated_skills: &[ValidatedSkill<'_>]) -> Result<()> {
+    fs::create_dir_all(skills_root)?;
+    let mut expected_slugs = HashSet::with_capacity(validated_skills.len());
+    for (slug, content, files) in validated_skills {
+        expected_slugs.insert((*slug).to_owned());
+        let skill_dir = skills_root.join(slug);
+        fs::create_dir_all(&skill_dir)?;
+
+        let mut expected_files = HashSet::with_capacity(files.len() + 1);
+        let skill_md = skill_dir.join("SKILL.md");
+        atomic_write(&skill_md, content)?;
+        expected_files.insert(PathBuf::from("SKILL.md"));
+
+        for (rel, bytes) in files {
+            let dest = skill_dir.join(rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            atomic_write(&dest, bytes)?;
+            expected_files.insert(rel.clone());
+        }
+        prune_stale_files(&skill_dir, Path::new(""), &expected_files)?;
+    }
+
+    for entry in fs::read_dir(skills_root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let keep = name
+            .to_str()
+            .is_some_and(|slug| expected_slugs.contains(slug));
+        if !keep {
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                fs::remove_dir_all(&path)?;
+            } else {
+                fs::remove_file(&path)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn prune_stale_files(
@@ -319,6 +330,111 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(ws.root.join(".claude/skills/keep/a.md")).unwrap(),
+            "updated"
+        );
+    }
+
+    #[test]
+    fn renders_and_prunes_acp_workspace_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = prepare_workspace(
+            dir.path(),
+            "novel/thr_acp",
+            "thr_acp",
+            "ACP prompt v1",
+            &[
+                SkillBundle {
+                    slug: "keep".into(),
+                    name: "Keep".into(),
+                    content: "skill v1".into(),
+                    files: Some(vec![
+                        SkillFile {
+                            path: "nested/a.md".into(),
+                            content: "keep-me".into(),
+                        },
+                        SkillFile {
+                            path: "old/drop.md".into(),
+                            content: "stale".into(),
+                        },
+                    ]),
+                },
+                SkillBundle {
+                    slug: "removed".into(),
+                    name: "Removed".into(),
+                    content: "gone".into(),
+                    files: None,
+                },
+            ],
+            Path::new("/usr/local/bin/meridian-flow"),
+            "/tmp/flow-mcp.sock",
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(ws.root.join("AGENTS.md")).unwrap(),
+            "ACP prompt v1"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.root.join(".agents/skills/keep/SKILL.md")).unwrap(),
+            "skill v1"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.root.join(".agents/skills/keep/nested/a.md")).unwrap(),
+            "keep-me"
+        );
+        assert!(ws.root.join(".agents/skills/removed/SKILL.md").exists());
+
+        let acp_mcp: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(ws.root.join(".agents/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            acp_mcp["mcpServers"]["flow"]["command"],
+            "/usr/local/bin/meridian-flow"
+        );
+        assert_eq!(
+            acp_mcp["mcpServers"]["flow"]["args"],
+            json!([
+                "mcp-proxy",
+                "--thread",
+                "thr_acp",
+                "--socket",
+                "/tmp/flow-mcp.sock"
+            ])
+        );
+
+        // Re-prepare with updated prompt and pruned skills.
+        prepare_workspace(
+            dir.path(),
+            "novel/thr_acp",
+            "thr_acp",
+            "ACP prompt v2",
+            &[SkillBundle {
+                slug: "keep".into(),
+                name: "Keep".into(),
+                content: "skill v2".into(),
+                files: Some(vec![SkillFile {
+                    path: "nested/a.md".into(),
+                    content: "updated".into(),
+                }]),
+            }],
+            Path::new("/usr/local/bin/meridian-flow"),
+            "/tmp/flow-mcp.sock",
+        )
+        .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(ws.root.join("AGENTS.md")).unwrap(),
+            "ACP prompt v2"
+        );
+        assert!(!ws.root.join(".agents/skills/removed").exists());
+        assert!(!ws.root.join(".agents/skills/keep/old").exists());
+        assert_eq!(
+            fs::read_to_string(ws.root.join(".agents/skills/keep/SKILL.md")).unwrap(),
+            "skill v2"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.root.join(".agents/skills/keep/nested/a.md")).unwrap(),
             "updated"
         );
     }
