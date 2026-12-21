@@ -309,11 +309,11 @@ mod tests {
             RunnerRuntimeEvent, RunnerStreamEvent,
         },
         session::{
-            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, ProcessCommand,
-            ProcessHandle, ProcessSpawner, SessionConfig, SpawnSpec,
+            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, ProcessHandle,
+            ProcessSpawner, SessionConfig, SpawnSpec,
         },
     };
-    use meridian_harness::LogRecord;
+    use meridian_harness::{HolderAction, LogRecord};
     use serde_json::json;
     use std::collections::BTreeMap;
     use tokio::net::TcpListener;
@@ -328,7 +328,7 @@ mod tests {
             _spec: SpawnSpec,
             log_tx: mpsc::UnboundedSender<LogRecord>,
         ) -> Result<ProcessHandle> {
-            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ProcessCommand>();
+            let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<HolderAction>();
             tokio::spawn(async move { while cmd_rx.recv().await.is_some() {} });
             self.log_txs.lock().unwrap().push(log_tx);
             Ok(ProcessHandle { cmd_tx })

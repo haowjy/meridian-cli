@@ -13,8 +13,8 @@ use meridian_flow::{
     outbox::TurnOutbox,
     service,
     session::{
-        DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, HolderProcessSpawner,
-        SessionConfig, SessionManager,
+        self, DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL,
+        HolderProcessSpawner, SessionConfig, SessionManager,
     },
     updater,
     ws::{self, WsClientConfig, WsSessionOutcome},
@@ -226,6 +226,7 @@ async fn sleep_or_shutdown(
 
 async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>) -> Result<()> {
     std::fs::create_dir_all(&home)?;
+    session::sweep_orphaned_holders(&home).await;
     let machine_id = config::load_or_create_machine_id(&home)?;
     let claude_installation_id = config::load_or_create_installation_id(&home, "claude")?;
     let ipc_endpoint = mcp_proxy::default_ipc_endpoint(&home);

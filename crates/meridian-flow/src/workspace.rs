@@ -140,7 +140,7 @@ fn prune_stale_files(
 
 /// Accepts a server-supplied id only when it names exactly one ordinary path component,
 /// so joining it can neither climb out of its directory nor, on Windows, re-root the
-/// path through a drive prefix (`C:x`) or a reserved device name.
+/// path through a drive prefix (`C:x`).
 pub fn safe_path_segment(raw: &str) -> Result<&str> {
     let mut components = Path::new(raw).components();
     let single = matches!(

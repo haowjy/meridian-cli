@@ -4,7 +4,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsString,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -66,29 +66,17 @@ pub struct PromptSpec {
     pub effort: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProcessCommand {
-    Action(HolderAction),
-    WarmDeadline { deadline_ms: u64 },
-}
-
 /// Handle to one live CLI process (backed by `meridian-hold-client` in production,
 /// or a mock in unit tests).
 #[derive(Clone)]
 pub struct ProcessHandle {
-    pub cmd_tx: mpsc::UnboundedSender<ProcessCommand>,
+    pub cmd_tx: mpsc::UnboundedSender<HolderAction>,
 }
 
 impl ProcessHandle {
     pub fn send(&self, action: HolderAction) -> Result<()> {
         self.cmd_tx
-            .send(ProcessCommand::Action(action))
-            .map_err(|_| anyhow!("holder process channel closed"))
-    }
-
-    pub fn send_warm_deadline(&self, deadline_ms: u64) -> Result<()> {
-        self.cmd_tx
-            .send(ProcessCommand::WarmDeadline { deadline_ms })
+            .send(action)
             .map_err(|_| anyhow!("holder process channel closed"))
     }
 }
@@ -180,7 +168,7 @@ impl ProcessSpawner for HolderProcessSpawner {
             .collect();
 
         let holder_bin = self.holder_bin.clone();
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ProcessCommand>();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<HolderAction>();
         let log_path_reader = log_path.clone();
 
         tokio::spawn(async move {
@@ -224,14 +212,8 @@ impl ProcessSpawner for HolderProcessSpawner {
                 }
             });
 
-            while let Some(cmd) = cmd_rx.recv().await {
-                let res = match cmd {
-                    ProcessCommand::Action(action) => writer.frame(action).await,
-                    ProcessCommand::WarmDeadline { deadline_ms } => {
-                        writer.warm_deadline(deadline_ms).await
-                    }
-                };
-                if res.is_err() {
+            while let Some(action) = cmd_rx.recv().await {
+                if writer.frame(action).await.is_err() {
                     break;
                 }
             }
@@ -621,8 +603,6 @@ impl SessionManager {
         let warm_until = Utc::now()
             + chrono::Duration::from_std(self.config.warm_ttl)
                 .unwrap_or_else(|_| chrono::Duration::seconds(300));
-        let deadline_ms = u64::try_from(warm_until.timestamp_millis()).unwrap_or(0);
-        let _ = handle.send_warm_deadline(deadline_ms);
         let (_, sync) = set_phase(
             session,
             SessionPhase::IdleWarm {
@@ -964,6 +944,52 @@ impl SessionManager {
     }
 }
 
+/// Best-effort startup recovery and stale artifact cleanup for `<home>/runs/*.log`.
+///
+/// Holders still holding their log lock are asked to close stdin so they exit cleanly;
+/// dead logs have their `.log`, `.holder.stderr`, and (on Unix) socket files removed.
+pub async fn sweep_orphaned_holders(home: &Path) {
+    let run_dir = home.join("runs");
+    let Ok(entries) = std::fs::read_dir(&run_dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let log_path = entry.path();
+        let is_log = log_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".log"));
+        if !is_log {
+            continue;
+        }
+
+        #[cfg(unix)]
+        let endpoint =
+            meridian_hold_client::socket_path_for_log(&home.join("run").join("hold"), &log_path);
+        #[cfg(windows)]
+        let endpoint = PathBuf::from(meridian_hold_client::pipe_name_for_log(&log_path));
+
+        match meridian_hold_client::lock_status(&log_path) {
+            Ok(meridian_hold_client::Lock::Held) => {
+                if let Ok(Some(mut adm)) = meridian_hold_client::admit(&endpoint).await {
+                    let _ = adm
+                        .writer
+                        .frame(HolderAction::Control(Control::CloseStdin))
+                        .await;
+                }
+            }
+            Ok(meridian_hold_client::Lock::Free) | Ok(meridian_hold_client::Lock::Missing) => {
+                let _ = std::fs::remove_file(&log_path);
+                let _ = std::fs::remove_file(log_path.with_extension("holder.stderr"));
+                #[cfg(unix)]
+                let _ = std::fs::remove_file(&endpoint);
+            }
+            Err(_) => {}
+        }
+    }
+}
+
 enum McpTurnSync {
     None,
     Set(String),
@@ -1190,11 +1216,10 @@ pub fn map_harness_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct MockProcess {
-        commands: Arc<std::sync::Mutex<Vec<ProcessCommand>>>,
+        commands: Arc<std::sync::Mutex<Vec<HolderAction>>>,
         log_tx: mpsc::UnboundedSender<LogRecord>,
     }
 
@@ -1411,15 +1436,10 @@ mod tests {
         assert_eq!(spawner.count.load(Ordering::SeqCst), 2);
         let procs = spawner.spawned.lock().unwrap();
         let first_cmds = procs[0].commands.lock().unwrap();
-        assert!(
-            first_cmds.contains(&ProcessCommand::Action(HolderAction::Control(
-                Control::Stop
-            )))
-        );
+        assert!(first_cmds.contains(&HolderAction::Control(Control::Stop)));
         let second_cmds = procs[1].commands.lock().unwrap();
         assert!(second_cmds.iter().any(|c| match c {
-            ProcessCommand::Action(HolderAction::WriteLine(s)) =>
-                s.contains("<prior_ctx>") && s.contains("second"),
+            HolderAction::WriteLine(s) => s.contains("<prior_ctx>") && s.contains("second"),
             _ => false,
         }));
     }
@@ -1477,7 +1497,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn warm_idle_cap_evicts_oldest_idle_process_and_sends_warm_deadline() {
+    async fn warm_idle_cap_evicts_oldest_idle_process() {
         let dir = tempfile::tempdir().unwrap();
         let spawner = MockSpawner::new();
         let outbox = Arc::new(Mutex::new(
@@ -1532,18 +1552,11 @@ mod tests {
         assert_eq!(warm_count, 2);
         assert_eq!(cold_count, 1);
 
-        // Process 0 (oldest) received WarmDeadline on idle entry and CloseStdin on eviction.
+        // Process 0 (oldest) received CloseStdin on eviction.
         {
             let procs = spawner.spawned.lock().unwrap();
             let p0_cmds = procs[0].commands.lock().unwrap();
-            assert!(p0_cmds.iter().any(
-                |c| matches!(c, ProcessCommand::WarmDeadline { deadline_ms } if *deadline_ms > 0)
-            ));
-            assert!(
-                p0_cmds.contains(&ProcessCommand::Action(HolderAction::Control(
-                    Control::CloseStdin
-                )))
-            );
+            assert!(p0_cmds.contains(&HolderAction::Control(Control::CloseStdin)));
         }
 
         // Graceful shutdown closes remaining warm processes.
@@ -1552,9 +1565,7 @@ mod tests {
         let procs = spawner.spawned.lock().unwrap();
         for idx in [1, 2] {
             let cmds = procs[idx].commands.lock().unwrap();
-            assert!(cmds.contains(&ProcessCommand::Action(HolderAction::Control(
-                Control::CloseStdin
-            ))));
+            assert!(cmds.contains(&HolderAction::Control(Control::CloseStdin)));
         }
     }
 
@@ -1598,8 +1609,7 @@ mod tests {
         let wrote_turn = |idx: usize| {
             let procs = spawner.spawned.lock().unwrap();
             let cmds = procs[idx].commands.lock().unwrap();
-            cmds.iter()
-                .any(|c| matches!(c, ProcessCommand::Action(HolderAction::WriteLine(_))))
+            cmds.iter().any(|c| matches!(c, HolderAction::WriteLine(_)))
         };
 
         // The CLI crashes mid-turn.
@@ -1613,7 +1623,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(wrote_turn(1), "t2 must be written to the respawned CLI");
 
-        // The holder's warm deadline closes stdin of an idle CLI, which then exits.
+        // Idle eviction closes stdin of an idle CLI, which then exits.
         {
             let procs = spawner.spawned.lock().unwrap();
             procs[1].log_tx.send(claude_result_line(false)).unwrap();
@@ -1632,5 +1642,39 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert_eq!(spawner.count.load(Ordering::SeqCst), 3);
         assert!(wrote_turn(2), "t3 must be written to the respawned CLI");
+    }
+
+    #[tokio::test]
+    async fn sweep_orphaned_holders_removes_dead_logs_stderr_and_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let runs_dir = home.join("runs");
+        std::fs::create_dir_all(&runs_dir).unwrap();
+
+        let dead_log = runs_dir.join("dead-run.log");
+        let dead_stderr = dead_log.with_extension("holder.stderr");
+        let unrelated = runs_dir.join("keep.txt");
+        std::fs::write(&dead_log, b"old log").unwrap();
+        std::fs::write(&dead_stderr, b"stderr output").unwrap();
+        std::fs::write(&unrelated, b"keep me").unwrap();
+
+        #[cfg(unix)]
+        let sock_path = {
+            let path = meridian_hold_client::socket_path_for_log(
+                &home.join("run").join("hold"),
+                &dead_log,
+            );
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"stale socket").unwrap();
+            path
+        };
+
+        sweep_orphaned_holders(home).await;
+
+        assert!(!dead_log.exists(), "dead .log must be removed");
+        assert!(!dead_stderr.exists(), "dead .holder.stderr must be removed");
+        #[cfg(unix)]
+        assert!(!sock_path.exists(), "stale holder socket must be removed");
+        assert!(unrelated.exists(), "unrelated files must be left alone");
     }
 }
