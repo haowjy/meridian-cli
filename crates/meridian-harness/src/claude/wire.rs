@@ -25,6 +25,7 @@ pub fn parse<'a, T: Deserialize<'a>>(line: &'a str) -> Parsed<T> {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OutLine {
     System(System),
+    StreamEvent(StreamEvent),
     Assistant(Assistant),
     User(User),
     Result(ResultLine),
@@ -45,6 +46,59 @@ pub struct System {
     pub session_id: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StreamEvent {
+    pub event: StreamEventBody,
+    #[serde(default)]
+    pub parent_tool_use_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEventBody {
+    MessageStart {
+        #[serde(default)]
+        message: Option<StreamMessageStart>,
+    },
+    ContentBlockStart,
+    ContentBlockDelta {
+        delta: StreamDelta,
+    },
+    ContentBlockStop,
+    MessageDelta {
+        #[serde(default)]
+        usage: Option<WireUsage>,
+    },
+    MessageStop,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
+pub struct StreamMessageStart {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub usage: WireUsage,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamDelta {
+    TextDelta {
+        #[serde(default)]
+        text: String,
+    },
+    ThinkingDelta {
+        #[serde(default)]
+        thinking: String,
+    },
+    InputJsonDelta,
+    SignatureDelta,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]

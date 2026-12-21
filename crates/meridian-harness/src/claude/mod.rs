@@ -36,11 +36,15 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
         "--output-format",
         "stream-json",
         "--verbose",
-        "--permission-prompt-tool",
-        "stdio",
     ]
     .map(OsString::from)
     .to_vec();
+    if request.permission_prompt_stdio {
+        flag(&mut argv, "--permission-prompt-tool", "stdio".into());
+    }
+    if request.include_partial_messages {
+        argv.push("--include-partial-messages".into());
+    }
     if let Some(model) = &request.model {
         flag(&mut argv, "--model", model.into());
     }
@@ -92,8 +96,14 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
         ]);
         flag(&mut argv, "--settings", path.into());
     } else {
+        if let Some(sources) = &request.setting_sources {
+            flag(&mut argv, "--setting-sources", sources.into());
+        }
         if let Some(path) = &request.mcp_config {
             flag(&mut argv, "--mcp-config", path.into());
+        }
+        if request.strict_mcp_config {
+            argv.push("--strict-mcp-config".into());
         }
         flag(
             &mut argv,
@@ -102,6 +112,13 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
         );
         if let Some(tools) = &request.tools {
             flag(&mut argv, "--tools", tools.join(",").into());
+        }
+        if !request.allowed_tools.is_empty() {
+            flag(
+                &mut argv,
+                "--allowedTools",
+                request.allowed_tools.join(",").into(),
+            );
         }
         if !request.disallowed_tools.is_empty() {
             flag(

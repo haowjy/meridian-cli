@@ -66,8 +66,11 @@ costs instead. `result.usage` is per turn.
 - A `control_request` from Claude other than `can_use_tool` (hook callbacks, SDK MCP
   messages) is counted as unknown and never answered; Claude only sends those after an
   `initialize` that registers them.
-- `stream` events come one per content block, not as deltas: the launch does not pass
-  `--include-partial-messages`.
+- When `--include-partial-messages` is enabled, `stream_event` deltas emit `stream`
+  events immediately and the subsequent `assistant` line for that message deduplicates
+  already-streamed text/reasoning blocks (while still emitting `tool.start` and usage).
+  Without `--include-partial-messages`, `stream` events come one per content block from
+  `assistant`.
 - Stream and tool events from subagents (lines with `parent_tool_use_id`) are skipped;
   their tool results still close asks.
 

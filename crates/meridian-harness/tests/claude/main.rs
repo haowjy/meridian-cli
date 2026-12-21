@@ -51,7 +51,7 @@ pub fn fixture(name: &str) -> Vec<Step> {
         .collect()
 }
 
-pub const FIXTURES: [&str; 7] = [
+pub const FIXTURES: [&str; 8] = [
     "late-answer",
     "interrupt-control",
     "sigint",
@@ -59,6 +59,7 @@ pub const FIXTURES: [&str; 7] = [
     "holder-daemon-restart",
     "midturn",
     "resume",
+    "flow-partial-stream",
 ];
 
 /// The intent a recorded input line stands for; `None` for a line Meridian never sends.
