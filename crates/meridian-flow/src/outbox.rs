@@ -1,33 +1,59 @@
 //! Bounded durable normalized per-turn JSONL outbox + 75 ms delta coalescer.
 //!
 //! Each turn's normalized `RunnerRuntimeEvent` stream is persisted to
-//! `<home>/outbox/<turnId>.jsonl` before sending over WSS so reconnects within
+//! `<home>/outbox/<turnId>.jsonl` before it is sent over WSS, so reconnects within
 //! the server grace window replay strictly after `ackedSeq` with zero gaps.
+//!
+//! The outbox also owns the live WSS sender. Flow's event sink drops any `seq` at or
+//! below the highest one it applied, so a frame sent ahead of an earlier one loses
+//! the earlier one for good: assigning a `seq` and sending it happen under the same
+//! lock, and the live sender is attached only after the reconnect replay is queued.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     io::{BufRead as _, BufReader, Write as _},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::UnboundedSender;
 
-use crate::protocol::{RunnerRuntimeEvent, RunnerStreamEvent};
+use crate::{
+    protocol::{
+        ActiveTurnRef, ProtocolV1, RunnerClientFrame, RunnerRuntimeEvent, RunnerStreamEvent,
+    },
+    workspace::safe_path_segment,
+};
 
 pub const DEFAULT_MAX_TURN_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_COALESCE_WINDOW: Duration = Duration::from_millis(75);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OutboxEntry {
+    pub thread_id: String,
     pub seq: u64,
     pub event: RunnerRuntimeEvent,
 }
 
+impl OutboxEntry {
+    fn into_frame(self, turn_id: &str) -> RunnerClientFrame {
+        RunnerClientFrame::Event {
+            v: ProtocolV1,
+            thread_id: self.thread_id,
+            turn_id: turn_id.to_owned(),
+            seq: self.seq,
+            event: Box::new(self.event),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct TurnState {
+    thread_id: String,
     last_seq: u64,
     acked_seq: u64,
     bytes: usize,
@@ -38,6 +64,7 @@ pub struct TurnOutbox {
     dir: PathBuf,
     max_turn_bytes: usize,
     turns: HashMap<String, TurnState>,
+    live: Option<UnboundedSender<RunnerClientFrame>>,
 }
 
 impl TurnOutbox {
@@ -59,46 +86,53 @@ impl TurnOutbox {
                 continue;
             };
             let state = scan_turn_file(&path)?;
+            if state.last_seq == 0 {
+                // Nothing readable survived; there is nothing to replay.
+                let _ = fs::remove_file(&path);
+                continue;
+            }
             turns.insert(turn_id.to_owned(), state);
         }
         Ok(Self {
             dir,
             max_turn_bytes,
             turns,
+            live: None,
         })
     }
 
     fn path_for(&self, turn_id: &str) -> Result<PathBuf> {
-        ensure!(
-            !turn_id.is_empty()
-                && !turn_id.contains('/')
-                && !turn_id.contains('\\')
-                && !turn_id.contains(".."),
-            "invalid turnId for outbox path: {turn_id}"
-        );
-        Ok(self.dir.join(format!("{turn_id}.jsonl")))
+        let segment = safe_path_segment(turn_id).context("invalid turnId for outbox path")?;
+        Ok(self.dir.join(format!("{segment}.jsonl")))
     }
 
-    /// Assigns the next `seq`, appends durably to `<dir>/<turnId>.jsonl`, and returns the entry.
-    /// Returns `Ok(None)` if a non-terminal delta would exceed the per-turn byte cap.
+    /// Assigns the next `seq`, appends durably to `<dir>/<turnId>.jsonl`, and sends the
+    /// frame when a connection is attached. Returns `Ok(None)` when a stream delta would
+    /// exceed the per-turn byte cap; structural events are always kept so the turn can settle.
     pub fn append(
         &mut self,
+        thread_id: &str,
         turn_id: &str,
         event: RunnerRuntimeEvent,
-    ) -> Result<Option<OutboxEntry>> {
+    ) -> Result<Option<u64>> {
         let path = self.path_for(turn_id)?;
         let state = self.turns.entry(turn_id.to_owned()).or_default();
+        if state.thread_id.is_empty() {
+            state.thread_id = thread_id.to_owned();
+        }
         let is_terminal = event.is_terminal();
+        let droppable = matches!(event, RunnerRuntimeEvent::Stream { .. });
 
         let next_seq = state.last_seq + 1;
         let entry = OutboxEntry {
+            thread_id: state.thread_id.clone(),
             seq: next_seq,
             event,
         };
         let mut line = serde_json::to_vec(&entry)?;
         line.push(b'\n');
 
-        if !is_terminal && state.bytes.saturating_add(line.len()) > self.max_turn_bytes {
+        if droppable && state.bytes.saturating_add(line.len()) > self.max_turn_bytes {
             return Ok(None);
         }
 
@@ -111,7 +145,41 @@ impl TurnOutbox {
         if is_terminal {
             state.terminal = true;
         }
-        Ok(Some(entry))
+        if let Some(live) = &self.live {
+            let _ = live.send(entry.into_frame(turn_id));
+        }
+        Ok(Some(next_seq))
+    }
+
+    /// Applies `hello.ack`: drops turns the server settled, compacts to the server's
+    /// cursors, queues every remaining entry on `live` in `seq` order, and only then
+    /// sends new events live. Turns the server did not list replay from their start;
+    /// the server drops anything it already applied.
+    pub fn attach(
+        &mut self,
+        live: UnboundedSender<RunnerClientFrame>,
+        cursors: &BTreeMap<String, u64>,
+        terminal_turn_ids: &[String],
+    ) -> Result<()> {
+        self.discard(terminal_turn_ids);
+        for (turn_id, acked_seq) in cursors {
+            self.ack(turn_id, *acked_seq)?;
+        }
+        let mut turn_ids: Vec<String> = self.turns.keys().cloned().collect();
+        turn_ids.sort();
+        for turn_id in turn_ids {
+            let after = cursors.get(&turn_id).copied().unwrap_or(0);
+            for entry in self.replay_after(&turn_id, after)? {
+                let _ = live.send(entry.into_frame(&turn_id));
+            }
+        }
+        self.live = Some(live);
+        Ok(())
+    }
+
+    /// Stops live sends; events keep accumulating on disk until the next `attach`.
+    pub fn detach(&mut self) {
+        self.live = None;
     }
 
     /// Compacts acknowledged entries (`seq <= acked_seq`) and deletes the file once terminal and fully acked.
@@ -120,9 +188,10 @@ impl TurnOutbox {
         let Some(state) = self.turns.get_mut(turn_id) else {
             return Ok(());
         };
-        if acked_seq > state.acked_seq {
-            state.acked_seq = acked_seq;
+        if acked_seq <= state.acked_seq {
+            return Ok(());
         }
+        state.acked_seq = acked_seq;
         if state.terminal && state.acked_seq >= state.last_seq {
             let _ = fs::remove_file(&path);
             self.turns.remove(turn_id);
@@ -154,15 +223,15 @@ impl TurnOutbox {
         Ok(())
     }
 
-    /// Deletes outbox files for turns the server declared terminal in `hello.ack.terminalTurnIds`.
-    pub fn discard_terminal(&mut self, turn_ids: &[String]) -> Result<()> {
+    /// Deletes outbox files for turns the server has settled (`hello.ack.terminalTurnIds`,
+    /// or a Stop the server settles on its own).
+    pub fn discard(&mut self, turn_ids: &[String]) {
         for turn_id in turn_ids {
             if let Ok(path) = self.path_for(turn_id) {
                 let _ = fs::remove_file(&path);
             }
             self.turns.remove(turn_id);
         }
-        Ok(())
     }
 
     /// Yields all durable entries for `turn_id` with `seq > acked_seq` in order.
@@ -174,12 +243,18 @@ impl TurnOutbox {
         read_entries_after(&path, acked_seq)
     }
 
-    pub fn last_seq(&self, turn_id: &str) -> u64 {
-        self.turns.get(turn_id).map_or(0, |s| s.last_seq)
-    }
-
-    pub fn has_turn(&self, turn_id: &str) -> bool {
-        self.turns.contains_key(turn_id)
+    /// Every turn this outbox still holds, for `register.activeTurns`: a turn that ended
+    /// while disconnected (or before a daemon restart) must still be reported so the
+    /// server can return its cursor and receive the tail.
+    pub fn turns(&self) -> Vec<ActiveTurnRef> {
+        self.turns
+            .iter()
+            .map(|(turn_id, state)| ActiveTurnRef {
+                thread_id: state.thread_id.clone(),
+                turn_id: turn_id.clone(),
+                last_seq: state.last_seq,
+            })
+            .collect()
     }
 }
 
@@ -203,6 +278,7 @@ fn scan_turn_file(path: &Path) -> Result<TurnState> {
         if entry.seq > state.last_seq {
             state.last_seq = entry.seq;
         }
+        state.thread_id = entry.thread_id;
         if entry.event.is_terminal() {
             state.terminal = true;
         }
@@ -407,6 +483,7 @@ mod tests {
             let mut outbox = TurnOutbox::open(dir.path()).unwrap();
             let e1 = outbox
                 .append(
+                    "thr_1",
                     "turn_1",
                     RunnerRuntimeEvent::Phase {
                         phase: RunnerPhase::Generating,
@@ -414,14 +491,20 @@ mod tests {
                 )
                 .unwrap()
                 .unwrap();
-            let e2 = outbox.append("turn_1", text_delta("abc")).unwrap().unwrap();
-            let e3 = outbox.append("turn_1", text_delta("def")).unwrap().unwrap();
-            assert_eq!((e1.seq, e2.seq, e3.seq), (1, 2, 3));
+            let e2 = outbox
+                .append("thr_1", "turn_1", text_delta("abc"))
+                .unwrap()
+                .unwrap();
+            let e3 = outbox
+                .append("thr_1", "turn_1", text_delta("def"))
+                .unwrap()
+                .unwrap();
+            assert_eq!((e1, e2, e3), (1, 2, 3));
         }
 
         // Reopen across simulated restart.
         let mut outbox = TurnOutbox::open(dir.path()).unwrap();
-        assert_eq!(outbox.last_seq("turn_1"), 3);
+        assert_eq!(outbox.turns()[0].last_seq, 3);
 
         let replayed = outbox.replay_after("turn_1", 1).unwrap();
         assert_eq!(replayed.len(), 2);
@@ -437,6 +520,7 @@ mod tests {
         // Append terminal event, then ack all -> file removed.
         let e4 = outbox
             .append(
+                "thr_1",
                 "turn_1",
                 RunnerRuntimeEvent::RunEnded {
                     status: RunEndedStatus::Ok,
@@ -446,10 +530,54 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(e4.seq, 4);
+        assert_eq!(e4, 4);
         outbox.ack("turn_1", 4).unwrap();
-        assert!(!outbox.has_turn("turn_1"));
+        assert!(outbox.turns().iter().all(|t| t.turn_id != "turn_1"));
         assert!(!dir.path().join("turn_1.jsonl").exists());
+    }
+
+    #[test]
+    fn attach_queues_replay_before_any_live_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut outbox = TurnOutbox::open(dir.path()).unwrap();
+        // Written while disconnected: stays on disk only.
+        outbox.append("thr_1", "turn_1", text_delta("a")).unwrap();
+        outbox.append("thr_1", "turn_1", text_delta("b")).unwrap();
+        outbox
+            .append("thr_2", "turn_2", text_delta("gone"))
+            .unwrap();
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        outbox
+            .attach(
+                tx,
+                &BTreeMap::from([("turn_1".into(), 1)]),
+                &["turn_2".into()],
+            )
+            .unwrap();
+        outbox.append("thr_1", "turn_1", text_delta("c")).unwrap();
+
+        let mut seen = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            let RunnerClientFrame::Event {
+                thread_id,
+                turn_id,
+                seq,
+                ..
+            } = frame
+            else {
+                panic!("expected event frame");
+            };
+            seen.push((thread_id, turn_id, seq));
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ("thr_1".into(), "turn_1".into(), 2),
+                ("thr_1".into(), "turn_1".into(), 3),
+            ]
+        );
+        assert!(outbox.turns().iter().all(|t| t.turn_id != "turn_2"));
     }
 
     #[test]
@@ -458,14 +586,14 @@ mod tests {
         let mut outbox = TurnOutbox::open_with_cap(dir.path(), 120).unwrap();
         assert!(
             outbox
-                .append("turn_a", text_delta("first"))
+                .append("thr_a", "turn_a", text_delta("first"))
                 .unwrap()
                 .is_some()
         );
         // Oversized non-terminal delta is dropped rather than filling disk.
         assert!(
             outbox
-                .append("turn_a", text_delta(&"x".repeat(200)))
+                .append("thr_a", "turn_a", text_delta(&"x".repeat(200)))
                 .unwrap()
                 .is_none()
         );
@@ -473,6 +601,7 @@ mod tests {
         assert!(
             outbox
                 .append(
+                    "thr_a",
                     "turn_a",
                     RunnerRuntimeEvent::RunEnded {
                         status: RunEndedStatus::Ok,
@@ -484,8 +613,8 @@ mod tests {
                 .is_some()
         );
 
-        outbox.discard_terminal(&["turn_a".into()]).unwrap();
-        assert!(!outbox.has_turn("turn_a"));
+        outbox.discard(&["turn_a".into()]);
+        assert!(outbox.turns().iter().all(|t| t.turn_id != "turn_a"));
         assert!(!dir.path().join("turn_a.jsonl").exists());
     }
 }

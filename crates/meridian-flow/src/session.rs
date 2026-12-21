@@ -23,10 +23,9 @@ use crate::{
     mcp_proxy::McpRouter,
     outbox::{DeltaCoalescer, TurnOutbox},
     protocol::{
-        ActiveTurnRef, ExternalSessionRef, FinishReason, ProtocolV1, RunEndedStatus,
-        RunnerClientFrame, RunnerContentPart, RunnerErrorDetail, RunnerGenerateResult, RunnerPhase,
-        RunnerRuntimeEvent, RunnerStreamEvent, RunnerUsage, SkillBundle, WarmSessionInfo,
-        WarmSessionState,
+        ActiveTurnRef, ExternalSessionRef, FinishReason, RunEndedStatus, RunnerContentPart,
+        RunnerErrorDetail, RunnerGenerateResult, RunnerPhase, RunnerRuntimeEvent,
+        RunnerStreamEvent, RunnerUsage, SkillBundle, WarmSessionInfo, WarmSessionState,
     },
     workspace::{PreparedWorkspace, prepare_workspace},
 };
@@ -151,7 +150,6 @@ impl ProcessSpawner for HolderProcessSpawner {
         #[cfg(unix)]
         let endpoint = {
             let sock_dir = self.home.join("run").join("hold");
-            std::fs::create_dir_all(&sock_dir)?;
             meridian_hold_client::socket_path_for_log(&sock_dir, &log_path)
         };
         #[cfg(windows)]
@@ -270,7 +268,8 @@ pub struct SessionManager {
     spawner: Arc<dyn ProcessSpawner>,
     outbox: Arc<Mutex<TurnOutbox>>,
     mcp_router: McpRouter,
-    ws_tx: Mutex<Option<mpsc::UnboundedSender<RunnerClientFrame>>>,
+    /// Lock order: `sessions` before `outbox`. Events are appended while `sessions` is
+    /// held so a coalescer flush can never overtake the event that preceded it.
     sessions: Mutex<HashMap<String, ThreadSession>>,
 }
 
@@ -286,23 +285,8 @@ impl SessionManager {
             spawner,
             outbox,
             mcp_router,
-            ws_tx: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
         })
-    }
-
-    pub async fn attach_ws(&self, tx: mpsc::UnboundedSender<RunnerClientFrame>) {
-        *self.ws_tx.lock().await = Some(tx);
-    }
-
-    pub async fn detach_ws(&self) {
-        *self.ws_tx.lock().await = None;
-    }
-
-    async fn emit_ws(&self, frame: RunnerClientFrame) {
-        if let Some(tx) = self.ws_tx.lock().await.as_ref() {
-            let _ = tx.send(frame);
-        }
     }
 
     /// Prepares the managed workspace and records/updates the thread session.
@@ -448,15 +432,20 @@ impl SessionManager {
             queued: None,
             handle,
         };
+        {
+            // Flow settles a stopped turn on its own and drops later events for it, so the
+            // last delta goes out now and the turn's outbox is done.
+            let mut outbox = self.outbox.lock().await;
+            if let Some(ev) = flushed {
+                record_event(&mut outbox, thread_id, &turn_id, ev);
+            }
+            outbox.discard(std::slice::from_ref(&turn_id));
+        }
         drop(sessions);
 
         self.mcp_router
             .clear_active_turn(thread_id, Some(&turn_id))
             .await;
-
-        if let Some(ev) = flushed {
-            self.persist_and_emit(thread_id, &turn_id, ev).await;
-        }
 
         // Schedule unwind timeout watchdog (5 s default).
         let mgr = Arc::clone(self);
@@ -500,9 +489,13 @@ impl SessionManager {
 
         if let Some(req) = queued {
             // Fresh process seeded with `priorConversation` (do not resume interrupted session).
-            if let Ok(fresh) =
-                self.spawn_for_session(session, None, req.model.clone(), req.effort.clone())
-            {
+            let spawned =
+                self.spawn_for_session(session, None, req.model.clone(), req.effort.clone());
+            if let Err(err) = &spawned {
+                let mut outbox = self.outbox.lock().await;
+                record_event(&mut outbox, thread_id, &req.turn_id, launch_failed(err));
+            }
+            if let Ok(fresh) = spawned {
                 let text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), true);
                 let machine = std::mem::take(&mut session.machine);
                 let (next_machine, outputs) = machine.step(Input::Intent(Intent::SendTurn {
@@ -558,6 +551,7 @@ impl SessionManager {
             while let Some(rec) = log_rx.recv().await {
                 mgr.on_log_record(&thread_id, generation, rec).await;
             }
+            mgr.on_log_closed(&thread_id, generation).await;
         });
 
         Ok(handle)
@@ -679,7 +673,13 @@ impl SessionManager {
                                                     req.effort.clone(),
                                                 ) {
                                                     Ok(h) => (h, true),
-                                                    Err(_) => continue,
+                                                    Err(err) => {
+                                                        to_emit.push((
+                                                            req.turn_id,
+                                                            launch_failed(&err),
+                                                        ));
+                                                        continue;
+                                                    }
                                                 }
                                             } else {
                                                 (handle, false)
@@ -736,6 +736,11 @@ impl SessionManager {
                     }
                 }
             }
+
+            let mut outbox = self.outbox.lock().await;
+            for (tid, ev) in to_emit {
+                record_event(&mut outbox, thread_id, &tid, ev);
+            }
         }
 
         if let Some(tid) = clear_mcp_turn {
@@ -746,49 +751,92 @@ impl SessionManager {
         if let Some(tid) = new_mcp_turn {
             self.mcp_router.set_active_turn(thread_id, &tid).await;
         }
-        for (tid, ev) in to_emit {
-            self.persist_and_emit(thread_id, &tid, ev).await;
-        }
         if should_evict_idle {
             self.evict_idle_sessions().await;
         }
     }
 
-    async fn persist_and_emit(&self, thread_id: &str, turn_id: &str, event: RunnerRuntimeEvent) {
-        let entry = {
-            let mut outbox = self.outbox.lock().await;
-            outbox.append(turn_id, event).ok().flatten()
+    /// Settles a session whose holder log stream ended without the CLI's exit record
+    /// (the holder never admitted us, or its log became unreadable). Without this the
+    /// turn would stay `Working` forever and every later prompt would be refused.
+    async fn on_log_closed(&self, thread_id: &str, generation: u64) {
+        let mut sessions = self.sessions.lock().await;
+        let Some(session) = sessions.get_mut(thread_id) else {
+            return;
         };
-        if let Some(entry) = entry {
-            self.emit_ws(RunnerClientFrame::Event {
-                v: ProtocolV1,
-                thread_id: thread_id.to_owned(),
-                turn_id: turn_id.to_owned(),
-                seq: entry.seq,
-                event: Box::new(entry.event),
-            })
-            .await;
+        if session.generation != generation {
+            return;
         }
+        let mut events = Vec::new();
+        let ended_turn = match std::mem::replace(&mut session.phase, SessionPhase::IdleCold) {
+            SessionPhase::Working {
+                turn_id,
+                mut coalescer,
+                ..
+            } => {
+                events.extend(coalescer.flush());
+                Some(turn_id)
+            }
+            SessionPhase::Unwinding { queued, .. } => queued.map(|req| req.turn_id),
+            SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => None,
+        };
+        session.machine = claude::Machine::default();
+        let Some(turn_id) = ended_turn else {
+            return;
+        };
+        events.push(RunnerRuntimeEvent::RunEnded {
+            status: RunEndedStatus::Error,
+            finish_reason: Some("error".into()),
+            error: Some(RunnerErrorDetail {
+                code: "crashed".into(),
+                message: "CLI process stopped without reporting an exit".into(),
+            }),
+        });
+        {
+            let mut outbox = self.outbox.lock().await;
+            for ev in events {
+                record_event(&mut outbox, thread_id, &turn_id, ev);
+            }
+        }
+        drop(sessions);
+        self.mcp_router
+            .clear_active_turn(thread_id, Some(&turn_id))
+            .await;
     }
 
     /// Flushes any due 75 ms delta coalescers across working sessions.
     pub async fn flush_due_deltas(&self) {
         let now = Instant::now();
-        let mut ready = Vec::new();
-        {
-            let mut sessions = self.sessions.lock().await;
-            for (thread_id, session) in sessions.iter_mut() {
-                if let SessionPhase::Working {
-                    turn_id, coalescer, ..
-                } = &mut session.phase
-                    && let Some(ev) = coalescer.flush_if_due(now)
-                {
-                    ready.push((thread_id.clone(), turn_id.clone(), ev));
-                }
+        let mut sessions = self.sessions.lock().await;
+        let mut outbox = self.outbox.lock().await;
+        for (thread_id, session) in sessions.iter_mut() {
+            if let SessionPhase::Working {
+                turn_id, coalescer, ..
+            } = &mut session.phase
+                && let Some(ev) = coalescer.flush_if_due(now)
+            {
+                record_event(&mut outbox, thread_id, turn_id, ev);
             }
         }
-        for (thread_id, turn_id, ev) in ready {
-            self.persist_and_emit(&thread_id, &turn_id, ev).await;
+    }
+
+    /// Stops local turns Flow has already settled (`hello.ack.terminalTurnIds`, e.g. past the
+    /// reconnect grace window), so the thread can take its next prompt.
+    pub async fn abandon_turns(self: &Arc<Self>, turn_ids: &[String]) {
+        let working: Vec<(String, String)> = {
+            let sessions = self.sessions.lock().await;
+            sessions
+                .iter()
+                .filter_map(|(thread_id, s)| match &s.phase {
+                    SessionPhase::Working { turn_id, .. } if turn_ids.contains(turn_id) => {
+                        Some((thread_id.clone(), turn_id.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (thread_id, turn_id) in working {
+            let _ = self.cancel(&thread_id, &turn_id).await;
         }
     }
 
@@ -862,28 +910,46 @@ impl SessionManager {
             .collect()
     }
 
+    /// Working turns plus every turn the outbox still holds (one that ended while
+    /// disconnected or before a restart), so `register` lets Flow claim each tail.
     pub async fn active_turns(&self) -> Vec<ActiveTurnRef> {
         let sessions = self.sessions.lock().await;
         let outbox = self.outbox.lock().await;
-        sessions
-            .values()
-            .filter_map(|s| match &s.phase {
-                SessionPhase::Working { turn_id, .. } => Some(ActiveTurnRef {
+        let mut turns = outbox.turns();
+        for s in sessions.values() {
+            if let SessionPhase::Working { turn_id, .. } = &s.phase
+                && !turns.iter().any(|t| &t.turn_id == turn_id)
+            {
+                turns.push(ActiveTurnRef {
                     thread_id: s.spec.thread_id.clone(),
                     turn_id: turn_id.clone(),
-                    last_seq: outbox.last_seq(turn_id),
-                }),
-                _ => None,
-            })
-            .collect()
+                    last_seq: 0,
+                });
+            }
+        }
+        turns
     }
+}
 
-    pub async fn active_turn_count(&self) -> usize {
-        let sessions = self.sessions.lock().await;
-        sessions
-            .values()
-            .filter(|s| matches!(s.phase, SessionPhase::Working { .. }))
-            .count()
+fn record_event(
+    outbox: &mut TurnOutbox,
+    thread_id: &str,
+    turn_id: &str,
+    event: RunnerRuntimeEvent,
+) {
+    if let Err(err) = outbox.append(thread_id, turn_id, event) {
+        eprintln!("meridian-flow: failed to record event for turn {turn_id}: {err:#}");
+    }
+}
+
+fn launch_failed(err: &anyhow::Error) -> RunnerRuntimeEvent {
+    RunnerRuntimeEvent::RunEnded {
+        status: RunEndedStatus::Error,
+        finish_reason: Some("error".into()),
+        error: Some(RunnerErrorDetail {
+            code: "launch_failed".into(),
+            message: format!("{err:#}"),
+        }),
     }
 }
 
@@ -1108,9 +1174,6 @@ mod tests {
             outbox,
             McpRouter::new(),
         );
-        let (ws_tx, _ws_rx) = mpsc::unbounded_channel();
-        mgr.attach_ws(ws_tx).await;
-
         mgr.open_session(OpenSessionSpec {
             thread_id: "thr_1".into(),
             space_slug: "s".into(),
@@ -1230,6 +1293,60 @@ mod tests {
             HolderAction::WriteLine(s) => s.contains("<prior_ctx>") && s.contains("second"),
             _ => false,
         }));
+    }
+
+    #[tokio::test]
+    async fn holder_log_closing_without_exit_settles_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(
+            TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+        ));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            Arc::clone(&outbox),
+            McpRouter::new(),
+        );
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_1".into(),
+            space_slug: "s".into(),
+            harness: "claude".into(),
+            cwd_key: "cwd_1".into(),
+            agent_prompt: "p".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+        let prompt = |turn: &str| PromptSpec {
+            thread_id: "thr_1".into(),
+            turn_id: turn.into(),
+            execution_id: "e".into(),
+            prompt: "hi".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        };
+        mgr.prompt(prompt("t1")).await.unwrap();
+
+        // The holder never admitted us: its log stream ends with no exit record.
+        spawner.spawned.lock().unwrap().clear();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let entries = outbox.lock().await.replay_after("t1", 0).unwrap();
+        assert!(
+            matches!(
+                entries.last().map(|e| &e.event),
+                Some(RunnerRuntimeEvent::RunEnded {
+                    status: RunEndedStatus::Error,
+                    ..
+                })
+            ),
+            "turn must settle: {entries:?}"
+        );
+        // The thread takes its next prompt instead of refusing it as still in flight.
+        mgr.prompt(prompt("t2")).await.unwrap();
     }
 
     #[tokio::test]

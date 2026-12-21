@@ -240,8 +240,26 @@ impl McpRouter {
         *self.inner.ws_tx.lock().await = Some(tx);
     }
 
+    /// Drops the connection and fails every call waiting on it: Flow answers an
+    /// `mcp.request` only on the socket that carried it, so after a drop the CLI's tool
+    /// call would otherwise wait forever.
     pub async fn detach_ws(&self) {
         *self.inner.ws_tx.lock().await = None;
+        let pending: Vec<PendingCall> = self
+            .inner
+            .pending
+            .lock()
+            .await
+            .drain()
+            .map(|(_, call)| call)
+            .collect();
+        for call in pending {
+            let _ = call.tx.send(JsonRpcResponse::error(
+                None,
+                -32000,
+                "runner websocket disconnected while MCP request was in flight",
+            ));
+        }
     }
 
     pub async fn set_active_turn(&self, thread_id: &str, turn_id: &str) {

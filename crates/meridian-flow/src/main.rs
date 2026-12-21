@@ -228,19 +228,29 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     });
 
     let mut attempt: u32 = 0;
+    // Set after a `4401`: the next connection uses a freshly refreshed token, and a
+    // second `4401` on that token means the runner really was revoked.
+    let mut retrying_after_4401 = false;
     loop {
         if *shutdown_rx.borrow() {
             break;
         }
-        let token = match auth::ensure_valid_access_token(&home, dev_token.as_deref()).await {
-            Ok(t) => t,
-            Err(err) => {
-                eprintln!("meridian-flow: auth error: {err}");
-                tokio::time::sleep(ws::backoff_delay(attempt)).await;
-                attempt = attempt.saturating_add(1);
-                continue;
-            }
-        };
+        let token =
+            match auth::ensure_valid_access_token(&home, dev_token.as_deref(), retrying_after_4401)
+                .await
+            {
+                Ok(t) => t,
+                Err(err) if retrying_after_4401 => {
+                    eprintln!("meridian-flow: runner sign-in rejected ({err:#}); stopping.");
+                    break;
+                }
+                Err(err) => {
+                    eprintln!("meridian-flow: auth error: {err}");
+                    tokio::time::sleep(ws::backoff_delay(attempt)).await;
+                    attempt = attempt.saturating_add(1);
+                    continue;
+                }
+            };
 
         let installations =
             config::build_installations(&home, &machine_id, sessions.warm_sessions().await)?;
@@ -263,8 +273,12 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
         )
         .await
         {
+            Ok(WsSessionOutcome::Revoked) if !retrying_after_4401 => {
+                retrying_after_4401 = true;
+            }
             Ok(WsSessionOutcome::Revoked) | Ok(WsSessionOutcome::Shutdown) => break,
             Ok(WsSessionOutcome::Disconnected) => {
+                retrying_after_4401 = false;
                 attempt = 0;
                 let delay = ws::backoff_delay(attempt);
                 tokio::time::sleep(delay).await;

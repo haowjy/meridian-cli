@@ -168,7 +168,14 @@ pub async fn login(home: &Path, server_url: &str) -> Result<StoredTokens> {
     Ok(tokens)
 }
 
-pub async fn ensure_valid_access_token(home: &Path, dev_token: Option<&str>) -> Result<String> {
+/// Returns a usable access token, refreshing it when it is about to expire or when
+/// `force_refresh` is set (Flow closed the last connection with `4401`, which it also
+/// sends for an access token it considers expired, e.g. under clock skew).
+pub async fn ensure_valid_access_token(
+    home: &Path,
+    dev_token: Option<&str>,
+    force_refresh: bool,
+) -> Result<String> {
     if let Some(dev) = dev_token {
         return Ok(dev.to_owned());
     }
@@ -181,14 +188,16 @@ pub async fn ensure_valid_access_token(home: &Path, dev_token: Option<&str>) -> 
     let Some(mut tokens) = keychain::load_tokens(home)? else {
         bail!("not logged in; run `meridian-flow login` first (or pass --dev-token)");
     };
-    if !tokens.is_expiring_soon() {
+    if !force_refresh && !tokens.is_expiring_soon() {
         return Ok(tokens.access_token);
     }
 
-    let Some(refresh) = tokens.refresh_token.clone() else {
-        return Ok(tokens.access_token);
-    };
-    let Some(endpoint) = tokens.token_endpoint.clone() else {
+    let (Some(refresh), Some(endpoint)) =
+        (tokens.refresh_token.clone(), tokens.token_endpoint.clone())
+    else {
+        if force_refresh {
+            bail!("the saved session cannot be refreshed; run `meridian-flow login` again");
+        }
         return Ok(tokens.access_token);
     };
 

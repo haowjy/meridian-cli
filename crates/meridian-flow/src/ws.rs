@@ -2,8 +2,9 @@
 //!
 //! Connects with `Authorization: Bearer <token>` and `?machineId=<machineId>`,
 //! sends `register`, processes `hello.ack` (outbox replay + `terminalTurnIds` cleanup),
-//! runs heartbeats, handles downstream session/MCP/ack frames, stops on `4401 Revoked`,
-//! and reconnects with jittered exponential backoff (1 s -> 30 s) on `4409` or transient drops.
+//! runs heartbeats, and handles downstream session/MCP/ack frames. A `4401` close is
+//! reported as `Revoked` (the daemon refreshes its token once before giving up); `4409`
+//! and transient drops reconnect with jittered exponential backoff (1 s -> 30 s).
 
 use std::{sync::Arc, time::Duration};
 
@@ -99,7 +100,8 @@ pub async fn run_once(
     let (mut sink, mut stream) = ws_stream.split();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<RunnerClientFrame>();
-    sessions.attach_ws(tx.clone()).await;
+    // Turn events stay on disk until `hello.ack` tells us where Flow's cursors are; see
+    // `TurnOutbox::attach`.
     mcp_router.attach_ws(tx.clone()).await;
 
     // 1. Send `register` as the first frame.
@@ -187,35 +189,16 @@ pub async fn run_once(
                                     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                                     heartbeat_tick.tick().await;
                                 }
-                                // Discard terminal turns and replay unacked outbox entries.
-                                let active = sessions.active_turns().await;
-                                let replay_frames = {
-                                    let mut ob = outbox.lock().await;
-                                    let _ = ob.discard_terminal(&terminal_turn_ids);
-                                    let mut frames = Vec::new();
-                                    for (turn_id, acked_seq) in active_turn_cursors {
-                                        let thread_id = active
-                                            .iter()
-                                            .find(|t| t.turn_id == turn_id)
-                                            .map(|t| t.thread_id.clone())
-                                            .unwrap_or_default();
-                                        if let Ok(entries) = ob.replay_after(&turn_id, acked_seq) {
-                                            for entry in entries {
-                                                frames.push(RunnerClientFrame::Event {
-                                                    v: ProtocolV1,
-                                                    thread_id: thread_id.clone(),
-                                                    turn_id: turn_id.clone(),
-                                                    seq: entry.seq,
-                                                    event: Box::new(entry.event),
-                                                });
-                                            }
-                                        }
-                                    }
-                                    frames
-                                };
-                                for f in replay_frames {
-                                    let _ = tx.send(f);
+                                let attached = outbox.lock().await.attach(
+                                    tx.clone(),
+                                    &active_turn_cursors,
+                                    &terminal_turn_ids,
+                                );
+                                if let Err(err) = attached {
+                                    eprintln!("meridian-flow: outbox replay failed: {err:#}");
+                                    break WsSessionOutcome::Disconnected;
                                 }
+                                sessions.abandon_turns(&terminal_turn_ids).await;
                             }
                             RunnerServerFrame::SessionOpen {
                                 req_id,
@@ -327,7 +310,7 @@ pub async fn run_once(
         }
     };
 
-    sessions.detach_ws().await;
+    outbox.lock().await.detach();
     mcp_router.detach_ws().await;
     Ok(outcome)
 }
@@ -632,7 +615,15 @@ mod tests {
             let reg2: RunnerClientFrame =
                 serde_json::from_str(s2_rx.next().await.unwrap().unwrap().to_text().unwrap())
                     .unwrap();
-            assert!(matches!(reg2, RunnerClientFrame::Register { .. }));
+            match &reg2 {
+                RunnerClientFrame::Register { active_turns, .. } => assert!(
+                    active_turns
+                        .iter()
+                        .any(|t| t.turn_id == "turn_e2e" && t.thread_id == "thr_e2e"),
+                    "register must report the turn with unacked outbox entries: {active_turns:?}"
+                ),
+                other => panic!("expected register, got {other:?}"),
+            }
 
             // Server reports ackedSeq = 1 for turn_e2e -> runner must replay seq > 1!
             let hello2 = RunnerServerFrame::HelloAck {
@@ -652,9 +643,17 @@ mod tests {
             let mut replayed_seqs = Vec::new();
             let mut saw_run_ended = false;
             while let Some(Ok(msg)) = s2_rx.next().await {
-                if let Ok(RunnerClientFrame::Event { seq, event, .. }) =
-                    serde_json::from_str::<RunnerClientFrame>(msg.to_text().unwrap_or(""))
+                if let Ok(RunnerClientFrame::Event {
+                    seq,
+                    event,
+                    thread_id,
+                    ..
+                }) = serde_json::from_str::<RunnerClientFrame>(msg.to_text().unwrap_or(""))
                 {
+                    assert_eq!(
+                        thread_id, "thr_e2e",
+                        "replayed frame must carry its threadId"
+                    );
                     assert!(seq > 1, "must replay strictly after ackedSeq=1, got {seq}");
                     replayed_seqs.push(seq);
                     if matches!(*event, RunnerRuntimeEvent::RunEnded { .. }) {

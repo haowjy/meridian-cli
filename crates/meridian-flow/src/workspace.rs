@@ -31,13 +31,7 @@ pub fn prepare_workspace(
     proxy_exe: &Path,
     daemon_ipc: &str,
 ) -> Result<PreparedWorkspace> {
-    ensure!(
-        !cwd_key.is_empty()
-            && !cwd_key.contains('/')
-            && !cwd_key.contains('\\')
-            && !cwd_key.contains(".."),
-        "invalid cwdKey: {cwd_key}"
-    );
+    let cwd_key = safe_path_segment(cwd_key).context("invalid cwdKey")?;
     let root = home.join("workspaces").join(cwd_key);
     fs::create_dir_all(&root)?;
 
@@ -47,15 +41,8 @@ pub fn prepare_workspace(
     let skills_root = root.join(".claude").join("skills");
     fs::create_dir_all(&skills_root)?;
     for skill in skills {
-        ensure!(
-            !skill.slug.is_empty()
-                && !skill.slug.contains('/')
-                && !skill.slug.contains('\\')
-                && !skill.slug.contains(".."),
-            "invalid skill slug: {}",
-            skill.slug
-        );
-        let skill_dir = skills_root.join(&skill.slug);
+        let slug = safe_path_segment(&skill.slug).context("invalid skill slug")?;
+        let skill_dir = skills_root.join(slug);
         fs::create_dir_all(&skill_dir)?;
         atomic_write(&skill_dir.join("SKILL.md"), skill.content.as_bytes())?;
         if let Some(files) = &skill.files {
@@ -93,6 +80,22 @@ pub fn prepare_workspace(
         claude_md,
         mcp_config,
     })
+}
+
+/// Accepts a server-supplied id only when it names exactly one ordinary path component,
+/// so joining it can neither climb out of its directory nor, on Windows, re-root the
+/// path through a drive prefix (`C:x`) or a reserved device name.
+pub fn safe_path_segment(raw: &str) -> Result<&str> {
+    let mut components = Path::new(raw).components();
+    let single = matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(seg)), None) if seg == raw
+    );
+    ensure!(
+        single && !raw.contains(['/', '\\', ':']) && !raw.starts_with('.'),
+        "unsafe path segment: {raw:?}"
+    );
+    Ok(raw)
 }
 
 fn validate_relative_path(raw: &str) -> Result<PathBuf> {
@@ -202,6 +205,10 @@ mod tests {
             )
             .is_err()
         );
+        for bad in [".", "..", "", "a/b", "a\\b", "C:x", ".hidden"] {
+            assert!(safe_path_segment(bad).is_err(), "{bad:?} must be rejected");
+        }
+        assert!(safe_path_segment("turn_01HXYZ-abc").is_ok());
         assert!(
             prepare_workspace(
                 dir.path(),
