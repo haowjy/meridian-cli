@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand};
 use tokio::sync::Mutex;
 
 use meridian_flow::{
-    auth, config, keychain, local_llm, mcp_proxy,
+    auth, config, hook_guard, keychain, local_llm, mcp_proxy,
     outbox::TurnOutbox,
     service,
     session::{
@@ -48,6 +48,12 @@ enum Command {
         thread: String,
         #[arg(long)]
         socket: String,
+    },
+    /// Internal PreToolUse hook guard invoked by local CLIs (e.g. agy).
+    #[command(hide = true)]
+    HookGuard {
+        #[arg(long)]
+        harness: String,
     },
     /// Sign in with WorkOS AuthKit OAuth + PKCE and save tokens in the OS Keychain.
     Login {
@@ -101,6 +107,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
         Command::McpProxy { thread, socket } => mcp_proxy::run_proxy(thread, socket).await,
+        Command::HookGuard { harness } => hook_guard::run(&harness),
         Command::Login { server, home } => {
             let home = resolve_home(home)?;
             let tokens = auth::login(&home, &server).await?;

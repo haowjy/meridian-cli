@@ -1308,3 +1308,36 @@ fn replays_opencode_2_6_4_golden_transcript_end_to_end() {
     assert_eq!(turn_ends[2].2.input_tokens, 50);
     assert_eq!(turn_ends[2].2.output_tokens, 4);
 }
+
+#[test]
+fn initialize_declares_no_client_fs_or_terminal_capabilities() {
+    let mut machine = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        mcp_servers: Vec::new(),
+        allowed_mcp_servers: vec!["flow".into()],
+        model: None,
+        effort: None,
+        resume_session_id: None,
+        client_name: "meridian-flow".into(),
+        client_version: "0.1.0".into(),
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hi".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["method"], "initialize");
+    let caps = &written[0]["params"]["clientCapabilities"];
+    assert_eq!(caps["fs"]["readTextFile"], false);
+    assert_eq!(caps["fs"]["writeTextFile"], false);
+    assert_eq!(caps["terminal"], false);
+}

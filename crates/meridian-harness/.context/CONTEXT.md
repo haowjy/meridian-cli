@@ -89,7 +89,8 @@ One strict generic ACP v1 stdio driver (`acp::Machine`, `acp::plan_launch`,
 `acp::describe`) capability-probed from `initialize` and `session/new` responses,
 with no per-agent forks:
 
-- **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` ->
+- **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` with explicit
+  `clientCapabilities: {"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}` ->
   `initialized` -> `session/load` when `resume_session_id` is set and
   `agentCapabilities.loadSession` is true, falling back automatically to `session/new`
   on error -> optional `session/set_config_option` for advertised `model`/`thought_level`
@@ -111,8 +112,11 @@ with no per-agent forks:
   whole earlier conversation as updates, and none of it belongs to the new turn.
 - **OpenCode (`opencode acp`):** rides the generic `acp::Machine` directly with zero
   custom driver code (launch `opencode acp`, never `--standalone`, inline `mcpServers`
-  on `session/new`). OpenCode 2.6.4 does not emit `session/request_permission` for native
-  tools, so Flow advertises it with `verifiedIsolation: false`.
+  on `session/new`). `meridian-flow` isolates OpenCode via `OPENCODE_CONFIG_DIR` (empty
+  `{"mcp":{}}`), project-config disable flags, and `OPENCODE_CONFIG_CONTENT` denying
+  built-in file/shell/web/subagent actions while keeping `execute` open for Flow MCP.
+  Because `execute` still exposes OpenCode's internal `tools.opencode.*` / `tools.automation.*`
+  / `tools.generate_*`, Flow still advertises `opencode` with `verifiedIsolation: false`.
 
 ## Codex app-server (`src/codex/`)
 

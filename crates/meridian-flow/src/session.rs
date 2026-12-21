@@ -212,13 +212,16 @@ impl ProcessSpawner for HolderProcessSpawner {
                     env_remove: Vec::new(),
                 })
             }
-            HarnessKind::OpenCode => acp::plan_launch(&acp::AcpLaunchRequest {
-                program: crate::config::opencode_binary().into(),
-                args: vec!["acp".into()],
-                cwd: spec.workspace.root.clone(),
-                env: BTreeMap::new(),
-                env_remove: Vec::new(),
-            }),
+            HarnessKind::OpenCode => {
+                let env = opencode_isolation_env(&self.home)?;
+                acp::plan_launch(&acp::AcpLaunchRequest {
+                    program: crate::config::opencode_binary().into(),
+                    args: vec!["acp".into()],
+                    cwd: spec.workspace.root.clone(),
+                    env,
+                    env_remove: Vec::new(),
+                })
+            }
             HarnessKind::Local => {
                 anyhow::bail!("local harness runs in-process without meridian-hold")
             }
@@ -308,6 +311,72 @@ impl ProcessSpawner for HolderProcessSpawner {
 
         Ok(ProcessHandle { cmd_tx })
     }
+}
+
+const OPENCODE_DENIED_ACTIONS: &[&str] = &[
+    "shell",
+    "read",
+    "edit",
+    "write",
+    "grep",
+    "glob",
+    "list",
+    "webfetch",
+    "websearch",
+    "task",
+    "subagent",
+];
+
+const OPENCODE_EMPTY_MCP_CONFIG: &[u8] = b"{\"mcp\":{}}";
+
+/// Ensures `<home>/opencode-config/opencode.json` contains an empty MCP table and builds
+/// the launch environment overrides that isolate `opencode acp` from user-global and
+/// workspace MCPs while denying built-in file/shell/web/subagent tools.
+///
+/// Must NOT deny `"*"` or `"execute"` because OpenCode exposes MCP servers through its
+/// built-in `execute` tool (`await tools.flow.<tool>()`).
+pub fn opencode_isolation_env(home: &Path) -> Result<BTreeMap<String, OsString>> {
+    let config_dir = home.join("opencode-config");
+    let config_path = config_dir.join("opencode.json");
+    let needs_write = match std::fs::read(&config_path) {
+        Ok(existing) => existing != OPENCODE_EMPTY_MCP_CONFIG,
+        Err(_) => true,
+    };
+    if needs_write {
+        crate::workspace::atomic_write(&config_path, OPENCODE_EMPTY_MCP_CONFIG)?;
+    }
+
+    let permissions: Vec<serde_json::Value> = OPENCODE_DENIED_ACTIONS
+        .iter()
+        .map(|action| {
+            serde_json::json!({
+                "action": action,
+                "resource": "*",
+                "effect": "deny",
+            })
+        })
+        .collect();
+    let config_content = serde_json::json!({
+        "permissions": permissions,
+        "mcp": {},
+    })
+    .to_string();
+
+    let mut env = BTreeMap::new();
+    env.insert("OPENCODE_CONFIG_DIR".into(), config_dir.into_os_string());
+    env.insert(
+        "OPENCODE_DISABLE_PROJECT_CONFIG".into(),
+        OsString::from("1"),
+    );
+    env.insert(
+        "OPENCODE_CONFIG_PROJECT_DISABLE".into(),
+        OsString::from("1"),
+    );
+    env.insert(
+        "OPENCODE_CONFIG_CONTENT".into(),
+        OsString::from(config_content),
+    );
+    Ok(env)
 }
 
 #[derive(Clone)]
@@ -3825,6 +3894,78 @@ mod tests {
         assert_eq!(
             mgr.warm_sessions().await[0].state,
             WarmSessionState::IdleWarm
+        );
+    }
+
+    #[test]
+    fn opencode_isolation_env_writes_empty_mcp_config_and_denies_native_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let expected_dir = dir.path().join("opencode-config");
+        let config_path = expected_dir.join("opencode.json");
+
+        // Pre-populate stale config to ensure it is overwritten atomically.
+        std::fs::create_dir_all(&expected_dir).unwrap();
+        std::fs::write(&config_path, r#"{"mcp":{"stale":{"type":"local"}}}"#).unwrap();
+
+        let env = opencode_isolation_env(dir.path()).unwrap();
+
+        assert_eq!(
+            env.get("OPENCODE_CONFIG_DIR"),
+            Some(&expected_dir.into_os_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config_path).unwrap(),
+            r#"{"mcp":{}}"#
+        );
+        assert_eq!(
+            env.get("OPENCODE_DISABLE_PROJECT_CONFIG"),
+            Some(&OsString::from("1"))
+        );
+        assert_eq!(
+            env.get("OPENCODE_CONFIG_PROJECT_DISABLE"),
+            Some(&OsString::from("1"))
+        );
+
+        let content_raw = env
+            .get("OPENCODE_CONFIG_CONTENT")
+            .expect("OPENCODE_CONFIG_CONTENT must be set")
+            .to_string_lossy();
+        let content: serde_json::Value =
+            serde_json::from_str(&content_raw).expect("OPENCODE_CONFIG_CONTENT must be valid JSON");
+        assert_eq!(content["mcp"], serde_json::json!({}));
+
+        let perms = content["permissions"]
+            .as_array()
+            .expect("permissions must be an array");
+        assert_eq!(perms.len(), 11);
+
+        let denied: Vec<&str> = perms
+            .iter()
+            .map(|rule| {
+                assert_eq!(rule["resource"], "*");
+                assert_eq!(rule["effect"], "deny");
+                rule["action"].as_str().expect("action string")
+            })
+            .collect();
+        for expected in [
+            "shell",
+            "read",
+            "edit",
+            "write",
+            "grep",
+            "glob",
+            "list",
+            "webfetch",
+            "websearch",
+            "task",
+            "subagent",
+        ] {
+            assert!(denied.contains(&expected), "missing deny for {expected}");
+        }
+        assert!(!denied.contains(&"*"), "must not deny wildcard '*'");
+        assert!(
+            !denied.contains(&"execute"),
+            "must not deny 'execute' (breaks Flow MCP)"
         );
     }
 }

@@ -406,7 +406,13 @@ pub fn initialize_request(id: u64, client_name: &str, client_version: &str) -> S
         "method": "initialize",
         "params": {
             "protocolVersion": 1,
-            "clientCapabilities": {},
+            "clientCapabilities": {
+                "fs": {
+                    "readTextFile": false,
+                    "writeTextFile": false,
+                },
+                "terminal": false,
+            },
             "clientInfo": {
                 "name": client_name,
                 "version": client_version,

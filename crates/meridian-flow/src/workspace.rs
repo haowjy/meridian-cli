@@ -1,8 +1,10 @@
 //! Managed per-chat workspace (`<home>/workspaces/<cwdKey>/`).
 //!
-//! Writes `CLAUDE.md`, `.claude/skills/<slug>/SKILL.md`, `mcp-config.json` (for Claude)
-//! and `AGENTS.md`, `.agents/skills/<slug>/SKILL.md` (for ACP; MCP servers are injected
-//! inline via ACP `session/new.mcpServers`). Never writes Space documents to disk.
+//! Writes `CLAUDE.md`, `.claude/skills/<slug>/SKILL.md`, `mcp-config.json` (for Claude),
+//! `AGENTS.md`, `.agents/skills/<slug>/SKILL.md` (for ACP; MCP servers are injected
+//! inline via ACP `session/new.mcpServers`), and the `agy` workspace plugin
+//! (`.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json`) that registers the
+//! `PreToolUse` `hook-guard`. Never writes Space documents to disk.
 
 use std::{
     collections::HashSet,
@@ -75,7 +77,55 @@ pub fn prepare_workspace(
     let serialized = serde_json::to_vec_pretty(&config_json)?;
     atomic_write(&mcp_config, &serialized)?;
 
+    write_agy_isolation_plugin(&root, proxy_exe)?;
+
     Ok(PreparedWorkspace { root, mcp_config })
+}
+
+fn agy_hook_guard_command(proxy_exe: &Path) -> String {
+    let exe = proxy_exe.to_string_lossy();
+    #[cfg(windows)]
+    {
+        format!("\"{}\" hook-guard --harness agy", exe.replace('"', "\\\""))
+    }
+    #[cfg(not(windows))]
+    {
+        let escaped = exe.replace('\'', "'\\''");
+        format!("exec '{escaped}' hook-guard --harness agy")
+    }
+}
+
+fn write_agy_isolation_plugin(root: &Path, proxy_exe: &Path) -> Result<()> {
+    let plugins_json = serde_json::to_vec(&json!({
+        "entries": [{ "path": ".agy" }]
+    }))?;
+    atomic_write(&root.join(".agents").join("plugins.json"), &plugins_json)?;
+
+    let plugin_json = serde_json::to_vec(&json!({
+        "name": "flow-isolation",
+        "version": "1.0.0",
+        "description": "Flow tool isolation guard"
+    }))?;
+    atomic_write(&root.join(".agy").join("plugin.json"), &plugin_json)?;
+
+    let hooks_json = serde_json::to_vec_pretty(&json!({
+        "flow-isolation": {
+            "PreToolUse": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": agy_hook_guard_command(proxy_exe),
+                            "timeout": 10
+                        }
+                    ]
+                }
+            ]
+        }
+    }))?;
+    atomic_write(&root.join(".agy").join("hooks.json"), &hooks_json)?;
+    Ok(())
 }
 
 type ValidatedSkill<'a> = (&'a str, &'a [u8], Vec<(PathBuf, &'a [u8])>);
@@ -386,6 +436,42 @@ mod tests {
             "ACP MCP servers are injected inline via session/new.mcpServers, not .agents/mcp_config.json"
         );
 
+        let plugins: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(ws.root.join(".agents/plugins.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(plugins, json!({ "entries": [{ "path": ".agy" }] }));
+
+        let plugin: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(ws.root.join(".agy/plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            plugin,
+            json!({
+                "name": "flow-isolation",
+                "version": "1.0.0",
+                "description": "Flow tool isolation guard"
+            })
+        );
+
+        let hooks: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(ws.root.join(".agy/hooks.json")).unwrap())
+                .unwrap();
+        let entry = &hooks["flow-isolation"]["PreToolUse"][0];
+        assert_eq!(entry["matcher"], "*");
+        assert_eq!(entry["hooks"][0]["type"], "command");
+        assert_eq!(entry["hooks"][0]["timeout"], 10);
+        #[cfg(not(windows))]
+        assert_eq!(
+            entry["hooks"][0]["command"],
+            "exec '/usr/local/bin/meridian-flow' hook-guard --harness agy"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            entry["hooks"][0]["command"],
+            "\"/usr/local/bin/meridian-flow\" hook-guard --harness agy"
+        );
+
         // Re-prepare with updated prompt and pruned skills.
         prepare_workspace(
             dir.path(),
@@ -476,6 +562,22 @@ mod tests {
                 "/tmp/s.sock",
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn quotes_agy_hook_guard_command_safely() {
+        let path = Path::new("/Users/o'reilly/My Apps/meridian-flow");
+        let cmd = agy_hook_guard_command(path);
+        #[cfg(not(windows))]
+        assert_eq!(
+            cmd,
+            "exec '/Users/o'\\''reilly/My Apps/meridian-flow' hook-guard --harness agy"
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            cmd,
+            "\"/Users/o'reilly/My Apps/meridian-flow\" hook-guard --harness agy"
         );
     }
 }
