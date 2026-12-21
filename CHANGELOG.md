@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.7] - 2026-12-21
+
+### Fixed
+- `agy`: `sandbox: danger-full-access` with unset `approval` now passes `toolPermission: "always-proceed"` via `--settings` so shell commands run outside `agy`'s default terminal sandbox (while preserving any `toolPermission` the user explicitly passes in `--settings`), and `--dry-run` now reports `sandbox: danger-full-access` and shell `network` enforcement accurately.
+
 ## [0.42.6] - 2026-12-21
 
 ### Changed
