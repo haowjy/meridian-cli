@@ -46,12 +46,15 @@ pub fn save_tokens(home: &Path, tokens: &StoredTokens) -> Result<()> {
         if macos_save(&payload).is_ok() {
             return Ok(());
         }
+        // `load_tokens` reads the keychain first, so an older item would shadow the file.
+        let _ = macos_delete();
     }
     #[cfg(target_os = "linux")]
     {
         if linux_secret_tool_save(&payload).is_ok() {
             return Ok(());
         }
+        let _ = linux_secret_tool_delete();
     }
     save_file_fallback(home, &payload)
 }
@@ -124,6 +127,16 @@ fn macos_save(payload: &str) -> Result<()> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     // Pass the payload via `security -i` stdin with `-X <hex>` so secrets never appear in argv / ps.
+    let line = format!(
+        "add-generic-password -U -s {SERVICE_NAME} -a {ACCOUNT_NAME} -X {}\n",
+        hex::encode(payload.as_bytes())
+    );
+    // `security -i` reads 4096-byte lines: it would store a truncated password from a
+    // longer one and run the rest as another command.
+    anyhow::ensure!(
+        line.len() <= 4096,
+        "token payload too large for `security -i`"
+    );
     let mut child = Command::new("security")
         .arg("-i")
         .stdin(Stdio::piped())
@@ -131,11 +144,7 @@ fn macos_save(payload: &str) -> Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
-        let hex_payload = hex::encode(payload.as_bytes());
-        writeln!(
-            stdin,
-            "add-generic-password -U -s {SERVICE_NAME} -a {ACCOUNT_NAME} -X {hex_payload}"
-        )?;
+        stdin.write_all(line.as_bytes())?;
     }
     let status = child.wait()?;
     anyhow::ensure!(status.success(), "security add-generic-password failed");
