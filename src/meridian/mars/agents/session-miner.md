@@ -9,6 +9,16 @@ tools:
   bash: allow
   edit: deny
   write: deny
+  web: deny
+  agent: deny
+  task: deny
+  notebook: deny
+  workflow: deny
+  cron: deny
+  notifications: deny
+  worktree: deny
+  remote_trigger: deny
+  schedule_wakeup: deny
   'bash(git checkout:*)': deny
   'bash(git switch:*)': deny
   'bash(git stash:*)': deny
