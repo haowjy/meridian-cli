@@ -2,6 +2,25 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.43.0
+
+### `explorer` and `web-researcher` come from packages
+
+- **What changed.** Meridian no longer ships `explorer` or `web-researcher`. `session-miner` is the
+  one built-in subagent left.
+- **What to do.** Run `meridian mars upgrade`: [meridian-base](https://github.com/haowjy/meridian-base)
+  0.34 ships both. In a project where nothing installs them, `meridian spawn -a explorer` fails with
+  "agent `explorer` not found": run `meridian mars add haowjy/meridian-base`, write your own in
+  `.mars-src/agents/`, or omit `-a` for a general spawn.
+- **Why.** Built-in agents outrank packages, so each one hides every package's agent of that name.
+  The short built-in prompts for these two hid the packages' fuller ones. `session-miner` stays for
+  installs with no packages.
+
+The built-in `session-miner` now has the same prompt and permissions as meridian-base's: its shell is
+allowed, apart from commands that move a git checkout, and it never stops to ask for approval.
+
+See [Built-in agents](reference/configuration.md#built-in-agents).
+
 ## 0.42.0
 
 ### Mars 0.50.0: `[settings.native_agents]`, unified layer order, and first-launch sync

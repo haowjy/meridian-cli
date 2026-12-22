@@ -14,8 +14,7 @@ installs, then the packages you installed at the user level (`~/.mars/mars.toml`
 target folder: a file committed as `.claude/agents/<name>.md` is only what Claude's own agent tool
 sees, so move it into `.mars-src/` with `meridian mars adopt` for `meridian spawn` to run it too. Your own agent with a built-in profile's
 name, in either `.mars-src/`, replaces it; otherwise Meridian's built-in wins over a package's copy unless
-`spawn.builtin_agents = false`. The built-in subagents are `explorer`, `session-miner` and
-`web-researcher`; see
+`spawn.builtin_agents = false`. The built-in subagent is `session-miner`; see
 [when to use each](../spawning.md#choose-the-agent-and-model).
 The separate `inbox-router` profile is what the
 [meridian-comms](https://github.com/haowjy/meridian-comms) router starts to decide where an inbox
@@ -54,7 +53,7 @@ You summarize documents. Be concise. Return only the summary.
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
 | `mode` | str | launch decides | `primary` or `subagent`; see [`mode`](#mode) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
-| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-ins. The list is advisory; a spawner can launch any installed agent by name |
+| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name |
 | `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
 | `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
 | `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |

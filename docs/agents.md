@@ -49,8 +49,8 @@ one only when nobody will steer it.
 
 Without `--all`, a session that can spawn sees its profile's
 [`subagents`](reference/agent-profile.md#frontmatter-fields) list, or the
-[built-ins](spawning.md#choose-the-agent-and-model) if it has no list. A plain shell also sees the
-built-ins. The list is advice: a spawner can launch any installed agent with
+[built-in `session-miner`](spawning.md#choose-the-agent-and-model) if it has no list. A plain shell
+also sees `session-miner`. The list is advice: a spawner can launch any installed agent with
 `meridian spawn -a NAME`. Use `--all` to inspect every installed agent, including
 `model-invocable: false` ones, even from a session that cannot spawn.
 
