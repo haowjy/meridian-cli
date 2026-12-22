@@ -45,9 +45,9 @@ checkable end state ("`pytest tests/auth` passes"), not a restatement of the tas
 ## Choose the agent and model
 
 ```bash
-meridian spawn subagents              # recommended agents, their models and backups
-meridian spawn subagents explorer     # what one runs on now, and its other models
-meridian spawn -a explorer -p "Find where this project loads its config" --dry-run
+meridian spawn subagents                 # recommended agents, their models and backups
+meridian spawn subagents session-miner   # what one runs on now, and its other models
+meridian spawn -a session-miner -p "What did I decide about the config format?" --dry-run
 ```
 
 A plain `meridian` session with no profile can delegate. If your session can spawn,
