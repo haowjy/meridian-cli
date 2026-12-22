@@ -12,6 +12,9 @@ One section per Meridian release, newest first. Each topic under a release says 
   0.34 ships both. In a project where nothing installs them, `meridian spawn -a explorer` fails with
   "agent `explorer` not found": run `meridian mars add haowjy/meridian-base`, write your own in
   `.mars-src/agents/`, or omit `-a` for a general spawn.
+- **If `web-researcher` is still missing,** another package you installed accepts only an older
+  meridian-base, as creative-writing-skills 0.14.0 does (`mars.lock` shows the version you got).
+  Run `meridian mars upgrade` again once that package has a release that accepts 0.34.
 - **Why.** Built-in agents outrank packages, so each one hides every package's agent of that name.
   The short built-in prompts for these two hid the packages' fuller ones. `session-miner` stays for
   installs with no packages.
