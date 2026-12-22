@@ -258,7 +258,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_SPAWN_AUTO_BG", "Detach spawn launches by default."),
     _public_config(
         "MERIDIAN_SPAWN_BUILTIN_AGENTS",
-        "Offer the built-in explorer, session-miner, web-researcher.",
+        "Offer the built-in session-miner.",
     ),
     _public_config("MERIDIAN_STARTUP_TIMEOUT_MINUTES", "Harness startup timeout."),
     _public_config("MERIDIAN_IDLE_ENABLED", "Cross-harness idle behavior toggle."),

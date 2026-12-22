@@ -78,7 +78,7 @@ package's manifest says what it holds: agents, skills, hooks, MCP servers, boots
 ## provided
 
 The Mars package Meridian ships inside its own install, `src/meridian/mars/`: Meridian's built-in
-agents (`explorer`, `session-miner`, `web-researcher`, `inbox-router`), its skills for every
+agents (`session-miner`, `inbox-router`), its skills for every
 harness, and the hooks that register interactive agy sessions. The MCP server is registered in
 agy's user config, not by Mars. Mars reads the package in place. Every passthrough command that
 syncs (`sync`, `add`, `remove`, `upgrade`, `repair`, `link`, …, and `validate`) passes it as
@@ -89,8 +89,8 @@ native agent folder it writes (`.agy/agents/`, and `.claude/agents/` and the lik
 skill lookups and the launch bundle pass the directory as `--provided-root` too; Mars reads the
 winner sync recorded (serving host winners from `--provided-root` in place, and falling back to it
 only for unrecorded names). With `spawn.builtin_agents = false`, every one of these calls also
-passes `--exclude-provided` for `explorer`, `session-miner` and `web-researcher`, bringing package
-or user-level copies back everywhere; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a
+passes `--exclude-provided` for `session-miner`, bringing a package
+or user-level copy back everywhere; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a
 plain `mars sync` leaves them out too. `meridian skills` reads the skills from the wheel.
 
 - Kind: files

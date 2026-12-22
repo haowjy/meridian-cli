@@ -148,7 +148,7 @@ it overrides the file.
 | `spawn.default_wait_yield_seconds` | float | 3000 | Default yield interval of `spawn wait` | `MERIDIAN_DEFAULT_WAIT_YIELD_SECONDS` |
 | `spawn.min_wait_yield_seconds` | float | 30 | Floor for the yield interval | `MERIDIAN_MIN_WAIT_YIELD_SECONDS` |
 | `spawn.auto_bg` | bool | `true` | Detach spawns by default; see [below](#run-spawns-in-the-foreground) | `MERIDIAN_SPAWN_AUTO_BG` |
-| `spawn.builtin_agents` | bool | `true` | Offer Meridian's `explorer`, `session-miner` and `web-researcher`; see [below](#built-in-agents) | `MERIDIAN_SPAWN_BUILTIN_AGENTS` |
+| `spawn.builtin_agents` | bool | `true` | Offer Meridian's `session-miner`; see [below](#built-in-agents) | `MERIDIAN_SPAWN_BUILTIN_AGENTS` |
 | `spawn.deny_headless_harnesses` | list | `[]` | Harnesses `meridian spawn` may not launch; see [below](#deny-headless-spawn-harnesses) | |
 | `harness.<h>.wait_yield_seconds` | float | Claude, Codex: 3000; others: the spawn default | Wait yield for a caller on that harness (`claude`, `codex`, `opencode`, `pi`) | `MERIDIAN_HARNESS_WAIT_YIELD_SECONDS_<H>` |
 | `harness.opencode.version` | `auto`\|`v1`\|`v2` | `auto` | OpenCode backend version | `MERIDIAN_HARNESS_OPENCODE_VERSION` |
@@ -263,8 +263,8 @@ and its recorded diff valid, or the launch stops. The restore target is `/`, whi
 
 ### Built-in agents
 
-Meridian ships `explorer`, `session-miner` and `web-researcher` for delegation. They have no pinned
-model and use `default_model` or the harness's default, unless you set a model for that agent. See
+Meridian ships `session-miner` for delegation. It has no pinned
+model and uses `default_model` or the harness's default, unless you set a model for that agent. See
 [choosing the agent and model](../spawning.md#choose-the-agent-and-model) for a per-agent overlay
 example.
 
@@ -277,14 +277,13 @@ lookup and in the native agent files `meridian mars sync` writes (`.agy/agents/`
 3. Meridian's built-in agents
 4. the project's installed packages
 5. your user-level (`~/.mars`) packages A file you committed in a target folder
-(`.claude/agents/explorer.md`) is left alone by sync, but `meridian spawn` never reads target
+(`.claude/agents/session-miner.md`) is left alone by sync, but `meridian spawn` never reads target
 folders: it runs the package's copy, else the built-in. To make Claude's agent tool and
 `meridian spawn` run your file, move it into `.mars-src/` with
-`meridian mars adopt .claude/agents/explorer.md`.
+`meridian mars adopt .claude/agents/session-miner.md`.
 
-To turn them off — because you want a package's or your own `~/.mars` copy of one of those names,
-or because your own agents cover the same jobs and you don't want sessions offered a second set —
-set `builtin_agents = false`:
+To turn it off, because you want a package's or your own `~/.mars` copy instead or don't want
+sessions offered it, set `builtin_agents = false`:
 
 ```toml
 # ~/.meridian/config.toml for every project, or meridian.toml for one
@@ -294,9 +293,9 @@ builtin_agents = false
 
 Or run `meridian config set spawn.builtin_agents false`, which also runs `meridian mars sync`
 so the change reaches the project's agent files at once, or set
-`MERIDIAN_SPAWN_BUILTIN_AGENTS=false` for one shell. With it off, Meridian's three profiles are
+`MERIDIAN_SPAWN_BUILTIN_AGENTS=false` for one shell. With it off, the profile is
 excluded everywhere: if no package or user-level agent has that name, `meridian spawn subagents --all`
-doesn't list it, `meridian spawn -a explorer` fails with "agent `explorer` not found", and
+doesn't list it, `meridian spawn -a session-miner` fails with "agent `session-miner` not found", and
 `meridian mars sync` removes it from the target agent folders it wrote it to.
 If a package or `~/.mars` defines an agent of that name, turning `builtin_agents` off brings that
 copy back in lookup, `meridian spawn subagents`, and the target folders on `meridian mars sync`.
@@ -306,7 +305,7 @@ folders before then, for a harness session you start without Meridian. If
 the sync `config set` runs fails, the setting is still saved and a warning names the command to
 run again.
 A session with no `subagents:` list is told to run `meridian spawn subagents --all` instead of being
-offered them by name. A project's own `.mars-src/agents/` agent of the same name still lists, spawns
+offered it by name. A project's own `.mars-src/agents/` agent of the same name still lists, spawns
 and syncs, with the setting on or off.
 
 The setting leaves `inbox-router` alone, since meridian-comms routes the inbox through it by name,

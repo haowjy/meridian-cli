@@ -51,16 +51,15 @@ meridian spawn -a explorer -p "Find where this project loads its config" --dry-r
 ```
 
 A plain `meridian` session with no profile can delegate. If your session can spawn,
-`meridian spawn subagents` shows its profile's `subagents:` list, or these built-ins when
+`meridian spawn subagents` shows its profile's `subagents:` list, or this built-in when
 there's no list:
 
-- `explorer` finds facts in workspace files, docs and history.
 - `session-miner` finds and quotes what the user said in past Meridian sessions. It is read-only and returns its quotes in its report.
-- `web-researcher` checks external docs, changelogs and upstream issues.
 
 Run `meridian spawn subagents --all` to see other installed profiles, including ones from
-packages. A project profile in `.mars-src/agents/` with the same name replaces the built-in; a built-in beats a package or `~/.mars` copy unless
-`spawn.builtin_agents = false`. To turn the built-ins off and use a package's or `~/.mars` copy
+packages, such as `explorer` and `web-researcher` from
+[meridian-base](https://github.com/haowjy/meridian-base). A project profile in `.mars-src/agents/` with the same name replaces the built-in; a built-in beats a package or `~/.mars` copy unless
+`spawn.builtin_agents = false`. To turn the built-in off and use a package's or `~/.mars` copy
 instead, see [Built-in agents](reference/configuration.md#built-in-agents).
 
 Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
