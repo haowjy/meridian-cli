@@ -22,7 +22,7 @@ pub use crate::driver::{
     ProcessSpawner, SpawnSpec, opencode_isolation_env, sweep_orphaned_holders,
 };
 use crate::{
-    driver::{HarnessMachine, is_agy_command, make_machine},
+    driver::{HarnessMachine, make_machine},
     local_llm::{self, ChatMessage, LocalTurnOutcome, LocalTurnResult},
     mcp_proxy::McpRouter,
     model_discovery::{DiscoveredHarnessModels, ModelDiscoveryStore},
@@ -198,7 +198,6 @@ impl SessionManager {
     pub async fn open_session(&self, spec: OpenSessionSpec) -> Result<()> {
         let harness = HarnessKind::parse(&spec.harness)?;
         let installation_id = self.installation_id_for(harness)?;
-        let is_agy = harness == HarnessKind::Acp && is_agy_command(&crate::config::acp_command().0);
         let workspace = prepare_workspace(
             &self.config.home,
             harness,
@@ -207,7 +206,6 @@ impl SessionManager {
             &spec.agent_prompt,
             &self.config.proxy_exe,
             &self.config.daemon_ipc,
-            is_agy,
         )?;
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get_mut(&spec.thread_id) {
@@ -930,7 +928,7 @@ impl SessionManager {
                         if let HarnessEvent::NativeBound { ref native_id } = ev {
                             session.session_id = native_id.clone();
                         }
-                        if session.harness == HarnessKind::Acp
+                        if matches!(session.harness, HarnessKind::Agy | HarnessKind::Acp)
                             && let HarnessEvent::ModelsDiscovered {
                                 ref models,
                                 ref model_names,
@@ -1511,6 +1509,7 @@ fn build_response_completed(
             model: model.to_owned(),
             provider: match harness {
                 HarnessKind::Claude => "anthropic".into(),
+                HarnessKind::Agy => "agy".into(),
                 HarnessKind::Acp => "acp".into(),
                 HarnessKind::Codex => "openai".into(),
                 HarnessKind::OpenCode => "opencode".into(),

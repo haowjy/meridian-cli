@@ -2,7 +2,7 @@
 //!
 //! Startup builds initial `InstallationInfo` entries immediately from `detect_clis()` plus
 //! `<home>/model-cache.json` so `register` is never blocked on CLI subprocesses. A background
-//! loop then probes detected harnesses (`codex`, `opencode`, `acp`) and local OpenAI-compatible
+//! loop then probes detected harnesses (`codex`, `opencode`, `agy`, `acp`) and local OpenAI-compatible
 //! endpoints concurrently, persists changes atomically to `<home>/model-cache.json`, and
 //! publishes updated `Vec<InstallationInfo>` over a `tokio::sync::watch` channel so the active
 //! WebSocket connection re-sends `register` only when installations actually changed.
@@ -611,7 +611,7 @@ impl ModelDiscoveryStore {
         self.persist_and_publish(&state);
     }
 
-    /// Runs one concurrent discovery pass across detected CLIs (`codex`, `opencode`, `acp`)
+    /// Runs one concurrent discovery pass across detected CLIs (`codex`, `opencode`, `agy`, `acp`)
     /// and local OpenAI-compatible endpoints. Probe failures/timeouts preserve the harness's
     /// last known cached models.
     pub async fn refresh_all(&self, sessions: &SessionManager, probe_timeout: Duration) {
@@ -621,23 +621,33 @@ impl ModelDiscoveryStore {
 
         let codex_cli = detected.iter().find(|c| c.harness == "codex").cloned();
         let opencode_cli = detected.iter().find(|c| c.harness == "opencode").cloned();
+        let agy_cli = detected.iter().find(|c| c.harness == "agy").cloned();
         let acp_cli = detected.iter().find(|c| c.harness == "acp").cloned();
         // Each ACP probe leaves a native session in the agent's own store (agy keeps a
         // conversation database per `session/new`), so probe only when nothing is cached for
         // this binary version; live `session/new` captures keep the cache current after that.
-        let acp_cached = match &acp_cli {
-            Some(cli) => {
-                let state = self.state.lock().await;
-                state.cache.harnesses.get("acp").is_some_and(|entry| {
-                    !entry.models.is_empty() && entry.binary_version == cli.version
+        let (agy_cached, acp_cached) = {
+            let state = self.state.lock().await;
+            let is_cached = |harness: &str, cli: Option<&DetectedCli>| {
+                cli.is_some_and(|c| {
+                    state.cache.harnesses.get(harness).is_some_and(|entry| {
+                        !entry.models.is_empty() && entry.binary_version == c.version
+                    })
                 })
-            }
-            None => false,
+            };
+            (
+                is_cached("agy", agy_cli.as_ref()),
+                is_cached("acp", acp_cli.as_ref()),
+            )
         };
+        let agy_cmd = agy_cli
+            .as_ref()
+            .filter(|_| !agy_cached)
+            .map(|cli| (cli.binary.clone(), vec!["acp".to_owned()]));
         let acp_cmd = acp_cli
             .as_ref()
             .filter(|_| !acp_cached)
-            .map(|_| config::acp_command());
+            .and_then(|_| config::acp_command());
         let local_endpoints = config::local_endpoints(&self.home);
 
         let codex_fut = async {
@@ -665,6 +675,12 @@ impl ModelDiscoveryStore {
                 None => None,
             }
         };
+        let agy_fut = async {
+            match &agy_cmd {
+                Some((program, args)) => Some(probe_acp_models(program, args, probe_timeout).await),
+                None => None,
+            }
+        };
         let acp_fut = async {
             match &acp_cmd {
                 Some((program, args)) => Some(probe_acp_models(program, args, probe_timeout).await),
@@ -676,8 +692,8 @@ impl ModelDiscoveryStore {
             local_llm::DEFAULT_DISCOVERY_TIMEOUT,
         );
 
-        let (codex_res, opencode_res, acp_res, local_discovered) =
-            tokio::join!(codex_fut, opencode_fut, acp_fut, local_fut);
+        let (codex_res, opencode_res, agy_res, acp_res, local_discovered) =
+            tokio::join!(codex_fut, opencode_fut, agy_fut, acp_fut, local_fut);
 
         sessions
             .update_local_model_endpoints(local_discovered.model_endpoints)
@@ -689,6 +705,9 @@ impl ModelDiscoveryStore {
         }
         if let (Some(cli), Some(res)) = (opencode_cli, opencode_res) {
             results.push(("opencode", cli.version, res));
+        }
+        if let (Some(cli), Some(res)) = (agy_cli, agy_res) {
+            results.push(("agy", cli.version, res));
         }
         if let (Some(cli), Some(res)) = (acp_cli, acp_res) {
             results.push(("acp", cli.version, res));
@@ -771,7 +790,7 @@ impl ModelDiscoveryStore {
             }
         };
         if *self.installations_tx.borrow() != next {
-            let _ = self.installations_tx.send(next);
+            self.installations_tx.send_replace(next);
         }
     }
 
@@ -1138,9 +1157,15 @@ done
                 verified_isolation: false,
             },
             DetectedCli {
-                harness: "acp",
+                harness: "agy",
                 binary: "agy".into(),
                 version: Some("1.6.1".into()),
+                verified_isolation: false,
+            },
+            DetectedCli {
+                harness: "acp",
+                binary: "/opt/custom-acp".into(),
+                version: Some("custom".into()),
                 verified_isolation: false,
             },
             DetectedCli {
@@ -1186,10 +1211,10 @@ done
             Some(vec!["gpt-5.4".into()])
         );
 
-        // Live ACP session/new capture updates cache and notifies watch channel.
+        // Live agy session/new capture updates cache under "agy" without touching "acp".
         store
             .record_live_models(
-                "acp",
+                "agy",
                 DiscoveredHarnessModels {
                     models: vec!["gemini-4-neon".into()],
                     model_names: BTreeMap::from([("gemini-4-neon".into(), "Gemini Neon".into())]),
@@ -1198,21 +1223,49 @@ done
             .await;
         assert!(rx.has_changed().unwrap());
         let updated = rx.borrow_and_update().clone();
-        let acp_inst = updated.iter().find(|i| i.harness == "acp").unwrap();
+        let agy_inst = updated.iter().find(|i| i.harness == "agy").unwrap();
         assert_eq!(
-            acp_inst.capabilities.models,
+            agy_inst.capabilities.models,
             Some(vec!["gemini-4-neon".into()])
         );
         assert_eq!(
-            acp_inst.capabilities.model_names,
+            agy_inst.capabilities.model_names,
             BTreeMap::from([("gemini-4-neon".into(), "Gemini Neon".into())])
         );
+        let acp_before = updated.iter().find(|i| i.harness == "acp").unwrap();
+        assert_eq!(acp_before.capabilities.models, None);
 
-        // Persisted on disk.
+        // Live custom ACP session/new capture updates cache under "acp" independently.
+        store
+            .record_live_models(
+                "acp",
+                DiscoveredHarnessModels {
+                    models: vec!["custom-model".into()],
+                    model_names: BTreeMap::from([("custom-model".into(), "Custom Model".into())]),
+                },
+            )
+            .await;
+        assert!(rx.has_changed().unwrap());
+        let updated = rx.borrow_and_update().clone();
+        let acp_inst = updated.iter().find(|i| i.harness == "acp").unwrap();
+        assert_eq!(
+            acp_inst.capabilities.models,
+            Some(vec!["custom-model".into()])
+        );
+        assert_eq!(
+            acp_inst.capabilities.model_names,
+            BTreeMap::from([("custom-model".into(), "Custom Model".into())])
+        );
+
+        // Persisted on disk under distinct keys.
         let on_disk = load_cache(dir.path());
         assert_eq!(
-            on_disk.harnesses["acp"].models,
+            on_disk.harnesses["agy"].models,
             vec!["gemini-4-neon".to_owned()]
+        );
+        assert_eq!(
+            on_disk.harnesses["acp"].models,
+            vec!["custom-model".to_owned()]
         );
     }
 }

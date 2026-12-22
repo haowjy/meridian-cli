@@ -145,16 +145,17 @@ pub struct DetectedCli {
     pub verified_isolation: bool,
 }
 
-/// Resolves the ACP v1 stdio command from `MERIDIAN_FLOW_ACP_CMD` (whitespace-split),
-/// falling back to `["agy", "acp", "--stdio"]`.
-pub fn acp_command() -> (String, Vec<String>) {
-    if let Ok(raw) = std::env::var("MERIDIAN_FLOW_ACP_CMD") {
-        let mut parts = raw.split_whitespace();
-        if let Some(program) = parts.next() {
-            return (program.to_owned(), parts.map(str::to_owned).collect());
-        }
-    }
-    ("agy".to_owned(), vec!["acp".into(), "--stdio".into()])
+/// Resolves the custom ACP v1 stdio command from `MERIDIAN_FLOW_ACP_CMD` (whitespace-split).
+/// Returns `None` when `MERIDIAN_FLOW_ACP_CMD` is unset or blank.
+pub fn acp_command() -> Option<(String, Vec<String>)> {
+    let raw = std::env::var("MERIDIAN_FLOW_ACP_CMD").ok()?;
+    parse_acp_command(&raw)
+}
+
+fn parse_acp_command(raw: &str) -> Option<(String, Vec<String>)> {
+    let mut parts = raw.split_whitespace();
+    let program = parts.next()?;
+    Some((program.to_owned(), parts.map(str::to_owned).collect()))
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -184,6 +185,28 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Resolves the `agy` binary path without spawning a subprocess
+/// (preferring `MERIDIAN_FLOW_AGY_BIN`, then `PATH`, then `~/.local/bin/agy` on Unix).
+pub fn agy_binary() -> String {
+    if let Ok(raw) = std::env::var("MERIDIAN_FLOW_AGY_BIN") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    if find_in_path("agy").is_some() {
+        return "agy".into();
+    }
+    #[cfg(unix)]
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home).join(".local").join("bin").join("agy");
+        if is_executable_file(&candidate) {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "agy".into()
 }
 
 /// Resolves the `codex` binary path without spawning a subprocess
@@ -254,20 +277,27 @@ pub fn detect_clis() -> Vec<DetectedCli> {
         });
     }
 
-    let custom_acp = std::env::var("MERIDIAN_FLOW_ACP_CMD")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .is_some();
-    let (acp_bin, _) = acp_command();
-    let acp_version = probe_cli_version(&acp_bin)
-        .or_else(|| (custom_acp && Path::new(&acp_bin).is_file()).then(|| "custom".into()));
-    if let Some(version) = acp_version {
+    let agy_bin = agy_binary();
+    if let Some(version) = probe_cli_version(&agy_bin) {
         found.push(DetectedCli {
-            harness: "acp",
-            binary: acp_bin,
+            harness: "agy",
+            binary: agy_bin,
             version: Some(version),
             verified_isolation: false,
         });
+    }
+
+    if let Some((acp_bin, _)) = acp_command() {
+        let acp_version = probe_cli_version(&acp_bin)
+            .or_else(|| Path::new(&acp_bin).is_file().then(|| "custom".into()));
+        if let Some(version) = acp_version {
+            found.push(DetectedCli {
+                harness: "acp",
+                binary: acp_bin,
+                version: Some(version),
+                verified_isolation: false,
+            });
+        }
     }
 
     found
@@ -315,7 +345,7 @@ pub fn build_installations_from_detected(
                 streaming: Some(true),
                 resume: Some(matches!(
                     cli.harness,
-                    "claude" | "acp" | "codex" | "opencode"
+                    "claude" | "agy" | "acp" | "codex" | "opencode"
                 )),
                 steer: Some(false),
                 mcp: Some(true),
@@ -500,5 +530,79 @@ local_endpoints = ["http://ignored:9999/v1"]
         let serialized = serde_json::to_value(&local_inst.capabilities).unwrap();
         assert_eq!(serialized["modelNames"]["qwen3:32b"], "Qwen 3 32B");
         assert!(serialized["modelNames"].get("uninstalled:7b").is_none());
+    }
+
+    #[test]
+    fn parse_acp_command_returns_none_for_blank_and_splits_custom_command() {
+        assert_eq!(parse_acp_command(""), None);
+        assert_eq!(parse_acp_command("   \t\n "), None);
+        assert_eq!(
+            parse_acp_command("/usr/local/bin/custom-acp --stdio --flag"),
+            Some((
+                "/usr/local/bin/custom-acp".into(),
+                vec!["--stdio".into(), "--flag".into()]
+            ))
+        );
+    }
+
+    #[test]
+    fn build_installations_emits_distinct_agy_and_acp_installations() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cache = crate::model_discovery::ModelCache::default();
+        cache.harnesses.insert(
+            "agy".into(),
+            crate::model_discovery::CachedHarnessModels {
+                binary_version: Some("1.6.1".into()),
+                discovered_at_unix_secs: 100,
+                models: vec!["gemini-4-neon".into()],
+                model_names: BTreeMap::from([("gemini-4-neon".into(), "Gemini Neon".into())]),
+            },
+        );
+        cache.harnesses.insert(
+            "acp".into(),
+            crate::model_discovery::CachedHarnessModels {
+                binary_version: Some("custom".into()),
+                discovered_at_unix_secs: 100,
+                models: vec!["custom-model".into()],
+                model_names: BTreeMap::new(),
+            },
+        );
+        let detected = vec![
+            DetectedCli {
+                harness: "agy",
+                binary: "agy".into(),
+                version: Some("1.6.1".into()),
+                verified_isolation: false,
+            },
+            DetectedCli {
+                harness: "acp",
+                binary: "/opt/custom-acp".into(),
+                version: Some("custom".into()),
+                verified_isolation: false,
+            },
+        ];
+
+        let installations =
+            build_installations_from_detected(dir.path(), "mach_1", &detected, &cache, &[])
+                .unwrap();
+
+        let agy = installations
+            .iter()
+            .find(|i| i.harness == "agy")
+            .expect("agy installation");
+        assert!(agy.installation_id.starts_with("inst_agy_"));
+        assert!(!agy.verified_isolation);
+        assert_eq!(agy.capabilities.resume, Some(true));
+        assert_eq!(agy.capabilities.models, Some(vec!["gemini-4-neon".into()]));
+
+        let acp = installations
+            .iter()
+            .find(|i| i.harness == "acp")
+            .expect("acp installation");
+        assert!(acp.installation_id.starts_with("inst_acp_"));
+        assert!(!acp.verified_isolation);
+        assert_eq!(acp.capabilities.resume, Some(true));
+        assert_eq!(acp.capabilities.models, Some(vec!["custom-model".into()]));
+        assert_ne!(agy.installation_id, acp.installation_id);
     }
 }

@@ -6,7 +6,9 @@
 //! - `Claude`: creates `root`, writes `system-prompt.md` and `mcp-config.json`.
 //! - `OpenCode`: creates `root`, writes `system-prompt.md` (for `{file:<path>}`).
 //! - `Codex`: creates `root` only (prompt and MCP go over JSON-RPC / `-c`).
-//! - `Acp`: creates `root` and writes the `agy` isolation plugin only when running `agy`.
+//! - `Agy`: creates `root` and writes the `agy` isolation plugin (`.agents/plugins.json`,
+//!   `.agy/plugin.json`, `.agy/hooks.json`).
+//! - `Acp`: creates `root` only (clean, no `agy` plugin).
 //!
 //! Never writes Space documents, `CLAUDE.md`, `AGENTS.md`, or skill trees to disk.
 
@@ -30,7 +32,6 @@ pub struct PreparedWorkspace {
     pub mcp_config: Option<PathBuf>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_workspace(
     home: &Path,
     harness: HarnessKind,
@@ -39,7 +40,6 @@ pub fn prepare_workspace(
     agent_prompt: &str,
     proxy_exe: &Path,
     daemon_ipc: &str,
-    is_agy: bool,
 ) -> Result<PreparedWorkspace> {
     let cwd_rel = validate_relative_path(cwd_key).context("invalid cwdKey")?;
     let safe_thread_id = safe_path_segment(thread_id).context("invalid threadId")?;
@@ -92,7 +92,7 @@ pub fn prepare_workspace(
         None
     };
 
-    if harness == HarnessKind::Acp && is_agy {
+    if harness == HarnessKind::Agy {
         write_agy_isolation_plugin(&root, proxy_exe)?;
     }
 
@@ -231,7 +231,6 @@ mod tests {
             "You are a helpful editor.",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            false,
         )
         .unwrap();
 
@@ -285,7 +284,6 @@ mod tests {
             "Updated editor persona.",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            false,
         )
         .unwrap();
         assert_eq!(
@@ -308,7 +306,6 @@ mod tests {
             "Local prompt",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            false,
         )
         .unwrap();
         assert!(!local_ws.root.exists());
@@ -326,7 +323,6 @@ mod tests {
             "OpenCode prompt",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            false,
         )
         .unwrap();
         assert!(oc_ws.root.is_dir());
@@ -346,7 +342,6 @@ mod tests {
             "Codex prompt",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            false,
         )
         .unwrap();
         assert!(codex_ws.root.is_dir());
@@ -354,8 +349,8 @@ mod tests {
         assert!(codex_ws.mcp_config.is_none());
         assert!(!dir.path().join("sessions/thr_codex").exists());
 
-        // Non-agy ACP: creates root only, no agy plugin and no session files.
-        let non_agy_ws = prepare_workspace(
+        // Generic ACP: creates root only, no agy plugin and no session files.
+        let acp_ws = prepare_workspace(
             dir.path(),
             HarnessKind::Acp,
             "novel/thr_acp_generic",
@@ -363,28 +358,28 @@ mod tests {
             "ACP prompt",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            false,
         )
         .unwrap();
-        assert!(non_agy_ws.root.is_dir());
-        assert_eq!(fs::read_dir(&non_agy_ws.root).unwrap().count(), 0);
-        assert!(non_agy_ws.system_prompt_file.is_none());
-        assert!(non_agy_ws.mcp_config.is_none());
+        assert!(acp_ws.root.is_dir());
+        assert_eq!(fs::read_dir(&acp_ws.root).unwrap().count(), 0);
+        assert!(!acp_ws.root.join(".agents").exists());
+        assert!(!acp_ws.root.join(".agy").exists());
+        assert!(acp_ws.system_prompt_file.is_none());
+        assert!(acp_ws.mcp_config.is_none());
         assert!(!dir.path().join("sessions/thr_acp_generic").exists());
     }
 
     #[test]
-    fn writes_agy_isolation_plugin_only_when_acp_is_agy() {
+    fn writes_agy_isolation_plugin_for_agy_harness() {
         let dir = tempfile::tempdir().unwrap();
         let ws = prepare_workspace(
             dir.path(),
-            HarnessKind::Acp,
-            "novel/thr_acp",
-            "thr_acp",
-            "ACP prompt v1",
+            HarnessKind::Agy,
+            "novel/thr_agy",
+            "thr_agy",
+            "Agy prompt v1",
             Path::new("/usr/local/bin/meridian-flow"),
             "/tmp/flow-mcp.sock",
-            true,
         )
         .unwrap();
 
@@ -398,7 +393,7 @@ mod tests {
         );
         assert!(ws.system_prompt_file.is_none());
         assert!(ws.mcp_config.is_none());
-        assert!(!dir.path().join("sessions/thr_acp").exists());
+        assert!(!dir.path().join("sessions/thr_agy").exists());
 
         let plugins: serde_json::Value = serde_json::from_str(
             &fs::read_to_string(ws.root.join(".agents/plugins.json")).unwrap(),
@@ -464,7 +459,6 @@ mod tests {
                         "prompt",
                         Path::new("meridian-flow"),
                         "/tmp/s.sock",
-                        false,
                     )
                     .is_err(),
                     "cwdKey {bad_cwd:?} must be rejected for {harness:?}"
@@ -486,7 +480,6 @@ mod tests {
                         "prompt",
                         Path::new("meridian-flow"),
                         "/tmp/s.sock",
-                        false,
                     )
                     .is_err(),
                     "threadId {bad_thread:?} must be rejected for {harness:?}"

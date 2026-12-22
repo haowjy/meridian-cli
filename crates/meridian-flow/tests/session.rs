@@ -130,16 +130,19 @@ async fn acp_session_streams_denies_native_tools_cancels_and_reuses_warm_process
         McpRouter::new(),
     );
 
-    // Open with "agy" (also accepts "acp") -> attributed to canonical "acp" installation.
+    // Open with "acp" -> attributed to "acp" installation with clean workspace (no agy plugin).
     mgr.open_session(OpenSessionSpec {
         thread_id: "thr_acp".into(),
-        harness: "agy".into(),
+        harness: "acp".into(),
         cwd_key: "novel/thr_acp".into(),
         agent_prompt: "Write crisply.".into(),
         resume_session_id: None,
     })
     .await
     .unwrap();
+    let acp_ws = dir.path().join("workspaces/novel/thr_acp");
+    assert!(!acp_ws.join(".agy").exists());
+    assert!(!acp_ws.join(".agents").exists());
 
     // Turn 1: triggers ACP initialize handshake.
     mgr.prompt(PromptSpec {
@@ -192,8 +195,12 @@ async fn acp_session_streams_denies_native_tools_cancels_and_reuses_warm_process
         .find(|m| m["method"] == "session/new")
         .expect("session/new must be sent");
     assert_eq!(session_new["params"]["mcpServers"][0]["name"], "flow");
+    assert!(
+        session_new["params"].get("_meta").is_none(),
+        "generic ACP must not send antigravity _meta"
+    );
 
-    // 2. session/new -> dispatches session/prompt (id: 3).
+    // 2. session/new -> dispatches session/prompt (id: 3) with prepended system prompt.
     send_stdout(
         0,
         serde_json::json!({
@@ -203,11 +210,16 @@ async fn acp_session_streams_denies_native_tools_cancels_and_reuses_warm_process
         }),
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(
-        written_json(0)
-            .iter()
-            .any(|m| m["method"] == "session/prompt" && m["params"]["sessionId"] == "acp-sess-1")
-    );
+    let prompt_req = written_json(0)
+        .into_iter()
+        .find(|m| m["method"] == "session/prompt" && m["params"]["sessionId"] == "acp-sess-1")
+        .expect("session/prompt must be sent");
+    let prompt_text = prompt_req["params"]["prompt"][0]["text"]
+        .as_str()
+        .expect("prompt text");
+    assert!(prompt_text.contains("Write crisply."));
+    assert!(prompt_text.contains("<!-- meridian:instructions-end -->"));
+    assert!(prompt_text.contains("Hello ACP"));
 
     // 3. Stream text delta + native tool permission ask (must be denied!).
     send_stdout(
@@ -331,6 +343,159 @@ async fn acp_session_streams_denies_native_tools_cancels_and_reuses_warm_process
     tokio::time::sleep(Duration::from_millis(30)).await;
     let acp_warm = &mgr.warm_sessions_by_harness().await["acp"];
     assert_eq!(acp_warm[0].state, WarmSessionState::IdleWarm);
+}
+
+#[tokio::test]
+async fn agy_session_delivers_prompt_via_meta_writes_plugin_and_attributes_to_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let spawner = MockSpawner::new();
+    let outbox = Arc::new(Mutex::new(
+        TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+    ));
+    let discovery = meridian_flow::model_discovery::ModelDiscoveryStore::with_detected(
+        dir.path().to_path_buf(),
+        "mach_test".into(),
+        vec![
+            meridian_flow::config::DetectedCli {
+                harness: "agy",
+                binary: "agy".into(),
+                version: Some("1.6.1".into()),
+                verified_isolation: false,
+            },
+            meridian_flow::config::DetectedCli {
+                harness: "acp",
+                binary: "/opt/custom-acp".into(),
+                version: Some("custom".into()),
+                verified_isolation: false,
+            },
+        ],
+    )
+    .unwrap();
+    let mgr = SessionManager::new(
+        test_config(dir.path(), Duration::from_secs(5), DEFAULT_WARM_TTL, 4),
+        spawner.clone(),
+        Arc::clone(&outbox),
+        McpRouter::new(),
+    );
+    mgr.set_model_discovery(Arc::clone(&discovery));
+
+    mgr.open_session(OpenSessionSpec {
+        thread_id: "thr_agy".into(),
+        harness: "agy".into(),
+        cwd_key: "novel/thr_agy".into(),
+        agent_prompt: "Write crisply.".into(),
+        resume_session_id: None,
+    })
+    .await
+    .unwrap();
+
+    // Workspace must carry the agy isolation plugin.
+    let agy_ws = dir.path().join("workspaces/novel/thr_agy");
+    assert!(agy_ws.join(".agents/plugins.json").is_file());
+    assert!(agy_ws.join(".agy/plugin.json").is_file());
+    assert!(agy_ws.join(".agy/hooks.json").is_file());
+
+    mgr.prompt(PromptSpec {
+        thread_id: "thr_agy".into(),
+        turn_id: "t1".into(),
+        prompt: "Hello Agy".into(),
+        prior_conversation: None,
+        model: None,
+        effort: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
+    assert_eq!(spawner.spawned.lock().unwrap()[0].harness, HarnessKind::Agy);
+
+    let send_stdout = |val: serde_json::Value| {
+        let procs = spawner.spawned.lock().unwrap();
+        procs[0]
+            .log_tx
+            .send(Ok(LogRecord::Stdout(val.to_string())))
+            .unwrap();
+    };
+    let written_json = || -> Vec<serde_json::Value> {
+        let procs = spawner.spawned.lock().unwrap();
+        let cmds = procs[0].commands.lock().unwrap();
+        cmds.iter()
+            .filter_map(|c| match c {
+                HolderAction::WriteLine(s) => serde_json::from_str(s).ok(),
+                _ => None,
+            })
+            .collect()
+    };
+
+    send_stdout(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": { "loadSession": true }
+        }
+    }));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let session_new = written_json()
+        .into_iter()
+        .find(|m| m["method"] == "session/new")
+        .expect("session/new must be sent");
+    assert_eq!(
+        session_new["params"]["_meta"]["antigravity"]["systemPrompt"]["append"],
+        "Write crisply."
+    );
+
+    send_stdout(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+            "sessionId": "agy-sess-1",
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "options": [{ "value": "gemini-4-neon", "name": "Gemini Neon" }]
+            }]
+        }
+    }));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let prompt_req = written_json()
+        .into_iter()
+        .find(|m| m["method"] == "session/prompt" && m["params"]["sessionId"] == "agy-sess-1")
+        .expect("session/prompt must be sent");
+    assert_eq!(prompt_req["params"]["prompt"][0]["text"], "Hello Agy");
+
+    send_stdout(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": { "stopReason": "end_turn" }
+    }));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let entries = outbox.lock().await.replay_after("t1", 0).unwrap();
+    assert!(entries.iter().any(|e| matches!(
+        &e.event,
+        RunnerRuntimeEvent::TurnCompleted {
+            runner_kind,
+            external_session_ref: Some(r),
+            ..
+        } if runner_kind == "agy"
+            && r.harness == "agy"
+            && r.session_id == "agy-sess-1"
+            && r.installation_id.as_deref().is_some_and(|id| id.starts_with("inst_agy_"))
+    )));
+
+    let by_harness = mgr.warm_sessions_by_harness().await;
+    assert!(by_harness.contains_key("agy"));
+    assert!(!by_harness.contains_key("acp"));
+
+    // Live model discovery must update "agy" and leave "acp" untouched.
+    let insts = discovery.current_installations();
+    let agy_inst = insts.iter().find(|i| i.harness == "agy").unwrap();
+    assert_eq!(
+        agy_inst.capabilities.models,
+        Some(vec!["gemini-4-neon".into()])
+    );
+    let acp_inst = insts.iter().find(|i| i.harness == "acp").unwrap();
+    assert_eq!(acp_inst.capabilities.models, None);
 }
 
 #[tokio::test]

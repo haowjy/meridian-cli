@@ -2,7 +2,7 @@
 
 Local CLI runner daemon and stdio MCP proxy for Meridian Flow. Connects outbound over
 WSS to Flow, keeps per-chat `cwd` workspaces under `<home>/workspaces/<cwdKey>/` clean
-(writing the `agy` isolation plugin there only when `HarnessKind::Acp` runs `agy`), stores
+(writing the `agy` isolation plugin there only for `HarnessKind::Agy`), stores
 only the per-session runtime files each harness actually reads under
 `<home>/sessions/<threadId>/` (with zero disk I/O for `local`), and drives local harnesses
 through `meridian-hold` and `meridian-harness` (`driver.rs`, `session.rs`, integration tests
@@ -11,7 +11,7 @@ in `tests/session.rs`) or in-process HTTP for `local`.
 ## Module Layout & Holder Artifact Lifecycle
 
 - `driver.rs` owns harness launch planning (`HarnessKind`, `HolderProcessSpawner`),
-  `opencode_isolation_env` / `OPENCODE_ENV_REMOVE`, `is_agy_command`, `HarnessMachine`,
+  `opencode_isolation_env` / `OPENCODE_ENV_REMOVE`, `HarnessMachine`,
   and `meridian-hold` lifecycle/cleanup.
 - `session.rs` owns `SessionManager` state transitions, Stop unwind queuing, warm-idle
   eviction, and `HarnessEvent` -> `RunnerRuntimeEvent` mapping; its behavioral test suite
@@ -33,7 +33,7 @@ in `tests/session.rs`) or in-process HTTP for `local`.
 never writes `CLAUDE.md`, `AGENTS.md`, or skill trees into `<home>/workspaces/<cwdKey>/`.
 It writes only what the selected harness reads (`Local`: zero disk I/O; `Claude`: `cwd` +
 `system-prompt.md` + `mcp-config.json`; `OpenCode`: `cwd` + `system-prompt.md`; `Codex`:
-`cwd` only; `Acp`: `cwd` + `agy` plugin only when running `agy`), and `SessionManager`
+`cwd` only; `Agy`: `cwd` + `agy` plugin; `Acp`: `cwd` only), and `SessionManager`
 delivers `agentPrompt` through each harness's native per-session hook.
 
 A CLI process serves a turn only when its `LaunchKey` (harness, `agentPrompt`, model, effort)
@@ -49,8 +49,8 @@ dropping its history.
 | `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--setting-sources ""` (replaces coding persona; keeps Claude's default prompt snapshot for cache stability and compatibility with Claude < 2.1.267, so `--resume` replays the session's first prompt and a changed one reaches only new sessions) | Clean (empty) |
 | `codex` | `thread/start` and `thread/resume` `baseInstructions` (a new value on resume wins) | Clean (empty) |
 | `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agents.flow = { mode: "primary", system: "{file:<system-prompt.md>}" }`. The key is `agents`: V1's `agent` silently drops `system`. Never inline the prompt: OpenCode expands `{env:X}` and `{file:x}` inside it, leaking the user's secrets into the session | Clean (empty) |
-| `acp` (`agy`) | `session/new` and `session/load` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; a load without it keeps the old prompt) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
-| `acp` (non-`agy`) | Prepended with `<!-- meridian:instructions-end -->` to the first turn each process runs, resumed sessions included, since user text is the only way a changed prompt can reach them | Clean (empty) |
+| `agy` | `session/new` and `session/load` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; a load without it keeps the old prompt) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
+| `acp` | Prepended with `<!-- meridian:instructions-end -->` to the first turn each process runs, resumed sessions included, since user text is the only way a changed prompt can reach a custom ACP binary (`MERIDIAN_FLOW_ACP_CMD`) | Clean (empty) |
 | `local` | `role: "system"` message in HTTP chat history | Zero disk I/O (not created) |
 
 ## Tool Isolation & `verifiedIsolation` Matrix
@@ -65,7 +65,8 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
 | `local` | `true` | In-process OpenAI-compatible HTTP client; only Flow MCP tools are exposed | — |
 | `codex` | `false` | `codex app-server --stdio` lockdown flags (`read-only`, `on-request`, shell/web/plugins/apps disabled) + `mcpServer/elicitation/request` allowlist | Codex 0.179 runs `readOnlyHint` MCP tools from `~/.codex/config.toml` without elicitation, and still injects `~/.codex/AGENTS.md`. |
 | `opencode` | `false` | `OPENCODE_CONFIG_DIR=<home>/opencode-config` (empty `{"mcp":{}}`), inherited `OPENCODE_CONFIG` removed (its MCP servers would merge past the overlay), `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_CONFIG_PROJECT_DISABLE=1`, `OPENCODE_CONFIG_CONTENT` V2 `permissions` denying all 11 built-in file/shell/web/subagent actions (`shell`, `read`, `edit`, `write`, `grep`, `glob`, `list`, `webfetch`, `websearch`, `task`, `subagent`) plus `"mcp": {}`. Never deny `"*"` or `"execute"`, because OpenCode invokes MCP servers through `execute` (`await tools.flow.<tool>()`). | Leaving `execute` enabled still exposes OpenCode's internal `tools.opencode.*`, `tools.automation.*`, and `tools.generate_*` utilities. |
-| `acp` (`agy`) | `false` | ACP `initialize` declares `clientCapabilities` with `fs.readTextFile=false`, `fs.writeTextFile=false`, `terminal=false`; ACP `session/request_permission` allows only `flow` MCP; workspace registers an `agy` plugin (`.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json`) running `meridian-flow hook-guard --harness agy` on `PreToolUse` (`matcher: "*"`) to block native tools (including `read_file`, which does not prompt over ACP) and user-global MCP tools (e.g. `mcp_meridian_meridian`). | `acp` is a generic ACP v1 driver (`MERIDIAN_FLOW_ACP_CMD`) that may launch non-`agy` CLIs which ignore `.agy/hooks.json`. |
+| `agy` | `false` | ACP `initialize` declares `clientCapabilities` with `fs.readTextFile=false`, `fs.writeTextFile=false`, `terminal=false`; ACP `session/request_permission` allows only `flow` MCP; workspace registers an `agy` plugin (`.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json`) running `meridian-flow hook-guard --harness agy` on `PreToolUse` (`matcher: "*"`) to block native tools (including `read_file`, which does not prompt over ACP) and user-global MCP tools (e.g. `mcp_meridian_meridian`). | `agy` hook-based isolation is not yet verified bypass-free (`agy` fails open on hook errors or timeouts). |
+| `acp` | `false` | Generic custom-ACP escape hatch (`MERIDIAN_FLOW_ACP_CMD`, unadvertised when unset). ACP `initialize` sets `fs`/`terminal` capabilities to `false` and `session/request_permission` allows only `flow` MCP; clean workspace (no `agy` plugin). | Arbitrary user-configured ACP binaries cannot be verified for tool isolation. |
 
 ## `agy` Plugin Hook Contract (`workspace.rs` & `hook_guard.rs`)
 
@@ -96,15 +97,17 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
     `opencode acp` sessions (`opencode_isolation_env`, `OPENCODE_CONFIG` removed), so it lists
     only providers those sessions can use; strips ANSI escapes, keeps unique trimmed
     `provider/model` IDs with no internal whitespace.
-  - `acp`: spawns `<acp_bin> <acp_args>` in an isolated temp dir, runs `initialize`
-    (`fs: false`, `terminal: false`) -> `initialized` -> `session/new`, and parses via
+  - `agy` and `acp`: share `probe_acp_models` (`<agy_bin> acp` for `agy`; `MERIDIAN_FLOW_ACP_CMD`
+    for `acp`, only when configured) in an isolated temp dir, running `initialize`
+    (`fs: false`, `terminal: false`) -> `initialized` -> `session/new`, and parsing via
     `meridian_harness::acp::wire::parse_session_created_result` (preferring
     `configOptions[category="model" | id="model"]`, falling back to `models.availableModels`).
     Live `session/new` responses in `SessionManager` also emit `HarnessEvent::ModelsDiscovered`
-    and feed directly into `ModelDiscoveryStore`. Each probe `session/new` leaves a native
-    session in the agent's store (agy writes a conversation database per session), so the
-    refresh loop probes `acp` only when the cache has no models for the detected binary
-    version; live captures keep it current after that.
+    and feed directly into `ModelDiscoveryStore` under `"agy"` or `"acp"` (never overwriting
+    `"opencode"`). Each probe `session/new` leaves a native session in the agent's own store
+    (agy writes a conversation database per session), so the refresh loop probes `"agy"` or
+    `"acp"` only when the cache has no models for that harness's detected binary version;
+    live captures keep it current after that.
   - `claude`: never probed (`capabilities.models = None`).
   - `local`: refreshed alongside CLI probes via `local_llm::discover_local_models`, updating
     both `SessionManager::update_local_model_endpoints` and advertised `installations`.

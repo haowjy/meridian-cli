@@ -21,6 +21,7 @@ use crate::workspace::PreparedWorkspace;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HarnessKind {
     Claude,
+    Agy,
     Acp,
     Codex,
     OpenCode,
@@ -31,12 +32,13 @@ impl HarnessKind {
     pub fn parse(raw: &str) -> Result<Self> {
         match raw {
             "claude" => Ok(Self::Claude),
-            "acp" | "agy" => Ok(Self::Acp),
+            "agy" => Ok(Self::Agy),
+            "acp" => Ok(Self::Acp),
             "codex" => Ok(Self::Codex),
             "opencode" => Ok(Self::OpenCode),
             "local" => Ok(Self::Local),
             other => anyhow::bail!(
-                "unsupported harness {other:?}: expected \"claude\", \"acp\", \"agy\", \"codex\", \"opencode\", or \"local\""
+                "unsupported harness {other:?}: expected \"claude\", \"agy\", \"acp\", \"codex\", \"opencode\", or \"local\""
             ),
         }
     }
@@ -44,6 +46,7 @@ impl HarnessKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::Agy => "agy",
             Self::Acp => "acp",
             Self::Codex => "codex",
             Self::OpenCode => "opencode",
@@ -87,7 +90,7 @@ pub trait ProcessSpawner: Send + Sync {
 }
 
 /// Production spawner backed by `meridian-hold-client` and `meridian_harness`
-/// (`claude`, `acp`, `codex`, and `opencode`).
+/// (`claude`, `agy`, `acp`, `codex`, and `opencode`).
 pub struct HolderProcessSpawner {
     pub home: PathBuf,
     pub holder_bin: PathBuf,
@@ -128,8 +131,17 @@ impl ProcessSpawner for HolderProcessSpawner {
                 };
                 claude::plan_launch(&request)
             }
+            HarnessKind::Agy => acp::plan_launch(&acp::AcpLaunchRequest {
+                program: crate::config::agy_binary().into(),
+                args: vec!["acp".into()],
+                cwd: spec.workspace.root.clone(),
+                env: BTreeMap::new(),
+                env_remove: Vec::new(),
+            }),
             HarnessKind::Acp => {
-                let (program, args) = crate::config::acp_command();
+                let Some((program, args)) = crate::config::acp_command() else {
+                    anyhow::bail!("generic ACP harness requires MERIDIAN_FLOW_ACP_CMD to be set");
+                };
                 acp::plan_launch(&acp::AcpLaunchRequest {
                     program: program.into(),
                     args: args.into_iter().map(Into::into).collect(),
@@ -448,14 +460,6 @@ pub fn opencode_isolation_env(
     Ok(env)
 }
 
-pub(crate) fn is_agy_command(program: &str) -> bool {
-    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    matches!(
-        base.to_ascii_lowercase().as_str(),
-        "agy" | "agy.exe" | "agy.cmd"
-    )
-}
-
 pub(crate) enum HarnessMachine {
     Claude(Box<claude::Machine>),
     Acp(Box<acp::Machine>),
@@ -523,11 +527,9 @@ pub(crate) fn make_machine(
     daemon_ipc: &str,
 ) -> HarnessMachine {
     match harness {
-        HarnessKind::Acp => {
-            let (session_meta, initial_system_prompt) = if agent_prompt.is_empty() {
-                (None, None)
-            } else if is_agy_command(&crate::config::acp_command().0) {
-                (
+        HarnessKind::Agy | HarnessKind::Acp | HarnessKind::OpenCode => {
+            let (session_meta, initial_system_prompt) = match harness {
+                HarnessKind::Agy if !agent_prompt.is_empty() => (
                     Some(serde_json::json!({
                         "antigravity": {
                             "systemPrompt": {
@@ -536,9 +538,11 @@ pub(crate) fn make_machine(
                         }
                     })),
                     None,
-                )
-            } else {
-                (None, Some(agent_prompt.to_owned()))
+                ),
+                HarnessKind::Acp if !agent_prompt.is_empty() => {
+                    (None, Some(agent_prompt.to_owned()))
+                }
+                _ => (None, None),
             };
             HarnessMachine::Acp(Box::new(acp::Machine::new(acp::AcpSessionConfig {
                 cwd: workspace_root.to_path_buf(),
@@ -549,20 +553,6 @@ pub(crate) fn make_machine(
                 resume_session_id,
                 session_meta,
                 initial_system_prompt,
-                client_name: "meridian-flow".into(),
-                client_version: env!("CARGO_PKG_VERSION").into(),
-            })))
-        }
-        HarnessKind::OpenCode => {
-            HarnessMachine::Acp(Box::new(acp::Machine::new(acp::AcpSessionConfig {
-                cwd: workspace_root.to_path_buf(),
-                mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
-                allowed_mcp_servers: vec!["flow".to_string()],
-                model,
-                effort,
-                resume_session_id,
-                session_meta: None,
-                initial_system_prompt: None,
                 client_name: "meridian-flow".into(),
                 client_version: env!("CARGO_PKG_VERSION").into(),
             })))
@@ -684,13 +674,11 @@ mod tests {
     }
 
     #[test]
-    fn is_agy_command_matches_agy_basenames_case_insensitively() {
-        assert!(is_agy_command("agy"));
-        assert!(is_agy_command("/Users/jimyao/.local/bin/agy"));
-        assert!(is_agy_command("AGY.EXE"));
-        assert!(is_agy_command(r"C:\Program Files\agy\agy.cmd"));
-        assert!(!is_agy_command("opencode"));
-        assert!(!is_agy_command("/usr/local/bin/my-agy"));
-        assert!(!is_agy_command(""));
+    fn harness_kind_parses_agy_and_acp_distinctly() {
+        assert_eq!(HarnessKind::parse("agy").unwrap(), HarnessKind::Agy);
+        assert_eq!(HarnessKind::Agy.as_str(), "agy");
+        assert_eq!(HarnessKind::parse("acp").unwrap(), HarnessKind::Acp);
+        assert_eq!(HarnessKind::Acp.as_str(), "acp");
+        assert_ne!(HarnessKind::Agy, HarnessKind::Acp);
     }
 }
