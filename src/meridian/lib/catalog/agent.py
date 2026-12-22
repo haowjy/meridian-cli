@@ -4,7 +4,7 @@ from typing import Final, Literal, cast
 from pydantic import BaseModel, ConfigDict
 
 AgentMode = Literal["primary", "subagent"]
-DEFAULT_BUILTIN_SUBAGENTS: Final[tuple[str, ...]] = ("explorer", "session-miner", "web-researcher")
+DEFAULT_BUILTIN_SUBAGENTS: Final[tuple[str, ...]] = ("session-miner",)
 
 
 class MeridianCapabilities(BaseModel):

@@ -2,6 +2,46 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.43.0
+
+### `explorer` and `web-researcher` come from packages
+
+- **What changed.** Meridian no longer ships `explorer` or `web-researcher`. `session-miner` is the
+  one built-in subagent left.
+- **What to do.** Run `meridian mars upgrade`: [meridian-base](https://github.com/haowjy/meridian-base)
+  0.34 ships both. In a project where nothing installs them, `meridian spawn -a explorer` fails with
+  "agent `explorer` not found": run `meridian mars add haowjy/meridian-base`, write your own in
+  `.mars-src/agents/`, or omit `-a` for a general spawn.
+- **If `web-researcher` is still missing,** another package you installed accepts only an older
+  meridian-base, as creative-writing-skills 0.14.0 does (`mars.lock` shows the version you got).
+  Run `meridian mars upgrade` again once that package has a release that accepts 0.34.
+- **Why.** Built-in agents outrank packages, so each one hides every package's agent of that name.
+  The short built-in prompts for these two hid the packages' fuller ones. `session-miner` stays for
+  installs with no packages.
+
+The built-in `session-miner` now has the same prompt and permissions as meridian-base's: its shell is
+allowed, apart from commands that move a git checkout, and it never stops to ask for approval.
+
+See [Built-in agents](reference/configuration.md#built-in-agents).
+
+### Mars 0.51.0: skills only some agents get
+
+Meridian requires `mars-agents==0.51.0`, installed automatically with Meridian.
+
+- **What changed.** A skill with `model-invocable: false` can be loaded by the agents that list it.
+  Before, the harness hid it from them too: Claude Code dropped it from an agent's `skills` without
+  saying so. Codex ignored the setting; it now hides such a skill when no agent there needs it.
+- **What to do.** Run `meridian mars sync` once per project. It rewrites the affected copies in
+  `.claude/`, `.codex/` and the rest, and their checksums in `mars.lock`; commit that file. Update
+  Meridian for everyone who shares the project: an older one rewrites those copies its own way, and
+  the lock changes back and forth.
+- **New warning.** Sync says when a project's agent uses a skill that only your own `~/.mars`
+  supplies, because it is missing for everyone else. Add the skill to the project to clear it. See
+  [Skills only you have](https://github.com/haowjy/mars-agents/blob/main/docs/cli/user-level.md#skills-only-you-have).
+- **Package authors.** A package whose agents list a `model-invocable: false` skill sets
+  `requires-mars = ">=0.51.0"`. See
+  [`model-invocable`](https://github.com/haowjy/mars-agents/blob/main/docs/config/skill-compilation.md#model-invocable).
+
 ## 0.42.0
 
 ### Mars 0.50.0: `[settings.native_agents]`, unified layer order, and first-launch sync
@@ -15,7 +55,7 @@ Meridian requires `mars-agents==0.50.0` (installed automatically with Meridian; 
     `harnesses = ["claude"]` instead of `[settings.meridian.agent_copy]`. If `mars.toml` already
     has `[settings.meridian.agent_copy]`, re-running `meridian init --link .claude` rewrites it
     into `[settings.native_agents]`, preserving its `harnesses` list and dropping the emptied old
-    table. Mars 0.50 still accepts the old keys with a deprecation warning (removed in Mars 0.51).
+    table. Mars 0.50 still accepts the old keys with a deprecation warning (removed in Mars 0.52).
   - **First launch re-syncs stale host records:** Mars 0.50 launch lookups read the winner the last
     `mars sync` recorded (reading host winners from Meridian's bundle in place). On the first real
     launch in a project whose `.mars/machine.lock` is missing or has a stale

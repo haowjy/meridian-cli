@@ -123,7 +123,7 @@ the harness, the command and the permissions the harness will enforce, and runs 
 meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
 ```
 
-`meridian spawn subagents` lists the [built-in subagents](spawning.md#choose-the-agent-and-model)
+`meridian spawn subagents` lists the [built-in subagent](spawning.md#choose-the-agent-and-model)
 at your terminal. Add `--all` to see every agent the project has, or pass an agent's name to see
 what it runs on.
 

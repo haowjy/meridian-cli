@@ -51,18 +51,14 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
         )
     if offer == "all":
         return f"{delegate}\n- Run `meridian spawn subagents --all` to see installed agents."
-    descriptions = (
-        "read-only file and history fact-finding",
-        "quoting past Meridian sessions",
-        "external web and docs lookup",
-    )
+    descriptions = ("quoting past Meridian sessions",)
     agents = ", ".join(
         f"`{name}` ({description})"
         for name, description in zip(DEFAULT_BUILTIN_SUBAGENTS, descriptions, strict=True)
     )
     return (
         f"{delegate}\n"
-        f"- Built-in subagents: {agents}. "
+        f"- Built-in subagent: {agents}. "
         "Run `meridian spawn subagents --all` for other installed agents."
     )
 

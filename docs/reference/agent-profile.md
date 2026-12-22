@@ -14,8 +14,7 @@ installs, then the packages you installed at the user level (`~/.mars/mars.toml`
 target folder: a file committed as `.claude/agents/<name>.md` is only what Claude's own agent tool
 sees, so move it into `.mars-src/` with `meridian mars adopt` for `meridian spawn` to run it too. Your own agent with a built-in profile's
 name, in either `.mars-src/`, replaces it; otherwise Meridian's built-in wins over a package's copy unless
-`spawn.builtin_agents = false`. The built-in subagents are `explorer`, `session-miner` and
-`web-researcher`; see
+`spawn.builtin_agents = false`. The built-in subagent is `session-miner`; see
 [when to use each](../spawning.md#choose-the-agent-and-model).
 The separate `inbox-router` profile is what the
 [meridian-comms](https://github.com/haowjy/meridian-comms) router starts to decide where an inbox
@@ -54,7 +53,7 @@ You summarize documents. Be concise. Return only the summary.
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
 | `mode` | str | launch decides | `primary` or `subagent`; see [`mode`](#mode) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
-| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-ins. The list is advisory; a spawner can launch any installed agent by name |
+| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name |
 | `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
 | `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
 | `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |
@@ -272,10 +271,12 @@ the harness's skill list. That is the default, `experimental.skill_delivery = "i
 instead delivers one line per skill with its `SKILL.md` path
 ([experimental skill delivery](configuration.md)).
 
-A loaded skill ignores the skill's own `model-invocable`: `false` keeps it out of the harness's
-skill list, and a loaded skill still arrives in full, so `model-invocable: false` plus `load`
-gives one agent a skill no other agent sees. An `available` skill with `model-invocable: false` is
-named in the listing but the harness won't load it.
+Set `model-invocable: false` on a skill that only some agents should have, and list it in those
+agents' `skills`. They get it under `load` and under `available`, and other agents don't have it in
+their `# Available Skills`. A harness has one skill list for all its agents, though, so the
+skill stays on that list, where any agent can load it, while an agent there lists it under `available`, or under
+`load` when Mars also writes that agent's native file. See
+[`model-invocable`](https://github.com/haowjy/mars-agents/blob/main/docs/config/skill-compilation.md#model-invocable).
 
 An exact `--continue` recomposes the system prompt from the launch snapshot, so edits to a profile
 or skill apply on the next fresh launch, not mid-conversation. `--fork` keeps that identity too,

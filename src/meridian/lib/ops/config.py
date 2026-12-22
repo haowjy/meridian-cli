@@ -380,7 +380,7 @@ def _scaffold_template() -> str:
             "# min_wait_yield_seconds = 30.0",
             "# Harnesses blocked from headless `meridian spawn`. Empty allows every harness.",
             '# deny_headless_harnesses = ["claude"]',
-            "# Offer Meridian's explorer, session-miner and web-researcher agents.",
+            "# Offer Meridian's session-miner agent.",
             "# builtin_agents = true",
             "",
             "# Models: use -m, an agent's models list or a Mars alias.",

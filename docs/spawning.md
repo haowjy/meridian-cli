@@ -45,33 +45,32 @@ checkable end state ("`pytest tests/auth` passes"), not a restatement of the tas
 ## Choose the agent and model
 
 ```bash
-meridian spawn subagents              # recommended agents, their models and backups
-meridian spawn subagents explorer     # what one runs on now, and its other models
-meridian spawn -a explorer -p "Find where this project loads its config" --dry-run
+meridian spawn subagents                 # recommended agents, their models and backups
+meridian spawn subagents session-miner   # what one runs on now, and its other models
+meridian spawn -a session-miner -p "What did I decide about the config format?" --dry-run
 ```
 
 A plain `meridian` session with no profile can delegate. If your session can spawn,
-`meridian spawn subagents` shows its profile's `subagents:` list, or these built-ins when
+`meridian spawn subagents` shows its profile's `subagents:` list, or this built-in when
 there's no list:
 
-- `explorer` finds facts in workspace files, docs and history.
 - `session-miner` finds and quotes what the user said in past Meridian sessions. It is read-only and returns its quotes in its report.
-- `web-researcher` checks external docs, changelogs and upstream issues.
 
 Run `meridian spawn subagents --all` to see other installed profiles, including ones from
-packages. A project profile in `.mars-src/agents/` with the same name replaces the built-in; a built-in beats a package or `~/.mars` copy unless
-`spawn.builtin_agents = false`. To turn the built-ins off and use a package's or `~/.mars` copy
+packages, such as `explorer` and `web-researcher` from
+[meridian-base](https://github.com/haowjy/meridian-base). A project profile in `.mars-src/agents/` with the same name replaces the built-in; a built-in beats a package or `~/.mars` copy unless
+`spawn.builtin_agents = false`. To turn the built-in off and use a package's or `~/.mars` copy
 instead, see [Built-in agents](reference/configuration.md#built-in-agents).
 
 Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
 Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn.
-The built-ins don't pin a model. Set `default_model` under `[settings]` in `mars.toml` to
-pick your default rather than inheriting the harness's. Set a Mars `[agents.explorer]`
+The built-in doesn't pin a model. Set `default_model` under `[settings]` in `mars.toml` to
+pick your default rather than inheriting the harness's. Set a Mars `[agents.session-miner]`
 overlay to pick a cheaper model for just that agent:
 
 ```toml
 # mars.toml, if haiku runs on a harness you have set up
-[agents.explorer]
+[agents.session-miner]
 model = "haiku"
 ```
 

@@ -210,9 +210,8 @@ agents without embedding the catalog in every prompt.
 The `# Available Skills` block lists names only, grouped by type. Every launched harness
 already lists installed skills with their descriptions, so repeating them cost tokens for
 nothing. Mars still sends `description` in `skills.available`; Meridian leaves it unread
-(`bundle_adapter.py`). A skill both available and `model-invocable: false` is named here
-but absent from the harness's list and refused by its skill tool, with or without a
-description.
+(`bundle_adapter.py`). A skill both available and `model-invocable: false` stays in the
+harness's list and loadable there: Mars keeps it so while a project or package agent lists it.
 
 ## Directories and references
 
