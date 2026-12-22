@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.9] - 2026-12-22
+
+### Fixed
+- Agents run Meridian commands that the Meridian tool doesn't allow, such as `meridian mars build plugin`, in their own shell. They used to stop and ask you to run them, even with full shell access.
+
 ## [0.42.8] - 2026-12-22
 
 ### Upgrade notes
