@@ -168,6 +168,8 @@ fn flow_writer_login_launch_isolates_tools_and_preserves_keychain_auth() {
             "--include-partial-messages",
             "--system-prompt-file",
             "/run/flow/sessions/thr_1/system-prompt.md",
+            "--system-prompt-snapshot",
+            "off",
             "--setting-sources",
             "",
             "--mcp-config",

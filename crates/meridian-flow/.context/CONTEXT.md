@@ -12,16 +12,22 @@ per-session runtime files (`system-prompt.md`, `mcp-config.json`) under
 `prepare_workspace` never writes `CLAUDE.md`, `AGENTS.md`, or skill trees into
 `<home>/workspaces/<cwdKey>/`. Instead it writes `system-prompt.md` and `mcp-config.json`
 atomically into `<home>/sessions/<threadId>/`, and `SessionManager` delivers `agentPrompt`
-through each harness's native per-session hook (evicting `IdleWarm` to `IdleCold` whenever
-`agentPrompt` changes):
+through each harness's native per-session hook.
+
+A CLI process serves a turn only when its `LaunchKey` (harness, `agentPrompt`, model, effort)
+matches what the turn needs; otherwise `SessionManager::begin_turn` closes it and launches a
+new one, which must then receive the current prompt on resume as well as on a new session.
+It resumes whenever Flow sent `resumeSessionId`, because Flow leaves out `priorConversation`
+exactly then. For the same reason `local` replaces its system message in place instead of
+dropping its history.
 
 | Harness | System prompt delivery | `cwd` (`workspaces/<cwdKey>/`) |
 |---|---|---|
-| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--setting-sources ""` (replaces coding persona; preserved across `--resume`) | Clean (empty) |
-| `codex` | `thread/start` and `thread/resume` `baseInstructions` | Clean (empty) |
-| `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agent.flow = { mode: "primary", system }` (do not use `agent.build.system`, which is a no-op) | Clean (empty) |
-| `acp` (`agy`) | `session/new` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; preserved on `session/load`) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
-| `acp` (non-`agy`) | Prepended on Turn 1 of a brand-new session (`session/new`) with `<!-- meridian:instructions-end -->` (skipped on `session/load` resume and Turn 2+) | Clean (empty) |
+| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--system-prompt-snapshot off` + `--setting-sources ""` (replaces coding persona; without `off`, `--resume` replays the session's first prompt and ignores the file) | Clean (empty) |
+| `codex` | `thread/start` and `thread/resume` `baseInstructions` (a new value on resume wins) | Clean (empty) |
+| `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agents.flow = { mode: "primary", system: "{file:<system-prompt.md>}" }`. The key is `agents`: V1's `agent` silently drops `system`. Never inline the prompt: OpenCode expands `{env:X}` and `{file:x}` inside it, leaking the user's secrets into the session | Clean (empty) |
+| `acp` (`agy`) | `session/new` and `session/load` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; a load without it keeps the old prompt) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
+| `acp` (non-`agy`) | Prepended with `<!-- meridian:instructions-end -->` to the first turn each process runs, resumed sessions included, since user text is the only way a changed prompt can reach them | Clean (empty) |
 | `local` | `role: "system"` message in HTTP chat history | Clean (empty) |
 
 ## Tool Isolation & `verifiedIsolation` Matrix

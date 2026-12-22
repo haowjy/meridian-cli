@@ -17,7 +17,7 @@ use crate::{Capabilities, Connection, Recipe};
 
 pub const NAME: &str = "acp";
 
-/// Delimiter separating prepended system instructions from the first user turn
+/// Delimiter separating prepended system instructions from a process's first user turn
 /// on generic ACP CLIs without a native system-prompt channel.
 pub const INSTRUCTIONS_END: &str = "<!-- meridian:instructions-end -->";
 
@@ -56,10 +56,11 @@ pub struct AcpSessionConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub resume_session_id: Option<String>,
-    /// Vendor-specific `_meta` object attached to `session/new` params (ignored when `None` or `Value::Null`).
+    /// Vendor-specific `_meta` object attached to `session/new` and `session/load` params
+    /// (ignored when `None` or `Value::Null`).
     pub session_meta: Option<serde_json::Value>,
-    /// Fallback system prompt prepended to the first user turn on a brand-new session (`session/new`).
-    /// Never prepended when resuming an existing session via `session/load`.
+    /// Fallback system prompt for CLIs without a system-prompt channel, prepended to the first
+    /// turn this process runs. Resumed sessions get it too: the prompt may have changed since.
     pub initial_system_prompt: Option<String>,
     pub client_name: String,
     pub client_version: String,

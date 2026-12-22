@@ -229,7 +229,6 @@ pub async fn run_once(
                                 harness,
                                 cwd_key,
                                 agent_prompt,
-                                skills,
                                 resume_session_id,
                                 ..
                             } => {
@@ -239,7 +238,6 @@ pub async fn run_once(
                                         harness,
                                         cwd_key,
                                         agent_prompt,
-                                        skills,
                                         resume_session_id,
                                     })
                                     .await;

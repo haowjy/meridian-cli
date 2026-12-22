@@ -664,7 +664,6 @@ mod tests {
                 harness: "claude".into(),
                 cwd_key: "novel/thr_upd".into(),
                 agent_prompt: "test".into(),
-                skills: vec![],
                 resume_session_id: None,
             })
             .await

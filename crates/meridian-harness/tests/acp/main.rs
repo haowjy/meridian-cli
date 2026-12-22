@@ -1431,7 +1431,7 @@ fn parse_session_created_result_prefers_config_options_and_falls_back_to_availab
 }
 
 #[test]
-fn session_new_includes_meta_when_configured_and_omits_when_null_or_none() {
+fn session_new_and_load_include_meta_when_configured_and_omit_when_null_or_none() {
     let meta = json!({
         "antigravity": {
             "systemPrompt": {
@@ -1467,6 +1467,41 @@ fn session_new_includes_meta_when_configured_and_omits_when_null_or_none() {
         .expect("session/new");
     assert_eq!(session_new["params"]["_meta"], meta);
 
+    // session/load carries it too: agy otherwise keeps the prompt the session started with.
+    let mut resumed = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        resume_session_id: Some("ses_existing".into()),
+        session_meta: Some(meta.clone()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut resumed,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hi".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut resumed,
+        stdout(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "agentCapabilities": { "loadSession": true } }
+        })),
+        &mut written,
+        &mut events,
+    );
+    let load = written
+        .iter()
+        .find(|m| m["method"] == "session/load")
+        .expect("session/load");
+    assert_eq!(load["params"]["sessionId"], "ses_existing");
+    assert_eq!(load["params"]["_meta"], meta);
+
     // Value::Null is omitted.
     let mut null_meta = Machine::new(AcpSessionConfig {
         cwd: PathBuf::from("/tmp/ws"),
@@ -1498,7 +1533,7 @@ fn session_new_includes_meta_when_configured_and_omits_when_null_or_none() {
 }
 
 #[test]
-fn initial_system_prompt_prepends_only_on_first_turn_of_new_session() {
+fn initial_system_prompt_prepends_once_per_process_including_after_resume() {
     let expected_first = format!(
         "You are a literary editor.\n\n{}\n\nDraft chapter 1.",
         acp::INSTRUCTIONS_END
@@ -1566,7 +1601,7 @@ fn initial_system_prompt_prepends_only_on_first_turn_of_new_session() {
         vec![expected_first.as_str(), "Now tighten the opening."]
     );
 
-    // 2. Resumed session via session/load: does NOT prepend on Turn 1.
+    // 2. Resumed session via session/load: prepends on Turn 1, as the prompt may have changed.
     let mut resumed = Machine::new(AcpSessionConfig {
         cwd: PathBuf::from("/tmp/ws"),
         resume_session_id: Some("ses_existing".into()),
@@ -1605,7 +1640,11 @@ fn initial_system_prompt_prepends_only_on_first_turn_of_new_session() {
         .filter(|m| m["method"] == "session/prompt")
         .map(|m| m["params"]["prompt"][0]["text"].as_str().unwrap())
         .collect();
-    assert_eq!(prompts, vec!["Continue scene."]);
+    let expected_resumed = format!(
+        "You are a literary editor.\n\n{}\n\nContinue scene.",
+        acp::INSTRUCTIONS_END
+    );
+    assert_eq!(prompts, vec![expected_resumed.as_str()]);
 
     // 3. session/load fails and falls back to session/new: DOES prepend on Turn 1.
     let mut fallback = Machine::new(AcpSessionConfig {

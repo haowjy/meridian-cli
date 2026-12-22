@@ -27,7 +27,7 @@ use crate::{
     protocol::{
         ActiveTurnRef, ExternalSessionRef, FinishReason, RunEndedStatus, RunnerContentPart,
         RunnerErrorDetail, RunnerGenerateResult, RunnerPhase, RunnerRuntimeEvent,
-        RunnerStreamEvent, RunnerUsage, SkillBundle, WarmSessionInfo, WarmSessionState,
+        RunnerStreamEvent, RunnerUsage, WarmSessionInfo, WarmSessionState,
     },
     workspace::{PreparedWorkspace, prepare_workspace},
 };
@@ -87,7 +87,6 @@ pub struct OpenSessionSpec {
     pub harness: String,
     pub cwd_key: String,
     pub agent_prompt: String,
-    pub skills: Vec<SkillBundle>,
     pub resume_session_id: Option<String>,
 }
 
@@ -121,7 +120,6 @@ pub struct SpawnSpec {
     pub harness: HarnessKind,
     pub thread_id: String,
     pub workspace: PreparedWorkspace,
-    pub agent_prompt: String,
     pub resume_session_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -161,8 +159,7 @@ impl ProcessSpawner for HolderProcessSpawner {
                         Some(id) => NativeSession::Resume { id, fork: false },
                         None => NativeSession::New { id: None },
                     },
-                    replace_system_prompt_file: (!spec.agent_prompt.is_empty())
-                        .then(|| spec.workspace.system_prompt_file.clone()),
+                    replace_system_prompt_file: spec.workspace.system_prompt_file.clone(),
                     system_prompt_file: None,
                     agent: None,
                     permission_mode: PermissionMode::DontAsk,
@@ -219,7 +216,7 @@ impl ProcessSpawner for HolderProcessSpawner {
             HarnessKind::OpenCode => {
                 let env = opencode_isolation_env(
                     &self.home,
-                    (!spec.agent_prompt.is_empty()).then_some(spec.agent_prompt.as_str()),
+                    spec.workspace.system_prompt_file.as_deref(),
                 )?;
                 acp::plan_launch(&acp::AcpLaunchRequest {
                     program: crate::config::opencode_binary().into(),
@@ -344,14 +341,14 @@ pub const OPENCODE_ENV_REMOVE: &[&str] = &["OPENCODE_CONFIG"];
 /// the launch environment overrides that isolate `opencode acp` from user-global and
 /// workspace MCPs while denying built-in file/shell/web/subagent tools.
 ///
-/// When `agent_prompt` is `Some` and non-empty, sets `default_agent: "flow"` and
-/// `agent.flow.system` so OpenCode replaces its default coding persona.
+/// With a `system_prompt_file`, `default_agent: "flow"` + `agents.flow.system` replace the
+/// default coding persona. OpenCode silently drops `system` under the V1 key `agent`.
 ///
 /// Must NOT deny `"*"` or `"execute"` because OpenCode exposes MCP servers through its
 /// built-in `execute` tool (`await tools.flow.<tool>()`).
 pub fn opencode_isolation_env(
     home: &Path,
-    agent_prompt: Option<&str>,
+    system_prompt_file: Option<&Path>,
 ) -> Result<BTreeMap<String, OsString>> {
     let config_dir = home.join("opencode-config");
     let config_path = config_dir.join("opencode.json");
@@ -374,14 +371,18 @@ pub fn opencode_isolation_env(
         })
         .collect();
     let mut config_obj = serde_json::Map::new();
-    if let Some(prompt) = agent_prompt.filter(|p| !p.is_empty()) {
+    if let Some(path) = system_prompt_file {
         config_obj.insert("default_agent".into(), serde_json::json!("flow"));
         config_obj.insert(
-            "agent".into(),
+            "agents".into(),
             serde_json::json!({
                 "flow": {
                     "mode": "primary",
-                    "system": prompt,
+                    // By reference, never inline: OpenCode expands `{env:X}` and `{file:x}`
+                    // anywhere in this text, so an inlined prompt could pull the user's
+                    // secrets into the session. File contents are not expanded again. It also
+                    // keeps a long prompt under the OS limits on one environment variable.
+                    "system": format!("{{file:{}}}", path.display()),
                 }
             }),
         );
@@ -494,6 +495,14 @@ impl HarnessMachine {
             }
         }
     }
+
+    fn exited(&self) -> bool {
+        match self {
+            Self::Claude(m) => m.exited(),
+            Self::Acp(m) => m.exited(),
+            Self::Codex(m) => m.exited(),
+        }
+    }
 }
 
 fn flow_acp_mcp_server(thread_id: &str, proxy_exe: &Path, daemon_ipc: &str) -> acp::AcpMcpServer {
@@ -585,14 +594,24 @@ fn make_machine(
     }
 }
 
+/// What a CLI process was launched with. A process serves a turn only when the turn needs
+/// exactly this; `session.open` can change `spec` while the process is still busy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LaunchKey {
+    harness: HarnessKind,
+    agent_prompt: String,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
 struct ThreadSession {
     spec: OpenSessionSpec,
     harness: HarnessKind,
     installation_id: String,
     workspace: PreparedWorkspace,
     session_id: String,
-    active_model: Option<String>,
-    active_effort: Option<String>,
+    /// The live process's launch; `None` until one is spawned and for `local`.
+    launched: Option<LaunchKey>,
     machine: Option<HarnessMachine>,
     local_messages: Vec<ChatMessage>,
     phase: SessionPhase,
@@ -674,7 +693,10 @@ impl SessionManager {
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get_mut(&spec.thread_id) {
             let harness_changed = existing.harness != harness;
-            let prompt_changed = existing.spec.agent_prompt != spec.agent_prompt;
+            let process_outdated = existing
+                .launched
+                .as_ref()
+                .is_some_and(|l| l.harness != harness || l.agent_prompt != spec.agent_prompt);
             // Flow sends `resumeSessionId: None` on Turn 1 and `Some(native_id)` on Turn 2
             // once `NativeBound` has bound `existing.session_id`; that confirms the same
             // live session and must NOT evict the warm process.
@@ -686,7 +708,7 @@ impl SessionManager {
                 None => existing.spec.resume_session_id.is_some(),
             };
             existing.workspace = workspace;
-            if (harness_changed || resume_changed || prompt_changed)
+            if (harness_changed || resume_changed || process_outdated)
                 && matches!(existing.phase, SessionPhase::IdleWarm { .. })
             {
                 evict_to_cold(existing);
@@ -710,8 +732,7 @@ impl SessionManager {
                 installation_id,
                 workspace,
                 session_id,
-                active_model: None,
-                active_effort: None,
+                launched: None,
                 machine: None,
                 local_messages: Vec::new(),
                 phase: SessionPhase::IdleCold,
@@ -804,42 +825,14 @@ impl SessionManager {
                 SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => {}
             }
 
-            if session.harness == HarnessKind::Local {
-                let is_cold = matches!(session.phase, SessionPhase::IdleCold)
-                    || session.local_messages.is_empty();
-                let (sync, launch) = prepare_local_turn(session, req, is_cold);
-                (sync, Some(launch))
-            } else {
-                let reuse_warm = matches!(session.phase, SessionPhase::IdleWarm { .. })
-                    && session.active_model == req.model
-                    && session.active_effort == req.effort;
-                let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
-                let (handle, is_cold) = match prev {
-                    SessionPhase::IdleWarm { handle, .. } if reuse_warm => (handle, false),
-                    SessionPhase::IdleWarm { handle, .. } => {
-                        let _ = handle.send_holder(HolderAction::Control(Control::CloseStdin));
-                        let fresh = self.spawn_for_session(
-                            session,
-                            session.spec.resume_session_id.clone(),
-                            req.model.clone(),
-                            req.effort.clone(),
-                        )?;
-                        (SessionHandle::Process(fresh), true)
-                    }
-                    SessionPhase::IdleCold => (
-                        SessionHandle::Process(self.spawn_for_session(
-                            session,
-                            session.spec.resume_session_id.clone(),
-                            req.model.clone(),
-                            req.effort.clone(),
-                        )?),
-                        true,
-                    ),
-                    _ => unreachable!(),
-                };
-                sync.merge(start_turn(session, handle, req, is_cold)?);
-                (sync, None)
-            }
+            let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
+            let live = match prev {
+                SessionPhase::IdleWarm { handle, .. } => Some(handle),
+                _ => None,
+            };
+            let (turn_sync, launch) = self.begin_turn(session, req, live)?;
+            sync.merge(turn_sync);
+            (sync, launch)
         };
         self.apply_mcp_sync(&thread_id, mcp_sync).await;
         if let Some(launch) = local_launch {
@@ -952,7 +945,7 @@ impl SessionManager {
     }
 
     /// Kills a stuck unwinding holder after `unwind_timeout` and dispatches any queued prompt
-    /// on a fresh process seeded with `priorConversation`.
+    /// on a fresh process.
     pub async fn check_unwind_timeout(self: &Arc<Self>, thread_id: &str, expected_gen: u64) {
         let (mcp_sync, local_launch) = {
             let mut sessions = self.sessions.lock().await;
@@ -983,32 +976,15 @@ impl SessionManager {
 
             let mut local_launch = None;
             if let Some(req) = queued {
-                if session.harness == HarnessKind::Local {
-                    let (s, launch) = prepare_local_turn(session, req, true);
-                    sync.merge(s);
-                    local_launch = Some(launch);
-                } else {
-                    // Fresh process seeded with `priorConversation` (do not resume interrupted session).
-                    match self.spawn_for_session(
-                        session,
-                        None,
-                        req.model.clone(),
-                        req.effort.clone(),
-                    ) {
-                        Ok(fresh) => {
-                            match start_turn(session, SessionHandle::Process(fresh), req, true) {
-                                Ok(s) => sync.merge(s),
-                                Err(err) => {
-                                    eprintln!(
-                                        "meridian-flow: failed starting queued turn: {err:#}"
-                                    );
-                                }
-                            }
-                        }
-                        Err(err) => {
-                            let mut outbox = self.outbox.lock().await;
-                            record_event(&mut outbox, thread_id, &req.turn_id, launch_failed(&err));
-                        }
+                let turn_id = req.turn_id.clone();
+                match self.begin_turn(session, req, None) {
+                    Ok((s, launch)) => {
+                        sync.merge(s);
+                        local_launch = launch;
+                    }
+                    Err(err) => {
+                        let mut outbox = self.outbox.lock().await;
+                        record_event(&mut outbox, thread_id, &turn_id, launch_failed(&err));
                     }
                 }
             }
@@ -1020,43 +996,78 @@ impl SessionManager {
         }
     }
 
+    /// Starts `req` on `live` when that process was launched with exactly what the turn needs,
+    /// else closes it and launches a new one. The caller spawns a returned `LocalTurnLaunch`.
+    fn begin_turn(
+        self: &Arc<Self>,
+        session: &mut ThreadSession,
+        req: PromptSpec,
+        live: Option<SessionHandle>,
+    ) -> Result<(McpTurnSync, Option<LocalTurnLaunch>)> {
+        let needed = LaunchKey {
+            harness: session.harness,
+            agent_prompt: session.spec.agent_prompt.clone(),
+            model: req.model.clone(),
+            effort: req.effort.clone(),
+        };
+        if let Some(handle @ SessionHandle::Process(_)) = &live
+            && session.launched.as_ref() == Some(&needed)
+        {
+            let sync = start_turn(session, handle.clone(), req, false)?;
+            return Ok((sync, None));
+        }
+        if let Some(handle) = live {
+            let _ = handle.send_holder(HolderAction::Control(Control::CloseStdin));
+        }
+        if session.harness == HarnessKind::Local {
+            session.machine = None;
+            session.launched = None;
+            let (sync, launch) = prepare_local_turn(session, req);
+            return Ok((sync, Some(launch)));
+        }
+        session.local_messages.clear();
+        // Flow leaves out `priorConversation` exactly when it sends `resumeSessionId`, so a
+        // new process must resume whenever it was told to or the history is lost.
+        let resume = session.spec.resume_session_id.clone();
+        let process = self.spawn_for_session(session, resume, needed)?;
+        let sync = start_turn(session, SessionHandle::Process(process), req, true)?;
+        Ok((sync, None))
+    }
+
     fn spawn_for_session(
         self: &Arc<Self>,
         session: &mut ThreadSession,
         resume_session_id: Option<String>,
-        model: Option<String>,
-        effort: Option<String>,
+        launch: LaunchKey,
     ) -> Result<ProcessHandle> {
         session.generation += 1;
         let generation = session.generation;
         // The machine tracks one CLI process; a stale one that saw its process close
         // stdin or exit would never write the next turn to the new process.
         session.machine = Some(make_machine(
-            session.harness,
+            launch.harness,
             &session.spec.thread_id,
             &session.workspace.root,
-            &session.spec.agent_prompt,
+            &launch.agent_prompt,
             resume_session_id.clone(),
-            model.clone(),
-            effort.clone(),
+            launch.model.clone(),
+            launch.effort.clone(),
             &self.config.proxy_exe,
             &self.config.daemon_ipc,
         ));
         let (log_tx, mut log_rx) = mpsc::unbounded_channel();
         let handle = self.spawner.spawn(
             SpawnSpec {
-                harness: session.harness,
+                harness: launch.harness,
                 thread_id: session.spec.thread_id.clone(),
                 workspace: session.workspace.clone(),
-                agent_prompt: session.spec.agent_prompt.clone(),
                 resume_session_id,
-                model: model.clone(),
-                effort: effort.clone(),
+                model: launch.model.clone(),
+                effort: launch.effort.clone(),
             },
             log_tx,
         )?;
-        session.active_model = model;
-        session.active_effort = effort;
+        session.launched = Some(launch);
 
         let mgr = Arc::clone(self);
         let thread_id = session.spec.thread_id.clone();
@@ -1328,12 +1339,16 @@ impl SessionManager {
                         }
                     }
                 }
-                SessionPhase::Unwinding { queued, .. } => {
+                SessionPhase::Unwinding { queued, handle, .. } => {
                     if let Some(req) = queued {
-                        let is_cold = session.local_messages.is_empty();
-                        let (s, launch) = prepare_local_turn(session, req, is_cold);
-                        mcp_sync.merge(s);
-                        next_launch = Some(launch);
+                        let turn_id = req.turn_id.clone();
+                        match self.begin_turn(session, req, Some(handle)) {
+                            Ok((s, launch)) => {
+                                mcp_sync.merge(s);
+                                next_launch = launch;
+                            }
+                            Err(err) => to_emit.push((turn_id, launch_failed(&err))),
+                        }
                     } else {
                         mcp_sync.merge(self.enter_idle_warm(session, SessionHandle::Local(None)));
                         should_evict_idle = true;
@@ -1378,6 +1393,7 @@ impl SessionManager {
         let mut mcp_sync = McpTurnSync::None;
         let mut should_evict_idle = false;
         let mut discovered_models: Option<(&'static str, DiscoveredHarnessModels)> = None;
+        let mut next_launch: Option<LocalTurnLaunch> = None;
 
         {
             let mut sessions = self.sessions.lock().await;
@@ -1392,9 +1408,15 @@ impl SessionManager {
                 return;
             };
             let outputs = machine.step(Input::Log(record));
+            // An exit reports `TurnEnded` before `HarnessExited`.
+            let process_gone = machine.exited();
 
             let now = Instant::now();
             for out in outputs {
+                // A queued turn moved to a new process; the rest is about the old one.
+                if session.generation != generation {
+                    break;
+                }
                 match out {
                     Output::Holder(action) => match &session.phase {
                         SessionPhase::Working { handle, .. }
@@ -1508,32 +1530,15 @@ impl SessionManager {
                                     mcp_sync.merge(sync);
                                     if let SessionPhase::Unwinding { queued, handle, .. } = old {
                                         if let Some(req) = queued {
-                                            let (proc_handle, is_cold) = if exited {
-                                                session.machine = None;
-                                                match self.spawn_for_session(
-                                                    session,
-                                                    None,
-                                                    req.model.clone(),
-                                                    req.effort.clone(),
-                                                ) {
-                                                    Ok(h) => (SessionHandle::Process(h), true),
-                                                    Err(err) => {
-                                                        to_emit.push((
-                                                            req.turn_id,
-                                                            launch_failed(&err),
-                                                        ));
-                                                        continue;
-                                                    }
+                                            let turn_id = req.turn_id.clone();
+                                            let live = (!process_gone).then_some(handle);
+                                            match self.begin_turn(session, req, live) {
+                                                Ok((s, launch)) => {
+                                                    mcp_sync.merge(s);
+                                                    next_launch = launch;
                                                 }
-                                            } else {
-                                                (handle, false)
-                                            };
-                                            match start_turn(session, proc_handle, req, is_cold) {
-                                                Ok(s) => mcp_sync.merge(s),
                                                 Err(err) => {
-                                                    eprintln!(
-                                                        "meridian-flow: failed starting queued turn: {err:#}"
-                                                    );
+                                                    to_emit.push((turn_id, launch_failed(&err)));
                                                 }
                                             }
                                         } else if exited || errored {
@@ -1570,6 +1575,9 @@ impl SessionManager {
         }
 
         self.apply_mcp_sync(thread_id, mcp_sync).await;
+        if let Some(launch) = next_launch {
+            self.spawn_local_turn(launch);
+        }
         if let Some((harness, discovered)) = discovered_models {
             let store = self.model_discovery.lock().unwrap().clone();
             if let Some(store) = store {
@@ -1834,26 +1842,26 @@ fn set_phase(session: &mut ThreadSession, next: SessionPhase) -> (SessionPhase, 
 fn prepare_local_turn(
     session: &mut ThreadSession,
     req: PromptSpec,
-    is_cold: bool,
 ) -> (McpTurnSync, LocalTurnLaunch) {
     // Build the turn's message snapshot without mutating `session.local_messages` so a
     // cancelled or errored turn never leaves an orphaned `user` message in history.
-    let mut messages_snapshot = if is_cold {
-        let mut fresh = Vec::new();
-        if !session.spec.agent_prompt.trim().is_empty() {
-            fresh.push(ChatMessage::system(session.spec.agent_prompt.clone()));
-        }
-        fresh
-    } else {
-        session.local_messages.clone()
-    };
+    let is_cold = session.local_messages.is_empty();
+    let mut messages_snapshot = Vec::new();
+    if !session.spec.agent_prompt.trim().is_empty() {
+        messages_snapshot.push(ChatMessage::system(session.spec.agent_prompt.clone()));
+    }
+    messages_snapshot.extend(
+        session
+            .local_messages
+            .iter()
+            .filter(|m| m.role != "system")
+            .cloned(),
+    );
     let prompt_text = build_prompt_text(&req.prompt, req.prior_conversation.as_deref(), is_cold);
     messages_snapshot.push(ChatMessage::user(prompt_text));
 
     session.generation += 1;
     let generation = session.generation;
-    session.active_model = req.model.clone();
-    session.active_effort = req.effort.clone();
 
     let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let (_, sync) = set_phase(
@@ -2113,6 +2121,7 @@ mod tests {
 
     struct MockProcess {
         harness: HarnessKind,
+        resume_session_id: Option<String>,
         commands: Arc<std::sync::Mutex<Vec<HolderAction>>>,
         log_tx: mpsc::UnboundedSender<LogRecord>,
     }
@@ -2148,6 +2157,7 @@ mod tests {
             self.count.fetch_add(1, Ordering::SeqCst);
             self.spawned.lock().unwrap().push(MockProcess {
                 harness: spec.harness,
+                resume_session_id: spec.resume_session_id,
                 commands,
                 log_tx,
             });
@@ -2202,7 +2212,6 @@ mod tests {
                 harness: "unknown-cli".into(),
                 cwd_key: "novel/thr_unknown".into(),
                 agent_prompt: "prompt".into(),
-                skills: vec![],
                 resume_session_id: None,
             })
             .await
@@ -2230,7 +2239,6 @@ mod tests {
             harness: "agy".into(),
             cwd_key: "novel/thr_acp".into(),
             agent_prompt: "Write crisply.".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2446,7 +2454,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_1".into(),
             agent_prompt: "prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2512,7 +2519,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_1".into(),
             agent_prompt: "prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2574,7 +2580,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_1".into(),
             agent_prompt: "p".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2629,7 +2634,6 @@ mod tests {
                 harness: "claude".into(),
                 cwd_key: format!("novel/cwd_{i}"),
                 agent_prompt: "p".into(),
-                skills: vec![],
                 resume_session_id: None,
             })
             .await
@@ -2698,7 +2702,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_1".into(),
             agent_prompt: "p".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2810,7 +2813,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_switch".into(),
             agent_prompt: "prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2850,7 +2852,6 @@ mod tests {
             harness: "acp".into(),
             cwd_key: "novel/thr_switch".into(),
             agent_prompt: "prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -2908,7 +2909,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_err".into(),
             agent_prompt: "prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -3176,7 +3176,6 @@ mod tests {
             harness: "local".into(),
             cwd_key: "novel/thr_local".into(),
             agent_prompt: "You are an editor.".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -3378,7 +3377,6 @@ mod tests {
             harness: "local".into(),
             cwd_key: "novel/thr_local_cancel".into(),
             agent_prompt: "prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -3547,7 +3545,6 @@ mod tests {
             harness: "local".into(),
             cwd_key: "novel/thr_local_hist".into(),
             agent_prompt: "system prompt".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -3665,7 +3662,6 @@ mod tests {
             harness: "codex".into(),
             cwd_key: "novel/thr_codex".into(),
             agent_prompt: "Write crisply.".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -3852,7 +3848,6 @@ mod tests {
             harness: "opencode".into(),
             cwd_key: "novel/thr_oc".into(),
             agent_prompt: "Write crisply.".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -4037,7 +4032,7 @@ mod tests {
             serde_json::from_str(&content_raw).expect("OPENCODE_CONFIG_CONTENT must be valid JSON");
         assert_eq!(content["mcp"], serde_json::json!({}));
         assert!(content.get("default_agent").is_none());
-        assert!(content.get("agent").is_none());
+        assert!(content.get("agents").is_none());
 
         let perms = content["permissions"]
             .as_array()
@@ -4073,9 +4068,10 @@ mod tests {
             "must not deny 'execute' (breaks Flow MCP)"
         );
 
-        // When agent_prompt is provided, default_agent + agent.flow.system are set alongside all 11 denies + mcp: {}.
+        // A system prompt file sets default_agent + agents.flow.system alongside all 11 denies + mcp: {}.
         let env_with_prompt =
-            opencode_isolation_env(dir.path(), Some("You are a literary editor.")).unwrap();
+            opencode_isolation_env(dir.path(), Some(Path::new("/s/thr_1/system-prompt.md")))
+                .unwrap();
         let content_raw = env_with_prompt
             .get("OPENCODE_CONFIG_CONTENT")
             .expect("OPENCODE_CONFIG_CONTENT must be set")
@@ -4083,10 +4079,12 @@ mod tests {
         let content: serde_json::Value =
             serde_json::from_str(&content_raw).expect("OPENCODE_CONFIG_CONTENT must be valid JSON");
         assert_eq!(content["default_agent"], "flow");
-        assert_eq!(content["agent"]["flow"]["mode"], "primary");
         assert_eq!(
-            content["agent"]["flow"]["system"],
-            "You are a literary editor."
+            content["agents"]["flow"],
+            serde_json::json!({
+                "mode": "primary",
+                "system": "{file:/s/thr_1/system-prompt.md}",
+            })
         );
         assert_eq!(content["mcp"], serde_json::json!({}));
         assert_eq!(content["permissions"].as_array().unwrap().len(), 11);
@@ -4120,7 +4118,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_prompt".into(),
             agent_prompt: "Persona v1".into(),
-            skills: vec![],
             resume_session_id: None,
         })
         .await
@@ -4153,7 +4150,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_prompt".into(),
             agent_prompt: "Persona v1".into(),
-            skills: vec![],
             resume_session_id: Some("sess_claude_1".into()),
         })
         .await
@@ -4169,7 +4165,6 @@ mod tests {
             harness: "claude".into(),
             cwd_key: "novel/thr_prompt".into(),
             agent_prompt: "Persona v2".into(),
-            skills: vec![],
             resume_session_id: Some("sess_claude_1".into()),
         })
         .await
@@ -4182,6 +4177,149 @@ mod tests {
             std::fs::read_to_string(dir.path().join("sessions/thr_prompt/system-prompt.md"))
                 .unwrap(),
             "Persona v2"
+        );
+    }
+
+    fn open(thread: &str, harness: &str, prompt: &str, resume: Option<&str>) -> OpenSessionSpec {
+        OpenSessionSpec {
+            thread_id: thread.into(),
+            harness: harness.into(),
+            cwd_key: format!("novel/{thread}"),
+            agent_prompt: prompt.into(),
+            resume_session_id: resume.map(Into::into),
+        }
+    }
+
+    fn turn(thread: &str, turn_id: &str) -> PromptSpec {
+        PromptSpec {
+            thread_id: thread.into(),
+            turn_id: turn_id.into(),
+            prompt: format!("prompt {turn_id}"),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        }
+    }
+
+    fn mock_manager(dir: &Path, spawner: Arc<MockSpawner>) -> Arc<SessionManager> {
+        SessionManager::new(
+            test_config(dir, DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner,
+            Arc::new(Mutex::new(TurnOutbox::open(dir.join("outbox")).unwrap())),
+            McpRouter::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn prompt_queued_after_stop_never_runs_on_a_process_with_the_old_agent_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let mgr = mock_manager(dir.path(), spawner.clone());
+
+        mgr.open_session(open("thr", "claude", "v1", None))
+            .await
+            .unwrap();
+        mgr.prompt(turn("thr", "t1")).await.unwrap();
+        mgr.cancel("thr", "t1").await.unwrap();
+        mgr.open_session(open("thr", "claude", "v2", Some("sess_claude_1")))
+            .await
+            .unwrap();
+        mgr.prompt(turn("thr", "t2")).await.unwrap();
+
+        let log_tx = spawner.spawned.lock().unwrap()[0].log_tx.clone();
+        log_tx.send(claude_result_line(false)).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let procs = spawner.spawned.lock().unwrap();
+        assert_eq!(procs.len(), 2);
+        assert!(
+            procs[0]
+                .commands
+                .lock()
+                .unwrap()
+                .contains(&HolderAction::Control(Control::CloseStdin))
+        );
+        assert_eq!(
+            procs[1].resume_session_id.as_deref(),
+            Some("sess_claude_1"),
+            "Flow omitted the history because it asked to resume"
+        );
+    }
+
+    #[tokio::test]
+    async fn prompt_queued_after_stop_survives_the_cli_exiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let mgr = mock_manager(dir.path(), spawner.clone());
+
+        mgr.open_session(open("thr", "acp", "v1", None))
+            .await
+            .unwrap();
+        mgr.prompt(turn("thr", "t1")).await.unwrap();
+        let log_tx = spawner.spawned.lock().unwrap()[0].log_tx.clone();
+        for reply in [
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}),
+        ] {
+            log_tx.send(LogRecord::Stdout(reply.to_string())).unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        mgr.cancel("thr", "t1").await.unwrap();
+        mgr.prompt(turn("thr", "t2")).await.unwrap();
+        log_tx
+            .send(LogRecord::Exit(meridian_harness::Exit {
+                code: Some(0),
+                signal: None,
+                incomplete_cleanup: false,
+            }))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        assert_eq!(spawner.count.load(Ordering::SeqCst), 2);
+        let active = mgr.active_turns().await;
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].turn_id, "t2");
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::Working
+        );
+    }
+
+    #[tokio::test]
+    async fn local_prompt_change_replaces_the_system_message_and_keeps_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = mock_manager(dir.path(), MockSpawner::new());
+        mgr.open_session(open("thr", "local", "v1", None))
+            .await
+            .unwrap();
+        let session_id = {
+            let mut sessions = mgr.sessions.lock().await;
+            let session = sessions.get_mut("thr").unwrap();
+            session.local_messages = vec![
+                ChatMessage::system("v1"),
+                ChatMessage::user("My hero is called Ilse."),
+            ];
+            mgr.enter_idle_warm(session, SessionHandle::Local(None));
+            session.session_id.clone()
+        };
+
+        mgr.open_session(open("thr", "local", "v2", Some(&session_id)))
+            .await
+            .unwrap();
+        let mut sessions = mgr.sessions.lock().await;
+        let (_, launch) = prepare_local_turn(sessions.get_mut("thr").unwrap(), turn("thr", "t2"));
+        let sent: Vec<_> = launch
+            .messages
+            .iter()
+            .map(|m| (m.role.as_str(), m.content.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("system", "v2"),
+                ("user", "My hero is called Ilse."),
+                ("user", "prompt t2"),
+            ]
         );
     }
 }

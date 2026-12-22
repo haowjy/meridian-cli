@@ -20,7 +20,8 @@ use serde_json::json;
 pub struct PreparedWorkspace {
     pub root: PathBuf,
     pub session_dir: PathBuf,
-    pub system_prompt_file: PathBuf,
+    /// `None` when Flow sent an empty agent prompt.
+    pub system_prompt_file: Option<PathBuf>,
     pub mcp_config: PathBuf,
 }
 
@@ -70,7 +71,7 @@ pub fn prepare_workspace(
     Ok(PreparedWorkspace {
         root,
         session_dir,
-        system_prompt_file,
+        system_prompt_file: (!agent_prompt.is_empty()).then_some(system_prompt_file),
         mcp_config,
     })
 }
@@ -210,7 +211,7 @@ mod tests {
         assert_eq!(ws.session_dir, dir.path().join("sessions/thr_1"));
         assert_eq!(
             ws.system_prompt_file,
-            dir.path().join("sessions/thr_1/system-prompt.md")
+            Some(dir.path().join("sessions/thr_1/system-prompt.md"))
         );
         assert_eq!(
             ws.mcp_config,
@@ -227,7 +228,7 @@ mod tests {
         assert!(!ws.root.join(".agy").exists());
 
         assert_eq!(
-            fs::read_to_string(&ws.system_prompt_file).unwrap(),
+            fs::read_to_string(ws.system_prompt_file.as_ref().unwrap()).unwrap(),
             "You are a helpful editor."
         );
         let mcp: serde_json::Value =
@@ -259,7 +260,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            fs::read_to_string(&ws.system_prompt_file).unwrap(),
+            fs::read_to_string(ws.system_prompt_file.as_ref().unwrap()).unwrap(),
             "Updated editor persona."
         );
         assert_eq!(fs::read_dir(&ws.root).unwrap().count(), 0);
@@ -288,7 +289,7 @@ mod tests {
             "ACP MCP servers are injected inline via session/new.mcpServers, not .agents/mcp_config.json"
         );
         assert_eq!(
-            fs::read_to_string(&ws.system_prompt_file).unwrap(),
+            fs::read_to_string(ws.system_prompt_file.as_ref().unwrap()).unwrap(),
             "ACP prompt v1"
         );
 

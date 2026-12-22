@@ -18,7 +18,6 @@ pub struct Machine {
     next_rpc_id: u64,
     handshake: Handshake,
     load_session_supported: bool,
-    pending_initial_prompt: bool,
     pending_config_rpcs: BTreeSet<u64>,
     queued_turn: Option<QueuedTurn>,
     active_turn: Option<ActiveTurn>,
@@ -105,7 +104,6 @@ impl Machine {
             next_rpc_id: 1,
             handshake: Handshake::Idle,
             load_session_supported: false,
-            pending_initial_prompt: false,
             pending_config_rpcs: BTreeSet::new(),
             queued_turn: None,
             active_turn: None,
@@ -332,6 +330,7 @@ impl Machine {
                             &resume_id,
                             &self.config.cwd,
                             &self.config.mcp_servers,
+                            self.config.session_meta.as_ref(),
                         ),
                     );
                 } else {
@@ -371,13 +370,6 @@ impl Machine {
                     );
                     return;
                 };
-
-                self.pending_initial_prompt = !is_load
-                    && self
-                        .config
-                        .initial_system_prompt
-                        .as_deref()
-                        .is_some_and(|s| !s.is_empty());
 
                 event(
                     out,
@@ -566,18 +558,11 @@ impl Machine {
             },
         );
         report(out, IntentRef::Turn(intent_id), IntentState::Sent);
-        let prompt_text = if std::mem::take(&mut self.pending_initial_prompt) {
-            match self
-                .config
-                .initial_system_prompt
-                .as_deref()
-                .filter(|p| !p.is_empty())
-            {
-                Some(prompt) => format!("{prompt}\n\n{}\n\n{text}", super::INSTRUCTIONS_END),
-                None => text,
+        let prompt_text = match self.config.initial_system_prompt.take() {
+            Some(prompt) if !prompt.is_empty() => {
+                format!("{prompt}\n\n{}\n\n{text}", super::INSTRUCTIONS_END)
             }
-        } else {
-            text
+            _ => text,
         };
         write_line(
             out,

@@ -12,7 +12,8 @@ come from `specs/intent.qnt` at the repo root.
   step-1 lockdown the Claude adapter chooses the native flags and supplies empty MCP and
   lockdown settings files; the daemon applies all recipe files and environment
   changes. No prompt or settings content goes on argv (`replace_system_prompt_file` emits
-  `--system-prompt-file`; `system_prompt_file` emits `--append-system-prompt-file`).
+  `--system-prompt-file` with `--system-prompt-snapshot off`, without which `--resume` replays
+  the session's first prompt; `system_prompt_file` emits `--append-system-prompt-file`).
   `acp::plan_launch` never emits
   `--dangerously-skip-permissions` and never edits user global settings. `codex::plan_launch`
   invokes `codex app-server --stdio` with TOML-quoted `-c mcp_servers.*`
@@ -97,11 +98,10 @@ with no per-agent forks:
   `agentCapabilities.loadSession` is true, falling back automatically to `session/new`
   on error -> optional `session/set_config_option` for advertised `model`/`thought_level`
   or `effort`, waiting for all config RPC responses before dispatching `session/prompt`).
-  `session/new` attaches `AcpSessionConfig::session_meta` as `_meta` when `Some` (non-null,
+  Both attach `AcpSessionConfig::session_meta` as `_meta` when `Some` (non-null,
   e.g. `agy`'s `_meta.antigravity.systemPrompt.append`). When `initial_system_prompt` is
   set, `Machine` prepends `{prompt}\n\n<!-- meridian:instructions-end -->\n\n{text}` to
-  the first user turn of a brand-new `session/new` session (never on `session/load` resume
-  or Turn 2+).
+  the first turn the process runs, on a new or a loaded session.
   Subsequent turns dispatch `session/prompt` directly; `session/new` errors drop back to
   `Initialized` so the next turn retries `session/new` without re-initializing.
 - **Model discovery (`acp::wire::parse_session_created_result`):** extracts `models` and
