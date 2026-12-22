@@ -125,7 +125,7 @@ async fn main() -> Result<()> {
             let home = resolve_home(home)?;
             let machine_id = config::load_or_create_machine_id(&home)?;
             let logged_in = keychain::load_tokens(&home)?.is_some();
-            let clis = config::detect_clis();
+            let clis = config::detect_clis().await;
             let model_cache = model_discovery::load_cache(&home);
             let local_models = local_llm::discover_local_models(
                 &config::local_endpoints(&home),
@@ -150,9 +150,7 @@ async fn main() -> Result<()> {
                         cli.version.as_deref().unwrap_or("unknown"),
                         cli.verified_isolation
                     );
-                    if let Some(cached) = model_cache.harnesses.get(cli.harness)
-                        && !cached.models.is_empty()
-                    {
+                    if let Some(cached) = model_cache.models_for(&cli) {
                         println!(
                             "    models ({}): {}",
                             cached.models.len(),
@@ -286,7 +284,7 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
     );
 
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
-    let model_discovery = ModelDiscoveryStore::new(home.clone(), machine_id.clone())?;
+    let model_discovery = ModelDiscoveryStore::new(home.clone(), machine_id.clone()).await?;
     sessions.set_model_discovery(Arc::clone(&model_discovery));
     let model_discovery_task =
         model_discovery.spawn_refresh_loop(Arc::clone(&sessions), shutdown_rx.clone());

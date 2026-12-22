@@ -87,6 +87,13 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
   (tolerating missing, empty, or corrupt files) and publishes initial `Vec<InstallationInfo>`
   immediately over a `tokio::sync::watch` channel so `register` never blocks on CLI probes.
   Cache writes are atomic (`temp file -> flush -> sync_all -> rename`).
+- **Detection:** `config::detect_clis` runs `<binary> --version`, bounded to 10 s each. A
+  custom `acp` agent that rejects or never answers it is still advertised, as version
+  `custom`, when its program would launch. Cached models apply only to the command they came
+  from (for `acp`, the whole `MERIDIAN_FLOW_ACP_CMD`), so changing agents never advertises
+  the previous one's models. To run an `agy` outside `PATH` and `~/.local/bin`, set
+  `MERIDIAN_FLOW_AGY_BIN`; through `MERIDIAN_FLOW_ACP_CMD` it runs as generic `acp`, without
+  the isolation plugin.
 - **Probe protocols (bounded to 8 s; each probe leads its own process group on Unix, and the
   group is killed and the leader reaped on completion/error/timeout, so npm-shim grandchildren
   and ACP-started MCP servers don't outlive it):**
@@ -106,7 +113,7 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
     and feed directly into `ModelDiscoveryStore` under `"agy"` or `"acp"` (never overwriting
     `"opencode"`). Each probe `session/new` leaves a native session in the agent's own store
     (agy writes a conversation database per session), so the refresh loop probes `"agy"` or
-    `"acp"` only when the cache has no models for that harness's detected binary version;
+    `"acp"` only when the cache has no models for that harness's detected command and version;
     live captures keep it current after that.
   - `claude`: never probed (`capabilities.models = None`).
   - `local`: refreshed alongside CLI probes via `local_llm::discover_local_models`, updating

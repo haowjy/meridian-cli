@@ -52,6 +52,9 @@ pub struct DiscoveredHarnessModels {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CachedHarnessModels {
+    /// `DetectedCli::binary` the models came from; another binary's models never apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary_version: Option<String>,
     #[serde(default)]
@@ -67,6 +70,40 @@ pub struct CachedHarnessModels {
 pub struct ModelCache {
     #[serde(default)]
     pub harnesses: BTreeMap<String, CachedHarnessModels>,
+}
+
+impl ModelCache {
+    /// Last known non-empty models for `cli`, possibly from an older version of it.
+    pub fn models_for(&self, cli: &DetectedCli) -> Option<&CachedHarnessModels> {
+        self.harnesses.get(cli.harness).filter(|entry| {
+            !entry.models.is_empty() && entry.binary.as_deref() == Some(cli.binary.as_str())
+        })
+    }
+
+    /// Stores what `cli` reported and returns whether anything changed. An empty list
+    /// keeps the last known models.
+    fn record(&mut self, cli: &DetectedCli, discovered: DiscoveredHarnessModels) -> bool {
+        let normalized = normalize_discovered(discovered);
+        let unchanged = self.models_for(cli).is_some_and(|existing| {
+            existing.models == normalized.models
+                && existing.model_names == normalized.model_names
+                && existing.binary_version == cli.version
+        });
+        if normalized.models.is_empty() || unchanged {
+            return false;
+        }
+        self.harnesses.insert(
+            cli.harness.to_owned(),
+            CachedHarnessModels {
+                binary: Some(cli.binary.clone()),
+                binary_version: cli.version.clone(),
+                discovered_at_unix_secs: now_unix_secs(),
+                models: normalized.models,
+                model_names: normalized.model_names,
+            },
+        );
+        true
+    }
 }
 
 pub fn cache_path(home: &Path) -> PathBuf {
@@ -157,6 +194,44 @@ async fn kill_and_reap(child: &mut Child) {
         }
     }
     let _ = child.kill().await;
+}
+
+/// Runs `cmd` to completion with no stdin and returns its stdout, failing on a nonzero exit
+/// or when `timeout` passes.
+pub(crate) async fn probe_stdout(
+    cmd: &mut Command,
+    label: &str,
+    timeout: Duration,
+) -> Result<String> {
+    let mut child = spawn_probe(
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .with_context(|| format!("spawning {label}"))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .with_context(|| format!("missing stdout on {label}"))?;
+
+    let probe_res = tokio::time::timeout(timeout, async {
+        let mut buf = Vec::new();
+        stdout.read_to_end(&mut buf).await?;
+        let status = child.wait().await?;
+        if !status.success() {
+            bail!("{label} exited with status {status}");
+        }
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    })
+    .await;
+
+    drop(stdout);
+    kill_and_reap(&mut child).await;
+
+    match probe_res {
+        Ok(res) => res,
+        Err(_) => bail!("{label} timed out after {timeout:?}"),
+    }
 }
 
 struct TempDirGuard(PathBuf);
@@ -421,40 +496,9 @@ pub async fn probe_opencode_models(
     for key in env_remove {
         cmd.env_remove(key);
     }
-    let mut child = spawn_probe(
-        cmd.envs(env)
-            .arg("models")
-            .current_dir(tempdir.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-    )
-    .with_context(|| format!("spawning {binary} models"))?;
-
-    let mut stdout = child
-        .stdout
-        .take()
-        .context("missing stdout on opencode models")?;
-
-    let probe_res = tokio::time::timeout(timeout, async {
-        let mut buf = Vec::new();
-        stdout.read_to_end(&mut buf).await?;
-        let status = child.wait().await?;
-        if !status.success() {
-            bail!("{binary} models exited with status {status}");
-        }
-        let text = String::from_utf8_lossy(&buf);
-        Ok::<DiscoveredHarnessModels, anyhow::Error>(parse_opencode_models_output(&text))
-    })
-    .await;
-
-    drop(stdout);
-    kill_and_reap(&mut child).await;
-
-    match probe_res {
-        Ok(res) => res,
-        Err(_) => bail!("opencode models probe timed out after {timeout:?}"),
-    }
+    cmd.envs(env).arg("models").current_dir(tempdir.path());
+    let text = probe_stdout(&mut cmd, &format!("{binary} models"), timeout).await?;
+    Ok(parse_opencode_models_output(&text))
 }
 
 /// Probes an ACP v1 CLI (`initialize` -> `initialized` -> `session/new` in an isolated temp dir)
@@ -536,8 +580,8 @@ pub struct ModelDiscoveryStore {
 impl ModelDiscoveryStore {
     /// Initializes immediately from `detect_clis()` + `<home>/model-cache.json` without
     /// blocking on any CLI model probe subprocesses.
-    pub fn new(home: PathBuf, machine_id: String) -> Result<Arc<Self>> {
-        let detected = config::detect_clis();
+    pub async fn new(home: PathBuf, machine_id: String) -> Result<Arc<Self>> {
+        let detected = config::detect_clis().await;
         Self::with_detected(home, machine_id, detected)
     }
 
@@ -581,43 +625,28 @@ impl ModelDiscoveryStore {
     /// Records models observed live during a real harness session (such as ACP `session/new`),
     /// persisting to `<home>/model-cache.json` and notifying `ws::run_once` if anything changed.
     pub async fn record_live_models(&self, harness: &str, discovered: DiscoveredHarnessModels) {
-        let normalized = normalize_discovered(discovered);
-        if normalized.models.is_empty() || harness == "claude" {
+        if harness == "claude" {
             return;
         }
         let mut state = self.state.lock().await;
-        let binary_version = state
+        let Some(cli) = state
             .detected
             .iter()
             .find(|c| c.harness == harness)
-            .and_then(|c| c.version.clone());
-        let unchanged = state.cache.harnesses.get(harness).is_some_and(|existing| {
-            existing.models == normalized.models
-                && existing.model_names == normalized.model_names
-                && existing.binary_version == binary_version
-        });
-        if unchanged {
+            .cloned()
+        else {
             return;
+        };
+        if state.cache.record(&cli, discovered) {
+            self.persist_and_publish(&state);
         }
-        state.cache.harnesses.insert(
-            harness.to_owned(),
-            CachedHarnessModels {
-                binary_version,
-                discovered_at_unix_secs: now_unix_secs(),
-                models: normalized.models,
-                model_names: normalized.model_names,
-            },
-        );
-        self.persist_and_publish(&state);
     }
 
     /// Runs one concurrent discovery pass across detected CLIs (`codex`, `opencode`, `agy`, `acp`)
     /// and local OpenAI-compatible endpoints. Probe failures/timeouts preserve the harness's
     /// last known cached models.
     pub async fn refresh_all(&self, sessions: &SessionManager, probe_timeout: Duration) {
-        let detected = tokio::task::spawn_blocking(config::detect_clis)
-            .await
-            .unwrap_or_default();
+        let detected = config::detect_clis().await;
 
         let codex_cli = detected.iter().find(|c| c.harness == "codex").cloned();
         let opencode_cli = detected.iter().find(|c| c.harness == "opencode").cloned();
@@ -625,19 +654,18 @@ impl ModelDiscoveryStore {
         let acp_cli = detected.iter().find(|c| c.harness == "acp").cloned();
         // Each ACP probe leaves a native session in the agent's own store (agy keeps a
         // conversation database per `session/new`), so probe only when nothing is cached for
-        // this binary version; live `session/new` captures keep the cache current after that.
+        // this command and version; live `session/new` captures keep the cache current after that.
         let (agy_cached, acp_cached) = {
             let state = self.state.lock().await;
-            let is_cached = |harness: &str, cli: Option<&DetectedCli>| {
-                cli.is_some_and(|c| {
-                    state.cache.harnesses.get(harness).is_some_and(|entry| {
-                        !entry.models.is_empty() && entry.binary_version == c.version
-                    })
-                })
+            let is_cached = |cli: &DetectedCli| {
+                state
+                    .cache
+                    .models_for(cli)
+                    .is_some_and(|entry| entry.binary_version == cli.version)
             };
             (
-                is_cached("agy", agy_cli.as_ref()),
-                is_cached("acp", acp_cli.as_ref()),
+                agy_cli.as_ref().is_some_and(is_cached),
+                acp_cli.as_ref().is_some_and(is_cached),
             )
         };
         let agy_cmd = agy_cli
@@ -699,19 +727,15 @@ impl ModelDiscoveryStore {
             .update_local_model_endpoints(local_discovered.model_endpoints)
             .await;
 
-        let mut results: Vec<(&str, Option<String>, Result<DiscoveredHarnessModels>)> = Vec::new();
-        if let (Some(cli), Some(res)) = (codex_cli, codex_res) {
-            results.push(("codex", cli.version, res));
-        }
-        if let (Some(cli), Some(res)) = (opencode_cli, opencode_res) {
-            results.push(("opencode", cli.version, res));
-        }
-        if let (Some(cli), Some(res)) = (agy_cli, agy_res) {
-            results.push(("agy", cli.version, res));
-        }
-        if let (Some(cli), Some(res)) = (acp_cli, acp_res) {
-            results.push(("acp", cli.version, res));
-        }
+        let results = [
+            (codex_cli, codex_res),
+            (opencode_cli, opencode_res),
+            (agy_cli, agy_res),
+            (acp_cli, acp_res),
+        ]
+        .into_iter()
+        .filter_map(|(cli, res)| Some((cli?, res?)))
+        .collect();
 
         self.apply_refresh_results(detected, results, local_discovered.models)
             .await;
@@ -720,7 +744,7 @@ impl ModelDiscoveryStore {
     async fn apply_refresh_results(
         &self,
         detected: Vec<DetectedCli>,
-        probe_results: Vec<(&str, Option<String>, Result<DiscoveredHarnessModels>)>,
+        probe_results: Vec<(DetectedCli, Result<DiscoveredHarnessModels>)>,
         local_models: Vec<String>,
     ) {
         let mut state = self.state.lock().await;
@@ -728,35 +752,13 @@ impl ModelDiscoveryStore {
         state.local_models = local_models;
 
         let mut cache_changed = false;
-        let now = now_unix_secs();
 
-        for (harness, binary_version, res) in probe_results {
+        for (cli, res) in probe_results {
             match res {
-                Ok(discovered) => {
-                    let normalized = normalize_discovered(discovered);
-                    if normalized.models.is_empty() {
-                        continue;
-                    }
-                    let unchanged = state.cache.harnesses.get(harness).is_some_and(|existing| {
-                        existing.models == normalized.models
-                            && existing.model_names == normalized.model_names
-                            && existing.binary_version == binary_version
-                    });
-                    if !unchanged {
-                        state.cache.harnesses.insert(
-                            harness.to_owned(),
-                            CachedHarnessModels {
-                                binary_version,
-                                discovered_at_unix_secs: now,
-                                models: normalized.models,
-                                model_names: normalized.model_names,
-                            },
-                        );
-                        cache_changed = true;
-                    }
-                }
+                Ok(discovered) => cache_changed |= state.cache.record(&cli, discovered),
                 Err(err) => {
                     // Preserve last known cached models on probe failure or timeout.
+                    let harness = cli.harness;
                     eprintln!("meridian-flow: model discovery for {harness} failed: {err:#}");
                 }
             }
@@ -987,6 +989,7 @@ anthropic/claude-opus-5-5
         cache.harnesses.insert(
             "codex".into(),
             CachedHarnessModels {
+                binary: Some("codex".into()),
                 binary_version: Some("codex-cli 0.179.0".into()),
                 discovered_at_unix_secs: 1_700_000_000,
                 models: vec!["gpt-5.4".into(), "o4-mini".into()],
@@ -1141,6 +1144,7 @@ done
         seed_cache.harnesses.insert(
             "codex".into(),
             CachedHarnessModels {
+                binary: Some("codex".into()),
                 binary_version: Some("0.179".into()),
                 discovered_at_unix_secs: 100,
                 models: vec!["gpt-5.4".into()],
@@ -1195,11 +1199,7 @@ done
         store
             .apply_refresh_results(
                 detected.clone(),
-                vec![(
-                    "codex",
-                    Some("0.179".into()),
-                    Err(anyhow::anyhow!("timeout")),
-                )],
+                vec![(detected[0].clone(), Err(anyhow::anyhow!("timeout")))],
                 vec![],
             )
             .await;
@@ -1267,5 +1267,25 @@ done
             on_disk.harnesses["acp"].models,
             vec!["custom-model".to_owned()]
         );
+    }
+
+    #[test]
+    fn cached_models_apply_only_to_the_command_they_came_from() {
+        let acp = |command: &str, version: &str| DetectedCli {
+            harness: "acp",
+            binary: command.into(),
+            version: Some(version.into()),
+            verified_isolation: false,
+        };
+        let discovered = DiscoveredHarnessModels {
+            models: vec!["model-a".into()],
+            model_names: BTreeMap::new(),
+        };
+        let mut cache = ModelCache::default();
+        assert!(cache.record(&acp("npx agent-a", "11.0.0"), discovered.clone()));
+        assert!(!cache.record(&acp("npx agent-a", "11.0.0"), discovered));
+
+        assert!(cache.models_for(&acp("npx agent-a", "11.1.0")).is_some());
+        assert!(cache.models_for(&acp("npx agent-b", "11.0.0")).is_none());
     }
 }

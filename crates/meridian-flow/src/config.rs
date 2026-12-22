@@ -5,6 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 use anyhow::{Context, Result};
@@ -20,6 +21,8 @@ pub const DEFAULT_LOCAL_ENDPOINTS: &[&str] = &[
     "http://127.0.0.1:8080/v1",
     "http://127.0.0.1:8000/v1",
 ];
+
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default, Deserialize)]
 struct UserConfig {
@@ -140,6 +143,8 @@ pub fn os_name() -> &'static str {
 #[derive(Debug, Clone)]
 pub struct DetectedCli {
     pub harness: &'static str,
+    /// What identifies the CLI: its binary, or the whole `MERIDIAN_FLOW_ACP_CMD` for `acp`
+    /// (`npx agent-a` and `npx agent-b` are different agents).
     pub binary: String,
     pub version: Option<String>,
     pub verified_isolation: bool,
@@ -185,6 +190,17 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Whether spawning `program` would find an executable: `PATH` lookup for a bare name,
+/// the file itself for anything with a directory part.
+fn is_launchable(program: &str) -> bool {
+    let path = Path::new(program);
+    if path.components().count() > 1 {
+        is_executable_file(path)
+    } else {
+        find_in_path(program).is_some()
+    }
 }
 
 /// Resolves the `agy` binary path without spawning a subprocess
@@ -244,9 +260,11 @@ pub fn opencode_binary() -> String {
     "opencode".into()
 }
 
-pub fn detect_clis() -> Vec<DetectedCli> {
+/// Finds installed CLIs by running `<binary> --version`, each bounded by
+/// `VERSION_PROBE_TIMEOUT` so a CLI that never answers can't hold up startup.
+pub async fn detect_clis() -> Vec<DetectedCli> {
     let mut found = Vec::new();
-    if let Some(version) = probe_cli_version("claude") {
+    if let Some(version) = probe_cli_version("claude").await {
         found.push(DetectedCli {
             harness: "claude",
             binary: "claude".into(),
@@ -256,7 +274,7 @@ pub fn detect_clis() -> Vec<DetectedCli> {
     }
 
     let codex_bin = codex_binary();
-    if let Some(version) = probe_cli_version(&codex_bin) {
+    if let Some(version) = probe_cli_version(&codex_bin).await {
         found.push(DetectedCli {
             harness: "codex",
             binary: codex_bin,
@@ -268,7 +286,7 @@ pub fn detect_clis() -> Vec<DetectedCli> {
     }
 
     let opencode_bin = opencode_binary();
-    if let Some(version) = probe_cli_version(&opencode_bin) {
+    if let Some(version) = probe_cli_version(&opencode_bin).await {
         found.push(DetectedCli {
             harness: "opencode",
             binary: opencode_bin,
@@ -278,7 +296,7 @@ pub fn detect_clis() -> Vec<DetectedCli> {
     }
 
     let agy_bin = agy_binary();
-    if let Some(version) = probe_cli_version(&agy_bin) {
+    if let Some(version) = probe_cli_version(&agy_bin).await {
         found.push(DetectedCli {
             harness: "agy",
             binary: agy_bin,
@@ -287,13 +305,19 @@ pub fn detect_clis() -> Vec<DetectedCli> {
         });
     }
 
-    if let Some((acp_bin, _)) = acp_command() {
-        let acp_version = probe_cli_version(&acp_bin)
-            .or_else(|| Path::new(&acp_bin).is_file().then(|| "custom".into()));
-        if let Some(version) = acp_version {
+    if let Some((program, args)) = acp_command() {
+        // Custom agents often reject `--version` or start serving instead of answering it.
+        let version = match probe_cli_version(&program).await {
+            None if is_launchable(&program) => Some("custom".into()),
+            version => version,
+        };
+        if let Some(version) = version {
             found.push(DetectedCli {
                 harness: "acp",
-                binary: acp_bin,
+                binary: std::iter::once(program)
+                    .chain(args)
+                    .collect::<Vec<_>>()
+                    .join(" "),
                 version: Some(version),
                 verified_isolation: false,
             });
@@ -303,12 +327,14 @@ pub fn detect_clis() -> Vec<DetectedCli> {
     found
 }
 
-fn probe_cli_version(binary: &str) -> Option<String> {
-    let out = Command::new(binary).arg("--version").output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
+async fn probe_cli_version(binary: &str) -> Option<String> {
+    let text = crate::model_discovery::probe_stdout(
+        tokio::process::Command::new(binary).arg("--version"),
+        &format!("{binary} --version"),
+        VERSION_PROBE_TIMEOUT,
+    )
+    .await
+    .ok()?;
     let first_line = text.lines().next().unwrap_or("").trim();
     if first_line.is_empty() {
         Some("unknown".into())
@@ -329,9 +355,7 @@ pub fn build_installations_from_detected(
         let installation_id = load_or_create_installation_id(home, cli.harness)?;
         let (models, model_names) = if cli.harness == "claude" {
             (None, BTreeMap::new())
-        } else if let Some(entry) = cached_models.harnesses.get(cli.harness)
-            && !entry.models.is_empty()
-        {
+        } else if let Some(entry) = cached_models.models_for(cli) {
             (Some(entry.models.clone()), entry.model_names.clone())
         } else {
             (None, BTreeMap::new())
@@ -552,6 +576,7 @@ local_endpoints = ["http://ignored:9999/v1"]
         cache.harnesses.insert(
             "agy".into(),
             crate::model_discovery::CachedHarnessModels {
+                binary: Some("agy".into()),
                 binary_version: Some("1.6.1".into()),
                 discovered_at_unix_secs: 100,
                 models: vec!["gemini-4-neon".into()],
@@ -561,6 +586,7 @@ local_endpoints = ["http://ignored:9999/v1"]
         cache.harnesses.insert(
             "acp".into(),
             crate::model_discovery::CachedHarnessModels {
+                binary: Some("/opt/custom-acp".into()),
                 binary_version: Some("custom".into()),
                 discovered_at_unix_secs: 100,
                 models: vec!["custom-model".into()],
@@ -604,5 +630,20 @@ local_endpoints = ["http://ignored:9999/v1"]
         assert_eq!(acp.capabilities.resume, Some(true));
         assert_eq!(acp.capabilities.models, Some(vec!["custom-model".into()]));
         assert_ne!(agy.installation_id, acp.installation_id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_launchable_follows_path_for_bare_names_and_the_file_otherwise() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent");
+        fs::write(&file, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_launchable(file.to_str().unwrap()));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_launchable(file.to_str().unwrap()));
+        assert!(is_launchable("sh"));
+        assert!(!is_launchable("meridian-flow-no-such-agent"));
     }
 }
