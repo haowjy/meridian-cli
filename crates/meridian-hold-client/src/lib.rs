@@ -92,7 +92,8 @@ pub fn socket_path_for_log(socket_dir: &Path, log: &Path) -> PathBuf {
 
 /// Spawns `meridian-hold`, polls for admission while watching for early holder exit,
 /// drops the launcher lock once admission settles, and reaps the holder child in the
-/// background when it exits so no zombies accumulate.
+/// background when it exits so no zombies accumulate. A holder that isn't admitted is
+/// killed, because its caller never gets a `Writer` to stop it with.
 pub async fn spawn_and_admit(
     holder: &Path,
     log: &Path,
@@ -106,7 +107,12 @@ pub async fn spawn_and_admit(
     let admitted = admit_spawned(&mut child, log, endpoint, timeout).await;
     // The holder owns the run log lock from here on.
     drop(_lock);
-    tokio::task::spawn_blocking(move || {
+    if admitted.is_err() {
+        let _ = child.kill();
+    }
+    // Not `spawn_blocking`: a runtime waits for its blocking tasks when it shuts down, so a
+    // CLI that ignores its closed stdin would keep the caller from exiting.
+    std::thread::spawn(move || {
         let _ = child.wait();
     });
     admitted
