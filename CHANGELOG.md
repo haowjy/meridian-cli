@@ -6,6 +6,25 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-22
+
+### Upgrade notes
+- `explorer` and `web-researcher` come from packages now; a project that installs neither needs `meridian mars add haowjy/meridian-base`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#explorer-and-web-researcher-come-from-packages).
+- Bundled `mars-agents` updated from `0.50.9` to `0.51.0`. Run `meridian mars sync` once per project and commit `mars.lock`: it rewrites the copies of skills marked `model-invocable: false`. Update Meridian for everyone who shares the project. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-0510-skills-only-some-agents-get).
+
+### Added
+- `meridian mars sync` warns when a project's agent uses a skill that only your user level (`~/.mars`) supplies, because it is missing for everyone else.
+
+### Changed
+- A skill with `model-invocable: false` can be loaded by the agents that list it. Before, the harness hid it from them too.
+- The built-in `session-miner` has the same prompt and permissions as [meridian-base](https://github.com/haowjy/meridian-base)'s. Its shell is allowed, apart from `git checkout`, `git switch` and `git stash`, and it never stops to ask for approval.
+
+### Removed
+- The built-in `explorer` and `web-researcher` agents. A package's or your own copy now runs under those names without `spawn.builtin_agents = false`.
+
+### Fixed
+- Codex respects `model-invocable: false`. Mars wrote the setting to a file Codex does not read.
+
 ## [0.42.10] - 2026-12-22
 
 ### Upgrade notes
