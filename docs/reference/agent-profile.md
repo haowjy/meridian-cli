@@ -271,10 +271,12 @@ the harness's skill list. That is the default, `experimental.skill_delivery = "i
 instead delivers one line per skill with its `SKILL.md` path
 ([experimental skill delivery](configuration.md)).
 
-A loaded skill ignores the skill's own `model-invocable`: `false` keeps it out of the harness's
-skill list, and a loaded skill still arrives in full, so `model-invocable: false` plus `load`
-gives one agent a skill no other agent sees. An `available` skill with `model-invocable: false` is
-named in the listing but the harness won't load it.
+Set `model-invocable: false` on a skill that only some agents should have, and list it in those
+agents' `skills`. They get it under `load` and under `available`, and other agents don't have it in
+their `# Available Skills`. A harness has one skill list for all its agents, though, so the
+skill stays on that list, where any agent can load it, while an agent there lists it under `available`, or under
+`load` when Mars also writes that agent's native file. See
+[`model-invocable`](https://github.com/haowjy/mars-agents/blob/main/docs/config/skill-compilation.md#model-invocable).
 
 An exact `--continue` recomposes the system prompt from the launch snapshot, so edits to a profile
 or skill apply on the next fresh launch, not mid-conversation. `--fork` keeps that identity too,
