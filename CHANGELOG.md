@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.1] - 2026-12-22
+
+### Changed
+- Bundled `session-miner` agent now denies 10 additional built-in tool capabilities (`web`, `agent`, `task`, `notebook`, `workflow`, `cron`, `notifications`, `worktree`, `remote_trigger`, `schedule_wakeup`) to match `meridian-base v0.35.3` and keep session-mining spawns read-only and lean.
+
 ## [0.43.0] - 2026-12-22
 
 ### Upgrade notes
