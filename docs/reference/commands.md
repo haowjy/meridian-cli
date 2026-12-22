@@ -77,7 +77,7 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn children [ID]` | Direct children of a spawn (default: this one) |
 | `meridian spawn tree [REF] [--work SLUG] [--depth N\|all] [--all-skills]` | A primary and the spawns under it (default: this session's primary), deeper levels counted as `(+N nested)`; `--work` alone shows every primary the item's spawns ran under. See [See what a session spawned](../spawning.md#see-what-a-session-spawned) |
 | `meridian spawn trace [IDS...] [--work SLUG] [--checkout PATH]` | The current work item's spawns as Markdown for a pull request, grouped under the primary that ran them; labels come only from `--goal` or `--desc`, never prompt text. `IDS` traces exactly those spawns and their descendants |
-| `meridian spawn subagents [NAME]` | Recommendations for a spawning session (its declared list or the built-ins) and what each runs on; `NAME` shows one; `--all` lists every installed agent (an error with a `NAME`) |
+| `meridian spawn subagents [NAME]` | Recommendations for a spawning session (its declared list or the built-in `session-miner`) and what each runs on; `NAME` shows one; `--all` lists every installed agent (an error with a `NAME`) |
 | `meridian spawn cancel ID` | Cancel a running spawn (`--force` for a primary); inside a session, only itself or its descendants |
 | `meridian spawn cancel-all` | Cancel running descendants without cancelling the caller; `--work SLUG`, `--include-primaries`, terminal-only `--include-others` |
 | `meridian spawn done [ID]` | Inside a child: close when its turn ends |

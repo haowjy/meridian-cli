@@ -91,7 +91,7 @@ winner sync recorded (serving host winners from `--provided-root` in place, and 
 only for unrecorded names). With `spawn.builtin_agents = false`, every one of these calls also
 passes `--exclude-provided` for `session-miner`, bringing a package
 or user-level copy back everywhere; Mars keeps a sync's exclusions in `.mars/machine.lock`, so a
-plain `mars sync` leaves them out too. `meridian skills` reads the skills from the wheel.
+plain `mars sync` leaves it out too. `meridian skills` reads the skills from the wheel.
 
 - Kind: files
 - Paths: `src/meridian/mars`, `src/meridian/lib/bundled_skills.py`, `src/meridian/cli/mars_passthrough.py`

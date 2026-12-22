@@ -276,9 +276,11 @@ lookup and in the native agent files `meridian mars sync` writes (`.agy/agents/`
 2. your own `~/.mars/.mars-src/agents/`
 3. Meridian's built-in agents
 4. the project's installed packages
-5. your user-level (`~/.mars`) packages A file you committed in a target folder
+5. your user-level (`~/.mars`) packages
+
+A file you committed in a target folder
 (`.claude/agents/session-miner.md`) is left alone by sync, but `meridian spawn` never reads target
-folders: it runs the package's copy, else the built-in. To make Claude's agent tool and
+folders: it runs the first match in the list above. To make Claude's agent tool and
 `meridian spawn` run your file, move it into `.mars-src/` with
 `meridian mars adopt .claude/agents/session-miner.md`.
 
@@ -311,8 +313,8 @@ and syncs, with the setting on or off.
 The setting leaves `inbox-router` alone, since meridian-comms routes the inbox through it by name,
 and it leaves Meridian's skills alone. It is unrelated to `[harness.<h>] allow_builtin_agents`,
 which is about a harness's own subagent feature. Mars remembers the setting from the last
-`meridian mars sync`, so a plain `mars sync` run without Meridian keeps the three excluded
-until a `meridian mars sync` with the setting on brings them back.
+`meridian mars sync`, so a plain `mars sync` run without Meridian keeps `session-miner` excluded
+until a `meridian mars sync` with the setting on brings it back.
 
 ### The inbox router
 

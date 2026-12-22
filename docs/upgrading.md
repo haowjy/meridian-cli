@@ -12,9 +12,9 @@ One section per Meridian release, newest first. Each topic under a release says 
   0.34 ships both. In a project where nothing installs them, `meridian spawn -a explorer` fails with
   "agent `explorer` not found": run `meridian mars add haowjy/meridian-base`, write your own in
   `.mars-src/agents/`, or omit `-a` for a general spawn.
-- **Why.** Built-in agents outrank packages so that their prompts match the installed Meridian's
-  commands. These two use no Meridian commands, and their short built-in prompts hid the packages'
-  fuller ones.
+- **Why.** Built-in agents outrank packages, so each one hides every package's agent of that name.
+  The short built-in prompts for these two hid the packages' fuller ones. `session-miner` stays for
+  installs with no packages.
 
 The built-in `session-miner` now has the same prompt and permissions as meridian-base's: its shell is
 allowed, apart from commands that move a git checkout, and it never stops to ask for approval.

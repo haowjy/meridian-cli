@@ -64,13 +64,13 @@ instead, see [Built-in agents](reference/configuration.md#built-in-agents).
 
 Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
 Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn.
-The built-ins don't pin a model. Set `default_model` under `[settings]` in `mars.toml` to
-pick your default rather than inheriting the harness's. Set a Mars `[agents.explorer]`
+The built-in doesn't pin a model. Set `default_model` under `[settings]` in `mars.toml` to
+pick your default rather than inheriting the harness's. Set a Mars `[agents.session-miner]`
 overlay to pick a cheaper model for just that agent:
 
 ```toml
 # mars.toml, if haiku runs on a harness you have set up
-[agents.explorer]
+[agents.session-miner]
 model = "haiku"
 ```
 
