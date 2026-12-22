@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.10] - 2026-12-22
+
+### Upgrade notes
+- A project that uses `exclude` on a dependency may gain agents and skills on its next `meridian mars sync`: the ones that package takes from its own dependencies. To take only some items of a package, list them with `agents` or `skills`. See [filter mode rules](https://github.com/haowjy/mars-agents/blob/main/docs/config/mars-toml.md#filter-mode-rules).
+
+### Fixed
+- Bundled `mars-agents` updated from `0.50.6` to `0.50.9`.
+- `exclude` on a dependency leaves out only the items it names. It also used to drop everything the package takes from its own dependencies.
+- A project no longer changes the version of your user-level packages (`~/.mars`), and its agents no longer pull in a skill you filtered out of them. A skill missing for that reason gets a warning.
+- An error about a user-level package says so and names the command to run.
+- `meridian mars sync` no longer warns when your user-level copy of an item gives way to an identical one in the project.
+
 ## [0.42.9] - 2026-12-22
 
 ### Fixed
