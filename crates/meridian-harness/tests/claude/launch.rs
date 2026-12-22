@@ -10,6 +10,7 @@ fn request(session: NativeSession) -> LaunchRequest {
         model: Some("claude-haiku-5-5".into()),
         effort: Some("high".into()),
         session,
+        replace_system_prompt_file: None,
         system_prompt_file: Some("/state/runs/1/system-prompt.md".into()),
         agent: Some("coder".into()),
         permission_mode: PermissionMode::Default,
@@ -135,6 +136,7 @@ fn flow_writer_login_launch_isolates_tools_and_preserves_keychain_auth() {
         model: None,
         effort: None,
         session: NativeSession::New { id: None },
+        replace_system_prompt_file: Some("/run/flow/sessions/thr_1/system-prompt.md".into()),
         system_prompt_file: None,
         agent: None,
         permission_mode: PermissionMode::DontAsk,
@@ -143,9 +145,9 @@ fn flow_writer_login_launch_isolates_tools_and_preserves_keychain_auth() {
         tools: Some(Vec::new()),
         allowed_tools: vec!["mcp__flow__*".into()],
         disallowed_tools: Vec::new(),
-        mcp_config: Some("/run/flow/mcp.json".into()),
+        mcp_config: Some("/run/flow/sessions/thr_1/mcp-config.json".into()),
         strict_mcp_config: true,
-        setting_sources: Some("project".into()),
+        setting_sources: Some(String::new()),
         settings_file: None,
         lockdown_dir: None,
         prompt_cache: PromptCache::HarnessDefault,
@@ -164,10 +166,12 @@ fn flow_writer_login_launch_isolates_tools_and_preserves_keychain_auth() {
             "stream-json",
             "--verbose",
             "--include-partial-messages",
+            "--system-prompt-file",
+            "/run/flow/sessions/thr_1/system-prompt.md",
             "--setting-sources",
-            "project",
+            "",
             "--mcp-config",
-            "/run/flow/mcp.json",
+            "/run/flow/sessions/thr_1/mcp-config.json",
             "--strict-mcp-config",
             "--permission-mode",
             "dontAsk",
@@ -177,6 +181,7 @@ fn flow_writer_login_launch_isolates_tools_and_preserves_keychain_auth() {
             "mcp__flow__*",
         ]
     );
+    assert!(!args.contains(&"--append-system-prompt-file"));
     assert!(!args.contains(&"--bare"));
     assert!(!args.contains(&"--permission-prompt-tool"));
     assert!(!recipe.env.contains_key("CLAUDE_CONFIG_DIR"));

@@ -339,6 +339,7 @@ impl Machine {
                             &resume_id,
                             &self.config.cwd,
                             self.config.model.as_deref(),
+                            self.config.base_instructions.as_deref(),
                         ),
                     );
                 } else {
@@ -459,7 +460,12 @@ impl Machine {
         };
         write_line(
             out,
-            wire::thread_start_request(next_id, &self.config.cwd, self.config.model.as_deref()),
+            wire::thread_start_request(
+                next_id,
+                &self.config.cwd,
+                self.config.model.as_deref(),
+                self.config.base_instructions.as_deref(),
+            ),
         );
     }
 

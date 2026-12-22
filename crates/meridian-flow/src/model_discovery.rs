@@ -505,7 +505,7 @@ pub async fn probe_acp_models(
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
 
-        let session_new = acp_wire::session_new_request(2, tempdir.path(), &[]);
+        let session_new = acp_wire::session_new_request(2, tempdir.path(), &[], None);
         stdin.write_all(session_new.as_bytes()).await?;
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
@@ -692,18 +692,20 @@ impl ModelDiscoveryStore {
         };
         let opencode_fut = async {
             match &opencode_cli {
-                Some(cli) => Some(match crate::session::opencode_isolation_env(&self.home) {
-                    Ok(env) => {
-                        probe_opencode_models(
-                            &cli.binary,
-                            &env,
-                            crate::session::OPENCODE_ENV_REMOVE,
-                            probe_timeout,
-                        )
-                        .await
-                    }
-                    Err(err) => Err(err),
-                }),
+                Some(cli) => Some(
+                    match crate::session::opencode_isolation_env(&self.home, None) {
+                        Ok(env) => {
+                            probe_opencode_models(
+                                &cli.binary,
+                                &env,
+                                crate::session::OPENCODE_ENV_REMOVE,
+                                probe_timeout,
+                            )
+                            .await
+                        }
+                        Err(err) => Err(err),
+                    },
+                ),
                 None => None,
             }
         };

@@ -364,6 +364,7 @@ async fn prepare(
         session: NativeSession::New {
             id: Some(native.to_string()),
         },
+        replace_system_prompt_file: None,
         system_prompt_file: system_prompt.as_ref().map(|hash| inputs.join(hash)),
         agent: Some(request.agent.clone()),
         permission_mode: PermissionMode::Default,

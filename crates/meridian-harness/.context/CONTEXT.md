@@ -11,7 +11,9 @@ come from `specs/intent.qnt` at the repo root.
   launch request to a `Recipe`. The environment is a launch-only projection, not journaled. In the
   step-1 lockdown the Claude adapter chooses the native flags and supplies empty MCP and
   lockdown settings files; the daemon applies all recipe files and environment
-  changes. No prompt or settings content goes on argv. `acp::plan_launch` never emits
+  changes. No prompt or settings content goes on argv (`replace_system_prompt_file` emits
+  `--system-prompt-file`; `system_prompt_file` emits `--append-system-prompt-file`).
+  `acp::plan_launch` never emits
   `--dangerously-skip-permissions` and never edits user global settings. `codex::plan_launch`
   invokes `codex app-server --stdio` with TOML-quoted `-c mcp_servers.*`
   overrides and read-only / no-shell lockdown flags when requested.
@@ -89,12 +91,17 @@ One strict generic ACP v1 stdio driver (`acp::Machine`, `acp::plan_launch`,
 `acp::describe`) capability-probed from `initialize` and `session/new` responses,
 with no per-agent forks:
 
-- **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` with explicit
+- **Handshake & system prompt:** lazily boots on the first `Intent::SendTurn` (`initialize` with explicit
   `clientCapabilities: {"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}` ->
   `initialized` -> `session/load` when `resume_session_id` is set and
   `agentCapabilities.loadSession` is true, falling back automatically to `session/new`
   on error -> optional `session/set_config_option` for advertised `model`/`thought_level`
   or `effort`, waiting for all config RPC responses before dispatching `session/prompt`).
+  `session/new` attaches `AcpSessionConfig::session_meta` as `_meta` when `Some` (non-null,
+  e.g. `agy`'s `_meta.antigravity.systemPrompt.append`). When `initial_system_prompt` is
+  set, `Machine` prepends `{prompt}\n\n<!-- meridian:instructions-end -->\n\n{text}` to
+  the first user turn of a brand-new `session/new` session (never on `session/load` resume
+  or Turn 2+).
   Subsequent turns dispatch `session/prompt` directly; `session/new` errors drop back to
   `Initialized` so the next turn retries `session/new` without re-initializing.
 - **Model discovery (`acp::wire::parse_session_created_result`):** extracts `models` and
@@ -131,10 +138,11 @@ for `codex app-server --stdio`:
 - **Framing:** inbound Codex messages omit `"jsonrpc": "2.0"`, so the parser classifies
   responses, notifications, and server-to-client requests by the presence of `id`, `method`,
   `result`, and `error`. Server request IDs start at `0` and are preserved verbatim.
-- **Handshake:** lazily boots on the first `Intent::SendTurn` (`initialize` -> `initialized`
+- **Handshake & system prompt:** lazily boots on the first `Intent::SendTurn` (`initialize` -> `initialized`
   -> `thread/resume` when `resume_thread_id` is set, falling back automatically to
-  `thread/start` on error -> `turn/start`). Notifications outside an active turn are dropped
-  so `thread/resume` history replay never leaks into a new turn.
+  `thread/start` on error -> `turn/start`). Both `thread/start` and `thread/resume` include
+  `baseInstructions` when `CodexSessionConfig::base_instructions` is non-empty. Notifications
+  outside an active turn are dropped so `thread/resume` history replay never leaks into a new turn.
 - **Lockdown & approvals:** `codex::plan_launch` with `lockdown: true` passes
   `-c sandbox_mode="read-only"`, `-c approval_policy="on-request"`,
   `-c features.shell_tool=false`, `-c features.unified_exec=false`,

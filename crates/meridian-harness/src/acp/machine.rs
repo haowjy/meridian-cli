@@ -18,6 +18,7 @@ pub struct Machine {
     next_rpc_id: u64,
     handshake: Handshake,
     load_session_supported: bool,
+    pending_initial_prompt: bool,
     pending_config_rpcs: BTreeSet<u64>,
     queued_turn: Option<QueuedTurn>,
     active_turn: Option<ActiveTurn>,
@@ -104,6 +105,7 @@ impl Machine {
             next_rpc_id: 1,
             handshake: Handshake::Idle,
             load_session_supported: false,
+            pending_initial_prompt: false,
             pending_config_rpcs: BTreeSet::new(),
             queued_turn: None,
             active_turn: None,
@@ -370,6 +372,13 @@ impl Machine {
                     return;
                 };
 
+                self.pending_initial_prompt = !is_load
+                    && self
+                        .config
+                        .initial_system_prompt
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty());
+
                 event(
                     out,
                     HarnessEvent::NativeBound {
@@ -445,7 +454,12 @@ impl Machine {
         };
         write_line(
             out,
-            wire::session_new_request(next_id, &self.config.cwd, &self.config.mcp_servers),
+            wire::session_new_request(
+                next_id,
+                &self.config.cwd,
+                &self.config.mcp_servers,
+                self.config.session_meta.as_ref(),
+            ),
         );
     }
 
@@ -552,7 +566,23 @@ impl Machine {
             },
         );
         report(out, IntentRef::Turn(intent_id), IntentState::Sent);
-        write_line(out, wire::session_prompt_request(rpc_id, session_id, &text));
+        let prompt_text = if std::mem::take(&mut self.pending_initial_prompt) {
+            match self
+                .config
+                .initial_system_prompt
+                .as_deref()
+                .filter(|p| !p.is_empty())
+            {
+                Some(prompt) => format!("{prompt}\n\n{}\n\n{text}", super::INSTRUCTIONS_END),
+                None => text,
+            }
+        } else {
+            text
+        };
+        write_line(
+            out,
+            wire::session_prompt_request(rpc_id, session_id, &prompt_text),
+        );
     }
 
     fn on_permission_request(&mut self, req: PermissionRequest, out: &mut Vec<Output>) {

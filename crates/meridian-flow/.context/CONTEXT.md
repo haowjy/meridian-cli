@@ -1,9 +1,28 @@
 # meridian-flow
 
 Local CLI runner daemon and stdio MCP proxy for Meridian Flow. Connects outbound over
-WSS to Flow, prepares per-chat workspaces under `<home>/workspaces/<cwdKey>/`, and drives
-local harnesses through `meridian-hold` and `meridian-harness` (or in-process HTTP for
-`local`).
+WSS to Flow, keeps per-chat `cwd` workspaces under `<home>/workspaces/<cwdKey>/` clean
+(writing the `agy` isolation plugin there only when `HarnessKind::Acp` runs `agy`), stores
+per-session runtime files (`system-prompt.md`, `mcp-config.json`) under
+`<home>/sessions/<threadId>/`, and drives local harnesses through `meridian-hold` and
+`meridian-harness` (or in-process HTTP for `local`).
+
+## Per-Session System Prompt Delivery & Workspace Layout
+
+`prepare_workspace` never writes `CLAUDE.md`, `AGENTS.md`, or skill trees into
+`<home>/workspaces/<cwdKey>/`. Instead it writes `system-prompt.md` and `mcp-config.json`
+atomically into `<home>/sessions/<threadId>/`, and `SessionManager` delivers `agentPrompt`
+through each harness's native per-session hook (evicting `IdleWarm` to `IdleCold` whenever
+`agentPrompt` changes):
+
+| Harness | System prompt delivery | `cwd` (`workspaces/<cwdKey>/`) |
+|---|---|---|
+| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--setting-sources ""` (replaces coding persona; preserved across `--resume`) | Clean (empty) |
+| `codex` | `thread/start` and `thread/resume` `baseInstructions` | Clean (empty) |
+| `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agent.flow = { mode: "primary", system }` (do not use `agent.build.system`, which is a no-op) | Clean (empty) |
+| `acp` (`agy`) | `session/new` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; preserved on `session/load`) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
+| `acp` (non-`agy`) | Prepended on Turn 1 of a brand-new session (`session/new`) with `<!-- meridian:instructions-end -->` (skipped on `session/load` resume and Turn 2+) | Clean (empty) |
+| `local` | `role: "system"` message in HTTP chat history | Clean (empty) |
 
 ## Tool Isolation & `verifiedIsolation` Matrix
 
@@ -13,7 +32,7 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
 
 | Harness | `verifiedIsolation` | Isolation mechanism | Why `false` (when `false`) |
 |---|---|---|---|
-| `claude` | `true` | `--tools ""`, `--allowedTools mcp__flow__*`, `--strict-mcp-config`, `--setting-sources project`, `PermissionMode::DontAsk` | — |
+| `claude` | `true` | `--tools ""`, `--allowedTools mcp__flow__*`, `--strict-mcp-config`, `--setting-sources ""`, `PermissionMode::DontAsk` | — |
 | `local` | `true` | In-process OpenAI-compatible HTTP client; only Flow MCP tools are exposed | — |
 | `codex` | `false` | `codex app-server --stdio` lockdown flags (`read-only`, `on-request`, shell/web/plugins/apps disabled) + `mcpServer/elicitation/request` allowlist | Codex 0.179 runs `readOnlyHint` MCP tools from `~/.codex/config.toml` without elicitation, and still injects `~/.codex/AGENTS.md`. |
 | `opencode` | `false` | `OPENCODE_CONFIG_DIR=<home>/opencode-config` (empty `{"mcp":{}}`), inherited `OPENCODE_CONFIG` removed (its MCP servers would merge past the overlay), `OPENCODE_DISABLE_PROJECT_CONFIG=1`, `OPENCODE_CONFIG_PROJECT_DISABLE=1`, `OPENCODE_CONFIG_CONTENT` V2 `permissions` denying all 11 built-in file/shell/web/subagent actions (`shell`, `read`, `edit`, `write`, `grep`, `glob`, `list`, `webfetch`, `websearch`, `task`, `subagent`) plus `"mcp": {}`. Never deny `"*"` or `"execute"`, because OpenCode invokes MCP servers through `execute` (`await tools.flow.<tool>()`). | Leaving `execute` enabled still exposes OpenCode's internal `tools.opencode.*`, `tools.automation.*`, and `tools.generate_*` utilities. |

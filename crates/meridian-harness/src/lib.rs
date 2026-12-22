@@ -30,6 +30,7 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub session: NativeSession,
+    pub replace_system_prompt_file: Option<PathBuf>,
     pub system_prompt_file: Option<PathBuf>,
     pub agent: Option<String>,
     pub permission_mode: PermissionMode,

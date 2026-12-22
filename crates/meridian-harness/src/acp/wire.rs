@@ -506,15 +506,23 @@ pub fn initialized_notification() -> String {
     .to_string()
 }
 
-pub fn session_new_request(id: u64, cwd: &Path, mcp_servers: &[AcpMcpServer]) -> String {
+pub fn session_new_request(
+    id: u64,
+    cwd: &Path,
+    mcp_servers: &[AcpMcpServer],
+    meta: Option<&Value>,
+) -> String {
+    let mut params = serde_json::Map::new();
+    params.insert("cwd".into(), json!(cwd.to_string_lossy()));
+    params.insert("mcpServers".into(), json!(mcp_servers));
+    if let Some(meta) = meta.filter(|v| !v.is_null()) {
+        params.insert("_meta".into(), meta.clone());
+    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "method": "session/new",
-        "params": {
-            "cwd": cwd.to_string_lossy(),
-            "mcpServers": mcp_servers,
-        }
+        "params": params,
     })
     .to_string()
 }

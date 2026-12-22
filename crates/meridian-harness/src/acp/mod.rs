@@ -17,6 +17,10 @@ use crate::{Capabilities, Connection, Recipe};
 
 pub const NAME: &str = "acp";
 
+/// Delimiter separating prepended system instructions from the first user turn
+/// on generic ACP CLIs without a native system-prompt channel.
+pub const INSTRUCTIONS_END: &str = "<!-- meridian:instructions-end -->";
+
 /// Environment variable entry matching ACP v1 `session/new.mcpServers[].env`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AcpEnvVar {
@@ -44,7 +48,7 @@ pub struct AcpLaunchRequest {
 }
 
 /// Session-level configuration fed to [`Machine::new`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AcpSessionConfig {
     pub cwd: PathBuf,
     pub mcp_servers: Vec<AcpMcpServer>,
@@ -52,6 +56,11 @@ pub struct AcpSessionConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub resume_session_id: Option<String>,
+    /// Vendor-specific `_meta` object attached to `session/new` params (ignored when `None` or `Value::Null`).
+    pub session_meta: Option<serde_json::Value>,
+    /// Fallback system prompt prepended to the first user turn on a brand-new session (`session/new`).
+    /// Never prepended when resuming an existing session via `session/load`.
+    pub initial_system_prompt: Option<String>,
     pub client_name: String,
     pub client_version: String,
 }
@@ -65,6 +74,8 @@ impl Default for AcpSessionConfig {
             model: None,
             effort: None,
             resume_session_id: None,
+            session_meta: None,
+            initial_system_prompt: None,
             client_name: "meridian-harness".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
         }

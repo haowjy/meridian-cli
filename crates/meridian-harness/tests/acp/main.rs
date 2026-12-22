@@ -83,6 +83,8 @@ fn replays_agy_1_6_1_golden_transcript_end_to_end() {
         model: None,
         effort: Some("low".into()),
         resume_session_id: None,
+        session_meta: None,
+        initial_system_prompt: None,
         client_name: "meridian-probe-p5174".into(),
         client_version: "0.1.0".into(),
     });
@@ -458,6 +460,8 @@ fn session_load_error_automatically_falls_back_to_session_new() {
         model: None,
         effort: None,
         resume_session_id: Some("stale-session-id".into()),
+        session_meta: None,
+        initial_system_prompt: None,
         client_name: "meridian-flow".into(),
         client_version: "0.1.0".into(),
     });
@@ -1208,6 +1212,8 @@ fn replays_opencode_2_6_4_golden_transcript_end_to_end() {
         model: None,
         effort: None,
         resume_session_id: None,
+        session_meta: None,
+        initial_system_prompt: None,
         client_name: "meridian-probe-p5283".into(),
         client_version: "0.1.0".into(),
     });
@@ -1337,6 +1343,8 @@ fn initialize_declares_no_client_fs_or_terminal_capabilities() {
         model: None,
         effort: None,
         resume_session_id: None,
+        session_meta: None,
+        initial_system_prompt: None,
         client_name: "meridian-flow".into(),
         client_version: "0.1.0".into(),
     });
@@ -1420,4 +1428,234 @@ fn parse_session_created_result_prefers_config_options_and_falls_back_to_availab
             ("m-beta".into(), "Beta".into()),
         ])
     );
+}
+
+#[test]
+fn session_new_includes_meta_when_configured_and_omits_when_null_or_none() {
+    let meta = json!({
+        "antigravity": {
+            "systemPrompt": {
+                "append": "You are a literary editor."
+            }
+        }
+    });
+    let mut machine = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        session_meta: Some(meta.clone()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hi".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"jsonrpc": "2.0", "id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    let session_new = written
+        .iter()
+        .find(|m| m["method"] == "session/new")
+        .expect("session/new");
+    assert_eq!(session_new["params"]["_meta"], meta);
+
+    // Value::Null is omitted.
+    let mut null_meta = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        session_meta: Some(Value::Null),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut null_meta,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hi".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut null_meta,
+        stdout(json!({"jsonrpc": "2.0", "id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    let session_new = written
+        .iter()
+        .find(|m| m["method"] == "session/new")
+        .expect("session/new");
+    assert!(session_new["params"].get("_meta").is_none());
+}
+
+#[test]
+fn initial_system_prompt_prepends_only_on_first_turn_of_new_session() {
+    let expected_first = format!(
+        "You are a literary editor.\n\n{}\n\nDraft chapter 1.",
+        acp::INSTRUCTIONS_END
+    );
+
+    // 1. Brand-new session: Turn 1 prepends, Turn 2 does NOT.
+    let mut machine = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        initial_system_prompt: Some("You are a literary editor.".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "Draft chapter 1.".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"jsonrpc": "2.0", "id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "ses_new"}})),
+        &mut written,
+        &mut events,
+    );
+    let prompts: Vec<&str> = written
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| m["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(prompts, vec![expected_first.as_str()]);
+
+    // Complete Turn 1, then send Turn 2.
+    step_machine(
+        &mut machine,
+        stdout(json!({"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}})),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t2".into()),
+            text: "Now tighten the opening.".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    let prompts: Vec<&str> = written
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| m["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        prompts,
+        vec![expected_first.as_str(), "Now tighten the opening."]
+    );
+
+    // 2. Resumed session via session/load: does NOT prepend on Turn 1.
+    let mut resumed = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        resume_session_id: Some("ses_existing".into()),
+        initial_system_prompt: Some("You are a literary editor.".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut resumed,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "Continue scene.".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut resumed,
+        stdout(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "agentCapabilities": { "loadSession": true } }
+        })),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut resumed,
+        stdout(json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "ses_existing"}})),
+        &mut written,
+        &mut events,
+    );
+    let prompts: Vec<&str> = written
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| m["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(prompts, vec!["Continue scene."]);
+
+    // 3. session/load fails and falls back to session/new: DOES prepend on Turn 1.
+    let mut fallback = Machine::new(AcpSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        resume_session_id: Some("ses_stale".into()),
+        initial_system_prompt: Some("You are a literary editor.".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut fallback,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "Draft chapter 1.".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut fallback,
+        stdout(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": { "agentCapabilities": { "loadSession": true } }
+        })),
+        &mut written,
+        &mut events,
+    );
+    // session/load fails -> machine falls back to session/new (id 3).
+    step_machine(
+        &mut fallback,
+        stdout(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "error": { "code": -32000, "message": "session not found" }
+        })),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut fallback,
+        stdout(json!({"jsonrpc": "2.0", "id": 3, "result": {"sessionId": "ses_fresh"}})),
+        &mut written,
+        &mut events,
+    );
+    let prompts: Vec<&str> = written
+        .iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| m["params"]["prompt"][0]["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(prompts, vec![expected_first.as_str()]);
 }

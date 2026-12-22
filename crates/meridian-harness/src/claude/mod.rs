@@ -71,6 +71,9 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
             }
         }
     }
+    if let Some(path) = &request.replace_system_prompt_file {
+        flag(&mut argv, "--system-prompt-file", path.into());
+    }
     if let Some(path) = &request.system_prompt_file {
         flag(&mut argv, "--append-system-prompt-file", path.into());
     }

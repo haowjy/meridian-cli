@@ -121,6 +121,7 @@ pub struct SpawnSpec {
     pub harness: HarnessKind,
     pub thread_id: String,
     pub workspace: PreparedWorkspace,
+    pub agent_prompt: String,
     pub resume_session_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -160,6 +161,8 @@ impl ProcessSpawner for HolderProcessSpawner {
                         Some(id) => NativeSession::Resume { id, fork: false },
                         None => NativeSession::New { id: None },
                     },
+                    replace_system_prompt_file: (!spec.agent_prompt.is_empty())
+                        .then(|| spec.workspace.system_prompt_file.clone()),
                     system_prompt_file: None,
                     agent: None,
                     permission_mode: PermissionMode::DontAsk,
@@ -170,7 +173,7 @@ impl ProcessSpawner for HolderProcessSpawner {
                     disallowed_tools: Vec::new(),
                     mcp_config: Some(spec.workspace.mcp_config.clone()),
                     strict_mcp_config: true,
-                    setting_sources: Some("project".to_string()),
+                    setting_sources: Some(String::new()),
                     settings_file: None,
                     lockdown_dir: None,
                     prompt_cache: PromptCache::FiveMinutes,
@@ -214,7 +217,10 @@ impl ProcessSpawner for HolderProcessSpawner {
                 })
             }
             HarnessKind::OpenCode => {
-                let env = opencode_isolation_env(&self.home)?;
+                let env = opencode_isolation_env(
+                    &self.home,
+                    (!spec.agent_prompt.is_empty()).then_some(spec.agent_prompt.as_str()),
+                )?;
                 acp::plan_launch(&acp::AcpLaunchRequest {
                     program: crate::config::opencode_binary().into(),
                     args: vec!["acp".into()],
@@ -338,9 +344,15 @@ pub const OPENCODE_ENV_REMOVE: &[&str] = &["OPENCODE_CONFIG"];
 /// the launch environment overrides that isolate `opencode acp` from user-global and
 /// workspace MCPs while denying built-in file/shell/web/subagent tools.
 ///
+/// When `agent_prompt` is `Some` and non-empty, sets `default_agent: "flow"` and
+/// `agent.flow.system` so OpenCode replaces its default coding persona.
+///
 /// Must NOT deny `"*"` or `"execute"` because OpenCode exposes MCP servers through its
 /// built-in `execute` tool (`await tools.flow.<tool>()`).
-pub fn opencode_isolation_env(home: &Path) -> Result<BTreeMap<String, OsString>> {
+pub fn opencode_isolation_env(
+    home: &Path,
+    agent_prompt: Option<&str>,
+) -> Result<BTreeMap<String, OsString>> {
     let config_dir = home.join("opencode-config");
     let config_path = config_dir.join("opencode.json");
     let needs_write = match std::fs::read(&config_path) {
@@ -361,11 +373,22 @@ pub fn opencode_isolation_env(home: &Path) -> Result<BTreeMap<String, OsString>>
             })
         })
         .collect();
-    let config_content = serde_json::json!({
-        "permissions": permissions,
-        "mcp": {},
-    })
-    .to_string();
+    let mut config_obj = serde_json::Map::new();
+    if let Some(prompt) = agent_prompt.filter(|p| !p.is_empty()) {
+        config_obj.insert("default_agent".into(), serde_json::json!("flow"));
+        config_obj.insert(
+            "agent".into(),
+            serde_json::json!({
+                "flow": {
+                    "mode": "primary",
+                    "system": prompt,
+                }
+            }),
+        );
+    }
+    config_obj.insert("permissions".into(), serde_json::json!(permissions));
+    config_obj.insert("mcp".into(), serde_json::json!({}));
+    let config_content = serde_json::Value::Object(config_obj).to_string();
 
     let mut env = BTreeMap::new();
     env.insert("OPENCODE_CONFIG_DIR".into(), config_dir.into_os_string());
@@ -382,6 +405,14 @@ pub fn opencode_isolation_env(home: &Path) -> Result<BTreeMap<String, OsString>>
         OsString::from(config_content),
     );
     Ok(env)
+}
+
+pub(crate) fn is_agy_command(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "agy" | "agy.exe" | "agy.cmd"
+    )
 }
 
 #[derive(Clone)]
@@ -485,6 +516,7 @@ fn make_machine(
     harness: HarnessKind,
     thread_id: &str,
     workspace_root: &Path,
+    agent_prompt: &str,
     resume_session_id: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -492,7 +524,23 @@ fn make_machine(
     daemon_ipc: &str,
 ) -> HarnessMachine {
     match harness {
-        HarnessKind::Acp | HarnessKind::OpenCode => {
+        HarnessKind::Acp => {
+            let (session_meta, initial_system_prompt) = if agent_prompt.is_empty() {
+                (None, None)
+            } else if is_agy_command(&crate::config::acp_command().0) {
+                (
+                    Some(serde_json::json!({
+                        "antigravity": {
+                            "systemPrompt": {
+                                "append": agent_prompt,
+                            }
+                        }
+                    })),
+                    None,
+                )
+            } else {
+                (None, Some(agent_prompt.to_owned()))
+            };
             HarnessMachine::Acp(Box::new(acp::Machine::new(acp::AcpSessionConfig {
                 cwd: workspace_root.to_path_buf(),
                 mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
@@ -500,6 +548,22 @@ fn make_machine(
                 model,
                 effort,
                 resume_session_id,
+                session_meta,
+                initial_system_prompt,
+                client_name: "meridian-flow".into(),
+                client_version: env!("CARGO_PKG_VERSION").into(),
+            })))
+        }
+        HarnessKind::OpenCode => {
+            HarnessMachine::Acp(Box::new(acp::Machine::new(acp::AcpSessionConfig {
+                cwd: workspace_root.to_path_buf(),
+                mcp_servers: vec![flow_acp_mcp_server(thread_id, proxy_exe, daemon_ipc)],
+                allowed_mcp_servers: vec!["flow".to_string()],
+                model,
+                effort,
+                resume_session_id,
+                session_meta: None,
+                initial_system_prompt: None,
                 client_name: "meridian-flow".into(),
                 client_version: env!("CARGO_PKG_VERSION").into(),
             })))
@@ -509,6 +573,7 @@ fn make_machine(
                 cwd: workspace_root.to_path_buf(),
                 model,
                 effort,
+                base_instructions: (!agent_prompt.is_empty()).then(|| agent_prompt.to_owned()),
                 resume_thread_id: resume_session_id,
                 allowed_mcp_servers: vec!["flow".to_string()],
                 client_name: "meridian-flow".into(),
@@ -595,18 +660,21 @@ impl SessionManager {
     pub async fn open_session(&self, spec: OpenSessionSpec) -> Result<()> {
         let harness = HarnessKind::parse(&spec.harness)?;
         let installation_id = self.installation_id_for(harness)?;
+        let write_agy_plugin =
+            harness == HarnessKind::Acp && is_agy_command(&crate::config::acp_command().0);
         let workspace = prepare_workspace(
             &self.config.home,
             &spec.cwd_key,
             &spec.thread_id,
             &spec.agent_prompt,
-            &spec.skills,
             &self.config.proxy_exe,
             &self.config.daemon_ipc,
+            write_agy_plugin,
         )?;
         let mut sessions = self.sessions.lock().await;
         if let Some(existing) = sessions.get_mut(&spec.thread_id) {
             let harness_changed = existing.harness != harness;
+            let prompt_changed = existing.spec.agent_prompt != spec.agent_prompt;
             // Flow sends `resumeSessionId: None` on Turn 1 and `Some(native_id)` on Turn 2
             // once `NativeBound` has bound `existing.session_id`; that confirms the same
             // live session and must NOT evict the warm process.
@@ -618,7 +686,7 @@ impl SessionManager {
                 None => existing.spec.resume_session_id.is_some(),
             };
             existing.workspace = workspace;
-            if (harness_changed || resume_changed)
+            if (harness_changed || resume_changed || prompt_changed)
                 && matches!(existing.phase, SessionPhase::IdleWarm { .. })
             {
                 evict_to_cold(existing);
@@ -967,6 +1035,7 @@ impl SessionManager {
             session.harness,
             &session.spec.thread_id,
             &session.workspace.root,
+            &session.spec.agent_prompt,
             resume_session_id.clone(),
             model.clone(),
             effort.clone(),
@@ -979,6 +1048,7 @@ impl SessionManager {
                 harness: session.harness,
                 thread_id: session.spec.thread_id.clone(),
                 workspace: session.workspace.clone(),
+                agent_prompt: session.spec.agent_prompt.clone(),
                 resume_session_id,
                 model: model.clone(),
                 effort: effort.clone(),
@@ -3940,11 +4010,11 @@ mod tests {
         std::fs::create_dir_all(&expected_dir).unwrap();
         std::fs::write(&config_path, r#"{"mcp":{"stale":{"type":"local"}}}"#).unwrap();
 
-        let env = opencode_isolation_env(dir.path()).unwrap();
+        let env = opencode_isolation_env(dir.path(), None).unwrap();
 
         assert_eq!(
             env.get("OPENCODE_CONFIG_DIR"),
-            Some(&expected_dir.into_os_string())
+            Some(&expected_dir.clone().into_os_string())
         );
         assert_eq!(
             std::fs::read_to_string(&config_path).unwrap(),
@@ -3966,6 +4036,8 @@ mod tests {
         let content: serde_json::Value =
             serde_json::from_str(&content_raw).expect("OPENCODE_CONFIG_CONTENT must be valid JSON");
         assert_eq!(content["mcp"], serde_json::json!({}));
+        assert!(content.get("default_agent").is_none());
+        assert!(content.get("agent").is_none());
 
         let perms = content["permissions"]
             .as_array()
@@ -3999,6 +4071,117 @@ mod tests {
         assert!(
             !denied.contains(&"execute"),
             "must not deny 'execute' (breaks Flow MCP)"
+        );
+
+        // When agent_prompt is provided, default_agent + agent.flow.system are set alongside all 11 denies + mcp: {}.
+        let env_with_prompt =
+            opencode_isolation_env(dir.path(), Some("You are a literary editor.")).unwrap();
+        let content_raw = env_with_prompt
+            .get("OPENCODE_CONFIG_CONTENT")
+            .expect("OPENCODE_CONFIG_CONTENT must be set")
+            .to_string_lossy();
+        let content: serde_json::Value =
+            serde_json::from_str(&content_raw).expect("OPENCODE_CONFIG_CONTENT must be valid JSON");
+        assert_eq!(content["default_agent"], "flow");
+        assert_eq!(content["agent"]["flow"]["mode"], "primary");
+        assert_eq!(
+            content["agent"]["flow"]["system"],
+            "You are a literary editor."
+        );
+        assert_eq!(content["mcp"], serde_json::json!({}));
+        assert_eq!(content["permissions"].as_array().unwrap().len(), 11);
+    }
+
+    #[test]
+    fn is_agy_command_matches_agy_basenames_case_insensitively() {
+        assert!(is_agy_command("agy"));
+        assert!(is_agy_command("/Users/jimyao/.local/bin/agy"));
+        assert!(is_agy_command("AGY.EXE"));
+        assert!(is_agy_command(r"C:\Program Files\agy\agy.cmd"));
+        assert!(!is_agy_command("opencode"));
+        assert!(!is_agy_command("/usr/local/bin/my-agy"));
+        assert!(!is_agy_command(""));
+    }
+
+    #[tokio::test]
+    async fn open_session_evicts_idle_warm_when_agent_prompt_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let spawner = MockSpawner::new();
+        let outbox = Arc::new(Mutex::new(TurnOutbox::open(dir.path()).unwrap()));
+        let mgr = SessionManager::new(
+            test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+            spawner.clone(),
+            outbox,
+            McpRouter::new(),
+        );
+
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_prompt".into(),
+            harness: "claude".into(),
+            cwd_key: "novel/thr_prompt".into(),
+            agent_prompt: "Persona v1".into(),
+            skills: vec![],
+            resume_session_id: None,
+        })
+        .await
+        .unwrap();
+
+        mgr.prompt(PromptSpec {
+            thread_id: "thr_prompt".into(),
+            turn_id: "t1".into(),
+            prompt: "hi".into(),
+            prior_conversation: None,
+            model: None,
+            effort: None,
+        })
+        .await
+        .unwrap();
+
+        // Complete Turn 1 so the session enters IdleWarm (binds session_id to "sess_claude_1").
+        let log_tx = spawner.spawned.lock().unwrap()[0].log_tx.clone();
+        log_tx.send(claude_result_line(false)).unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(mgr.warm_sessions().await.len(), 1);
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleWarm
+        );
+
+        // Re-opening with the SAME prompt must NOT evict IdleWarm.
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_prompt".into(),
+            harness: "claude".into(),
+            cwd_key: "novel/thr_prompt".into(),
+            agent_prompt: "Persona v1".into(),
+            skills: vec![],
+            resume_session_id: Some("sess_claude_1".into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleWarm
+        );
+
+        // Re-opening with a CHANGED prompt MUST evict IdleWarm -> IdleCold.
+        mgr.open_session(OpenSessionSpec {
+            thread_id: "thr_prompt".into(),
+            harness: "claude".into(),
+            cwd_key: "novel/thr_prompt".into(),
+            agent_prompt: "Persona v2".into(),
+            skills: vec![],
+            resume_session_id: Some("sess_claude_1".into()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            mgr.warm_sessions().await[0].state,
+            WarmSessionState::IdleCold
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sessions/thr_prompt/system-prompt.md"))
+                .unwrap(),
+            "Persona v2"
         );
     }
 }

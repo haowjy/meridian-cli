@@ -415,13 +415,21 @@ pub fn initialized_notification() -> String {
     .to_string()
 }
 
-pub fn thread_start_request(id: u64, cwd: &Path, model: Option<&str>) -> String {
+pub fn thread_start_request(
+    id: u64,
+    cwd: &Path,
+    model: Option<&str>,
+    base_instructions: Option<&str>,
+) -> String {
     let mut params = serde_json::Map::new();
     params.insert("cwd".into(), json!(cwd.to_string_lossy()));
     params.insert("sandbox".into(), json!("read-only"));
     params.insert("approvalPolicy".into(), json!("on-request"));
     if let Some(model) = model {
         params.insert("model".into(), json!(model));
+    }
+    if let Some(text) = base_instructions.filter(|s| !s.is_empty()) {
+        params.insert("baseInstructions".into(), json!(text));
     }
     json!({
         "jsonrpc": "2.0",
@@ -432,7 +440,13 @@ pub fn thread_start_request(id: u64, cwd: &Path, model: Option<&str>) -> String 
     .to_string()
 }
 
-pub fn thread_resume_request(id: u64, thread_id: &str, cwd: &Path, model: Option<&str>) -> String {
+pub fn thread_resume_request(
+    id: u64,
+    thread_id: &str,
+    cwd: &Path,
+    model: Option<&str>,
+    base_instructions: Option<&str>,
+) -> String {
     let mut params = serde_json::Map::new();
     params.insert("threadId".into(), json!(thread_id));
     params.insert("cwd".into(), json!(cwd.to_string_lossy()));
@@ -440,6 +454,9 @@ pub fn thread_resume_request(id: u64, thread_id: &str, cwd: &Path, model: Option
     params.insert("approvalPolicy".into(), json!("on-request"));
     if let Some(model) = model {
         params.insert("model".into(), json!(model));
+    }
+    if let Some(text) = base_instructions.filter(|s| !s.is_empty()) {
+        params.insert("baseInstructions".into(), json!(text));
     }
     json!({
         "jsonrpc": "2.0",

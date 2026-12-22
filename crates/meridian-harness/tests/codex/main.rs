@@ -82,6 +82,7 @@ fn replays_codex_0_179_0_golden_transcript_end_to_end() {
         cwd: PathBuf::from("/tmp/probe-slice3-p5283/codex-ws"),
         model: None,
         effort: None,
+        base_instructions: None,
         resume_thread_id: None,
         allowed_mcp_servers: vec!["flow".into()],
         client_name: "meridian-probe-p5283".into(),
@@ -424,6 +425,7 @@ fn thread_resume_error_falls_back_to_thread_start_and_drops_history_outside_turn
         cwd: PathBuf::from("/tmp/ws"),
         model: Some("gpt-6-luna".into()),
         effort: Some("low".into()),
+        base_instructions: None,
         resume_thread_id: Some("stale-thread".into()),
         allowed_mcp_servers: vec!["flow".into()],
         client_name: "meridian-flow".into(),
@@ -923,4 +925,116 @@ fn pending_interrupt_settles_not_sent_on_overwrite_error_early_completion_and_ex
         intent: IntentRef::Interrupt(IntentId("int-exit".into())),
         state: IntentState::NotSent,
     }));
+}
+
+#[test]
+fn base_instructions_sent_on_thread_start_and_thread_resume() {
+    // 1. New thread: thread/start carries baseInstructions.
+    let mut machine = Machine::new(CodexSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        base_instructions: Some("You are a literary fiction editor.".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut machine,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hello".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut machine,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    let start_req = written
+        .iter()
+        .find(|m| m["method"] == "thread/start")
+        .expect("thread/start");
+    assert_eq!(
+        start_req["params"]["baseInstructions"],
+        "You are a literary fiction editor."
+    );
+
+    // 2. Resumed thread: thread/resume carries baseInstructions, and fallback thread/start also carries it.
+    let mut resumed = Machine::new(CodexSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        resume_thread_id: Some("thr-existing".into()),
+        base_instructions: Some("You are a literary fiction editor.".into()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut resumed,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "continue".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut resumed,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    let resume_req = written
+        .iter()
+        .find(|m| m["method"] == "thread/resume")
+        .expect("thread/resume");
+    assert_eq!(
+        resume_req["params"]["baseInstructions"],
+        "You are a literary fiction editor."
+    );
+    // Fallback to thread/start on resume error also preserves baseInstructions.
+    step_machine(
+        &mut resumed,
+        stdout(json!({"id": 2, "error": {"code": -32000, "message": "not found"}})),
+        &mut written,
+        &mut events,
+    );
+    let fallback_start = written
+        .iter()
+        .find(|m| m["method"] == "thread/start")
+        .expect("fallback thread/start");
+    assert_eq!(
+        fallback_start["params"]["baseInstructions"],
+        "You are a literary fiction editor."
+    );
+
+    // 3. Empty base_instructions is omitted from params.
+    let mut empty = Machine::new(CodexSessionConfig {
+        cwd: PathBuf::from("/tmp/ws"),
+        base_instructions: Some(String::new()),
+        ..Default::default()
+    });
+    let mut written = Vec::new();
+    let mut events = Vec::new();
+    step_machine(
+        &mut empty,
+        Input::Intent(Intent::SendTurn {
+            id: IntentId("t1".into()),
+            text: "hi".into(),
+        }),
+        &mut written,
+        &mut events,
+    );
+    step_machine(
+        &mut empty,
+        stdout(json!({"id": 1, "result": {}})),
+        &mut written,
+        &mut events,
+    );
+    let start_req = written
+        .iter()
+        .find(|m| m["method"] == "thread/start")
+        .expect("thread/start");
+    assert!(start_req["params"].get("baseInstructions").is_none());
 }
