@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.42.8] - 2026-12-22
+
+### Upgrade notes
+- The next `meridian mars sync` may add agents and skills that a package you install whole lists from its own dependencies. To leave some out, filter your entry for the package that lists them. See [filter mode rules](https://github.com/haowjy/mars-agents/blob/main/docs/config/mars-toml.md#filter-mode-rules).
+
+### Fixed
+- Bundled `mars-agents` updated from `0.50.4` to `0.50.6`. Installing a package whole now also installs the agents and skills it lists from its own dependencies: a project that installs `creative-writing-skills` gets `cold-reader` and `kb-lead`.
+- The agent profile reference gives the right lookup order: your own `~/.mars/.mars-src/agents/` comes before Meridian's built-in agents.
+
 ## [0.42.7] - 2026-12-21
 
 ### Fixed
