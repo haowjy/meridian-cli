@@ -11,7 +11,7 @@ use meridian_flow::{
     outbox::TurnOutbox,
     protocol::{RunEndedStatus, RunnerRuntimeEvent, RunnerStreamEvent, WarmSessionState},
     session::{
-        DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, HarnessKind, HolderProcessSpawner,
+        DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, HarnessKind, HolderProcessSpawner, LogSender,
         OpenSessionSpec, ProcessHandle, ProcessSpawner, PromptSpec, SessionConfig, SessionManager,
         SpawnSpec, sweep_orphaned_holders,
     },
@@ -24,7 +24,7 @@ struct MockProcess {
     harness: HarnessKind,
     resume_session_id: Option<String>,
     commands: Arc<std::sync::Mutex<Vec<HolderAction>>>,
-    log_tx: mpsc::UnboundedSender<LogRecord>,
+    log_tx: LogSender,
 }
 
 struct MockSpawner {
@@ -42,11 +42,7 @@ impl MockSpawner {
 }
 
 impl ProcessSpawner for MockSpawner {
-    fn spawn(
-        &self,
-        spec: SpawnSpec,
-        log_tx: mpsc::UnboundedSender<LogRecord>,
-    ) -> Result<ProcessHandle> {
+    fn spawn(&self, spec: SpawnSpec, log_tx: LogSender) -> Result<ProcessHandle> {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
         let commands_bg = Arc::clone(&commands);
@@ -80,7 +76,6 @@ fn test_config(
         unwind_timeout,
         warm_ttl,
         warm_idle_cap: cap,
-        local_endpoints_override: None,
     }
 }
 
@@ -163,7 +158,7 @@ async fn acp_session_streams_denies_native_tools_cancels_and_reuses_warm_process
         let procs = spawner.spawned.lock().unwrap();
         procs[idx]
             .log_tx
-            .send(LogRecord::Stdout(val.to_string()))
+            .send(Ok(LogRecord::Stdout(val.to_string())))
             .unwrap();
     };
     let written_json = |idx: usize| -> Vec<serde_json::Value> {
@@ -393,7 +388,7 @@ async fn stop_unwind_queues_prompt_and_dispatches_on_warm_process_when_clean() {
         let procs = spawner.spawned.lock().unwrap();
         procs[0]
             .log_tx
-            .send(LogRecord::Stdout(
+            .send(Ok(LogRecord::Stdout(
                 serde_json::json!({
                     "type": "result",
                     "subtype": "success",
@@ -403,7 +398,7 @@ async fn stop_unwind_queues_prompt_and_dispatches_on_warm_process_when_clean() {
                     "session_id": "sess_claude_1"
                 })
                 .to_string(),
-            ))
+            )))
             .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -566,7 +561,10 @@ async fn warm_idle_cap_evicts_oldest_idle_process() {
         // Finish turn so it becomes IdleWarm.
         {
             let procs = spawner.spawned.lock().unwrap();
-            procs[i - 1].log_tx.send(claude_result_line(false)).unwrap();
+            procs[i - 1]
+                .log_tx
+                .send(Ok(claude_result_line(false)))
+                .unwrap();
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
@@ -646,7 +644,7 @@ async fn next_prompt_reaches_a_fresh_process_after_the_previous_one_exited() {
     mgr.prompt(prompt("t1")).await.unwrap();
     spawner.spawned.lock().unwrap()[0]
         .log_tx
-        .send(exit())
+        .send(Ok(exit()))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
     mgr.prompt(prompt("t2")).await.unwrap();
@@ -656,16 +654,16 @@ async fn next_prompt_reaches_a_fresh_process_after_the_previous_one_exited() {
     // Idle eviction closes stdin of an idle CLI, which then exits.
     {
         let procs = spawner.spawned.lock().unwrap();
-        procs[1].log_tx.send(claude_result_line(false)).unwrap();
+        procs[1].log_tx.send(Ok(claude_result_line(false))).unwrap();
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
     {
         let procs = spawner.spawned.lock().unwrap();
         procs[1]
             .log_tx
-            .send(LogRecord::Control(Control::CloseStdin))
+            .send(Ok(LogRecord::Control(Control::CloseStdin)))
             .unwrap();
-        procs[1].log_tx.send(exit()).unwrap();
+        procs[1].log_tx.send(Ok(exit())).unwrap();
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
     mgr.prompt(prompt("t3")).await.unwrap();
@@ -742,7 +740,7 @@ async fn open_session_switching_harness_evicts_idle_warm_and_spawns_new_harness(
     .unwrap();
     spawner.spawned.lock().unwrap()[0]
         .log_tx
-        .send(claude_result_line(false))
+        .send(Ok(claude_result_line(false)))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
 
@@ -840,7 +838,7 @@ async fn turn_ended_error_drops_process_to_idle_cold_instead_of_idle_warm() {
     // Turn ends with TurnOutcome::Error.
     spawner.spawned.lock().unwrap()[0]
         .log_tx
-        .send(claude_result_line(true))
+        .send(Ok(claude_result_line(true)))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
 
@@ -1077,10 +1075,13 @@ async fn local_harness_multi_turn_sse_streaming_with_mcp_tool_loop() {
         }
     });
 
-    let mut cfg = test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4);
-    cfg.local_endpoints_override = Some(vec![endpoint]);
+    std::fs::write(
+        dir.path().join("config.toml"),
+        format!("local_endpoints = [{endpoint:?}]\n"),
+    )
+    .unwrap();
     let mgr = SessionManager::new(
-        cfg,
+        test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
         spawner.clone(),
         Arc::clone(&outbox),
         mcp_router.clone(),
@@ -1603,7 +1604,7 @@ async fn codex_session_streams_handles_elicitation_cancels_and_stamps_installati
         let procs = spawner.spawned.lock().unwrap();
         procs[idx]
             .log_tx
-            .send(LogRecord::Stdout(val.to_string()))
+            .send(Ok(LogRecord::Stdout(val.to_string())))
             .unwrap();
     };
     let written_json = |idx: usize| -> Vec<serde_json::Value> {
@@ -1789,7 +1790,7 @@ async fn opencode_session_reuses_acp_machine_streams_cancels_and_stamps_installa
         let procs = spawner.spawned.lock().unwrap();
         procs[idx]
             .log_tx
-            .send(LogRecord::Stdout(val.to_string()))
+            .send(Ok(LogRecord::Stdout(val.to_string())))
             .unwrap();
     };
     let written_json = |idx: usize| -> Vec<serde_json::Value> {
@@ -1946,7 +1947,7 @@ async fn open_session_evicts_idle_warm_when_agent_prompt_changes() {
 
     // Complete Turn 1 so the session enters IdleWarm (binds session_id to "sess_claude_1").
     let log_tx = spawner.spawned.lock().unwrap()[0].log_tx.clone();
-    log_tx.send(claude_result_line(false)).unwrap();
+    log_tx.send(Ok(claude_result_line(false))).unwrap();
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(mgr.warm_sessions().await.len(), 1);
     assert_eq!(
@@ -2036,7 +2037,7 @@ async fn prompt_queued_after_stop_never_runs_on_a_process_with_the_old_agent_pro
     mgr.prompt(turn("thr", "t2")).await.unwrap();
 
     let log_tx = spawner.spawned.lock().unwrap()[0].log_tx.clone();
-    log_tx.send(claude_result_line(false)).unwrap();
+    log_tx.send(Ok(claude_result_line(false))).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     let procs = spawner.spawned.lock().unwrap();
@@ -2070,17 +2071,19 @@ async fn prompt_queued_after_stop_survives_the_cli_exiting() {
         serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}}),
         serde_json::json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}),
     ] {
-        log_tx.send(LogRecord::Stdout(reply.to_string())).unwrap();
+        log_tx
+            .send(Ok(LogRecord::Stdout(reply.to_string())))
+            .unwrap();
     }
     tokio::time::sleep(Duration::from_millis(30)).await;
     mgr.cancel("thr", "t1").await.unwrap();
     mgr.prompt(turn("thr", "t2")).await.unwrap();
     log_tx
-        .send(LogRecord::Exit(meridian_harness::Exit {
+        .send(Ok(LogRecord::Exit(meridian_harness::Exit {
             code: Some(0),
             signal: None,
             incomplete_cleanup: false,
-        }))
+        })))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -2162,7 +2165,7 @@ async fn errored_turn_during_unwinding_closes_errored_process_and_spawns_fresh_f
     // t1 settles with TurnOutcome::Error while the CLI process is still alive.
     {
         let procs = spawner.spawned.lock().unwrap();
-        procs[0].log_tx.send(claude_result_line(true)).unwrap();
+        procs[0].log_tx.send(Ok(claude_result_line(true))).unwrap();
     }
     tokio::time::sleep(Duration::from_millis(60)).await;
 
@@ -2186,7 +2189,7 @@ async fn errored_turn_during_unwinding_closes_errored_process_and_spawns_fresh_f
     // Complete t2 cleanly on the fresh process.
     {
         let procs = spawner.spawned.lock().unwrap();
-        procs[1].log_tx.send(claude_result_line(false)).unwrap();
+        procs[1].log_tx.send(Ok(claude_result_line(false))).unwrap();
     }
     tokio::time::sleep(Duration::from_millis(50)).await;
 
@@ -2201,76 +2204,60 @@ async fn errored_turn_during_unwinding_closes_errored_process_and_spawns_fresh_f
 }
 
 #[tokio::test]
-async fn holder_spawner_surfaces_admission_failure_and_cleans_up_artifacts() {
+async fn holder_launch_failure_ends_the_turn_with_its_cause_and_leaves_no_artifacts() {
     let dir = tempfile::tempdir().unwrap();
-    let spawner = HolderProcessSpawner {
-        home: dir.path().to_path_buf(),
-        holder_bin: dir.path().join("nonexistent-meridian-hold"),
-        proxy_exe: PathBuf::from("meridian-flow"),
-        daemon_ipc: "/tmp/test.sock".into(),
-    };
-    let workspace = meridian_flow::workspace::prepare_workspace(
-        dir.path(),
-        HarnessKind::Claude,
-        "novel/thr_fail",
-        "thr_fail",
-        "prompt",
-        Path::new("meridian-flow"),
-        "/tmp/test.sock",
-        false,
-    )
-    .unwrap();
-
-    let (log_tx, mut log_rx) = mpsc::unbounded_channel();
-    let _handle = spawner
-        .spawn(
-            SpawnSpec {
-                harness: HarnessKind::Claude,
-                thread_id: "thr_fail".into(),
-                workspace,
-                resume_session_id: None,
-                model: None,
-                effort: None,
-            },
-            log_tx,
-        )
-        .unwrap();
-
-    let mut records = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(3), async {
-        while let Some(rec) = log_rx.recv().await {
-            let is_exit = matches!(rec, LogRecord::Exit(_));
-            records.push(rec);
-            if is_exit {
-                break;
-            }
-        }
+    let outbox = Arc::new(Mutex::new(
+        TurnOutbox::open(dir.path().join("outbox")).unwrap(),
+    ));
+    let mgr = SessionManager::new(
+        test_config(dir.path(), DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_TTL, 4),
+        Arc::new(HolderProcessSpawner {
+            home: dir.path().to_path_buf(),
+            holder_bin: dir.path().join("nonexistent-meridian-hold"),
+            proxy_exe: PathBuf::from("meridian-flow"),
+            daemon_ipc: "/tmp/test.sock".into(),
+        }),
+        Arc::clone(&outbox),
+        McpRouter::new(),
+    );
+    mgr.open_session(OpenSessionSpec {
+        thread_id: "thr_fail".into(),
+        harness: "claude".into(),
+        cwd_key: "novel/thr_fail".into(),
+        agent_prompt: "p".into(),
+        resume_session_id: None,
     })
-    .await;
+    .await
+    .unwrap();
+    mgr.prompt(PromptSpec {
+        thread_id: "thr_fail".into(),
+        turn_id: "t1".into(),
+        prompt: "hi".into(),
+        prior_conversation: None,
+        model: None,
+        effort: None,
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
+    let entries = outbox.lock().await.replay_after("t1", 0).unwrap();
+    let Some(RunnerRuntimeEvent::RunEnded {
+        status: RunEndedStatus::Error,
+        error: Some(error),
+        ..
+    }) = entries.last().map(|e| &e.event)
+    else {
+        panic!("turn must end with an error: {entries:?}");
+    };
+    assert_eq!(error.code, "launch_failed");
     assert!(
-        records.iter().any(|r| matches!(
-            r,
-            LogRecord::Stderr(msg) if msg.contains("holder launch/admission failed")
-        )),
-        "expected admission error on Stderr, got {records:?}"
+        error.message.contains("nonexistent-meridian-hold"),
+        "the user must see why the launch failed: {error:?}"
     );
-    assert!(
-        records.iter().any(|r| matches!(
-            r,
-            LogRecord::Exit(e) if e.code == Some(1)
-        )),
-        "expected synthetic Exit(1), got {records:?}"
-    );
-
-    // Give cleanup task a moment to remove any run artifacts.
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let remaining_logs: Vec<_> = std::fs::read_dir(dir.path().join("runs"))
-        .unwrap()
-        .flatten()
-        .collect();
-    assert!(
-        remaining_logs.is_empty(),
-        "expected runs/ to be cleaned up, found {remaining_logs:?}"
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("runs")).unwrap().count(),
+        0,
+        "runs/ must be cleaned up"
     );
 }

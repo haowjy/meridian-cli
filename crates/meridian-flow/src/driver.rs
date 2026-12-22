@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use meridian_harness::{
-    Control, Exit, HolderAction, Input, LaunchRequest, LogRecord, NativeSession, Output,
-    PermissionMode, PromptCache, StdioMachine as _, acp, claude, codex,
+    Control, HolderAction, Input, LaunchRequest, LogRecord, NativeSession, Output, PermissionMode,
+    PromptCache, StdioMachine as _, acp, claude, codex,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -77,13 +77,13 @@ pub struct SpawnSpec {
     pub effort: Option<String>,
 }
 
+/// A held CLI's log records. An `Err` says why the process never started and is the last
+/// item sent.
+pub type LogSender = mpsc::UnboundedSender<Result<LogRecord>>;
+
 /// Abstraction over launching a held CLI process so tests can drive synthetic holder logs.
 pub trait ProcessSpawner: Send + Sync {
-    fn spawn(
-        &self,
-        spec: SpawnSpec,
-        log_tx: mpsc::UnboundedSender<LogRecord>,
-    ) -> Result<ProcessHandle>;
+    fn spawn(&self, spec: SpawnSpec, log_tx: LogSender) -> Result<ProcessHandle>;
 }
 
 /// Production spawner backed by `meridian-hold-client` and `meridian_harness`
@@ -96,11 +96,7 @@ pub struct HolderProcessSpawner {
 }
 
 impl ProcessSpawner for HolderProcessSpawner {
-    fn spawn(
-        &self,
-        spec: SpawnSpec,
-        log_tx: mpsc::UnboundedSender<LogRecord>,
-    ) -> Result<ProcessHandle> {
+    fn spawn(&self, spec: SpawnSpec, log_tx: LogSender) -> Result<ProcessHandle> {
         let recipe = match spec.harness {
             HarnessKind::Claude => {
                 let request = LaunchRequest {
@@ -230,14 +226,8 @@ impl ProcessSpawner for HolderProcessSpawner {
             {
                 Ok(adm) => adm,
                 Err(err) => {
-                    let msg = format!("meridian-flow: holder launch/admission failed: {err:#}");
-                    eprintln!("{msg}");
-                    let _ = log_tx.send(LogRecord::Stderr(msg));
-                    let _ = log_tx.send(LogRecord::Exit(Exit {
-                        code: Some(1),
-                        signal: None,
-                        incomplete_cleanup: false,
-                    }));
+                    eprintln!("meridian-flow: holder launch failed: {err:#}");
+                    let _ = log_tx.send(Err(err));
                     cleanup_holder_artifacts(&log_path, &endpoint).await;
                     return;
                 }
@@ -249,17 +239,34 @@ impl ProcessSpawner for HolderProcessSpawner {
                 let Ok(mut reader) = meridian_hold_client::Reader::open(log_path_reader) else {
                     return;
                 };
+                let mut idle_polls = 0u32;
+                let mut holder_gone = false;
                 loop {
                     match reader.next_record() {
                         Ok(Some(rec)) => {
                             if let meridian_hold_client::Body::Log(log_rec) = rec.body {
                                 let is_exit = matches!(log_rec, LogRecord::Exit(_));
-                                if log_tx.send(log_rec).is_err() || is_exit {
+                                if log_tx.send(Ok(log_rec)).is_err() || is_exit {
                                     break;
                                 }
                             }
                         }
-                        Ok(None) => tokio::time::sleep(Duration::from_millis(15)).await,
+                        Ok(None) if holder_gone => break,
+                        Ok(None) => {
+                            // A killed holder writes no exit record; its released lock is the
+                            // only sign. Read once more after seeing it, for records written
+                            // since the last read.
+                            idle_polls = idle_polls.wrapping_add(1);
+                            holder_gone = idle_polls.is_multiple_of(64)
+                                && matches!(
+                                    meridian_hold_client::lock_status(&reader.path),
+                                    Ok(meridian_hold_client::Lock::Free
+                                        | meridian_hold_client::Lock::Missing)
+                                );
+                            if !holder_gone {
+                                tokio::time::sleep(Duration::from_millis(15)).await;
+                            }
+                        }
                         Err(_) => break,
                     }
                 }

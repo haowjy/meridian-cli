@@ -18,8 +18,8 @@ use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 pub use crate::driver::{
-    HarnessKind, HolderProcessSpawner, OPENCODE_ENV_REMOVE, ProcessHandle, ProcessSpawner,
-    SpawnSpec, opencode_isolation_env, sweep_orphaned_holders,
+    HarnessKind, HolderProcessSpawner, LogSender, OPENCODE_ENV_REMOVE, ProcessHandle,
+    ProcessSpawner, SpawnSpec, opencode_isolation_env, sweep_orphaned_holders,
 };
 use crate::{
     driver::{HarnessMachine, is_agy_command, make_machine},
@@ -48,7 +48,6 @@ pub struct SessionConfig {
     pub unwind_timeout: Duration,
     pub warm_ttl: Duration,
     pub warm_idle_cap: usize,
-    pub local_endpoints_override: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -592,10 +591,15 @@ impl SessionManager {
         let mgr = Arc::clone(self);
         let thread_id = session.spec.thread_id.clone();
         tokio::spawn(async move {
+            let mut launch_error = None;
             while let Some(rec) = log_rx.recv().await {
-                mgr.on_log_record(&thread_id, generation, rec).await;
+                match rec {
+                    Ok(rec) => mgr.on_log_record(&thread_id, generation, rec).await,
+                    Err(err) => launch_error = Some(err),
+                }
             }
-            mgr.on_log_closed(&thread_id, generation).await;
+            mgr.on_log_closed(&thread_id, generation, launch_error)
+                .await;
         });
 
         Ok(handle)
@@ -634,10 +638,7 @@ impl SessionManager {
             }
         }
 
-        let endpoints = match &self.config.local_endpoints_override {
-            Some(eps) => eps.clone(),
-            None => crate::config::local_endpoints(&self.config.home),
-        };
+        let endpoints = crate::config::local_endpoints(&self.config.home);
         let discovered =
             local_llm::discover_local_models(&endpoints, local_llm::DEFAULT_DISCOVERY_TIMEOUT)
                 .await;
@@ -1098,9 +1099,16 @@ impl SessionManager {
     }
 
     /// Settles a session whose holder log stream ended without the CLI's exit record
-    /// (the holder never admitted us, or its log became unreadable). Without this the
-    /// turn would stay `Working` forever and every later prompt would be refused.
-    async fn on_log_closed(&self, thread_id: &str, generation: u64) {
+    /// (`launch_error`: it never started; otherwise the holder died or its log became
+    /// unreadable). Without this the turn would stay `Working` forever and every later
+    /// prompt would be refused.
+    async fn on_log_closed(
+        self: &Arc<Self>,
+        thread_id: &str,
+        generation: u64,
+        launch_error: Option<anyhow::Error>,
+    ) {
+        let mut next_launch = None;
         let mcp_sync = {
             let mut sessions = self.sessions.lock().await;
             let Some(session) = sessions.get_mut(thread_id) else {
@@ -1109,38 +1117,57 @@ impl SessionManager {
             if session.generation != generation {
                 return;
             }
-            let mut events = Vec::new();
-            let (prev, sync) = set_phase(session, SessionPhase::IdleCold);
+            let mut to_emit: Vec<(String, RunnerRuntimeEvent)> = Vec::new();
+            let (prev, mut sync) = set_phase(session, SessionPhase::IdleCold);
             session.machine = None;
-            let ended_turn = match prev {
+            match prev {
                 SessionPhase::Working {
                     turn_id,
                     mut coalescer,
                     ..
                 } => {
-                    events.extend(coalescer.flush());
-                    Some(turn_id)
+                    if let Some(flushed) = coalescer.flush() {
+                        to_emit.push((turn_id.clone(), flushed));
+                    }
+                    let ended = match &launch_error {
+                        Some(err) => launch_failed(err),
+                        None => RunnerRuntimeEvent::RunEnded {
+                            status: RunEndedStatus::Error,
+                            finish_reason: Some("error".into()),
+                            error: Some(RunnerErrorDetail {
+                                code: "crashed".into(),
+                                message: "CLI process stopped without reporting an exit".into(),
+                            }),
+                        },
+                    };
+                    to_emit.push((turn_id, ended));
                 }
-                SessionPhase::Unwinding { queued, .. } => queued.map(|req| req.turn_id),
-                SessionPhase::IdleWarm { .. } | SessionPhase::IdleCold => None,
-            };
-            if let Some(turn_id) = ended_turn {
-                events.push(RunnerRuntimeEvent::RunEnded {
-                    status: RunEndedStatus::Error,
-                    finish_reason: Some("error".into()),
-                    error: Some(RunnerErrorDetail {
-                        code: "crashed".into(),
-                        message: "CLI process stopped without reporting an exit".into(),
-                    }),
-                });
-                let mut outbox = self.outbox.lock().await;
-                for ev in events {
-                    record_event(&mut outbox, thread_id, &turn_id, ev);
+                SessionPhase::Unwinding {
+                    queued: Some(req), ..
+                } => {
+                    let turn_id = req.turn_id.clone();
+                    match self.begin_turn(session, req, None) {
+                        Ok((s, launch)) => {
+                            sync.merge(s);
+                            next_launch = launch;
+                        }
+                        Err(err) => to_emit.push((turn_id, launch_failed(&err))),
+                    }
                 }
+                SessionPhase::Unwinding { queued: None, .. }
+                | SessionPhase::IdleWarm { .. }
+                | SessionPhase::IdleCold => {}
+            }
+            let mut outbox = self.outbox.lock().await;
+            for (tid, ev) in to_emit {
+                record_event(&mut outbox, thread_id, &tid, ev);
             }
             sync
         };
         self.apply_mcp_sync(thread_id, mcp_sync).await;
+        if let Some(launch) = next_launch {
+            self.spawn_local_turn(launch);
+        }
     }
 
     /// Flushes any due 75 ms delta coalescers across working sessions.
@@ -1623,11 +1650,7 @@ mod tests {
     struct NoopSpawner;
 
     impl ProcessSpawner for NoopSpawner {
-        fn spawn(
-            &self,
-            _spec: SpawnSpec,
-            _log_tx: mpsc::UnboundedSender<LogRecord>,
-        ) -> Result<ProcessHandle> {
+        fn spawn(&self, _spec: SpawnSpec, _log_tx: LogSender) -> Result<ProcessHandle> {
             anyhow::bail!("unexpected spawn in local white-box test")
         }
     }
@@ -1644,7 +1667,6 @@ mod tests {
                 unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
                 warm_ttl: DEFAULT_WARM_TTL,
                 warm_idle_cap: 4,
-                local_endpoints_override: None,
             },
             Arc::new(NoopSpawner),
             Arc::new(Mutex::new(

@@ -18,9 +18,14 @@ in `tests/session.rs`) or in-process HTTP for `local`.
   lives in `tests/session.rs`.
 - `HolderProcessSpawner` cleans up per-run holder artifacts (`runs/<uuid>.log`,
   `runs/<uuid>.holder.stderr`, and Unix `run/hold/<hash>.sock`) when a holder's tail task
-  exits (or on `spawn_and_admit` failure, after surfacing the error to `log_tx`) once
+  exits, or when `spawn_and_admit` fails, once
   `meridian_hold_client::lock_status` is `Free` or `Missing`. `sweep_orphaned_holders`
   remains at daemon startup for crash recovery.
+- A session's log stream (`LogSender`) ends in one of three ways, and each settles the turn:
+  the CLI's exit record; an `Err` when the holder never started, whose message becomes
+  `RunEnded.error` with code `launch_failed`; or a plain close when the holder was killed
+  (its log lock is free with no exit record). Don't fake `Stderr`/`Exit` records for a failed
+  launch: the harness machines ignore stderr, so the cause would be lost.
 
 ## Per-Session System Prompt Delivery & Workspace Layout
 
@@ -33,14 +38,15 @@ delivers `agentPrompt` through each harness's native per-session hook.
 
 A CLI process serves a turn only when its `LaunchKey` (harness, `agentPrompt`, model, effort)
 matches what the turn needs; otherwise `SessionManager::begin_turn` closes it and launches a
-new one, which must then receive the current prompt on resume as well as on a new session.
+new one, which must then receive the current prompt on resume as well as on a new session
+(`claude` is the exception; see its row).
 It resumes whenever Flow sent `resumeSessionId`, because Flow leaves out `priorConversation`
 exactly then. For the same reason `local` replaces its system message in place instead of
 dropping its history.
 
 | Harness | System prompt delivery | `cwd` (`workspaces/<cwdKey>/`) |
 |---|---|---|
-| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--setting-sources ""` (replaces coding persona; keeps Claude's default prompt snapshot for cache stability and compatibility with Claude < 2.1.267) | Clean (empty) |
+| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--setting-sources ""` (replaces coding persona; keeps Claude's default prompt snapshot for cache stability and compatibility with Claude < 2.1.267, so `--resume` replays the session's first prompt and a changed one reaches only new sessions) | Clean (empty) |
 | `codex` | `thread/start` and `thread/resume` `baseInstructions` (a new value on resume wins) | Clean (empty) |
 | `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agents.flow = { mode: "primary", system: "{file:<system-prompt.md>}" }`. The key is `agents`: V1's `agent` silently drops `system`. Never inline the prompt: OpenCode expands `{env:X}` and `{file:x}` inside it, leaking the user's secrets into the session | Clean (empty) |
 | `acp` (`agy`) | `session/new` and `session/load` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; a load without it keeps the old prompt) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |

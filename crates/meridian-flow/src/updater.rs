@@ -515,8 +515,8 @@ mod tests {
         mcp_proxy::McpRouter,
         outbox::TurnOutbox,
         session::{
-            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, OpenSessionSpec,
-            ProcessHandle, ProcessSpawner, PromptSpec, SessionConfig, SpawnSpec,
+            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, LogSender,
+            OpenSessionSpec, ProcessHandle, ProcessSpawner, PromptSpec, SessionConfig, SpawnSpec,
         },
     };
     use meridian_harness::{HolderAction, LogRecord};
@@ -527,7 +527,7 @@ mod tests {
     };
 
     struct DummySpawner {
-        log_txs: std::sync::Mutex<Vec<mpsc::UnboundedSender<LogRecord>>>,
+        log_txs: std::sync::Mutex<Vec<LogSender>>,
     }
     impl DummySpawner {
         fn new() -> Arc<Self> {
@@ -537,20 +537,16 @@ mod tests {
         }
         fn finish_all(&self) {
             for tx in self.log_txs.lock().unwrap().drain(..) {
-                let _ = tx.send(LogRecord::Exit(meridian_harness::Exit {
+                let _ = tx.send(Ok(LogRecord::Exit(meridian_harness::Exit {
                     code: Some(0),
                     signal: None,
                     incomplete_cleanup: false,
-                }));
+                })));
             }
         }
     }
     impl ProcessSpawner for DummySpawner {
-        fn spawn(
-            &self,
-            _spec: SpawnSpec,
-            log_tx: mpsc::UnboundedSender<LogRecord>,
-        ) -> Result<ProcessHandle> {
+        fn spawn(&self, _spec: SpawnSpec, log_tx: LogSender) -> Result<ProcessHandle> {
             self.log_txs.lock().unwrap().push(log_tx);
             let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<HolderAction>();
             tokio::spawn(async move { while cmd_rx.recv().await.is_some() {} });
@@ -651,7 +647,6 @@ mod tests {
                 unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
                 warm_ttl: DEFAULT_WARM_TTL,
                 warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
-                local_endpoints_override: None,
             },
             spawner.clone(),
             Arc::clone(&outbox),

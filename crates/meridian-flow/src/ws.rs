@@ -342,8 +342,8 @@ mod tests {
             RunnerRuntimeEvent, RunnerStreamEvent,
         },
         session::{
-            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, ProcessHandle,
-            ProcessSpawner, SessionConfig, SpawnSpec,
+            DEFAULT_UNWIND_TIMEOUT, DEFAULT_WARM_IDLE_CAP, DEFAULT_WARM_TTL, LogSender,
+            ProcessHandle, ProcessSpawner, SessionConfig, SpawnSpec,
         },
     };
     use meridian_harness::{HolderAction, LogRecord};
@@ -352,15 +352,11 @@ mod tests {
     use tokio::net::TcpListener;
 
     struct ScriptedSpawner {
-        log_txs: Arc<std::sync::Mutex<Vec<mpsc::UnboundedSender<LogRecord>>>>,
+        log_txs: Arc<std::sync::Mutex<Vec<LogSender>>>,
     }
 
     impl ProcessSpawner for ScriptedSpawner {
-        fn spawn(
-            &self,
-            _spec: SpawnSpec,
-            log_tx: mpsc::UnboundedSender<LogRecord>,
-        ) -> Result<ProcessHandle> {
+        fn spawn(&self, _spec: SpawnSpec, log_tx: LogSender) -> Result<ProcessHandle> {
             let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<HolderAction>();
             tokio::spawn(async move { while cmd_rx.recv().await.is_some() {} });
             self.log_txs.lock().unwrap().push(log_tx);
@@ -397,7 +393,6 @@ mod tests {
                 unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
                 warm_ttl: DEFAULT_WARM_TTL,
                 warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
-                local_endpoints_override: None,
             },
             spawner,
             Arc::clone(&outbox),
@@ -566,7 +561,7 @@ mod tests {
             {
                 let txs = log_txs_srv.lock().unwrap();
                 let tx0 = &txs[0];
-                tx0.send(LogRecord::Stdout(
+                tx0.send(Ok(LogRecord::Stdout(
                     json!({
                         "type": "assistant",
                         "message": {
@@ -575,7 +570,7 @@ mod tests {
                         }
                     })
                     .to_string(),
-                ))
+                )))
                 .unwrap();
             }
 
@@ -609,7 +604,7 @@ mod tests {
             {
                 let txs = log_txs_srv.lock().unwrap();
                 txs[0]
-                    .send(LogRecord::Stdout(
+                    .send(Ok(LogRecord::Stdout(
                         json!({
                             "type": "result",
                             "subtype": "success",
@@ -618,7 +613,7 @@ mod tests {
                             "session_id": "sess_e2e"
                         })
                         .to_string(),
-                    ))
+                    )))
                     .unwrap();
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -772,7 +767,6 @@ mod tests {
                 unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
                 warm_ttl: DEFAULT_WARM_TTL,
                 warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
-                local_endpoints_override: None,
             },
             spawner,
             Arc::clone(&outbox),
