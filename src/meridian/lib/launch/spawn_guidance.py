@@ -232,10 +232,13 @@ def build_capabilities_prompt(
         )
         if policy.meridian_tool_note is not None:
             lines.append(policy.meridian_tool_note)
+        lines.append(
+            "Run a command the tool does not allow, such as `meridian mars`, in your shell."
+        )
     lines.extend(
         (
-            "Every command has `-h`; if one is refused, tell your caller or the human—do "
-            "not work around it.",
+            "Every command has `-h`; if your shell refuses one, tell your caller or the "
+            "human—do not work around it.",
             "",
         )
     )
