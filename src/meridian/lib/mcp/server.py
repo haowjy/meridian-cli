@@ -50,8 +50,9 @@ def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str
         )
     if not descriptor.tool_admits(invocation.arguments):
         raise ToolError(
-            f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS} outside the harness sandbox. "
-            "Ask the person running this session to run other commands; do not bypass the sandbox."
+            f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS}. "
+            "Run other commands in your shell. If its sandbox or permissions refuse them too, "
+            "ask the person running this session; do not bypass the sandbox."
         )
     if invocation.kind == "command" and invocation.command_path == ("spawn", "wait"):
         # Leave time for subprocess startup, checkpoint rendering and transport.
