@@ -31,9 +31,11 @@ when to open it.
   targets (`meridian mars link .claude`). Without a linked target for the running
   harness, the harness has no copy, and an `available` skill is a name its skill tool
   reports unknown.
-- **`model-invocable: false`** takes the skill off the harness's list. `load` and
-  `--skills` still deliver it in full, but an `available` entry for it can't be loaded.
-  `false` plus one profile's `load` gives that agent a skill no model finds by itself.
+- **`model-invocable: false`** is for a skill only some agents should have: the agents that
+  list it get it, by `load` or `available`, and `--skills` still delivers it. It takes the
+  skill off the harness's list when no agent needs it there. That list is shared by every
+  agent in the harness, so an `available` entry, or a `load` in an agent that also has a
+  native file there (`.claude/agents/`), keeps the skill on it for all of them.
   OpenCode ignores the field.
 - **`user-invocable`** (default `true`) lets the human run `/NAME`; only Claude honors
   `false`.
