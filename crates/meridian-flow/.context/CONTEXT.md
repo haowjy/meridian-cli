@@ -3,16 +3,33 @@
 Local CLI runner daemon and stdio MCP proxy for Meridian Flow. Connects outbound over
 WSS to Flow, keeps per-chat `cwd` workspaces under `<home>/workspaces/<cwdKey>/` clean
 (writing the `agy` isolation plugin there only when `HarnessKind::Acp` runs `agy`), stores
-per-session runtime files (`system-prompt.md`, `mcp-config.json`) under
-`<home>/sessions/<threadId>/`, and drives local harnesses through `meridian-hold` and
-`meridian-harness` (or in-process HTTP for `local`).
+only the per-session runtime files each harness actually reads under
+`<home>/sessions/<threadId>/` (with zero disk I/O for `local`), and drives local harnesses
+through `meridian-hold` and `meridian-harness` (`driver.rs`, `session.rs`, integration tests
+in `tests/session.rs`) or in-process HTTP for `local`.
+
+## Module Layout & Holder Artifact Lifecycle
+
+- `driver.rs` owns harness launch planning (`HarnessKind`, `HolderProcessSpawner`),
+  `opencode_isolation_env` / `OPENCODE_ENV_REMOVE`, `is_agy_command`, `HarnessMachine`,
+  and `meridian-hold` lifecycle/cleanup.
+- `session.rs` owns `SessionManager` state transitions, Stop unwind queuing, warm-idle
+  eviction, and `HarnessEvent` -> `RunnerRuntimeEvent` mapping; its behavioral test suite
+  lives in `tests/session.rs`.
+- `HolderProcessSpawner` cleans up per-run holder artifacts (`runs/<uuid>.log`,
+  `runs/<uuid>.holder.stderr`, and Unix `run/hold/<hash>.sock`) when a holder's tail task
+  exits (or on `spawn_and_admit` failure, after surfacing the error to `log_tx`) once
+  `meridian_hold_client::lock_status` is `Free` or `Missing`. `sweep_orphaned_holders`
+  remains at daemon startup for crash recovery.
 
 ## Per-Session System Prompt Delivery & Workspace Layout
 
-`prepare_workspace` never writes `CLAUDE.md`, `AGENTS.md`, or skill trees into
-`<home>/workspaces/<cwdKey>/`. Instead it writes `system-prompt.md` and `mcp-config.json`
-atomically into `<home>/sessions/<threadId>/`, and `SessionManager` delivers `agentPrompt`
-through each harness's native per-session hook.
+`prepare_workspace` validates `cwdKey` and `threadId` up front before any disk I/O and
+never writes `CLAUDE.md`, `AGENTS.md`, or skill trees into `<home>/workspaces/<cwdKey>/`.
+It writes only what the selected harness reads (`Local`: zero disk I/O; `Claude`: `cwd` +
+`system-prompt.md` + `mcp-config.json`; `OpenCode`: `cwd` + `system-prompt.md`; `Codex`:
+`cwd` only; `Acp`: `cwd` + `agy` plugin only when running `agy`), and `SessionManager`
+delivers `agentPrompt` through each harness's native per-session hook.
 
 A CLI process serves a turn only when its `LaunchKey` (harness, `agentPrompt`, model, effort)
 matches what the turn needs; otherwise `SessionManager::begin_turn` closes it and launches a
@@ -28,7 +45,7 @@ dropping its history.
 | `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agents.flow = { mode: "primary", system: "{file:<system-prompt.md>}" }`. The key is `agents`: V1's `agent` silently drops `system`. Never inline the prompt: OpenCode expands `{env:X}` and `{file:x}` inside it, leaking the user's secrets into the session | Clean (empty) |
 | `acp` (`agy`) | `session/new` and `session/load` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; a load without it keeps the old prompt) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
 | `acp` (non-`agy`) | Prepended with `<!-- meridian:instructions-end -->` to the first turn each process runs, resumed sessions included, since user text is the only way a changed prompt can reach them | Clean (empty) |
-| `local` | `role: "system"` message in HTTP chat history | Clean (empty) |
+| `local` | `role: "system"` message in HTTP chat history | Zero disk I/O (not created) |
 
 ## Tool Isolation & `verifiedIsolation` Matrix
 
@@ -66,8 +83,8 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
 - **Probe protocols (bounded to 8 s; each probe leads its own process group on Unix, and the
   group is killed and the leader reaped on completion/error/timeout, so npm-shim grandchildren
   and ACP-started MCP servers don't outlive it):**
-  - `codex`: spawns `<codex_bin> app-server --listen stdio://`, runs JSON-RPC `initialize` ->
-    `initialized` -> paginated `model/list` (up to 10 pages via `nextCursor`), skipping
+  - `codex`: spawns `<codex_bin> app-server --stdio`, runs JSON-RPC `initialize` ->
+    `initialized` (via `meridian_harness::codex::wire`) -> paginated `model/list` (up to 10 pages via `nextCursor`), skipping
     `hidden: true` entries and recording `displayName` in `modelNames`.
   - `opencode`: runs `<opencode_bin> models` in a temp cwd under the same isolation env as
     `opencode acp` sessions (`opencode_isolation_env`, `OPENCODE_CONFIG` removed), so it lists

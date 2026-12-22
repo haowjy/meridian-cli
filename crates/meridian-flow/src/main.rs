@@ -279,6 +279,7 @@ async fn run_daemon(server_url: String, home: PathBuf, dev_token: Option<String>
             unwind_timeout: DEFAULT_UNWIND_TIMEOUT,
             warm_ttl: DEFAULT_WARM_TTL,
             warm_idle_cap: DEFAULT_WARM_IDLE_CAP,
+            local_endpoints_override: None,
         },
         spawner,
         Arc::clone(&outbox),

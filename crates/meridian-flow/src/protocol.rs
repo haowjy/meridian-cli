@@ -74,6 +74,8 @@ pub struct WarmSessionInfo {
     pub state: WarmSessionState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -206,33 +208,6 @@ pub struct RunnerUsage {
     pub cache_write_long_tokens: Option<u64>,
 }
 
-pub type RunnerProviderOptions = BTreeMap<String, Map<String, Value>>;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunnerProviderError {
-    pub status: Option<u16>,
-    pub message: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RunnerErrorCode {
-    NetworkError,
-    RateLimited,
-    ServerError,
-    AuthError,
-    InvalidRequest,
-    ContentFiltered,
-    ContextOverflow,
-    ProviderError,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunnerParseError {
-    pub raw: String,
-    pub message: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FinishReason {
@@ -255,167 +230,26 @@ pub struct ExternalSessionRef {
     pub installation_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunnerMediaReference {
-    pub provider: String,
-    pub id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RunnerMediaSource {
-    Url { url: String },
-    Data { data: String },
-    Reference { reference: RunnerMediaReference },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunnerTextPart {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_options: Option<RunnerProviderOptions>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunnerMediaPart {
-    pub media_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub page_count: Option<u64>,
-    pub source: RunnerMediaSource,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum RunnerToolResultContentPart {
-    Text {
-        text: String,
-        #[serde(
-            rename = "providerOptions",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
-        provider_options: Option<RunnerProviderOptions>,
-    },
-    Media {
-        #[serde(rename = "mediaType")]
-        media_type: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        filename: Option<String>,
-        #[serde(rename = "pageCount", default, skip_serializing_if = "Option::is_none")]
-        page_count: Option<u64>,
-        source: RunnerMediaSource,
-    },
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RunnerContentPart {
-    Text {
-        text: String,
-        #[serde(
-            rename = "providerOptions",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
-        provider_options: Option<RunnerProviderOptions>,
-    },
-    Media {
-        #[serde(rename = "mediaType")]
-        media_type: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        filename: Option<String>,
-        #[serde(rename = "pageCount", default, skip_serializing_if = "Option::is_none")]
-        page_count: Option<u64>,
-        source: RunnerMediaSource,
-    },
-    Reasoning {
-        text: String,
-        #[serde(
-            rename = "providerOptions",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
-        provider_options: Option<RunnerProviderOptions>,
-    },
-    ToolUse {
-        #[serde(rename = "toolCallId")]
-        tool_call_id: String,
-        #[serde(rename = "toolName")]
-        tool_name: String,
-        input: Map<String, Value>,
-        #[serde(
-            rename = "inputParseError",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
-        input_parse_error: Option<RunnerParseError>,
-        #[serde(
-            rename = "providerOptions",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
-        provider_options: Option<RunnerProviderOptions>,
-    },
-    ToolResult {
-        #[serde(rename = "toolCallId")]
-        tool_call_id: String,
-        content: Vec<RunnerToolResultContentPart>,
-        #[serde(rename = "isError", default, skip_serializing_if = "Option::is_none")]
-        is_error: Option<bool>,
-        #[serde(
-            rename = "providerOptions",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
-        provider_options: Option<RunnerProviderOptions>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunnerToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: Map<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arguments_parse_error: Option<RunnerParseError>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunnerModelCallTiming {
-    pub request_started_at: String,
-    pub latency_ms: Option<u64>,
-    pub time_to_first_token_ms: Option<u64>,
-    pub generation_ms: Option<u64>,
+    Text { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunnerGenerateResult {
     pub content: Vec<RunnerContentPart>,
-    pub tool_calls: Vec<RunnerToolCall>,
+    pub tool_calls: Vec<Value>,
     pub finish_reason: Option<FinishReason>,
     pub usage: RunnerUsage,
     pub model: String,
     pub provider: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metering_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_usage_incomplete: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timing: Option<RunnerModelCallTiming>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum RunnerStreamEvent {
-    #[serde(rename = "start")]
-    Start { model: String, provider: String },
     #[serde(rename = "text.delta", rename_all = "camelCase")]
     TextDelta {
         text: String,
@@ -427,30 +261,6 @@ pub enum RunnerStreamEvent {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         part_index: Option<u64>,
-    },
-    #[serde(rename = "tool_call.delta", rename_all = "camelCase")]
-    ToolCallDelta {
-        id: String,
-        name: String,
-        arguments_delta: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        part_index: Option<u64>,
-    },
-    #[serde(rename = "usage")]
-    Usage { usage: RunnerUsage },
-    #[serde(rename = "end")]
-    End { result: RunnerGenerateResult },
-    #[serde(rename = "error", rename_all = "camelCase")]
-    Error {
-        code: RunnerErrorCode,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        result: Option<RunnerGenerateResult>,
-        message: String,
-        retryable: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        retry_after_ms: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        provider_error: Option<RunnerProviderError>,
     },
 }
 
@@ -627,16 +437,6 @@ pub enum RunnerClientFrame {
         v: ProtocolV1,
         active_turns: Vec<ActiveTurnRef>,
         warm_sessions: Vec<WarmSessionInfo>,
-    },
-    #[serde(rename = "session.error", rename_all = "camelCase")]
-    SessionError {
-        v: ProtocolV1,
-        thread_id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        turn_id: Option<String>,
-        code: String,
-        message: String,
-        recoverable: bool,
     },
 }
 
@@ -843,7 +643,8 @@ mod tests {
                             "threadId": "thr_1",
                             "sessionId": "sess_1",
                             "state": "idle_warm",
-                            "warmUntil": "2026-12-20T12:05:00Z"
+                            "warmUntil": "2026-12-20T12:05:00Z",
+                            "installationId": "inst_1"
                         }]
                     }],
                     "activeTurns": [{ "threadId": "thr_1", "turnId": "turn_1", "lastSeq": 5 }]
@@ -874,6 +675,7 @@ mod tests {
                             session_id: "sess_1".into(),
                             state: WarmSessionState::IdleWarm,
                             warm_until: Some("2026-12-20T12:05:00Z".into()),
+                            installation_id: Some("inst_1".into()),
                         }],
                     }],
                     active_turns: vec![ActiveTurnRef {
@@ -940,26 +742,8 @@ mod tests {
                         session_id: "sess_1".into(),
                         state: WarmSessionState::Working,
                         warm_until: None,
+                        installation_id: None,
                     }],
-                },
-            ),
-            (
-                json!({
-                    "v": 1,
-                    "type": "session.error",
-                    "threadId": "thr_1",
-                    "turnId": "turn_1",
-                    "code": "cli_missing",
-                    "message": "claude not found",
-                    "recoverable": true
-                }),
-                RunnerClientFrame::SessionError {
-                    v: ProtocolV1,
-                    thread_id: "thr_1".into(),
-                    turn_id: Some("turn_1".into()),
-                    code: "cli_missing".into(),
-                    message: "claude not found".into(),
-                    recoverable: true,
                 },
             ),
         ];
@@ -980,15 +764,6 @@ mod tests {
                 },
             ),
             (
-                json!({ "type": "stream", "event": { "type": "start", "model": "claude-sonnet-4-5", "provider": "anthropic" } }),
-                RunnerRuntimeEvent::Stream {
-                    event: RunnerStreamEvent::Start {
-                        model: "claude-sonnet-4-5".into(),
-                        provider: "anthropic".into(),
-                    },
-                },
-            ),
-            (
                 json!({ "type": "stream", "event": { "type": "text.delta", "text": "Hello", "partIndex": 0 } }),
                 RunnerRuntimeEvent::Stream {
                     event: RunnerStreamEvent::TextDelta {
@@ -1003,44 +778,6 @@ mod tests {
                     event: RunnerStreamEvent::ReasoningDelta {
                         text: "Thinking...".into(),
                         part_index: None,
-                    },
-                },
-            ),
-            (
-                json!({
-                    "type": "stream",
-                    "event": {
-                        "type": "tool_call.delta",
-                        "id": "tc_1",
-                        "name": "edit_draft",
-                        "argumentsDelta": "{\"a\":1}"
-                    }
-                }),
-                RunnerRuntimeEvent::Stream {
-                    event: RunnerStreamEvent::ToolCallDelta {
-                        id: "tc_1".into(),
-                        name: "edit_draft".into(),
-                        arguments_delta: "{\"a\":1}".into(),
-                        part_index: None,
-                    },
-                },
-            ),
-            (
-                json!({
-                    "type": "stream",
-                    "event": {
-                        "type": "usage",
-                        "usage": { "inputTokens": 100, "outputTokens": 50, "cacheReadTokens": 20 }
-                    }
-                }),
-                RunnerRuntimeEvent::Stream {
-                    event: RunnerStreamEvent::Usage {
-                        usage: RunnerUsage {
-                            input_tokens: 100,
-                            output_tokens: 50,
-                            cache_read_tokens: Some(20),
-                            ..Default::default()
-                        },
                     },
                 },
             ),
@@ -1089,7 +826,6 @@ mod tests {
                     response: RunnerGenerateResult {
                         content: vec![RunnerContentPart::Text {
                             text: "Hello world".into(),
-                            provider_options: None,
                         }],
                         tool_calls: vec![],
                         finish_reason: Some(FinishReason::EndTurn),
@@ -1100,9 +836,6 @@ mod tests {
                         },
                         model: "claude-sonnet-4-5".into(),
                         provider: "anthropic".into(),
-                        metering_status: None,
-                        output_usage_incomplete: None,
-                        timing: None,
                     },
                 },
             ),

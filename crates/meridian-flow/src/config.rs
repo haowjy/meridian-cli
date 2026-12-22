@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::protocol::{InstallationCapabilities, InstallationInfo, WarmSessionInfo};
+use crate::protocol::{InstallationCapabilities, InstallationInfo};
 
 pub const DEFAULT_SERVER_URL: &str = "https://meridianflow.app";
 
@@ -157,40 +157,56 @@ pub fn acp_command() -> (String, Vec<String>) {
     ("agy".to_owned(), vec!["acp".into(), "--stdio".into()])
 }
 
-/// Resolves the `codex` binary path (preferring `PATH`, falling back to `~/.local/bin/codex` on Unix).
-pub fn codex_binary() -> String {
-    resolve_codex()
-        .map(|(bin, _)| bin)
-        .unwrap_or_else(|| "codex".into())
-}
-
-/// Resolves the `opencode` binary path (preferring `PATH`, falling back to `~/.opencode/bin/opencode` on Unix).
-pub fn opencode_binary() -> String {
-    resolve_opencode()
-        .map(|(bin, _)| bin)
-        .unwrap_or_else(|| "opencode".into())
-}
-
-fn resolve_codex() -> Option<(String, String)> {
-    if let Some(version) = probe_cli_version("codex") {
-        return Some(("codex".into(), version));
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
     }
     #[cfg(unix)]
-    if let Some(home) = std::env::var_os("HOME") {
-        let candidate = PathBuf::from(home).join(".local").join("bin").join("codex");
-        if candidate.is_file() {
-            let bin = candidate.to_string_lossy().into_owned();
-            if let Some(version) = probe_cli_version(&bin) {
-                return Some((bin, version));
-            }
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_in_path(binary: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(binary);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
         }
     }
     None
 }
 
-fn resolve_opencode() -> Option<(String, String)> {
-    if let Some(version) = probe_cli_version("opencode") {
-        return Some(("opencode".into(), version));
+/// Resolves the `codex` binary path without spawning a subprocess
+/// (preferring `PATH`, falling back to `~/.local/bin/codex` on Unix).
+pub fn codex_binary() -> String {
+    if find_in_path("codex").is_some() {
+        return "codex".into();
+    }
+    #[cfg(unix)]
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home).join(".local").join("bin").join("codex");
+        if is_executable_file(&candidate) {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "codex".into()
+}
+
+/// Resolves the `opencode` binary path without spawning a subprocess
+/// (preferring `PATH`, falling back to `~/.opencode/bin/opencode` on Unix).
+pub fn opencode_binary() -> String {
+    if find_in_path("opencode").is_some() {
+        return "opencode".into();
     }
     #[cfg(unix)]
     if let Some(home) = std::env::var_os("HOME") {
@@ -198,14 +214,11 @@ fn resolve_opencode() -> Option<(String, String)> {
             .join(".opencode")
             .join("bin")
             .join("opencode");
-        if candidate.is_file() {
-            let bin = candidate.to_string_lossy().into_owned();
-            if let Some(version) = probe_cli_version(&bin) {
-                return Some((bin, version));
-            }
+        if is_executable_file(&candidate) {
+            return candidate.to_string_lossy().into_owned();
         }
     }
-    None
+    "opencode".into()
 }
 
 pub fn detect_clis() -> Vec<DetectedCli> {
@@ -219,10 +232,11 @@ pub fn detect_clis() -> Vec<DetectedCli> {
         });
     }
 
-    if let Some((binary, version)) = resolve_codex() {
+    let codex_bin = codex_binary();
+    if let Some(version) = probe_cli_version(&codex_bin) {
         found.push(DetectedCli {
             harness: "codex",
-            binary,
+            binary: codex_bin,
             version: Some(version),
             // Codex 0.179 runs any MCP tool annotated `readOnlyHint` (from the user's own
             // `~/.codex/config.toml` servers) without an elicitation the driver could decline.
@@ -230,10 +244,11 @@ pub fn detect_clis() -> Vec<DetectedCli> {
         });
     }
 
-    if let Some((binary, version)) = resolve_opencode() {
+    let opencode_bin = opencode_binary();
+    if let Some(version) = probe_cli_version(&opencode_bin) {
         found.push(DetectedCli {
             harness: "opencode",
-            binary,
+            binary: opencode_bin,
             version: Some(version),
             verified_isolation: false,
         });
@@ -272,49 +287,11 @@ fn probe_cli_version(binary: &str) -> Option<String> {
     }
 }
 
-pub async fn build_installations(
-    home: &Path,
-    machine_id: &str,
-    warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
-) -> Result<Vec<InstallationInfo>> {
-    let endpoints = local_endpoints(home);
-    let discovered = crate::local_llm::discover_local_models(
-        &endpoints,
-        crate::local_llm::DEFAULT_DISCOVERY_TIMEOUT,
-    )
-    .await;
-    build_installations_with_local(
-        home,
-        machine_id,
-        warm_sessions_by_harness,
-        &discovered.models,
-    )
-}
-
-pub fn build_installations_with_local(
-    home: &Path,
-    machine_id: &str,
-    warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
-    local_models: &[String],
-) -> Result<Vec<InstallationInfo>> {
-    let detected = detect_clis();
-    let cache = crate::model_discovery::load_cache(home);
-    build_installations_from_detected(
-        home,
-        machine_id,
-        &detected,
-        &cache,
-        warm_sessions_by_harness,
-        local_models,
-    )
-}
-
 pub fn build_installations_from_detected(
     home: &Path,
     machine_id: &str,
     detected: &[DetectedCli],
     cached_models: &crate::model_discovery::ModelCache,
-    warm_sessions_by_harness: &BTreeMap<String, Vec<WarmSessionInfo>>,
     local_models: &[String],
 ) -> Result<Vec<InstallationInfo>> {
     let mut out = Vec::new();
@@ -347,10 +324,7 @@ pub fn build_installations_from_detected(
                 extra: BTreeMap::new(),
             },
             verified_isolation: cli.verified_isolation,
-            warm_sessions: warm_sessions_by_harness
-                .get(cli.harness)
-                .cloned()
-                .unwrap_or_default(),
+            warm_sessions: Vec::new(),
         });
     }
     if !local_models.is_empty() {
@@ -381,10 +355,7 @@ pub fn build_installations_from_detected(
                 extra: BTreeMap::new(),
             },
             verified_isolation: true,
-            warm_sessions: warm_sessions_by_harness
-                .get("local")
-                .cloned()
-                .unwrap_or_default(),
+            warm_sessions: Vec::new(),
         });
     }
     Ok(out)
@@ -496,10 +467,11 @@ local_endpoints = ["http://ignored:9999/v1"]
         .await;
         server.await.unwrap();
 
-        let installations = build_installations_with_local(
+        let installations = build_installations_from_detected(
             dir.path(),
             "mach_local",
-            &BTreeMap::new(),
+            &[],
+            &crate::model_discovery::ModelCache::default(),
             &discovered.models,
         )
         .unwrap();

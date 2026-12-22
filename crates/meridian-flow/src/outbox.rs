@@ -387,10 +387,6 @@ impl DeltaCoalescer {
         };
         Some(RunnerRuntimeEvent::Stream { event })
     }
-
-    pub fn deadline(&self) -> Option<Instant> {
-        self.pending.as_ref().map(|p| p.started_at + self.window)
-    }
 }
 
 #[cfg(test)]

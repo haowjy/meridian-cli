@@ -18,7 +18,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use meridian_harness::acp::wire as acp_wire;
+use meridian_harness::{acp::wire as acp_wire, codex::wire as codex_wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -151,13 +151,9 @@ fn spawn_probe(cmd: &mut Command) -> std::io::Result<Child> {
 async fn kill_and_reap(child: &mut Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        unsafe extern "C" {
-            fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
-        }
-        const SIGKILL: std::ffi::c_int = 9;
         // The leader is unreaped, so its pid (the group id) can't have been reused.
         unsafe {
-            kill(-(pid as std::ffi::c_int), SIGKILL);
+            libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
         }
     }
     let _ = child.kill().await;
@@ -231,6 +227,7 @@ pub fn parse_codex_model_list_page(
 async fn read_jsonrpc_response(
     lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
     expected_id: u64,
+    protocol: &str,
 ) -> Result<Value> {
     while let Some(line) = lines.next_line().await? {
         let trimmed = line.trim();
@@ -254,21 +251,24 @@ async fn read_jsonrpc_response(
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("JSON-RPC error");
-            bail!("JSON-RPC error for id {expected_id}: {msg}");
+            if let Some(code) = err.get("code").and_then(Value::as_i64) {
+                bail!("{protocol} error ({code}): {msg}");
+            }
+            bail!("{protocol} error for id {expected_id}: {msg}");
         }
         return Ok(obj.get("result").cloned().unwrap_or(Value::Null));
     }
-    bail!("EOF while waiting for JSON-RPC response id {expected_id}")
+    bail!("EOF while waiting for {protocol} response id {expected_id}")
 }
 
-/// Probes `codex app-server --listen stdio://` for available models via JSON-RPC `model/list`.
+/// Probes `codex app-server --stdio` for available models via JSON-RPC `model/list`.
 pub async fn probe_codex_models(
     binary: &str,
     timeout: Duration,
 ) -> Result<DiscoveredHarnessModels> {
     let mut child = spawn_probe(
         Command::new(binary)
-            .args(["app-server", "--listen", "stdio://"])
+            .args(["app-server", "--stdio"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
@@ -286,28 +286,14 @@ pub async fn probe_codex_models(
     let mut lines = BufReader::new(stdout).lines();
 
     let probe_res = tokio::time::timeout(timeout, async {
-        let init_req = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "clientInfo": {
-                    "name": "meridian-flow",
-                    "version": env!("CARGO_PKG_VERSION"),
-                }
-            }
-        })
-        .to_string();
+        let init_req =
+            codex_wire::initialize_request(1, "meridian-flow", env!("CARGO_PKG_VERSION"));
         stdin.write_all(init_req.as_bytes()).await?;
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
-        let _ = read_jsonrpc_response(&mut lines, 1).await?;
+        let _ = read_jsonrpc_response(&mut lines, 1, "JSON-RPC").await?;
 
-        let initialized = json!({
-            "jsonrpc": "2.0",
-            "method": "initialized",
-        })
-        .to_string();
+        let initialized = codex_wire::initialized_notification();
         stdin.write_all(initialized.as_bytes()).await?;
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
@@ -333,7 +319,7 @@ pub async fn probe_codex_models(
             stdin.write_all(b"\n").await?;
             stdin.flush().await?;
 
-            let result = read_jsonrpc_response(&mut lines, req_id).await?;
+            let result = read_jsonrpc_response(&mut lines, req_id, "JSON-RPC").await?;
             cursor = parse_codex_model_list_page(&result, &mut seen, &mut out);
             if cursor.is_none() {
                 break;
@@ -498,7 +484,7 @@ pub async fn probe_acp_models(
         stdin.write_all(init_req.as_bytes()).await?;
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
-        let _ = read_acp_response(&mut lines, 1).await?;
+        let _ = read_jsonrpc_response(&mut lines, 1, "ACP").await?;
 
         let initialized = acp_wire::initialized_notification();
         stdin.write_all(initialized.as_bytes()).await?;
@@ -510,7 +496,7 @@ pub async fn probe_acp_models(
         stdin.write_all(b"\n").await?;
         stdin.flush().await?;
 
-        let result = read_acp_response(&mut lines, 2).await?;
+        let result = read_jsonrpc_response(&mut lines, 2, "ACP").await?;
         let created = acp_wire::parse_session_created_result(&result);
         Ok::<DiscoveredHarnessModels, anyhow::Error>(DiscoveredHarnessModels {
             models: created.models,
@@ -528,30 +514,6 @@ pub async fn probe_acp_models(
         Ok(res) => res,
         Err(_) => bail!("ACP model probe timed out after {timeout:?}"),
     }
-}
-
-async fn read_acp_response(
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    expected_id: u64,
-) -> Result<Value> {
-    while let Some(line) = lines.next_line().await? {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match acp_wire::parse_incoming(trimmed) {
-            acp_wire::Parsed::Line(acp_wire::IncomingMessage::Response(resp))
-                if resp.id.as_u64() == Some(expected_id) =>
-            {
-                if let Some(err) = resp.error {
-                    bail!("ACP error ({}): {}", err.code, err.message);
-                }
-                return Ok(resp.result.unwrap_or(Value::Null));
-            }
-            _ => continue,
-        }
-    }
-    bail!("EOF while waiting for ACP response id {expected_id}")
 }
 
 struct DiscoveryState {
@@ -585,14 +547,8 @@ impl ModelDiscoveryStore {
         detected: Vec<DetectedCli>,
     ) -> Result<Arc<Self>> {
         let cache = load_cache(&home);
-        let initial = config::build_installations_from_detected(
-            &home,
-            &machine_id,
-            &detected,
-            &cache,
-            &BTreeMap::new(),
-            &[],
-        )?;
+        let initial =
+            config::build_installations_from_detected(&home, &machine_id, &detected, &cache, &[])?;
         let (installations_tx, _) = watch::channel(initial);
         let (refresh_tx, refresh_rx) = mpsc::unbounded_channel();
         Ok(Arc::new(Self {
@@ -693,12 +649,12 @@ impl ModelDiscoveryStore {
         let opencode_fut = async {
             match &opencode_cli {
                 Some(cli) => Some(
-                    match crate::session::opencode_isolation_env(&self.home, None) {
+                    match crate::driver::opencode_isolation_env(&self.home, None) {
                         Ok(env) => {
                             probe_opencode_models(
                                 &cli.binary,
                                 &env,
-                                crate::session::OPENCODE_ENV_REMOVE,
+                                crate::driver::OPENCODE_ENV_REMOVE,
                                 probe_timeout,
                             )
                             .await
@@ -806,7 +762,6 @@ impl ModelDiscoveryStore {
             &self.machine_id,
             &state.detected,
             &state.cache,
-            &BTreeMap::new(),
             &state.local_models,
         ) {
             Ok(insts) => insts,

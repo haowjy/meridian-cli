@@ -1,5 +1,5 @@
 mod machine;
-mod wire;
+pub mod wire;
 
 pub use machine::{Ignored, Machine};
 pub use wire::is_mcp_server_allowed;

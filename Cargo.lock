@@ -811,6 +811,7 @@ dependencies = [
  "clap",
  "futures-util",
  "hex",
+ "libc",
  "meridian-harness",
  "meridian-hold-client",
  "reqwest",

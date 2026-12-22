@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod config;
+pub mod driver;
 pub mod hook_guard;
 pub mod keychain;
 pub mod local_llm;
