@@ -73,9 +73,6 @@ pub fn plan_launch(request: &LaunchRequest) -> Recipe {
     }
     if let Some(path) = &request.replace_system_prompt_file {
         flag(&mut argv, "--system-prompt-file", path.into());
-        // By default `--resume` replays the prompt recorded on the session's first request
-        // and silently ignores this file.
-        flag(&mut argv, "--system-prompt-snapshot", "off".into());
     }
     if let Some(path) = &request.system_prompt_file {
         flag(&mut argv, "--append-system-prompt-file", path.into());

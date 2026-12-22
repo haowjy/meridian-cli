@@ -12,8 +12,8 @@ come from `specs/intent.qnt` at the repo root.
   step-1 lockdown the Claude adapter chooses the native flags and supplies empty MCP and
   lockdown settings files; the daemon applies all recipe files and environment
   changes. No prompt or settings content goes on argv (`replace_system_prompt_file` emits
-  `--system-prompt-file` with `--system-prompt-snapshot off`, without which `--resume` replays
-  the session's first prompt; `system_prompt_file` emits `--append-system-prompt-file`).
+  `--system-prompt-file`, keeping Claude's default prompt snapshot for cache stability and
+  compatibility with Claude < 2.1.267; `system_prompt_file` emits `--append-system-prompt-file`).
   `acp::plan_launch` never emits
   `--dangerously-skip-permissions` and never edits user global settings. `codex::plan_launch`
   invokes `codex app-server --stdio` with TOML-quoted `-c mcp_servers.*`

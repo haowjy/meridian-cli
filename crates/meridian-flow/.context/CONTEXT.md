@@ -40,7 +40,7 @@ dropping its history.
 
 | Harness | System prompt delivery | `cwd` (`workspaces/<cwdKey>/`) |
 |---|---|---|
-| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--system-prompt-snapshot off` + `--setting-sources ""` (replaces coding persona; without `off`, `--resume` replays the session's first prompt and ignores the file) | Clean (empty) |
+| `claude` | `--system-prompt-file <home>/sessions/<threadId>/system-prompt.md` + `--setting-sources ""` (replaces coding persona; keeps Claude's default prompt snapshot for cache stability and compatibility with Claude < 2.1.267) | Clean (empty) |
 | `codex` | `thread/start` and `thread/resume` `baseInstructions` (a new value on resume wins) | Clean (empty) |
 | `opencode` | `OPENCODE_CONFIG_CONTENT` `default_agent: "flow"` + `agents.flow = { mode: "primary", system: "{file:<system-prompt.md>}" }`. The key is `agents`: V1's `agent` silently drops `system`. Never inline the prompt: OpenCode expands `{env:X}` and `{file:x}` inside it, leaking the user's secrets into the session | Clean (empty) |
 | `acp` (`agy`) | `session/new` and `session/load` `_meta.antigravity.systemPrompt.append` (`replace` is silently ignored; a load without it keeps the old prompt) | Only `.agents/plugins.json`, `.agy/plugin.json`, `.agy/hooks.json` |
