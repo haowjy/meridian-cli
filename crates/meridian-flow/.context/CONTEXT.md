@@ -38,18 +38,25 @@ shell access, or the user's own MCP servers. `config::detect_clis` only sets
   (tolerating missing, empty, or corrupt files) and publishes initial `Vec<InstallationInfo>`
   immediately over a `tokio::sync::watch` channel so `register` never blocks on CLI probes.
   Cache writes are atomic (`temp file -> flush -> sync_all -> rename`).
-- **Probe protocols (bounded to 8 s, explicit kill + reap on completion/error/timeout):**
+- **Probe protocols (bounded to 8 s; each probe leads its own process group on Unix, and the
+  group is killed and the leader reaped on completion/error/timeout, so npm-shim grandchildren
+  and ACP-started MCP servers don't outlive it):**
   - `codex`: spawns `<codex_bin> app-server --listen stdio://`, runs JSON-RPC `initialize` ->
     `initialized` -> paginated `model/list` (up to 10 pages via `nextCursor`), skipping
     `hidden: true` entries and recording `displayName` in `modelNames`.
-  - `opencode`: runs `<opencode_bin> models`, strips ANSI escapes, keeps unique trimmed
+  - `opencode`: runs `<opencode_bin> models` in a temp cwd under the same isolation env as
+    `opencode acp` sessions (`opencode_isolation_env`, `OPENCODE_CONFIG` removed), so it lists
+    only providers those sessions can use; strips ANSI escapes, keeps unique trimmed
     `provider/model` IDs with no internal whitespace.
   - `acp`: spawns `<acp_bin> <acp_args>` in an isolated temp dir, runs `initialize`
     (`fs: false`, `terminal: false`) -> `initialized` -> `session/new`, and parses via
     `meridian_harness::acp::wire::parse_session_created_result` (preferring
     `configOptions[category="model" | id="model"]`, falling back to `models.availableModels`).
     Live `session/new` responses in `SessionManager` also emit `HarnessEvent::ModelsDiscovered`
-    and feed directly into `ModelDiscoveryStore`.
+    and feed directly into `ModelDiscoveryStore`. Each probe `session/new` leaves a native
+    session in the agent's store (agy writes a conversation database per session), so the
+    refresh loop probes `acp` only when the cache has no models for the detected binary
+    version; live captures keep it current after that.
   - `claude`: never probed (`capabilities.models = None`).
   - `local`: refreshed alongside CLI probes via `local_llm::discover_local_models`, updating
     both `SessionManager::update_local_model_endpoints` and advertised `installations`.

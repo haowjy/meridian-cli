@@ -9,6 +9,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::Stdio,
@@ -137,7 +138,28 @@ fn normalize_discovered(raw: DiscoveredHarnessModels) -> DiscoveredHarnessModels
     }
 }
 
+/// Spawns a probe as the leader of its own process group (Unix), so `kill_and_reap` also
+/// reaches what it started: npm shims (`codex`, `opencode`) run the real CLI as a
+/// grandchild, and ACP agents start MCP servers.
+fn spawn_probe(cmd: &mut Command) -> std::io::Result<Child> {
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd.kill_on_drop(true).spawn()
+}
+
+/// Kills a probe's process group and reaps its leader. A no-op once the leader was reaped.
 async fn kill_and_reap(child: &mut Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        unsafe extern "C" {
+            fn kill(pid: std::ffi::c_int, sig: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        const SIGKILL: std::ffi::c_int = 9;
+        // The leader is unreaped, so its pid (the group id) can't have been reused.
+        unsafe {
+            kill(-(pid as std::ffi::c_int), SIGKILL);
+        }
+    }
     let _ = child.kill().await;
 }
 
@@ -244,14 +266,14 @@ pub async fn probe_codex_models(
     binary: &str,
     timeout: Duration,
 ) -> Result<DiscoveredHarnessModels> {
-    let mut child = Command::new(binary)
-        .args(["app-server", "--listen", "stdio://"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("spawning {binary} app-server"))?;
+    let mut child = spawn_probe(
+        Command::new(binary)
+            .args(["app-server", "--listen", "stdio://"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .with_context(|| format!("spawning {binary} app-server"))?;
 
     let mut stdin = child
         .stdin
@@ -399,19 +421,29 @@ pub fn parse_opencode_models_output(raw: &str) -> DiscoveredHarnessModels {
     }
 }
 
-/// Probes `<opencode_bin> models` with a bounded timeout.
+/// Probes `<opencode_bin> models` with a bounded timeout, in a temp cwd under the same
+/// environment `opencode acp` sessions launch with, so it lists only the providers those
+/// sessions can use.
 pub async fn probe_opencode_models(
     binary: &str,
+    env: &BTreeMap<String, OsString>,
+    env_remove: &[&str],
     timeout: Duration,
 ) -> Result<DiscoveredHarnessModels> {
-    let mut child = Command::new(binary)
-        .arg("models")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("spawning {binary} models"))?;
+    let tempdir = TempDirGuard::new("meridian-flow-opencode-probe")?;
+    let mut cmd = Command::new(binary);
+    for key in env_remove {
+        cmd.env_remove(key);
+    }
+    let mut child = spawn_probe(
+        cmd.envs(env)
+            .arg("models")
+            .current_dir(tempdir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .with_context(|| format!("spawning {binary} models"))?;
 
     let mut stdout = child
         .stdout
@@ -430,13 +462,12 @@ pub async fn probe_opencode_models(
     })
     .await;
 
+    drop(stdout);
+    kill_and_reap(&mut child).await;
+
     match probe_res {
         Ok(res) => res,
-        Err(_) => {
-            drop(stdout);
-            kill_and_reap(&mut child).await;
-            bail!("opencode models probe timed out after {timeout:?}")
-        }
+        Err(_) => bail!("opencode models probe timed out after {timeout:?}"),
     }
 }
 
@@ -448,15 +479,15 @@ pub async fn probe_acp_models(
     timeout: Duration,
 ) -> Result<DiscoveredHarnessModels> {
     let tempdir = TempDirGuard::new("meridian-flow-acp-probe")?;
-    let mut child = Command::new(program)
-        .args(args)
-        .current_dir(tempdir.path())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("spawning ACP probe {program}"))?;
+    let mut child = spawn_probe(
+        Command::new(program)
+            .args(args)
+            .current_dir(tempdir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .with_context(|| format!("spawning ACP probe {program}"))?;
 
     let mut stdin = child.stdin.take().context("missing stdin on ACP probe")?;
     let stdout = child.stdout.take().context("missing stdout on ACP probe")?;
@@ -635,7 +666,22 @@ impl ModelDiscoveryStore {
         let codex_cli = detected.iter().find(|c| c.harness == "codex").cloned();
         let opencode_cli = detected.iter().find(|c| c.harness == "opencode").cloned();
         let acp_cli = detected.iter().find(|c| c.harness == "acp").cloned();
-        let acp_cmd = acp_cli.as_ref().map(|_| config::acp_command());
+        // Each ACP probe leaves a native session in the agent's own store (agy keeps a
+        // conversation database per `session/new`), so probe only when nothing is cached for
+        // this binary version; live `session/new` captures keep the cache current after that.
+        let acp_cached = match &acp_cli {
+            Some(cli) => {
+                let state = self.state.lock().await;
+                state.cache.harnesses.get("acp").is_some_and(|entry| {
+                    !entry.models.is_empty() && entry.binary_version == cli.version
+                })
+            }
+            None => false,
+        };
+        let acp_cmd = acp_cli
+            .as_ref()
+            .filter(|_| !acp_cached)
+            .map(|_| config::acp_command());
         let local_endpoints = config::local_endpoints(&self.home);
 
         let codex_fut = async {
@@ -646,7 +692,18 @@ impl ModelDiscoveryStore {
         };
         let opencode_fut = async {
             match &opencode_cli {
-                Some(cli) => Some(probe_opencode_models(&cli.binary, probe_timeout).await),
+                Some(cli) => Some(match crate::session::opencode_isolation_env(&self.home) {
+                    Ok(env) => {
+                        probe_opencode_models(
+                            &cli.binary,
+                            &env,
+                            crate::session::OPENCODE_ENV_REMOVE,
+                            probe_timeout,
+                        )
+                        .await
+                    }
+                    Err(err) => Err(err),
+                }),
                 None => None,
             }
         };
@@ -1019,18 +1076,45 @@ done
             "#!/bin/sh\nprintf '\\033[36mopenai/gpt-5.4\\033[0m\\n\\nignored line\\nanthropic/claude-opus-5-5\\nopenai/gpt-5.4\\n'\n",
         );
 
-        let discovered = probe_opencode_models(script.to_str().unwrap(), Duration::from_secs(3))
-            .await
-            .unwrap();
+        let discovered = probe_opencode_models(
+            script.to_str().unwrap(),
+            &BTreeMap::new(),
+            &[],
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             discovered.models,
             vec!["openai/gpt-5.4", "anthropic/claude-opus-5-5"]
         );
 
+        // Runs under the launch environment: overrides applied, removed keys absent.
+        let env_script = write_executable_script(
+            dir.path(),
+            "env-opencode",
+            "#!/bin/sh\nprintf 'mark/%s\\nhome/%s\\n' \"$PROBE_MARK\" \"${HOME:-unset}\"\n",
+        );
+        let env = BTreeMap::from([("PROBE_MARK".to_owned(), OsString::from("set"))]);
+        let discovered = probe_opencode_models(
+            env_script.to_str().unwrap(),
+            &env,
+            &["HOME"],
+            Duration::from_secs(3),
+        )
+        .await
+        .unwrap();
+        assert_eq!(discovered.models, vec!["mark/set", "home/unset"]);
+
         let sleeper = write_executable_script(dir.path(), "hang-opencode", "#!/bin/sh\nsleep 30\n");
-        let err = probe_opencode_models(sleeper.to_str().unwrap(), Duration::from_millis(120))
-            .await
-            .unwrap_err();
+        let err = probe_opencode_models(
+            sleeper.to_str().unwrap(),
+            &BTreeMap::new(),
+            &[],
+            Duration::from_millis(120),
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("timed out"), "got {err:#}");
     }
 
