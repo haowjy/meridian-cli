@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.3] - 2026-12-23
+
+### Fixed
+- `agy`: omit `--sandbox` and set `--settings toolPermission=always-proceed` (under `approval: default`) when `network: allow` is requested with `workspace-write` or `read-only` sandboxes, because `agy`'s terminal sandbox blocks all shell network and otherwise forces headless spawns through `BypassSandbox` and `agy`'s remote classifier. Reports `sandbox` as `unsupported` and `network: allow` as `native`, while keeping `deny` rules and converted headless `ask` rules enforced and respecting user-provided `--settings toolPermission` and `approval: auto`.
+- `agy`: report `sandbox: workspace-write` / `read-only` accurately as `unsupported` under `approval: never` (where `agy` ignores `--sandbox`), keep interactive `ask` rules when a user's own `--settings toolPermission` overrides `always-proceed`, and report rules as `unsupported` when an unreadable `--settings` prevents merging them.
+
 ## [0.43.2] - 2026-12-23
 
 ### Fixed
