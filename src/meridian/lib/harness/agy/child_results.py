@@ -21,7 +21,7 @@ from meridian.lib.ops.spawn.owed import (
 )
 from meridian.lib.platform.atomic import atomic_write_text
 from meridian.lib.state.history_changes import HistoryChanges
-from meridian.lib.state.history_index import HistoryIndexIncomplete
+from meridian.lib.state.history_index import INDEX_READ_ERRORS
 from meridian.lib.state.paths import observed_launches_path
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn.repository import SpawnStateQuarantined
@@ -90,7 +90,7 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
     try:
         while True:
             # No new signal on an incomplete read; the next poll tries again.
-            with suppress(HistoryIndexIncomplete, OSError, SpawnStateQuarantined):
+            with suppress(*INDEX_READ_ERRORS, SpawnStateQuarantined):
                 if busy_since(proc_dir, conversation) is None and watcher_running(
                     proc_dir, conversation, create=False
                 ):

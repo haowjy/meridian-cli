@@ -336,7 +336,7 @@ def _source_lock(path: Path, deadline: float) -> Generator[None]:
 
 def _reraise_dbapi(exc: DBAPIError) -> NoReturn:
     if exc.orig is not None:
-        raise exc.orig from exc
+        raise exc.orig from None
     raise exc
 
 
@@ -1266,6 +1266,11 @@ class HistoryIndex:
             gate = self._lock_timeout_gate(exc)
             names = (gate,) if gate else self._pending_source_names()
             raise self._busy_error(names) from exc
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if "locked" in message or "busy" in message:
+                raise self._busy_error(self._pending_source_names()) from exc
+            raise
         except TimeoutError as exc:
             raise self._deadline_error(self._pending_source_names()) from exc
 

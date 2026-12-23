@@ -102,8 +102,7 @@ Meridian launcher, and later conversations from `/clear`, carry no adopt handle 
 create and hold their own rows in `holds.py`.
 The MCP memory watcher uses only rows this server owns, never rows borrowed from
 a peer. It reads the held rows without taking `ConversationHolds._lock`, so it can
-report a thread stuck while holding that lock. At the 8 GiB ceiling, the server
-tries ordinary shutdown so `holds.close()` can end its rows before forced exit.
+report a thread stuck while holding that lock.
 See [telemetry](../telemetry/.context/CONTEXT.md).
 
 `meridian agy` requires a terminal; `--dry-run` previews the command without creating a row.

@@ -1,4 +1,4 @@
-"""Report MCP server RSS high-water marks and stop at the memory ceiling."""
+"""Report MCP server RSS high-water marks."""
 
 from __future__ import annotations
 
@@ -19,9 +19,8 @@ from meridian.lib.telemetry.events import TelemetryEnvelope, utc_timestamp, vali
 from meridian.lib.telemetry.local_jsonl import LocalJSONLSink
 from meridian.lib.telemetry.sinks import StderrSink
 
-_RSS_THRESHOLDS_BYTES = (1 << 30, 4 << 30, 8 << 30)
+_RSS_THRESHOLDS_BYTES = (1 << 30, 4 << 30)
 _POLL_SECONDS = 10
-_SHUTDOWN_SECONDS = 5
 _EVENT = "mcp.memory.threshold"
 
 
@@ -40,15 +39,12 @@ type ReportTargets = Callable[[], Sequence[ReportTarget]]
 
 
 @contextmanager
-def watch_memory(
-    report_targets: ReportTargets | None,
-    request_shutdown: Callable[[], None],
-) -> Generator[None]:
+def watch_memory(report_targets: ReportTargets | None) -> Generator[None]:
     stop = threading.Event()
     with suppress(Exception):
         threading.Thread(
             target=_watch,
-            args=(stop, report_targets, request_shutdown),
+            args=(stop, report_targets),
             name="meridian-mcp-memory-watch",
             daemon=True,
         ).start()
@@ -58,11 +54,7 @@ def watch_memory(
         stop.set()
 
 
-def _watch(
-    stop: threading.Event,
-    report_targets: ReportTargets | None,
-    request_shutdown: Callable[[], None],
-) -> None:
+def _watch(stop: threading.Event, report_targets: ReportTargets | None) -> None:
     with suppress(Exception):
         process = psutil.Process()
         thresholds = list(_RSS_THRESHOLDS_BYTES)
@@ -73,39 +65,7 @@ def _watch(
                 while thresholds and rss >= thresholds[0]:
                     crossed.append(thresholds.pop(0))
                 if crossed:
-                    if thresholds:
-                        _record(process, rss, crossed, report_targets, stopping=False)
-                    else:
-                        _stop_server(process, rss, crossed, report_targets, request_shutdown)
-
-
-def _stop_server(
-    process: psutil.Process,
-    rss: int,
-    crossed: list[int],
-    report_targets: ReportTargets | None,
-    request_shutdown: Callable[[], None],
-) -> None:
-    # Bound report I/O and teardown too, not just cancellation of the event loop.
-    deadline = threading.Timer(_SHUTDOWN_SECONDS, os._exit, args=(1,))
-    deadline.daemon = True
-    deadline.start()
-    paths: list[Path] | None = []
-    with suppress(Exception):
-        paths = _record(process, rss, crossed, report_targets, stopping=True)
-    if paths is None:
-        report = "memory report above on stderr"
-    elif paths:
-        report = "memory report: " + ", ".join(map(str, paths))
-    else:
-        report = "could not write the memory report"
-    with suppress(Exception):
-        print(
-            f"Meridian MCP server stopped at its memory ceiling; {report}",
-            file=sys.stderr,
-            flush=True,
-        )
-    request_shutdown()
+                    _record(process, rss, crossed, report_targets)
 
 
 def _thread_snapshot(process: psutil.Process) -> list[dict[str, object]]:
@@ -150,11 +110,9 @@ def _record(
     rss: int,
     crossed: list[int],
     report_targets: ReportTargets | None,
-    *,
-    stopping: bool,
 ) -> list[Path] | None:
     ts = utc_timestamp()
-    data: dict[str, object] = {"pid": process.pid, "rss_bytes": rss, "stopping": stopping}
+    data: dict[str, object] = {"pid": process.pid, "rss_bytes": rss}
     with suppress(Exception):
         data["threads"] = _thread_snapshot(process)
     if sys.platform == "linux":
