@@ -110,7 +110,7 @@ def _record(
     rss: int,
     crossed: list[int],
     report_targets: ReportTargets | None,
-) -> list[Path] | None:
+) -> None:
     ts = utc_timestamp()
     data: dict[str, object] = {"pid": process.pid, "rss_bytes": rss}
     with suppress(Exception):
@@ -136,13 +136,8 @@ def _record(
             data={**data, "crossed_thresholds_bytes": crossed, **extra},
         )
 
-    paths: list[Path] = []
-
     def write(root: Path, owner: str, event: TelemetryEnvelope) -> None:
-        sink = LocalJSONLSink(root, logical_owner=owner)
-        path = sink.active_path
-        sink.write_batch([event])
-        paths.append(path)
+        LocalJSONLSink(root, logical_owner=owner).write_batch([event])
 
     targets: Sequence[ReportTarget] = ()
     if report_targets is not None:
@@ -154,11 +149,10 @@ def _record(
             caller = caller_identity(os.environ)
         if caller is not None and is_spawn_id(caller.spawn_id):
             write(caller.runtime_root, caller.spawn_id, report({"spawn_id": caller.spawn_id}, {}))
-            return paths
-        StderrSink().write_batch([report(None, {})])
-        return None
+        else:
+            StderrSink().write_batch([report(None, {})])
+        return
 
     for target in targets:
         with suppress(Exception):
             write(target.runtime_root, target.owner, report(target.ids, target.data))
-    return paths
