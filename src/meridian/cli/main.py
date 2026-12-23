@@ -96,8 +96,10 @@ def _resolve_output_format_for_command(
 
 def _operation_error_message(exc: Exception) -> str:
     # Every command's write to Meridian's state ends here when the session's sandbox refuses it.
-    if isinstance(exc, OSError) and (
-        explained := sandboxed_state_write_text(exc, state_root=get_user_home())
+    # A history index read reports the refusal as its error's cause.
+    denied = exc if isinstance(exc, OSError) else exc.__cause__
+    if isinstance(denied, OSError) and (
+        explained := sandboxed_state_write_text(denied, state_root=get_user_home())
     ):
         return explained
     if isinstance(exc, KeyError) and exc.args:

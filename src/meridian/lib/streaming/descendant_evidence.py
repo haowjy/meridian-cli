@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +11,6 @@ from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.command_ports import consumed_launches
 from meridian.lib.state import spawn_store
 from meridian.lib.state.history_index import (
-    INITIALIZATION_TIMEOUT,
-    QUERY_TIMEOUT,
     HistoryIndex,
     HistoryIndexBusy,
 )
@@ -122,22 +119,15 @@ class ReconciledDescendantEvidence:
         self,
     ) -> tuple[tuple[SpawnRecord, ...], tuple[LaunchKey, ...]]:
         index = HistoryIndex(self._runtime_root)
-        cold_deadline = time.monotonic() + INITIALIZATION_TIMEOUT
-        if index.classify(deadline=cold_deadline).baseline == "absent":
-            index.initialize(deadline=cold_deadline)
-        selected = index.descendant_projection(
-            (str(self._root_spawn_id),),
-            deadline=time.monotonic() + QUERY_TIMEOUT,
-        )
+        with index.snapshot() as snap:
+            selected = snap.descendant_projection((str(self._root_spawn_id),))
+            owed = owed_launches(snap, (str(self._root_spawn_id),))
         stored_descendants: list[SpawnRecord] = []
         for spawn_id, _parent_id in selected:
             row = spawn_store.get_spawn(self._runtime_root, spawn_id)
             if row is None:
                 raise RuntimeError(f"indexed descendant state is missing: {spawn_id}")
             stored_descendants.append(row)
-        owed = owed_launches(
-            index, (str(self._root_spawn_id),), deadline=time.monotonic() + QUERY_TIMEOUT
-        )
         return tuple(overlay_derived(self._runtime_root, stored_descendants)), owed
 
     def _read_unread(self, owed: tuple[LaunchKey, ...]) -> tuple[FinishedChild, ...]:

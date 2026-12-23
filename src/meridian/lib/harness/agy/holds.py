@@ -45,7 +45,6 @@ from meridian.lib.platform.locking import lock_file
 
 if TYPE_CHECKING:
     from meridian.lib.launch.continue_launch import ContinueHold
-    from meridian.lib.mcp.memory_watch import ReportTarget
     from meridian.lib.state.paths import LaunchPaths
 
 logger = logging.getLogger(__name__)
@@ -165,32 +164,6 @@ class ConversationHolds:
                 "conversation open, close it; the next call retries."
             )
         return hold.row
-
-    def memory_report_targets(self) -> list[ReportTarget]:
-        """One memory report per held row, each listing the rows in its runtime root."""
-
-        from meridian.lib.mcp.memory_watch import ReportTarget
-
-        # A memory report must still work if adoption is stuck holding _lock.
-        held = [
-            (hold.conversation, row)
-            for hold in self._holds.copy().values()
-            if (row := hold.row) is not None and hold.borrowed_launch_number is None
-        ]
-        by_root: dict[Path, list[dict[str, str]]] = {}
-        for conversation, row in held:
-            by_root.setdefault(row.runtime_root, []).append(
-                {"conversation": conversation, "spawn_id": row.spawn_id, "chat_id": row.chat_id}
-            )
-        return [
-            ReportTarget(
-                row.runtime_root,
-                row.spawn_id,
-                {"spawn_id": row.spawn_id, "chat_id": row.chat_id},
-                {"held_conversations": by_root[row.runtime_root]},
-            )
-            for _, row in held
-        ]
 
     def close(self) -> None:
         """End every row now; whatever a kill leaves unfinished reads as crashed."""

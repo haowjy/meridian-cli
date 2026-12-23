@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import sqlite3
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -92,7 +91,7 @@ def build_session_label(
                 )
             else:
                 work_id = resolve_active_work_id(project_root, runtime_root, environ=env)
-    except (OSError, ValueError, HistoryIndexIncomplete, sqlite3.Error):
+    except (OSError, ValueError, HistoryIndexIncomplete):
         pass
     return SessionLabel(
         terminal_kind=terminal_kind,

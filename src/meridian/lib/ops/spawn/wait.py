@@ -1,7 +1,6 @@
 """`spawn wait`: block until named or owed spawns finish, with checkpoints."""
 
 import os
-import sqlite3
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -146,23 +145,25 @@ def _resolve_wait_targets(
     if not ctx.spawn_id:
         raise ValueError("No-arg wait requires MERIDIAN_SPAWN_ID")
     caller_spawn_id = str(ctx.spawn_id)
+    current = read_derived(runtime_root, caller_spawn_id)
     try:
-        roots = owned_parent_ids(
-            runtime_root,
-            read_derived(runtime_root, caller_spawn_id),
-            chat_id=chat_id,
-            caller_spawn_id=caller_spawn_id,
-            deadline=deadline,
-        )
-        pending = _discover_pending_spawns(runtime_root, roots, deadline=deadline)
-        owed_candidates = resolve_owed_finished_rows(
-            runtime_root=runtime_root,
-            chat_id=chat_id,
-            caller_spawn_id=caller_spawn_id,
-            parent_ids=roots,
-            excluded_refs=excluded_owed_refs.union(LaunchKey.of(row) for row in pending),
-            deadline=deadline,
-        )
+        with history_index.HistoryIndex(runtime_root).snapshot(deadline=deadline) as snap:
+            roots = owned_parent_ids(
+                runtime_root,
+                current,
+                chat_id=chat_id,
+                caller_spawn_id=caller_spawn_id,
+                snapshot=snap,
+            )
+            pending = _discover_pending_spawns(runtime_root, roots, snap)
+            owed_candidates = resolve_owed_finished_rows(
+                runtime_root=runtime_root,
+                chat_id=chat_id,
+                caller_spawn_id=caller_spawn_id,
+                parent_ids=roots,
+                excluded_refs=excluded_owed_refs.union(LaunchKey.of(row) for row in pending),
+                snapshot=snap,
+            )
     except history_index.HistoryIndexBusy:
         return _WaitTargetDiscovery(discovery_pending=True)
 
@@ -177,8 +178,7 @@ def _resolve_wait_targets(
 def _discover_pending_spawns(
     runtime_root: Path,
     roots: tuple[str, ...],
-    *,
-    deadline: float | None = None,
+    snapshot: history_index.HistorySnapshot,
 ) -> list[SpawnRecord]:
     """Discover active spawns in the transitive subtrees of ``roots``.
 
@@ -189,11 +189,7 @@ def _discover_pending_spawns(
     re-read authority. Recursive traversal retains terminal ancestry so it cannot
     lose grandchildren.
     """
-    selected = history_index.HistoryIndex(runtime_root).descendant_projection(
-        roots,
-        active_only=True,
-        deadline=deadline,
-    )
+    selected = snapshot.descendant_projection(roots, active_only=True)
 
     candidates: list[SpawnRecord] = []
     for spawn_id, _parent in selected:
@@ -254,7 +250,7 @@ def _since_started_spawns(
         )
     # Advisory only, and this wait's `finally` consumes its results either way:
     # any state or index failure here must omit the section, never fail the wait.
-    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+    except (OSError, ValueError, RuntimeError):
         return ()
 
 
