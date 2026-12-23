@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +11,6 @@ from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.command_ports import consumed_launches
 from meridian.lib.state import spawn_store
 from meridian.lib.state.history_index import (
-    INITIALIZATION_TIMEOUT,
-    QUERY_TIMEOUT,
     HistoryIndex,
     HistoryIndexBusy,
 )
@@ -122,10 +119,7 @@ class ReconciledDescendantEvidence:
         self,
     ) -> tuple[tuple[SpawnRecord, ...], tuple[LaunchKey, ...]]:
         index = HistoryIndex(self._runtime_root)
-        cold_deadline = time.monotonic() + INITIALIZATION_TIMEOUT
-        if index.classify(deadline=cold_deadline).baseline == "absent":
-            index.initialize(deadline=cold_deadline)
-        with index.snapshot(deadline=time.monotonic() + QUERY_TIMEOUT) as snap:
+        with index.snapshot() as snap:
             selected = snap.descendant_projection((str(self._root_spawn_id),))
             owed = owed_launches(snap, (str(self._root_spawn_id),))
         stored_descendants: list[SpawnRecord] = []

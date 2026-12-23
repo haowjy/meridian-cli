@@ -49,8 +49,7 @@ from meridian.lib.state.project_identity import (
 )
 from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.spawn.model import SpawnRecord
-from meridian.lib.state.spawn_ownership import owned_parent_ids
-from meridian.lib.state.spawn_status import overlay_derived, read_derived
+from meridian.lib.state.spawn_status import overlay_derived
 from meridian.lib.state.spawn_tree import iter_ancestor_ids
 from meridian.lib.state.user_paths import get_project_home, get_user_home
 from meridian.lib.state.work_state import validate_work_slug
@@ -278,21 +277,9 @@ def _unread(runtime_root: Path, entry: SpawnListEntry) -> int:
     chat_id = entry.primary.chat_id if entry.primary is not None else None
     if not chat_id:
         return 0
-    parents = owned_parent_ids(
-        runtime_root,
-        read_derived(runtime_root, entry.spawn_id),
-        chat_id=chat_id,
-        caller_spawn_id=entry.spawn_id,
-    )
-    if not parents:
-        return 0
     return len(
         resolve_owed_finished_rows(
-            runtime_root=runtime_root,
-            chat_id=chat_id,
-            caller_spawn_id=entry.spawn_id,
-            parent_ids=parents,
-            excluded_refs=(),
+            runtime_root=runtime_root, chat_id=chat_id, caller_spawn_id=entry.spawn_id
         )
     )
 

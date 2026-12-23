@@ -1474,22 +1474,6 @@ class HistoryIndex:
         with self.query(deadline=deadline) as db:
             return tuple(SpawnLink(*row) for row in db.execute(stmt))
 
-    def owed_launches(
-        self, parent_ids: set[str], *, deadline: float | None = None
-    ) -> tuple[tuple[str, int], ...]:
-        with self.query(deadline=deadline) as db:
-            return _owed_launches_on(db, parent_ids)
-
-    def descendant_projection(
-        self,
-        root_spawn_ids: Sequence[str],
-        *,
-        active_only: bool = False,
-        deadline: float | None = None,
-    ) -> tuple[tuple[str, str | None], ...]:
-        with self.query(deadline=deadline) as db:
-            return _descendant_projection_on(db, root_spawn_ids, active_only=active_only)
-
     def work_chat_ids(self, work_id: str, *, deadline: float | None = None) -> set[str]:
         with self.query(deadline=deadline) as db:
             return {
@@ -1571,7 +1555,7 @@ class HistoryIndex:
                 .limit(limit)
             )
             return BrowsePage(
-                [SessionRecord.model_validate_json(record_json) for (record_json,) in rows],
+                [_decode(SessionRecord, record_json) for (record_json,) in rows],
                 total,
             )
 
@@ -1707,6 +1691,16 @@ class HistoryIndex:
         return NativeBindings({key: tuple(aliases) for key, aliases in chats.items()}, started_ns)
 
 
+def _decode[Record: BaseModel](model: type[Record], record_json: str) -> Record:
+    """A cached row this build cannot decode is an index failure, not the caller's error."""
+    try:
+        return model.model_validate_json(record_json)
+    except ValueError as exc:
+        raise HistoryIndexIncomplete(
+            f"History index holds an unreadable {model.__name__}. Run: {_rebuild_command()}"
+        ) from exc
+
+
 def _spawns_on(
     db: Connection,
     *,
@@ -1736,7 +1730,7 @@ def _spawns_on(
         if oldest_first
         else stmt.order_by(RECORDS.c.started.desc(), RECORDS.c.local_id.desc())
     )
-    return tuple(SpawnRecord.model_validate_json(row[0]) for row in db.execute(stmt))
+    return tuple(_decode(SpawnRecord, row[0]) for row in db.execute(stmt))
 
 
 def _sessions_on(
@@ -1755,7 +1749,7 @@ def _sessions_on(
         if limit <= 0:
             raise ValueError("Session limit must be positive")
         stmt = stmt.limit(limit)
-    return [SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt)]
+    return [_decode(SessionRecord, row[0]) for row in db.execute(stmt)]
 
 
 def _chat_generations_on(db: Connection, chat_id: str) -> tuple[SessionRecord, ...]:
@@ -1764,57 +1758,7 @@ def _chat_generations_on(db: Connection, chat_id: str) -> tuple[SessionRecord, .
         .where(SESSIONS.c.chat == chat_id)
         .order_by(SESSIONS.c.ordinal)
     )
-    return tuple(SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt))
-
-
-def _owed_launches_on(db: Connection, parent_ids: set[str]) -> tuple[tuple[str, int], ...]:
-    if not parent_ids:
-        return ()
-    stmt = (
-        select(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
-        .where(OWED_LAUNCHES.c.parent.in_(sorted(parent_ids)))
-        .order_by(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
-    )
-    return tuple((row[0], row[1]) for row in db.execute(stmt))
-
-
-def _descendant_projection_on(
-    db: Connection,
-    root_spawn_ids: Sequence[str],
-    *,
-    active_only: bool = False,
-) -> tuple[tuple[str, str | None], ...]:
-    # Traverse inactive ancestors too; callers must re-read lifecycle state from authority.
-    statement = text(
-        """
-        WITH RECURSIVE subtree(local_id, parent, active, path) AS (
-            SELECT local_id, parent, active,
-                   ',' || local_id || ','
-              FROM records
-             WHERE parent IN (SELECT value FROM json_each(:roots))
-               AND local_id NOT IN (SELECT value FROM json_each(:roots))
-            UNION ALL
-            SELECT child.local_id, child.parent,
-                   child.active,
-                   subtree.path || child.local_id || ','
-              FROM records AS child
-              JOIN subtree ON child.parent = subtree.local_id
-             WHERE child.local_id NOT IN (SELECT value FROM json_each(:roots))
-               AND instr(subtree.path, ',' || child.local_id || ',') = 0
-        )
-        SELECT local_id, parent
-          FROM subtree
-         WHERE :active_only = 0 OR active = 1
-         ORDER BY local_id
-        """
-    )
-    return tuple(
-        (str(row[0]), str(row[1]) if row[1] is not None else None)
-        for row in db.execute(
-            statement,
-            {"roots": json.dumps(list(root_spawn_ids)), "active_only": active_only},
-        )
-    )
+    return tuple(_decode(SessionRecord, row[0]) for row in db.execute(stmt))
 
 
 @dataclass(frozen=True)
@@ -1840,7 +1784,12 @@ class HistorySnapshot:
         return _sessions_on(self.db, limit=limit, chat_ids=chat_ids)
 
     def owed_launches(self, parent_ids: set[str]) -> tuple[tuple[str, int], ...]:
-        return _owed_launches_on(self.db, parent_ids)
+        stmt = (
+            select(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
+            .where(OWED_LAUNCHES.c.parent.in_(sorted(parent_ids)))
+            .order_by(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
+        )
+        return tuple((row[0], row[1]) for row in self.db.execute(stmt))
 
     def descendant_projection(
         self,
@@ -1848,7 +1797,37 @@ class HistorySnapshot:
         *,
         active_only: bool = False,
     ) -> tuple[tuple[str, str | None], ...]:
-        return _descendant_projection_on(self.db, root_spawn_ids, active_only=active_only)
+        # Traverse inactive ancestors too; callers must re-read lifecycle state from authority.
+        statement = text(
+            """
+            WITH RECURSIVE subtree(local_id, parent, active, path) AS (
+                SELECT local_id, parent, active,
+                       ',' || local_id || ','
+                  FROM records
+                 WHERE parent IN (SELECT value FROM json_each(:roots))
+                   AND local_id NOT IN (SELECT value FROM json_each(:roots))
+                UNION ALL
+                SELECT child.local_id, child.parent,
+                       child.active,
+                       subtree.path || child.local_id || ','
+                  FROM records AS child
+                  JOIN subtree ON child.parent = subtree.local_id
+                 WHERE child.local_id NOT IN (SELECT value FROM json_each(:roots))
+                   AND instr(subtree.path, ',' || child.local_id || ',') = 0
+            )
+            SELECT local_id, parent
+              FROM subtree
+             WHERE :active_only = 0 OR active = 1
+             ORDER BY local_id
+            """
+        )
+        return tuple(
+            (str(row[0]), str(row[1]) if row[1] is not None else None)
+            for row in self.db.execute(
+                statement,
+                {"roots": json.dumps(list(root_spawn_ids)), "active_only": active_only},
+            )
+        )
 
 
 def indexed_chat_generations(

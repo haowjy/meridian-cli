@@ -4,6 +4,7 @@ import errno
 import os
 import time
 from collections.abc import Collection, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -206,45 +207,27 @@ def discover_owed_scope(
     current = read_derived(runtime_root, caller_spawn_id)
     if require_primary and not is_live_chat_primary(current, chat_id=chat_id):
         raise ValueError("Spawn collection caller is not this chat's primary")
-    if parent_ids is not None:
-        if not parent_ids:
-            return OwedSpawnScope(parent_ids=(), candidates=())
-    elif current is None or (
-        current.kind == "primary" and not is_live_chat_primary(current, chat_id=chat_id)
-    ):
-        return OwedSpawnScope(parent_ids=(), candidates=())
 
-    def _read_from(
-        snap: history_index.HistorySnapshot,
-    ) -> tuple[tuple[str, ...], tuple[LaunchKey, ...]]:
-        resolved_parents = (
-            parent_ids
-            if parent_ids is not None
-            else owned_parent_ids(
+    with (
+        nullcontext(snapshot)
+        if snapshot is not None
+        else history_index.HistoryIndex(runtime_root).snapshot(deadline=deadline)
+    ) as snap:
+        if parent_ids is None:
+            parent_ids = owned_parent_ids(
                 runtime_root,
                 current,
                 chat_id=chat_id,
                 caller_spawn_id=caller_spawn_id,
                 snapshot=snap,
             )
-        )
-        if not resolved_parents:
-            return (), ()
-        return resolved_parents, owed_launches(snap, resolved_parents)
+        owed = owed_launches(snap, parent_ids)
 
-    if snapshot is not None:
-        resolved_parents, owed = _read_from(snapshot)
-    else:
-        with history_index.HistoryIndex(runtime_root).snapshot(deadline=deadline) as snap:
-            resolved_parents, owed = _read_from(snap)
-    if not resolved_parents:
-        return OwedSpawnScope(parent_ids=(), candidates=())
-
-    consumed = owed_consumed_ids(runtime_root, resolved_parents)
+    consumed = owed_consumed_ids(runtime_root, parent_ids)
     candidates = tuple(
         key for key in owed if str(key) not in consumed and key.spawn_id not in excluded
     )
-    return OwedSpawnScope(parent_ids=resolved_parents, candidates=candidates)
+    return OwedSpawnScope(parent_ids=parent_ids, candidates=candidates)
 
 
 def read_owed_snapshot(
@@ -291,9 +274,8 @@ def resolve_owed_finished_rows(
     runtime_root: Path,
     chat_id: str,
     caller_spawn_id: str,
-    parent_ids: tuple[str, ...],
-    excluded_refs: Collection[LaunchKey],
-    deadline: float | None = None,
+    parent_ids: tuple[str, ...] | None = None,
+    excluded_refs: Collection[LaunchKey] = (),
     snapshot: history_index.HistorySnapshot | None = None,
 ) -> tuple[SpawnRecord, ...]:
     """Resolve every finished owed row for no-argument wait, oldest first, uncapped."""
@@ -303,7 +285,6 @@ def resolve_owed_finished_rows(
         chat_id=chat_id,
         caller_spawn_id=caller_spawn_id,
         parent_ids=parent_ids,
-        deadline=deadline,
         snapshot=snapshot,
     )
     owed_snapshot = read_owed_snapshot(runtime_root=runtime_root, scope=scope)
