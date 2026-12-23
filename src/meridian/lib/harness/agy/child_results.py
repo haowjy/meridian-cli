@@ -113,15 +113,12 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
             # Transient contention; the next poll tries again quietly.
             pass
         except Exception as exc:
-            exc_name = type(exc).__name__
-            exc_detail = str(exc)
             warn_once(
                 ("agy_watch_children_error", conversation, type(exc).__qualname__),
-                lambda name=exc_name, detail=exc_detail: logger.warning(
-                    "agy conversation %s child-result poll failed (%s): %s",
+                lambda error=exc: logger.warning(
+                    "agy conversation %s child-result poll failed; polling continues",
                     conversation,
-                    name,
-                    detail,
+                    exc_info=error,
                 ),
             )
         await asyncio.sleep(POLL_SECONDS)
