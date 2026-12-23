@@ -279,11 +279,6 @@ class HistoryIndexBusy(HistoryIndexIncomplete):
     """Transient contention prevented a complete history-index read."""
 
 
-# What reading one project's index can fail with while other projects stay readable: a newer
-# build's schema, a rebuild between generations, contention, a pruned or corrupt file.
-INDEX_READ_ERRORS = (OSError, HistoryIndexIncomplete, HistoryCoordinationError, sqlite3.Error)
-
-
 @dataclass(frozen=True)
 class IndexCoverage:
     generation: str
@@ -402,10 +397,7 @@ def _connect(
     try:
         try:
             with engine.connect() as db:
-                try:
-                    yield db
-                except DBAPIError as exc:
-                    _reraise_dbapi(exc)
+                yield db
         except DBAPIError as exc:
             _reraise_dbapi(exc)
     finally:
@@ -1257,26 +1249,39 @@ class HistoryIndex:
 
     def _ensure_baseline(self) -> None:
         """Build an absent index with its own sticky initialization budget."""
-        if not self.path.exists():
-            self.initialize(deadline=time.monotonic() + INITIALIZATION_TIMEOUT)
+        with self._translate_index_errors():
+            if not self.path.exists():
+                self.initialize(deadline=time.monotonic() + INITIALIZATION_TIMEOUT)
 
     @contextmanager
-    def _translate_busy(self) -> Generator[None]:
-        """Keep transient contention distinct from index corruption or incompleteness."""
+    def _translate_sqlite_errors(self) -> Generator[None]:
+        """Translate SQLite errors from an open connection without relabeling caller errors."""
         try:
             yield
-        except HistoryIndexBusy:
+        except sqlite3.Error as exc:
+            if _is_contention(exc):
+                raise self._busy_error(self._pending_source_names()) from exc
+            raise HistoryIndexIncomplete(f"History index SQLite error: {exc}") from exc
+
+    @contextmanager
+    def _translate_index_errors(self) -> Generator[None]:
+        """Translate index, SQLite, lock, I/O, coordination, and validation errors."""
+        try:
+            yield
+        except HistoryIndexIncomplete:
             raise
         except FileLockTimeout as exc:
             gate = self._lock_timeout_gate(exc)
             names = (gate,) if gate else self._pending_source_names()
             raise self._busy_error(names) from exc
-        except sqlite3.OperationalError as exc:
-            if not _is_contention(exc):
-                raise
-            raise self._busy_error(self._pending_source_names()) from exc
         except TimeoutError as exc:
             raise self._deadline_error(self._pending_source_names()) from exc
+        except sqlite3.Error as exc:
+            if _is_contention(exc):
+                raise self._busy_error(self._pending_source_names()) from exc
+            raise HistoryIndexIncomplete(f"History index SQLite error: {exc}") from exc
+        except (OSError, HistoryCoordinationError, ValueError) as exc:
+            raise HistoryIndexIncomplete(str(exc)) from exc
 
     def _current_catch_up(self, deadline: float) -> IndexCoverage:
         """One attempt; a non-current baseline fails closed instead of retrying."""
@@ -1284,10 +1289,10 @@ class HistoryIndex:
         return self._catch_up(deadline)
 
     def catch_up(self, *, timeout: float | None = None) -> IndexCoverage:
-        """Best-effort refresh; may be incomplete or raise ``HistoryIndexBusy``."""
+        """Best-effort refresh; may be incomplete or raise ``HistoryIndexIncomplete``."""
         self._ensure_baseline()
         deadline = time.monotonic() + (QUERY_TIMEOUT if timeout is None else timeout)
-        with self._translate_busy():
+        with self._translate_index_errors():
             return self._current_catch_up(deadline)
 
     def _catch_up(self, deadline: float) -> IndexCoverage:
@@ -1323,7 +1328,7 @@ class HistoryIndex:
     def _pending_source_names(self) -> tuple[str, ...]:
         try:
             _, pending = self.changes.inspect(timeout=0)
-        except FileLockTimeout:
+        except (FileLockTimeout, OSError, HistoryCoordinationError):
             return ()
         return tuple(
             _source_label(marker.source) for marker in pending if marker.source.kind != "sessions"
@@ -1369,7 +1374,7 @@ class HistoryIndex:
     def _catch_up_for_query(self, deadline: float | None) -> float:
         self._ensure_baseline()
         resolved_deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
-        with self._translate_busy():
+        with self._translate_index_errors():
             coverage = self._current_catch_up(resolved_deadline)
             if not coverage.complete:
                 raise self._deadline_error(coverage.pending)
@@ -1378,8 +1383,8 @@ class HistoryIndex:
     @contextmanager
     def query(self, *, deadline: float | None = None) -> Generator[Connection]:
         resolved_deadline = self._catch_up_for_query(deadline)
-        with ExitStack() as stack:
-            with self._translate_busy():
+        with self._translate_sqlite_errors(), ExitStack() as stack:
+            with self._translate_index_errors():
                 stack.enter_context(
                     lock_file(
                         self.database_lock, mode="shared", timeout=_remaining(resolved_deadline)
@@ -1390,52 +1395,56 @@ class HistoryIndex:
 
     @contextmanager
     def _snapshot(self, deadline: float | None) -> Generator[Connection]:
-        deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
-        with ExitStack() as stack:
-            with self._translate_busy():
+        resolved_deadline = time.monotonic() + QUERY_TIMEOUT if deadline is None else deadline
+        with self._translate_sqlite_errors(), ExitStack() as stack:
+            with self._translate_index_errors():
                 stack.enter_context(
-                    lock_file(self.database_lock, mode="shared", timeout=_remaining(deadline))
+                    lock_file(
+                        self.database_lock, mode="shared", timeout=_remaining(resolved_deadline)
+                    )
                 )
                 db = stack.enter_context(
-                    _connect(self.path, timeout=_remaining(deadline), readonly=True)
+                    _connect(self.path, timeout=_remaining(resolved_deadline), readonly=True)
                 )
             yield db
 
     @contextmanager
     def _current_session_snapshot(self) -> Generator[Connection]:
         """Use the cached fold only if it covers the current journal, without waiting."""
-        path = self.root / "sessions.jsonl"
-        if not self.path.is_file():
-            raise HistoryIndexIncomplete("No session projection")
-        with (
-            lock_file(self.database_lock, mode="shared", timeout=0, read_only_existing=True),
-            _connect(self.path, timeout=0, readonly=True) as db,
-            path.open("rb") as handle,
-        ):
-            # The result and its cursor must come from the same SQLite snapshot.
-            db.exec_driver_sql("BEGIN")
-            cursor = (
-                db.execute(
-                    select(CURSORS).where(
-                        CURSORS.c.source == "sessions",
-                        exists().where(
-                            META.c.version == SCHEMA_VERSION,
-                            META.c.generation == self.changes.read_generation(),
-                        ),
-                    )
+        with self._translate_sqlite_errors(), ExitStack() as stack:
+            with self._translate_index_errors():
+                path = self.root / "sessions.jsonl"
+                if not self.path.is_file():
+                    raise HistoryIndexIncomplete("No session projection")
+                stack.enter_context(
+                    lock_file(self.database_lock, mode="shared", timeout=0, read_only_existing=True)
                 )
-                .mappings()
-                .first()
-            )
-            stat = os.fstat(handle.fileno())
-            if (
-                cursor is None
-                or cursor["unsupported"]
-                or cursor["inode"] != f"{stat.st_dev}:{stat.st_ino}"
-                or cursor["extent"] != stat.st_size
-                or cursor["tail"] != _tail(handle, stat.st_size)
-            ):
-                raise HistoryIndexIncomplete("Session projection does not cover the journal")
+                db = stack.enter_context(_connect(self.path, timeout=0, readonly=True))
+                handle = stack.enter_context(path.open("rb"))
+                # The result and its cursor must come from the same SQLite snapshot.
+                db.exec_driver_sql("BEGIN")
+                cursor = (
+                    db.execute(
+                        select(CURSORS).where(
+                            CURSORS.c.source == "sessions",
+                            exists().where(
+                                META.c.version == SCHEMA_VERSION,
+                                META.c.generation == self.changes.read_generation(),
+                            ),
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                stat = os.fstat(handle.fileno())
+                if (
+                    cursor is None
+                    or cursor["unsupported"]
+                    or cursor["inode"] != f"{stat.st_dev}:{stat.st_ino}"
+                    or cursor["extent"] != stat.st_size
+                    or cursor["tail"] != _tail(handle, stat.st_size)
+                ):
+                    raise HistoryIndexIncomplete("Session projection does not cover the journal")
             yield db
 
     @contextmanager
@@ -1468,13 +1477,8 @@ class HistoryIndex:
     def owed_launches(
         self, parent_ids: set[str], *, deadline: float | None = None
     ) -> tuple[tuple[str, int], ...]:
-        stmt = (
-            select(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
-            .where(OWED_LAUNCHES.c.parent.in_(sorted(parent_ids)))
-            .order_by(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
-        )
         with self.query(deadline=deadline) as db:
-            return tuple((row[0], row[1]) for row in db.execute(stmt))
+            return _owed_launches_on(db, parent_ids)
 
     def descendant_projection(
         self,
@@ -1483,38 +1487,8 @@ class HistoryIndex:
         active_only: bool = False,
         deadline: float | None = None,
     ) -> tuple[tuple[str, str | None], ...]:
-        # Traverse inactive ancestors too; callers must re-read lifecycle state from authority.
-        statement = text(
-            """
-            WITH RECURSIVE subtree(local_id, parent, active, path) AS (
-                SELECT local_id, parent, active,
-                       ',' || local_id || ','
-                  FROM records
-                 WHERE parent IN (SELECT value FROM json_each(:roots))
-                   AND local_id NOT IN (SELECT value FROM json_each(:roots))
-                UNION ALL
-                SELECT child.local_id, child.parent,
-                       child.active,
-                       subtree.path || child.local_id || ','
-                  FROM records AS child
-                  JOIN subtree ON child.parent = subtree.local_id
-                 WHERE child.local_id NOT IN (SELECT value FROM json_each(:roots))
-                   AND instr(subtree.path, ',' || child.local_id || ',') = 0
-            )
-            SELECT local_id, parent
-              FROM subtree
-             WHERE :active_only = 0 OR active = 1
-             ORDER BY local_id
-            """
-        )
         with self.query(deadline=deadline) as db:
-            return tuple(
-                (str(row[0]), str(row[1]) if row[1] is not None else None)
-                for row in db.execute(
-                    statement,
-                    {"roots": json.dumps(list(root_spawn_ids)), "active_only": active_only},
-                )
-            )
+            return _descendant_projection_on(db, root_spawn_ids, active_only=active_only)
 
     def work_chat_ids(self, work_id: str, *, deadline: float | None = None) -> set[str]:
         with self.query(deadline=deadline) as db:
@@ -1793,6 +1767,56 @@ def _chat_generations_on(db: Connection, chat_id: str) -> tuple[SessionRecord, .
     return tuple(SessionRecord.model_validate_json(row[0]) for row in db.execute(stmt))
 
 
+def _owed_launches_on(db: Connection, parent_ids: set[str]) -> tuple[tuple[str, int], ...]:
+    if not parent_ids:
+        return ()
+    stmt = (
+        select(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
+        .where(OWED_LAUNCHES.c.parent.in_(sorted(parent_ids)))
+        .order_by(OWED_LAUNCHES.c.local_id, OWED_LAUNCHES.c.n)
+    )
+    return tuple((row[0], row[1]) for row in db.execute(stmt))
+
+
+def _descendant_projection_on(
+    db: Connection,
+    root_spawn_ids: Sequence[str],
+    *,
+    active_only: bool = False,
+) -> tuple[tuple[str, str | None], ...]:
+    # Traverse inactive ancestors too; callers must re-read lifecycle state from authority.
+    statement = text(
+        """
+        WITH RECURSIVE subtree(local_id, parent, active, path) AS (
+            SELECT local_id, parent, active,
+                   ',' || local_id || ','
+              FROM records
+             WHERE parent IN (SELECT value FROM json_each(:roots))
+               AND local_id NOT IN (SELECT value FROM json_each(:roots))
+            UNION ALL
+            SELECT child.local_id, child.parent,
+                   child.active,
+                   subtree.path || child.local_id || ','
+              FROM records AS child
+              JOIN subtree ON child.parent = subtree.local_id
+             WHERE child.local_id NOT IN (SELECT value FROM json_each(:roots))
+               AND instr(subtree.path, ',' || child.local_id || ',') = 0
+        )
+        SELECT local_id, parent
+          FROM subtree
+         WHERE :active_only = 0 OR active = 1
+         ORDER BY local_id
+        """
+    )
+    return tuple(
+        (str(row[0]), str(row[1]) if row[1] is not None else None)
+        for row in db.execute(
+            statement,
+            {"roots": json.dumps(list(root_spawn_ids)), "active_only": active_only},
+        )
+    )
+
+
 @dataclass(frozen=True)
 class HistorySnapshot:
     """One caught-up read-only SQLite snapshot transaction shared across multiple queries."""
@@ -1814,6 +1838,17 @@ class HistorySnapshot:
         chat_ids: set[str] | None = None,
     ) -> list[SessionRecord]:
         return _sessions_on(self.db, limit=limit, chat_ids=chat_ids)
+
+    def owed_launches(self, parent_ids: set[str]) -> tuple[tuple[str, int], ...]:
+        return _owed_launches_on(self.db, parent_ids)
+
+    def descendant_projection(
+        self,
+        root_spawn_ids: Sequence[str],
+        *,
+        active_only: bool = False,
+    ) -> tuple[tuple[str, str | None], ...]:
+        return _descendant_projection_on(self.db, root_spawn_ids, active_only=active_only)
 
 
 def indexed_chat_generations(
@@ -1837,7 +1872,7 @@ def indexed_chat_generations(
         return HistoryIndex(runtime_root).chat_generations(
             normalized, deadline=deadline, catch_up=catch_up
         )
-    except (*INDEX_READ_ERRORS, ValueError):
+    except HistoryIndexIncomplete:
         return _authoritative_chat_generations(runtime_root, normalized)
 
 
@@ -1884,7 +1919,7 @@ def indexed_session_records(
         return HistoryIndex(runtime_root).sessions(
             chat_ids=selected, deadline=deadline, catch_up=catch_up
         )
-    except (*INDEX_READ_ERRORS, ValueError):
+    except HistoryIndexIncomplete:
         # Catch-up folds the whole project; a malformed unrelated record must not
         # block a keyed read. The authority still reports failures in the selected chats.
         return _authoritative_session_records(runtime_root, selected)
@@ -1935,7 +1970,7 @@ def indexed_spawn_ids_for_chats(
         return index.spawn_ids_for_chats(
             selected, deadline=deadline if deadline is not None else time.monotonic() + 0.05
         )
-    except (*INDEX_READ_ERRORS, ValueError):
+    except (HistoryIndexIncomplete, OSError):
         return None
 
 
@@ -1958,5 +1993,5 @@ def indexed_last_executed_model(
             deadline=deadline,
         )
         return found.get((harness, harness_session_id))
-    except (*INDEX_READ_ERRORS, ValueError):
+    except HistoryIndexIncomplete:
         return _authoritative_last_executed_model(runtime_root, harness, harness_session_id)

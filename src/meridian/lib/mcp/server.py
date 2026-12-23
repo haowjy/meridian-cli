@@ -18,7 +18,6 @@ from meridian.cli.bootstrap import extract_global_options
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
-from meridian.lib.mcp.memory_watch import ReportTargets, watch_memory
 from meridian.lib.mcp.stdio import StdioMCP
 from meridian.lib.platform.python_module import module_argv
 
@@ -162,11 +161,7 @@ def build_server(
     return server
 
 
-def serve_stdio(
-    server: FastMCP[Any],
-    *,
-    report_targets: ReportTargets | None = None,
-) -> None:
+def serve_stdio(server: FastMCP[Any]) -> None:
     configure_logging()
 
     async def serve() -> None:
@@ -174,8 +169,7 @@ def serve_stdio(
         serving = loop.create_task(server.run_stdio_async())
         loop.add_signal_handler(signal.SIGTERM, serving.cancel)
         try:
-            with watch_memory(report_targets):
-                await serving
+            await serving
         except asyncio.CancelledError:
             pass
         finally:

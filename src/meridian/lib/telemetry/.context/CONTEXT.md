@@ -21,23 +21,3 @@ legacy format and is read as having none, so retention can still age it out.
 ## Rootless processes
 
 The rootless `meridian serve` command writes its events to stderr only.
-
-The harness MCP servers (`meridian harness-mcp stdio` and `meridian harness-mcp agy`)
-sample RSS about every ten seconds. A poll that first reaches 1 or 4 GiB
-records one `mcp.memory.threshold` event listing every threshold newly reached.
-The report includes swap where available, native thread IDs, names, CPU times and
-Python stack locations. On macOS it reports Python threads only, without CPU times:
-psutil's thread indices there do not match their native IDs. Stacks do not include
-source text or locals.
-
-`lib/mcp/` knows no harness: a server that serves sessions passes `serve_stdio` a
-`report_targets` hook naming where each copy goes and what it adds. agy's
-(`ConversationHolds.memory_report_targets`) files one copy in each held row's runtime root
-through `LocalJSONLSink`, with the row's spawn ID as owner, and adds a
-`held_conversations` field listing the rows in that root. The thread snapshot is process-wide; hold thread
-names can include prefixes of conversation IDs from other projects.
-
-With no targets, the daemon uses the invoking spawn's runtime root and ID
-if the environment names both. With no targets and no complete caller identity,
-it writes to stderr, outside `telemetry query`. The daemon uses the sinks directly rather
-than changing the process-global router or making shutdown wait for a flush.

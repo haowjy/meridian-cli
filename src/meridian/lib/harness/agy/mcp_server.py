@@ -116,10 +116,7 @@ def run_server() -> None:
     threading.Thread(target=send_owed_notices, name="meridian-agy-notices", daemon=True).start()
 
     try:
-        serve_stdio(
-            _build_held_server(holds),
-            report_targets=holds.memory_report_targets if holds is not None else None,
-        )
+        serve_stdio(_build_held_server(holds))
     finally:
         if holds is not None:
             holds.close()

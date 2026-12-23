@@ -26,30 +26,35 @@ def owned_parent_ids(
     chat_id: str,
     caller_spawn_id: str,
     deadline: float | None = None,
+    snapshot: history_index.HistorySnapshot | None = None,
 ) -> tuple[str, ...]:
     # A resumed primary must deliver background results owed by earlier generations.
     if current is not None and current.kind != "primary":
         return (caller_spawn_id,)
     if not is_live_chat_primary(current, chat_id=chat_id):
         return ()
-    generations = history_index.HistoryIndex(runtime_root).spawns(
-        owner_chat_id=chat_id,
-        kind="primary",
-        oldest_first=True,
-        deadline=deadline,
-    )
+    if snapshot is not None:
+        generations = snapshot.spawns(
+            owner_chat_id=chat_id,
+            kind="primary",
+            oldest_first=True,
+        )
+    else:
+        generations = history_index.HistoryIndex(runtime_root).spawns(
+            owner_chat_id=chat_id,
+            kind="primary",
+            oldest_first=True,
+            deadline=deadline,
+        )
     return tuple(dict.fromkeys((*(row.id for row in generations), caller_spawn_id)))
 
 
-def owed_launches(
-    index: history_index.HistoryIndex,
-    parent_ids: Collection[str],
-    *,
-    deadline: float | None = None,
+def _owed_launches_from_snapshot(
+    snapshot: history_index.HistorySnapshot,
+    parents: set[str],
 ) -> tuple[LaunchKey, ...]:
-    parents = set(parent_ids)
-    moved = index.owed_launches(parents, deadline=deadline)
-    children = index.spawns(parent_id=parents, oldest_first=True, deadline=deadline)
+    moved = snapshot.owed_launches(parents)
+    children = snapshot.spawns(parent_id=parents, oldest_first=True)
     return tuple(
         dict.fromkeys(
             (
@@ -58,6 +63,21 @@ def owed_launches(
             )
         )
     )
+
+
+def owed_launches(
+    index: history_index.HistoryIndex | history_index.HistorySnapshot,
+    parent_ids: Collection[str],
+    *,
+    deadline: float | None = None,
+) -> tuple[LaunchKey, ...]:
+    parents = set(parent_ids)
+    if not parents:
+        return ()
+    if isinstance(index, history_index.HistorySnapshot):
+        return _owed_launches_from_snapshot(index, parents)
+    with index.snapshot(deadline=deadline) as snap:
+        return _owed_launches_from_snapshot(snap, parents)
 
 
 __all__ = ["is_live_chat_primary", "is_owed_child", "owed_launches", "owned_parent_ids"]

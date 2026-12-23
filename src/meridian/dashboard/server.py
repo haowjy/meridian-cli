@@ -34,7 +34,6 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from meridian import __version__
 from meridian.env_registry import project_scoped_env_names
 from meridian.lib.platform import get_home_path
-from meridian.lib.state.history_changes import HistoryCoordinationError
 from meridian.lib.state.history_index import HistoryIndexIncomplete
 
 if TYPE_CHECKING:
@@ -401,7 +400,6 @@ def create_app() -> FastAPI:
     app.add_exception_handler(LookupError, _not_found)
     app.add_exception_handler(ValueError, _bad_request)
     app.add_exception_handler(HistoryIndexIncomplete, _index_unavailable)
-    app.add_exception_handler(HistoryCoordinationError, _index_unavailable)
     app.add_middleware(BaseHTTPMiddleware, dispatch=_guard)
     # Added last so it runs first: a page on another site that rebinds its name to
     # 127.0.0.1 sends its own Host and is refused. Any port passes, so a tunnel that

@@ -21,7 +21,7 @@ from meridian.lib.ops.session_transcript import (
     strip_tool_result_prefix,
 )
 from meridian.lib.ops.session_triage import SessionTriage, session_triage
-from meridian.lib.state.history_index import INDEX_READ_ERRORS, indexed_spawn_scan
+from meridian.lib.state.history_index import HistoryIndexIncomplete, indexed_spawn_scan
 from meridian.lib.state.native_identity import NativeSessionUnavailable
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_tree import collect_descendants
@@ -193,7 +193,7 @@ def _session_spend(
         return None
     try:
         rows = indexed_spawn_scan(subject.runtime_root).records
-    except INDEX_READ_ERRORS:
+    except HistoryIndexIncomplete:
         return None
     tree_rows: list[SpawnRecord] = collect_descendants(root_spawn_id, rows)
     if not tree_rows:

@@ -100,10 +100,6 @@ nested `agy` that inherits the variable cannot claim the parent's row), and
 control socket, idle sidecar and child-result watcher. Plain `agy` runs without a
 Meridian launcher, and later conversations from `/clear`, carry no adopt handle and still
 create and hold their own rows in `holds.py`.
-The MCP memory watcher uses only rows this server owns, never rows borrowed from
-a peer. It reads the held rows without taking `ConversationHolds._lock`, so it can
-report a thread stuck while holding that lock.
-See [telemetry](../telemetry/.context/CONTEXT.md).
 
 `meridian agy` requires a terminal; `--dry-run` previews the command without creating a row.
 `PluginPrimaryPorts` owns unsupported options, exit chat attribution and the adopt-row

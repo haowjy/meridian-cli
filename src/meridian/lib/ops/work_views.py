@@ -36,8 +36,8 @@ from meridian.lib.ops.work_membership import recorded_work_id
 from meridian.lib.platform.mux import MuxTerminal, attach_command
 from meridian.lib.state import work_store
 from meridian.lib.state.history_index import (
-    INDEX_READ_ERRORS,
     HistoryIndex,
+    HistoryIndexIncomplete,
     indexed_spawn_scan,
 )
 from meridian.lib.state.paths import LaunchPaths
@@ -456,7 +456,7 @@ def live_primaries(listing: SpawnListOutput) -> LivePrimaries:
                 continue
             try:
                 session = _live_session(project, entry, now=now)
-            except INDEX_READ_ERRORS:
+            except (HistoryIndexIncomplete, OSError):
                 # Its index broke since the shared listing read it; the next listing skips it.
                 continue
             rows.append(LivePrimary(project=project.ref, session=session))
@@ -613,7 +613,7 @@ def work_overview(project_id: str | None, listing: SpawnListOutput) -> WorkOverv
             continue
         try:
             found, unattached = _overview_of(project, primaries.get(project_id_, {}), now)
-        except INDEX_READ_ERRORS:
+        except (HistoryIndexIncomplete, OSError):
             continue
         read += 1
         items.extend(found)
