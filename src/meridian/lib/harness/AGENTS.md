@@ -154,9 +154,10 @@ omits `--mode auto` and `--sandbox`). Under headless `approval: default` with a 
 outbound network, it sets `toolPermission: "proceed-in-sandbox"` (keeps the terminal sandbox on and enforces
 `permissions.deny`, while auto-proceeding inside the sandbox without prompts). A person's own `toolPermission`
 in `--settings` always wins (and an explicit `"always-proceed"` there marks the launch unsandboxed and omits
-`--sandbox`); `settings.json` is not read and `"permissions"` is not emitted when no rules are carried.
+`--sandbox` and `--mode auto`); `settings.json` is not read and `"permissions"` is not emitted when no rules are carried.
 `always-proceed` and `--dangerously-skip-permissions` each turn agy's terminal sandbox off even when `--sandbox`
-is passed (agy 1.6.2), so never emit `--sandbox` or report a sandbox under them. `agy` uses the last `--settings` and
+or `--mode auto` is passed (agy 1.6.2), so never emit either, or report a sandbox or `approval: auto`, under
+them. With the sandbox on, `write_file` and approved `BypassSandbox` commands still write to `$HOME`. `agy` uses the last `--settings` and
 `--settings` replaces a list, so ours are added to the list agy would have used: the person's
 `--settings` (inline JSON or file path; its other keys stay) if it has that list, else their
 `settings.json`. Lists we add nothing to (`allow` always) are left as agy reads them; don't union

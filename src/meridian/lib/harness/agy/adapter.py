@@ -26,7 +26,7 @@ from meridian.lib.harness.agy.content import project_headless_content
 from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
 from meridian.lib.harness.agy.idle import detect_ttl, format_idle_prompt
 from meridian.lib.harness.agy.permissions import (
-    AgyPermissions,
+    AgyLaunchSpec,
     agy_permission_report,
     compile_agy_permissions,
 )
@@ -70,18 +70,6 @@ if TYPE_CHECKING:
 
 # The custom-agent setting, carried from the launch's config to bind and to descendants.
 _CUSTOM_AGENT_ENV = declared_env_var(AgyHarnessProfileBase, "custom_agent")
-
-
-class AgyLaunchSpec(ResolvedLaunchSpec):
-    # The roots beyond the working directory the session may use (``SpawnParams``): the
-    # command adds them with ``--add-dir``.
-    workspace_roots: tuple[Path, ...] = ()
-    # Resolved once at bind (``bind_agy_spec``): the one ``--settings`` value and the report
-    # lines for it. ``None`` on a spec that did not pass through bind.
-    permissions: AgyPermissions | None = None
-    # Bound decision: the native agent carries the profile, rather than the first
-    # message (spawns) or the hook (interactive launches).
-    custom_agent: bool = True
 
 
 def bind_agy_spec(
@@ -341,11 +329,11 @@ def project_agy_spec_to_cli_args(
         command += ["--agent", spec.agent_name]
     if spec.continue_session_id:
         command += ["--conversation", spec.continue_session_id]
-    compiled = spec.permissions or compile_agy_permissions(spec, Path.cwd())
-    command.extend(compiled.cli_args)
+    assert spec.permissions is not None  # set at bind
+    command.extend(spec.permissions.cli_args)
     for root in _split_roots(spec)[0]:
         command += ["--add-dir", root.as_posix()]
-    command.extend(spec.extra_args if spec.permissions is not None else compiled.extra_args)
+    command.extend(spec.extra_args)
     if spec.interactive and spec.user_turn_content:
         command += ["--prompt-interactive", spec.user_turn_content]
     return command

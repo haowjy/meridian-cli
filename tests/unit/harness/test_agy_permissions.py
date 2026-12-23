@@ -655,4 +655,10 @@ def test_exhaustive_policy_matrix_has_no_duplicate_lines_or_contradictory_flags(
                             assert "--sandbox" not in argv, (
                                 f"Dead --sandbox emitted when unsandboxed for {case}: {argv}"
                             )
+                            assert "--mode" not in argv, (
+                                f"Dead --mode auto emitted when unsandboxed for {case}: {argv}"
+                            )
+                        if approval == "auto":
+                            status = _report_by_element(spec)["approval: auto"][0]
+                            assert status == ("native" if "--mode" in argv else "unsupported")
                         assert not ("--dangerously-skip-permissions" in argv and "--mode" in argv)
