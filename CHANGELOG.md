@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.5] - 2026-12-23
+
+### Removed
+- Removed the `mcp.memory.threshold` MCP server RSS watcher (`memory_watch.py`, `ReportTargets` plumbing, and telemetry registration): 50/50 real dumps across Linux and macOS were traced to the #1415 exception cycle fixed in PR #1417, so the 1 GiB and 4 GiB memory reports are no longer needed.
+
+### Fixed
+- Keep Antigravity child-result watching alive across transient or recoverable history-index errors instead of stopping permanently, logging non-contention errors once per conversation (with traceback).
+- Reduce owed-result polling in `spawn collect`, `spawn wait`, live unread counts, and Antigravity child-result watching from up to three history-index catch-ups to one shared snapshot read, and give the background Antigravity watcher the standard 2 s query timeout.
+- Normalize history-index read, decode, and catch-up failures at `HistoryIndex` entry points into `HistoryIndexIncomplete` / `HistoryIndexBusy` so callers no longer leak raw SQLite or row-decode errors, while preserving sandbox-refusal guidance in the CLI.
+
 ## [0.43.4] - 2026-12-23
 
 ### Fixed
