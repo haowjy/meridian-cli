@@ -53,7 +53,8 @@ def configure_logging(json_mode: bool = False, verbosity: int = 0) -> None:
     # Route log output to stderr so it never pollutes JSON/structured stdout.
     handler = std_logging.StreamHandler(sys.stderr)
     handler.setFormatter(std_logging.Formatter("%(message)s"))
-    std_logging.basicConfig(level=level, handlers=[handler])
+    # force=True replaces handlers installed by libraries like FastMCP before configure_logging().
+    std_logging.basicConfig(level=level, handlers=[handler], force=True)
 
     renderer: structlog.typing.Processor = (
         structlog.processors.JSONRenderer() if json_mode else structlog.dev.ConsoleRenderer()

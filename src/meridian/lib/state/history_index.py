@@ -336,8 +336,15 @@ def _source_lock(path: Path, deadline: float) -> Generator[None]:
 
 def _reraise_dbapi(exc: DBAPIError) -> NoReturn:
     if exc.orig is not None:
-        raise exc.orig from exc
+        raise exc.orig from None
     raise exc
+
+
+def _is_contention(exc: sqlite3.Error) -> bool:
+    return (getattr(exc, "sqlite_errorcode", 0) & 0xFF) in {
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    }
 
 
 def _engine(
@@ -1214,9 +1221,7 @@ class HistoryIndex:
             except (FileLockTimeout, HistoryCoordinationError):
                 raise
             except (OSError, ValueError, sqlite3.Error) as exc:
-                if isinstance(exc, sqlite3.Error) and (
-                    getattr(exc, "sqlite_errorcode", 0) & 0xFF
-                ) in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED}:
+                if isinstance(exc, sqlite3.Error) and _is_contention(exc):
                     raise
                 if isinstance(exc, TimeoutError):
                     code, reason = (
@@ -1266,6 +1271,10 @@ class HistoryIndex:
             gate = self._lock_timeout_gate(exc)
             names = (gate,) if gate else self._pending_source_names()
             raise self._busy_error(names) from exc
+        except sqlite3.OperationalError as exc:
+            if not _is_contention(exc):
+                raise
+            raise self._busy_error(self._pending_source_names()) from exc
         except TimeoutError as exc:
             raise self._deadline_error(self._pending_source_names()) from exc
 
