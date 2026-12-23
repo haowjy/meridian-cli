@@ -411,11 +411,14 @@ What Meridian maps for you:
   launch Meridian prepares, not to an `agy` you run by hand.
 - **Sandbox.** `--sandbox workspace-write` or `--sandbox read-only` passes `--sandbox`.
   It confines shell commands, but the project and `/tmp` stay writable; file tools are unverified.
-  `--sandbox danger-full-access` with unset `approval` adds `toolPermission: "always-proceed"`
-  to `--settings`, which disables `agy`'s default terminal sandbox and also skips approval
+  `--sandbox danger-full-access` with unset `approval`, or `workspace-write`/`read-only` with
+  `network: allow` and unset `approval`, adds `toolPermission: "always-proceed"`
+  to `--settings` and omits `--sandbox`, because `agy`'s terminal sandbox blocks all shell
+  network. That disables the terminal sandbox and also skips approval
   prompts (`deny` rules still apply). A `toolPermission` you pass in your own `--settings`
   after `--` wins. `approval: never` already disables the sandbox via
-  `--dangerously-skip-permissions`. Explicit `approval: auto` keeps the terminal sandbox on.
+  `--dangerously-skip-permissions` (and omits `--sandbox` when `network: allow`). Explicit
+  `approval: auto` keeps the terminal sandbox on.
 - **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`,
   `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to
   `agy`. These refusals apply to interactive launches, not runner-owned spawns.
@@ -446,12 +449,14 @@ The plugin does not register a primary row, run an idle watcher, or send notices
 action and returns no response, the spawn fails with an explanation instead of reporting
 an empty success. Scoped `ask` rules become denies so the model can report the refusal.
 `approval: never` skips permission prompts and disables the terminal sandbox, but does not
-bypass deny rules. `sandbox: danger-full-access` with `approval: default` adds
-`toolPermission: "always-proceed"` to `--settings`, which disables the default terminal
-sandbox and skips approval prompts (`deny` rules still apply); explicit `approval: auto`
-keeps the terminal sandbox on. Otherwise, agy 1.5.21 sandboxes shell commands by default,
-even without `--sandbox`; project and `/tmp` writes remain possible, but Meridian writes
-under `~/.meridian` fail read-only. Meridian registers the MCP tool and adds
+bypass deny rules (and omits `--sandbox` when `network: allow`). `sandbox: danger-full-access`
+with `approval: default`, or `workspace-write`/`read-only` with `network: allow` and
+`approval: default`, adds `toolPermission: "always-proceed"` to `--settings` and omits
+`--sandbox`, because `agy`'s terminal sandbox blocks all shell network. That disables the
+default terminal sandbox and skips approval prompts (`deny` rules still apply); explicit
+`approval: auto` keeps the terminal sandbox on. Otherwise, agy 1.5.21 sandboxes shell commands
+by default, even without `--sandbox`; project and `/tmp` writes remain possible, but Meridian
+writes under `~/.meridian` fail read-only. Meridian registers the MCP tool and adds
 `mcp(meridian/meridian)` to
 `~/.gemini/antigravity-cli/settings.json` before starting agy, including for
 background spawns. For example:

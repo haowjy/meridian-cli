@@ -237,3 +237,157 @@ def test_sandboxed_deny_only_hosts_is_partial(tmp_path: Path) -> None:
     network = Hosts(deny=frozenset({Host("example.com")}))
     spec = _bind(_spec(PermissionPolicy(sandbox="workspace-write", network=network)), tmp_path)
     assert _report_by_element(spec)["network: deny (deny=1 [example.com])"][0] == "partial"
+
+
+def test_workspace_write_network_allow_default_approval_unsandboxes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _must_not_read() -> Path:
+        raise AssertionError("settings.json should not be read when no rules are carried")
+
+    monkeypatch.setattr(agy_permissions, "user_settings_path", _must_not_read)
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="workspace-write", approval="default", network=Allow())),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings == '{"toolPermission":"always-proceed"}'
+    assert "permissions" not in json.loads(spec.permissions.settings)
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert "--sandbox" not in argv
+    assert "--settings" in argv
+
+    report_lines = agy_permission_report(spec)
+    assert [line.element for line in report_lines].count("sandbox: workspace-write") == 1
+    assert [line.element for line in report_lines].count("network: allow") == 1
+    report = {line.element: (line.status, line.note) for line in report_lines}
+    assert report["sandbox: workspace-write"][0] == "unsupported"
+    assert "toolPermission=always-proceed" in report["sandbox: workspace-write"][1]
+    assert report["network: allow"][0] == "native"
+
+
+def test_workspace_write_network_allow_default_approval_with_deny_and_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agy_permissions, "user_settings_path", lambda: tmp_path / "missing.json")
+    deny = _rule("deny", "command(git reset --hard)", pattern="git reset --hard")
+    ask = _rule("ask", "command(git push)", pattern="git push")
+
+    spec = _bind(
+        _spec(
+            PermissionPolicy(
+                sandbox="workspace-write",
+                approval="default",
+                network=Allow(),
+                rules=(deny, ask),
+            ),
+            interactive=False,
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings is not None
+    assert json.loads(spec.permissions.settings) == {
+        "permissions": {"deny": ["command(git reset --hard)", "command(git push)"]},
+        "toolPermission": "always-proceed",
+    }
+    assert "--sandbox" not in project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    report = _report_by_element(spec)
+    assert report["tools: bash(git push) = ask"][0] == "partial"
+    assert report["sandbox: workspace-write"][0] == "unsupported"
+    assert report["network: allow"][0] == "native"
+
+
+def test_workspace_write_network_allow_keeps_users_tool_permission(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="workspace-write", approval="default", network=Allow()),
+            extra_args=("--settings", '{"toolPermission":"strict"}'),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.settings == '{"toolPermission":"strict"}'
+    assert spec.permissions.unsandboxed is False
+    assert "--sandbox" in project_agy_spec_to_cli_args(spec, base_command=("agy",))
+
+    report_lines = agy_permission_report(spec)
+    assert [line.element for line in report_lines].count("sandbox: workspace-write") == 1
+    assert [line.element for line in report_lines].count("network: allow") == 1
+    report = {line.element: (line.status, line.note) for line in report_lines}
+    assert report["sandbox: workspace-write"][0] == "partial"
+    assert report["network: allow"][0] == "unsupported"
+    assert report["agy --settings"][0] == "partial"
+    assert "toolPermission=strict" in report["agy --settings"][1]
+
+
+def test_workspace_write_network_allow_unreadable_user_settings(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="workspace-write", approval="default", network=Allow()),
+            extra_args=("--settings", "{bad json"),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is False
+    assert "--sandbox" in project_agy_spec_to_cli_args(spec, base_command=("agy",))
+
+    report_lines = agy_permission_report(spec)
+    assert [line.element for line in report_lines].count("sandbox: workspace-write") == 1
+    assert [line.element for line in report_lines].count("network: allow") == 1
+    report = {line.element: (line.status, line.note) for line in report_lines}
+    assert report["sandbox: workspace-write"][0] == "partial"
+    assert report["network: allow"][0] == "unsupported"
+    assert report["agy --settings"][0] == "partial"
+    assert "toolPermission=always-proceed" in report["agy --settings"][1]
+
+
+def test_workspace_write_network_allow_auto_approval_keeps_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="workspace-write", approval="auto", network=Allow())),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.settings is None
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--mode", "auto", "--sandbox"]
+
+    report = _report_by_element(spec)
+    assert report["sandbox: workspace-write"][0] == "partial"
+    assert report["network: allow"][0] == "unsupported"
+
+
+def test_workspace_write_network_allow_never_approval_omits_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="workspace-write", approval="never", network=Allow())),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.settings is None
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert "--dangerously-skip-permissions" in argv
+    assert "--sandbox" not in argv
+
+    report_lines = agy_permission_report(spec)
+    assert [line.element for line in report_lines].count("sandbox: workspace-write") == 1
+    assert [line.element for line in report_lines].count("network: allow") == 1
+    report = {line.element: (line.status, line.note) for line in report_lines}
+    assert report["sandbox: workspace-write"][0] == "unsupported"
+    assert "--dangerously-skip-permissions" in report["sandbox: workspace-write"][1]
+    assert report["network: allow"][0] == "native"
+
+
+def test_workspace_write_restricted_network_stays_sandboxed(tmp_path: Path) -> None:
+    for network in (Hosts(), Hosts(allow=frozenset({Host("example.com")}))):
+        spec = _bind(
+            _spec(PermissionPolicy(sandbox="workspace-write", approval="default", network=network)),
+            tmp_path,
+        )
+        assert spec.permissions is not None
+        assert spec.permissions.unsandboxed is False
+        assert "--sandbox" in project_agy_spec_to_cli_args(spec, base_command=("agy",))

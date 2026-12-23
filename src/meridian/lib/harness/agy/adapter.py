@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, ClassVar
 from meridian.lib.config.harness_models import AgyHarnessProfileBase
 from meridian.lib.config.schema import declared_env_var
 from meridian.lib.core.permission_policy import (
+    Allow,
     EnforcementReport,
     Hosts,
     ReportLine,
@@ -351,7 +352,10 @@ def project_agy_spec_to_cli_args(
         command.append("--dangerously-skip-permissions")
     elif approval == "auto":
         command += ["--mode", "auto"]
-    if spec.permission_policy.sandbox in {"workspace-write", "read-only"}:
+    unsandboxed = bool(spec.permissions and spec.permissions.unsandboxed) or (
+        approval == "never" and isinstance(spec.permission_policy.network, Allow)
+    )
+    if spec.permission_policy.sandbox in {"workspace-write", "read-only"} and not unsandboxed:
         command.append("--sandbox")
     if spec.permissions is not None and spec.permissions.settings:
         command += ["--settings", spec.permissions.settings]
@@ -391,19 +395,32 @@ def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
         status, note = _APPROVAL_LINES[policy.approval]
         reported.append(ReportLine(f"approval: {policy.approval}", status, note))
     if policy.sandbox in {"workspace-write", "read-only"}:
-        reported.append(
-            ReportLine(
-                f"sandbox: {policy.sandbox}",
-                "partial",
-                "--sandbox confines shell commands; /tmp and the project remain writable; "
-                "file tools are unverified"
-                + (
-                    "; Meridian write commands cannot reach ~/.meridian"
-                    if not spec.interactive
-                    else ""
-                ),
+        if spec.permissions and spec.permissions.unsandboxed:
+            # Under approval: default the compile reports it: it knows what --settings carried.
+            pass
+        elif policy.approval == "never" and isinstance(policy.network, Allow):
+            reported.append(
+                ReportLine(
+                    f"sandbox: {policy.sandbox}",
+                    "unsupported",
+                    "agy's terminal sandbox blocks all shell network; "
+                    "--dangerously-skip-permissions disables it for network: allow",
+                )
             )
-        )
+        else:
+            reported.append(
+                ReportLine(
+                    f"sandbox: {policy.sandbox}",
+                    "partial",
+                    "--sandbox confines shell commands; /tmp and the project remain writable; "
+                    "file tools are unverified"
+                    + (
+                        "; Meridian write commands cannot reach ~/.meridian"
+                        if not spec.interactive
+                        else ""
+                    ),
+                )
+            )
     elif policy.sandbox == "danger-full-access" and policy.approval in _FULL_ACCESS_LINES:
         # Under approval: default the compile reports it: it knows what --settings carried.
         status, note = _FULL_ACCESS_LINES[policy.approval]

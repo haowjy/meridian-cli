@@ -19,7 +19,7 @@ from typing import cast
 
 import frontmatter  # pyright: ignore[reportMissingTypeStubs]  # python-frontmatter ships no types.
 
-from meridian.lib.core.permission_policy import ReportLine, rule_element
+from meridian.lib.core.permission_policy import Allow, ReportLine, rule_element
 from meridian.lib.harness.agy.state import user_settings_path
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 
@@ -98,15 +98,22 @@ def compile_agy_permissions(
     report lines.
 
     The lines name each carried rule, a rule ``approval: never`` or ``toolPermission:
-    always-proceed`` leaves out, ``sandbox: danger-full-access`` under ``approval: default``,
+    always-proceed`` leaves out, ``sandbox: danger-full-access`` or ``network: allow``
+    unsandboxing under ``approval: default``,
     and a settings source of the person's that could not be merged (their ``--settings``
     stays as they gave it, and ``settings.json`` is left out of ours).
     """
 
     policy = spec.permission_policy
-    unsandbox_via_always_proceed = (
+    unsandbox_for_full_access = (
         policy.sandbox == "danger-full-access" and policy.approval == "default"
     )
+    unsandbox_for_network = (
+        policy.sandbox in {"workspace-write", "read-only"}
+        and isinstance(policy.network, Allow)
+        and policy.approval == "default"
+    )
+    unsandbox_via_always_proceed = unsandbox_for_full_access or unsandbox_for_network
     always_proceed = policy.approval == "never" or unsandbox_via_always_proceed
     carried: dict[str, list[str]] = {"deny": [], "ask": []}
     lines: list[ReportLine] = []
@@ -188,7 +195,7 @@ def compile_agy_permissions(
                     f"cannot read {given}: {exc}; passed as given, {omitted}",
                 )
             )
-            if unsandbox_via_always_proceed:
+            if unsandbox_for_full_access:
                 lines.append(
                     ReportLine(
                         _FULL_ACCESS,
@@ -223,21 +230,41 @@ def compile_agy_permissions(
         # A toolPermission the person passed in --settings is theirs to keep.
         tool_permission = merged.setdefault("toolPermission", "always-proceed")
         unsandboxed = tool_permission == "always-proceed"
-        lines.append(
-            ReportLine(
-                _FULL_ACCESS,
-                "partial",
-                "--settings toolPermission=always-proceed disables agy's terminal sandbox "
-                "and skips approval prompts",
+        if unsandbox_for_full_access:
+            lines.append(
+                ReportLine(
+                    _FULL_ACCESS,
+                    "partial",
+                    "--settings toolPermission=always-proceed disables agy's terminal sandbox "
+                    "and skips approval prompts",
+                )
+                if unsandboxed
+                else ReportLine(
+                    _FULL_ACCESS,
+                    "unsupported",
+                    f"your --settings sets toolPermission={tool_permission}; "
+                    "agy's terminal sandbox stays on",
+                )
             )
-            if unsandboxed
-            else ReportLine(
-                _FULL_ACCESS,
-                "unsupported",
-                f"your --settings sets toolPermission={tool_permission}; "
-                "agy's terminal sandbox stays on",
+        elif unsandboxed:
+            lines.append(
+                ReportLine(
+                    f"sandbox: {policy.sandbox}",
+                    "unsupported",
+                    "agy's terminal sandbox blocks all shell network; network: allow sets "
+                    "--settings toolPermission=always-proceed, which disables the terminal "
+                    "sandbox and skips approval prompts",
+                )
             )
-        )
+        else:
+            lines.append(
+                ReportLine(
+                    "agy --settings",
+                    "partial",
+                    f"your --settings sets toolPermission={tool_permission}; "
+                    "agy's terminal sandbox stays on",
+                )
+            )
     return AgyPermissions(
         json.dumps(merged, separators=(",", ":")),
         extra_args,
