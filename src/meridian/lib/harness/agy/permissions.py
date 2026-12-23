@@ -114,19 +114,37 @@ def compile_agy_permissions(
         and policy.approval == "default"
     )
     unsandbox_via_always_proceed = unsandbox_for_full_access or unsandbox_for_network
-    always_proceed = policy.approval == "never" or unsandbox_via_always_proceed
+    given, extra_args = _split_settings_arg(spec.extra_args)
+    doc: dict[str, object] = {}
+    given_error: OSError | ValueError | None = None
+    if given is not None:
+        try:
+            doc = _read_settings(given, inline=given.lstrip().startswith("{"), cwd=cwd)
+        except (OSError, ValueError) as exc:
+            given_error = exc
+    # A toolPermission the person passed in --settings is theirs to keep.
+    tool_permission = doc.get("toolPermission", "always-proceed")
+    unsandboxed = (
+        unsandbox_via_always_proceed and given_error is None and tool_permission == "always-proceed"
+    )
+    ask_ignored = policy.approval == "never" or unsandboxed
     carried: dict[str, list[str]] = {"deny": [], "ask": []}
     lines: list[ReportLine] = []
     for rule in policy.rules:
         permissions = list(rule.native_permission)
         if rule.covered_by is not None or rule.action == "allow" or not permissions:
             continue
-        if rule.action == "ask" and always_proceed and spec.interactive:
-            note = _ASK_IGNORED_ALWAYS_PROCEED if unsandbox_via_always_proceed else _ASK_IGNORED
+        if rule.action == "ask" and ask_ignored and spec.interactive:
+            note = _ASK_IGNORED_ALWAYS_PROCEED if unsandboxed else _ASK_IGNORED
             lines.append(ReportLine(rule_element(rule), "unsupported", note))
             continue
         action = "deny" if rule.action == "ask" and not spec.interactive else rule.action
         carried[action].extend(permissions)
+        if given_error is not None:
+            lines.append(
+                ReportLine(rule_element(rule), "unsupported", "your --settings cannot be read")
+            )
+            continue
         lines.append(
             ReportLine(
                 rule_element(rule),
@@ -162,11 +180,9 @@ def compile_agy_permissions(
                         else "agent file still allows the tool; run `meridian mars sync`",
                     )
                 )
-    given, extra_args = _split_settings_arg(spec.extra_args)
     has_rules = any(carried.values())
     if not has_rules and not unsandbox_via_always_proceed:
         return AgyPermissions(given, extra_args, tuple(lines))
-    doc: dict[str, object] = {}
     sources: list[dict[str, object]] = []
     problems: list[str] = []
     if has_rules:
@@ -177,34 +193,32 @@ def compile_agy_permissions(
             pass
         except (OSError, ValueError) as exc:
             problems.append(f"cannot read {stored}: {exc}")
-    if given is not None:
-        try:
-            doc = _read_settings(given, inline=given.lstrip().startswith("{"), cwd=cwd)
-            sources.append(doc)
-        except (OSError, ValueError) as exc:
-            if has_rules and unsandbox_via_always_proceed:
-                omitted = "without the agent's rules or toolPermission=always-proceed"
-            elif has_rules:
-                omitted = "without the agent's rules"
-            else:
-                omitted = "without toolPermission=always-proceed"
+    if given_error is not None:
+        if has_rules and unsandbox_via_always_proceed:
+            omitted = "without the agent's rules or toolPermission=always-proceed"
+        elif has_rules:
+            omitted = "without the agent's rules"
+        else:
+            omitted = "without toolPermission=always-proceed"
+        lines.append(
+            ReportLine(
+                "agy --settings",
+                "partial",
+                f"cannot read {given}: {given_error}; passed as given, {omitted}",
+            )
+        )
+        if unsandbox_for_full_access:
             lines.append(
                 ReportLine(
-                    "agy --settings",
-                    "partial",
-                    f"cannot read {given}: {exc}; passed as given, {omitted}",
+                    _FULL_ACCESS,
+                    "unsupported",
+                    "cannot merge toolPermission=always-proceed into unreadable --settings; "
+                    "agy's default sandbox remains on",
                 )
             )
-            if unsandbox_for_full_access:
-                lines.append(
-                    ReportLine(
-                        _FULL_ACCESS,
-                        "unsupported",
-                        "cannot merge toolPermission=always-proceed into unreadable --settings; "
-                        "agy's default sandbox remains on",
-                    )
-                )
-            return AgyPermissions(given, extra_args, tuple(lines))
+        return AgyPermissions(given, extra_args, tuple(lines))
+    if given is not None:
+        sources.append(doc)
     for problem in problems:
         lines.append(
             ReportLine(
@@ -225,11 +239,8 @@ def compile_agy_permissions(
             theirs = _strings(_permissions_of(source), action)
             permissions[action] = list(dict.fromkeys([*theirs, *ours]))
         merged["permissions"] = permissions
-    unsandboxed = False
     if unsandbox_via_always_proceed:
-        # A toolPermission the person passed in --settings is theirs to keep.
-        tool_permission = merged.setdefault("toolPermission", "always-proceed")
-        unsandboxed = tool_permission == "always-proceed"
+        merged["toolPermission"] = tool_permission
         if unsandbox_for_full_access:
             lines.append(
                 ReportLine(

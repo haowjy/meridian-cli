@@ -334,6 +334,14 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         return overlay
 
 
+def _unsandboxed(spec: AgyLaunchSpec) -> bool:
+    """Whether agy's terminal sandbox is off, which ``--sandbox`` cannot turn back on."""
+
+    return spec.permission_policy.approval == "never" or bool(
+        spec.permissions and spec.permissions.unsandboxed
+    )
+
+
 def project_agy_spec_to_cli_args(
     spec: ResolvedLaunchSpec, *, base_command: tuple[str, ...]
 ) -> list[str]:
@@ -352,10 +360,9 @@ def project_agy_spec_to_cli_args(
         command.append("--dangerously-skip-permissions")
     elif approval == "auto":
         command += ["--mode", "auto"]
-    unsandboxed = bool(spec.permissions and spec.permissions.unsandboxed) or (
-        approval == "never" and isinstance(spec.permission_policy.network, Allow)
-    )
-    if spec.permission_policy.sandbox in {"workspace-write", "read-only"} and not unsandboxed:
+    if spec.permission_policy.sandbox in {"workspace-write", "read-only"} and not (
+        _unsandboxed(spec) and isinstance(spec.permission_policy.network, Allow)
+    ):
         command.append("--sandbox")
     if spec.permissions is not None and spec.permissions.settings:
         command += ["--settings", spec.permissions.settings]
@@ -387,27 +394,23 @@ _FULL_ACCESS_LINES: dict[str, tuple[ReportStatus, str]] = {
 def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
     policy = spec.permission_policy
     assert isinstance(spec, AgyLaunchSpec)
-    unsandboxed = policy.approval == "never" or bool(
-        spec.permissions and spec.permissions.unsandboxed
-    )
+    unsandboxed = _unsandboxed(spec)
     reported: list[ReportLine] = []
     if policy.approval in _APPROVAL_LINES:
         status, note = _APPROVAL_LINES[policy.approval]
         reported.append(ReportLine(f"approval: {policy.approval}", status, note))
     if policy.sandbox in {"workspace-write", "read-only"}:
-        if spec.permissions and spec.permissions.unsandboxed:
-            # Under approval: default the compile reports it: it knows what --settings carried.
-            pass
-        elif policy.approval == "never" and isinstance(policy.network, Allow):
+        if policy.approval == "never":
             reported.append(
                 ReportLine(
                     f"sandbox: {policy.sandbox}",
                     "unsupported",
-                    "agy's terminal sandbox blocks all shell network; "
-                    "--dangerously-skip-permissions disables it for network: allow",
+                    "--dangerously-skip-permissions disables agy's terminal sandbox, "
+                    "even with --sandbox",
                 )
             )
-        else:
+        elif not unsandboxed:
+            # Otherwise the compile reports it: it knows what --settings carried.
             reported.append(
                 ReportLine(
                     f"sandbox: {policy.sandbox}",

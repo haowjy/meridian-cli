@@ -391,3 +391,49 @@ def test_workspace_write_restricted_network_stays_sandboxed(tmp_path: Path) -> N
         assert spec.permissions is not None
         assert spec.permissions.unsandboxed is False
         assert "--sandbox" in project_agy_spec_to_cli_args(spec, base_command=("agy",))
+
+
+def test_unreadable_user_settings_reports_rules_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agy_permissions, "user_settings_path", lambda: tmp_path / "missing.json")
+    spec = _bind(
+        _spec(
+            PermissionPolicy(rules=(_rule("deny", "command(git reset)"),)),
+            extra_args=("--settings", "{bad json"),
+        ),
+        tmp_path,
+    )
+    assert _report_by_element(spec)["tools: bash(git reset) = deny"][0] == "unsupported"
+
+
+def test_never_approval_restricted_network_reports_no_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="workspace-write", approval="never", network=Hosts())),
+        tmp_path,
+    )
+    report = _report_by_element(spec)
+    assert report["sandbox: workspace-write"][0] == "unsupported"
+    assert report["network: deny"][0] == "unsupported"
+
+
+def test_interactive_ask_rule_kept_when_users_tool_permission_wins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(agy_permissions, "user_settings_path", lambda: tmp_path / "missing.json")
+    ask = _rule("ask", "command(git push)", pattern="git push")
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="workspace-write", network=Allow(), rules=(ask,)),
+            interactive=True,
+            extra_args=("--settings", '{"toolPermission":"strict"}'),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.settings is not None
+    assert json.loads(spec.permissions.settings) == {
+        "toolPermission": "strict",
+        "permissions": {"ask": ["command(git push)"]},
+    }
+    assert _report_by_element(spec)["tools: bash(git push) = ask"][0] == "native"
