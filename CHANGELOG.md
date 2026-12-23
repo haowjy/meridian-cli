@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.4] - 2026-12-23
+
+### Fixed
+- Unified `agy` permission, sandbox, network, and approval projection in `agy/permissions.py` around one resolved sandbox state: headless spawns requesting `sandbox: danger-full-access` or outbound shell network (`network: allow` or a non-empty host allowlist under `workspace-write` / `read-only`) now unsandbox via `--settings toolPermission=always-proceed` under both `approval: default` and headless `approval: auto` (fixing `kb-lead`, `subagent`, and custom host-allowlist profiles), headless offline sandboxed spawns default to `toolPermission: "proceed-in-sandbox"` so they do not silently auto-deny in `request-review` mode, and unsandboxed launches (`never`/`yolo` or `always-proceed`) omit dead `--sandbox` and `--mode auto` flags.
+
 ## [0.43.3] - 2026-12-23
 
 ### Fixed
