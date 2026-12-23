@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.2] - 2026-12-23
+
+### Fixed
+- Fixed a deadlock and multi-GiB memory leak in `meridian harness-mcp agy` under transient SQLite lock contention: broke the exception cause cycle in the history index, treated SQLite `SQLITE_BUSY` / `SQLITE_LOCKED` errors as transient contention in child-result polling, and ensured Meridian's logging setup replaces FastMCP's `RichHandler`.
+- Removed the temporary 8 GiB MCP server memory-ceiling self-stop now that the unbounded growth cause is fixed (1 GiB and 4 GiB telemetry reports remain).
+
 ## [0.43.1] - 2026-12-22
 
 ### Changed
