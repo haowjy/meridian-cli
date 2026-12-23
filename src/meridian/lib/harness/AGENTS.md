@@ -145,17 +145,20 @@ quotes a guidance heading cannot suppress the guidance.
 `agy/permissions.py` turns the bundle's uncovered `deny`/`ask` rules that carry `native_permission`
 (Mars's `agy` permission strings; read as given, no shape filter) into one inline
 `--settings '{"permissions":...}'`, compiled once per launch in `bind_agy_spec` (argv and the
-report read the result) on launch and `--continue`. When `sandbox: danger-full-access` and
-`approval: default`, it also sets `toolPermission: "always-proceed"` in that `--settings`, unless
+report read the result) on launch and `--continue`. Under `approval: default` with
+`sandbox: danger-full-access`, or `workspace-write`/`read-only` with `network: allow`, it also sets
+`toolPermission: "always-proceed"` in that `--settings` (and the launch omits `--sandbox`), unless
 the person's own `--settings` sets `toolPermission` (without reading `settings.json` or emitting
-`permissions` when no rules are carried). `agy` uses the last `--settings` and
+`permissions` when no rules are carried). `always-proceed` and `--dangerously-skip-permissions` each
+turn agy's terminal sandbox off even when `--sandbox` is passed (agy 1.6.2), so never report a
+sandbox under them. `agy` uses the last `--settings` and
 `--settings` replaces a list, so ours are added to the list agy would have used: the person's
 `--settings` (inline JSON or file path; its other keys stay) if it has that list, else their
 `settings.json`. Lists we add nothing to (`allow` always) are left as agy reads them; don't union
 them, or a person's own `--settings` stops overriding their `settings.json`. The person's
 `--settings` leaves `extra_args`. An unreadable source adds a report warning and the launch goes on
 (an unreadable `--settings` is passed as given, without ours). It never writes `allow`, and leaves `ask`
-out under `approval: never` for interactive launches. Headless ask rules become denies. A continue has the rules because the plugin's snapshot has
+out of interactive launches under `approval: never` or its own `always-proceed`. Headless ask rules become denies. A continue has the rules because the plugin's snapshot has
 `tool_rules_recorded=False` (nothing recorded, as against recorded-none): replay asks Mars with `--agent` and no
 `--agent-tool-rules`, so the agent's current profile rules apply.
 
