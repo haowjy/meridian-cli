@@ -410,14 +410,17 @@ What Meridian maps for you:
   not catch (commands run through a wrapper, rules with globs or `..`). They apply only to the
   launch Meridian prepares, not to an `agy` you run by hand.
 - **Sandbox.** `--sandbox workspace-write` or `--sandbox read-only` passes `--sandbox`.
-  It confines shell commands, but the project and `/tmp` stay writable; file tools are unverified.
-  `agy`'s terminal sandbox also blocks all shell network, so an agent with `network: allow`
-  and unset `approval` runs without it: Meridian omits `--sandbox` and adds
-  `toolPermission: "always-proceed"` to `--settings`, which also skips approval prompts
-  (`deny` rules still apply). `--sandbox danger-full-access` with unset `approval` does the
-  same. To keep the sandbox and the prompts, pass your own `toolPermission` in `--settings`
-  after `--`, or set `approval: auto`, which keeps the sandbox on. `approval: never` always
-  turns the sandbox off, even when the agent also sets `network: deny`.
+  It confines shell commands, but the project and `/tmp` stay writable. `agy`'s file tools, and
+  commands `agy` lets the model run with `BypassSandbox`, run outside it, so deny the tools you
+  don't want used.
+  `agy`'s terminal sandbox also blocks all shell network. An agent that sets one of those two
+  sandboxes and asks for network (`network: allow`, or `network: allowlist` with a host left
+  after `network-deny`) with unset `approval` therefore runs without the sandbox: Meridian omits
+  `--sandbox` and adds `toolPermission: "always-proceed"` to `--settings`, which also skips
+  approval prompts (`deny` rules still apply). `--sandbox danger-full-access` with unset
+  `approval` does the same. To keep the sandbox and the prompts, pass your own `toolPermission`
+  in `--settings` after `--`, or `--approval auto`. `approval: never` always turns the sandbox
+  off, even when the agent also sets `network: deny`.
 - **Refused:** `--fork`, `--fork-fresh`, `-f`, `--skills`, `--goal`,
   `--approval confirm`, `--network*`, `--autocompact*`, `--timeout`. Arguments after `--` go to
   `agy`. These refusals apply to interactive launches, not runner-owned spawns.
@@ -444,16 +447,22 @@ The plugin does not register a primary row, run an idle watcher, or send notices
 `spawn show` reports the native conversation ID, final response and this launch's usage;
 `session log` reads agy's native transcript. A continue keeps the conversation and model.
 
-`approval: default` passes no permission flag. If agy auto-denies an approval-required
-action and returns no response, the spawn fails with an explanation instead of reporting
-an empty success. Scoped `ask` rules become denies so the model can report the refusal.
-`approval: never` skips permission prompts and disables the terminal sandbox, but does not
-bypass deny rules. The terminal sandbox blocks all shell network, so an agent with
-`network: allow` and `approval: default` runs without it, as does one with
-`sandbox: danger-full-access` and `approval: default`: Meridian adds
-`toolPermission: "always-proceed"` to `--settings`, which also skips approval prompts (`deny`
-rules still apply). `meridian spawn --dry-run` lists the sandbox as `unsupported` when
-`network: allow` turns it off. Explicit `approval: auto` keeps the terminal sandbox on.
+What a spawn's `approval` does depends on its `sandbox` and `network`, because agy's terminal
+sandbox blocks all shell network and `--mode auto` forces that sandbox on:
+
+| Agent asks for | Meridian passes | Result |
+|---|---|---|
+| `approval: never` | `--dangerously-skip-permissions` | No sandbox, no prompts |
+| `approval: default` or `auto`, with `danger-full-access`, or with `workspace-write`/`read-only` plus network (`allow`, or an `allowlist` with a host left after `network-deny`) | `toolPermission: "always-proceed"` in `--settings` | No sandbox, no prompts. An allowlist is not enforced: every host is reachable |
+| `approval: default` with `workspace-write`/`read-only` and no network | `--sandbox`, and `toolPermission: "proceed-in-sandbox"` in `--settings` | Commands run in the sandbox without prompts |
+| `approval: auto` otherwise | `--mode auto`, and `--sandbox` when the agent sets one | agy decides each action, sandbox on |
+
+`deny` rules hold in every row, and scoped `ask` rules become denies so the model can report the
+refusal. A `toolPermission` in a `--settings` you pass replaces Meridian's; one in your
+`settings.json` does not. `meridian spawn --dry-run` lists each part of the policy agy won't
+enforce as `unsupported`. If agy auto-denies an approval-required action and returns no response,
+the spawn fails with an explanation instead of reporting an empty success.
+
 Otherwise, agy 1.5.21 sandboxes shell commands by default, even without `--sandbox`; project and `/tmp` writes remain possible, but Meridian
 writes under `~/.meridian` fail read-only. Meridian registers the MCP tool and adds
 `mcp(meridian/meridian)` to

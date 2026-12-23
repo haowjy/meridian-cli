@@ -181,19 +181,53 @@ def test_danger_full_access_never_approval_uses_skip_permissions(tmp_path: Path)
     )
     assert spec.permissions is not None
     assert spec.permissions.settings is None
-    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.unsandboxed is True
     argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
-    assert "--dangerously-skip-permissions" in argv
-    assert "--settings" not in argv
+    assert argv == ["agy", "--dangerously-skip-permissions"]
 
     report = _report_by_element(spec)
+    assert report["approval: never"][0] == "native"
     assert report["sandbox: danger-full-access"][0] == "native"
     assert report["network: allow"][0] == "native"
 
 
-def test_danger_full_access_auto_approval_keeps_sandbox(tmp_path: Path) -> None:
+def test_danger_full_access_headless_auto_uses_always_proceed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kb-lead / subagent shape: headless danger-full-access + auto overrides --mode auto."""
+
+    def _must_not_read() -> Path:
+        raise AssertionError("settings.json should not be read when no rules are carried")
+
+    monkeypatch.setattr(agy_permissions, "user_settings_path", _must_not_read)
     spec = _bind(
-        _spec(PermissionPolicy(sandbox="danger-full-access", approval="auto", network=Allow())),
+        _spec(
+            PermissionPolicy(sandbox="danger-full-access", approval="auto", network=Allow()),
+            interactive=False,
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings == '{"toolPermission":"always-proceed"}'
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert "--mode" not in argv
+    assert "--sandbox" not in argv
+    assert argv == ["agy", "--settings", '{"toolPermission":"always-proceed"}']
+
+    report = _report_by_element(spec)
+    assert report["approval: auto"][0] == "unsupported"
+    assert "--mode auto" in report["approval: auto"][1]
+    assert report["sandbox: danger-full-access"][0] == "partial"
+    assert report["network: allow"][0] == "native"
+
+
+def test_danger_full_access_interactive_auto_keeps_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="danger-full-access", approval="auto", network=Allow()),
+            interactive=True,
+        ),
         tmp_path,
     )
     assert spec.permissions is not None
@@ -203,17 +237,56 @@ def test_danger_full_access_auto_approval_keeps_sandbox(tmp_path: Path) -> None:
     assert argv == ["agy", "--mode", "auto"]
 
     report = _report_by_element(spec)
+    assert report["approval: auto"][0] == "native"
     assert report["sandbox: danger-full-access"][0] == "unsupported"
     assert report["network: allow"][0] == "unsupported"
 
 
-def test_read_only_sandbox_deny_network_is_partial(tmp_path: Path) -> None:
+def test_read_only_headless_default_uses_proceed_in_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """explorer / cold-reader / prompt-reviewer shape: headless read-only + default + deny net."""
+
+    def _must_not_read() -> Path:
+        raise AssertionError("settings.json should not be read when no rules are carried")
+
+    monkeypatch.setattr(agy_permissions, "user_settings_path", _must_not_read)
     spec = _bind(
-        _spec(PermissionPolicy(sandbox="read-only", network=Hosts())),
+        _spec(
+            PermissionPolicy(sandbox="read-only", approval="default", network=Hosts()),
+            interactive=False,
+        ),
         tmp_path,
     )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.settings == '{"toolPermission":"proceed-in-sandbox"}'
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--sandbox", "--settings", '{"toolPermission":"proceed-in-sandbox"}']
+
     report = _report_by_element(spec)
     assert report["sandbox: read-only"][0] == "partial"
+    assert "proceed-in-sandbox" in report["sandbox: read-only"][1]
+    assert report["network: deny"][0] == "partial"
+
+
+def test_read_only_interactive_default_omits_proceed_in_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="read-only", approval="default", network=Hosts()),
+            interactive=True,
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.settings is None
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--sandbox"]
+
+    report = _report_by_element(spec)
+    assert report["sandbox: read-only"][0] == "partial"
+    assert "proceed-in-sandbox" not in report["sandbox: read-only"][1]
     assert report["network: deny"][0] == "partial"
 
 
@@ -345,9 +418,32 @@ def test_workspace_write_network_allow_unreadable_user_settings(tmp_path: Path) 
     assert "toolPermission=always-proceed" in report["agy --settings"][1]
 
 
-def test_workspace_write_network_allow_auto_approval_keeps_sandbox(tmp_path: Path) -> None:
+def test_workspace_write_network_allow_headless_auto_uses_always_proceed(tmp_path: Path) -> None:
     spec = _bind(
-        _spec(PermissionPolicy(sandbox="workspace-write", approval="auto", network=Allow())),
+        _spec(
+            PermissionPolicy(sandbox="workspace-write", approval="auto", network=Allow()),
+            interactive=False,
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings == '{"toolPermission":"always-proceed"}'
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--settings", '{"toolPermission":"always-proceed"}']
+
+    report = _report_by_element(spec)
+    assert report["approval: auto"][0] == "unsupported"
+    assert report["sandbox: workspace-write"][0] == "unsupported"
+    assert report["network: allow"][0] == "native"
+
+
+def test_workspace_write_network_allow_interactive_auto_keeps_sandbox(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="workspace-write", approval="auto", network=Allow()),
+            interactive=True,
+        ),
         tmp_path,
     )
     assert spec.permissions is not None
@@ -357,6 +453,7 @@ def test_workspace_write_network_allow_auto_approval_keeps_sandbox(tmp_path: Pat
     assert argv == ["agy", "--mode", "auto", "--sandbox"]
 
     report = _report_by_element(spec)
+    assert report["approval: auto"][0] == "native"
     assert report["sandbox: workspace-write"][0] == "partial"
     assert report["network: allow"][0] == "unsupported"
 
@@ -367,11 +464,10 @@ def test_workspace_write_network_allow_never_approval_omits_sandbox(tmp_path: Pa
         tmp_path,
     )
     assert spec.permissions is not None
-    assert spec.permissions.unsandboxed is False
+    assert spec.permissions.unsandboxed is True
     assert spec.permissions.settings is None
     argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
-    assert "--dangerously-skip-permissions" in argv
-    assert "--sandbox" not in argv
+    assert argv == ["agy", "--dangerously-skip-permissions"]
 
     report_lines = agy_permission_report(spec)
     assert [line.element for line in report_lines].count("sandbox: workspace-write") == 1
@@ -382,15 +478,96 @@ def test_workspace_write_network_allow_never_approval_omits_sandbox(tmp_path: Pa
     assert report["network: allow"][0] == "native"
 
 
-def test_workspace_write_restricted_network_stays_sandboxed(tmp_path: Path) -> None:
-    for network in (Hosts(), Hosts(allow=frozenset({Host("example.com")}))):
+def test_hosts_allowlist_unsandboxes_and_reports_both_unsupported(tmp_path: Path) -> None:
+    network = Hosts(allow=frozenset({Host("example.com")}))
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="workspace-write", approval="default", network=network)),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings == '{"toolPermission":"always-proceed"}'
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert "--sandbox" not in argv
+
+    report = _report_by_element(spec)
+    assert report["sandbox: workspace-write"][0] == "unsupported"
+    assert report["network: allowlist (allow=1 [example.com])"][0] == "unsupported"
+
+
+def test_hosts_empty_effective_allow_stays_sandboxed(tmp_path: Path) -> None:
+    for network in (
+        Hosts(),
+        Hosts(allow=frozenset({Host("example.com")}), deny=frozenset({Host("example.com")})),
+    ):
         spec = _bind(
             _spec(PermissionPolicy(sandbox="workspace-write", approval="default", network=network)),
             tmp_path,
         )
         assert spec.permissions is not None
         assert spec.permissions.unsandboxed is False
-        assert "--sandbox" in project_agy_spec_to_cli_args(spec, base_command=("agy",))
+        argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+        assert "--sandbox" in argv
+        assert spec.permissions.settings == '{"toolPermission":"proceed-in-sandbox"}'
+
+
+def test_session_miner_shape_never_approval_omits_dead_sandbox(tmp_path: Path) -> None:
+    """session-miner shape: read-only + never + network: deny must omit dead --sandbox."""
+
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="read-only", approval="never", network=Hosts()),
+            interactive=False,
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings is None
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--dangerously-skip-permissions"]
+
+    report = _report_by_element(spec)
+    assert report["approval: never"][0] == "native"
+    assert report["sandbox: read-only"][0] == "unsupported"
+    assert report["network: deny"][0] == "unsupported"
+
+
+def test_yolo_approval_matches_never(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(PermissionPolicy(sandbox="read-only", approval="yolo", network=Hosts())),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings is None
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert argv == ["agy", "--dangerously-skip-permissions"]
+
+    report = _report_by_element(spec)
+    assert report["approval: yolo"] == ("native", "--dangerously-skip-permissions")
+    assert report["sandbox: read-only"][0] == "unsupported"
+    assert report["network: deny"][0] == "unsupported"
+
+
+def test_user_settings_always_proceed_unsandboxes_offline_launch(tmp_path: Path) -> None:
+    spec = _bind(
+        _spec(
+            PermissionPolicy(sandbox="read-only", approval="default", network=Hosts()),
+            extra_args=("--settings", '{"toolPermission":"always-proceed"}'),
+        ),
+        tmp_path,
+    )
+    assert spec.permissions is not None
+    assert spec.permissions.unsandboxed is True
+    assert spec.permissions.settings == '{"toolPermission":"always-proceed"}'
+    argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+    assert "--sandbox" not in argv
+
+    report = _report_by_element(spec)
+    assert report["sandbox: read-only"][0] == "unsupported"
+    assert "your --settings sets toolPermission=always-proceed" in report["sandbox: read-only"][1]
+    assert report["network: deny"][0] == "unsupported"
 
 
 def test_unreadable_user_settings_reports_rules_unsupported(
@@ -405,16 +582,6 @@ def test_unreadable_user_settings_reports_rules_unsupported(
         tmp_path,
     )
     assert _report_by_element(spec)["tools: bash(git reset) = deny"][0] == "unsupported"
-
-
-def test_never_approval_restricted_network_reports_no_sandbox(tmp_path: Path) -> None:
-    spec = _bind(
-        _spec(PermissionPolicy(sandbox="workspace-write", approval="never", network=Hosts())),
-        tmp_path,
-    )
-    report = _report_by_element(spec)
-    assert report["sandbox: workspace-write"][0] == "unsupported"
-    assert report["network: deny"][0] == "unsupported"
 
 
 def test_interactive_ask_rule_kept_when_users_tool_permission_wins(
@@ -437,3 +604,61 @@ def test_interactive_ask_rule_kept_when_users_tool_permission_wins(
         "permissions": {"ask": ["command(git push)"]},
     }
     assert _report_by_element(spec)["tools: bash(git push) = ask"][0] == "native"
+
+
+def test_exhaustive_policy_matrix_has_no_duplicate_lines_or_contradictory_flags(
+    tmp_path: Path,
+) -> None:
+    sandboxes = ("default", "read-only", "workspace-write", "danger-full-access")
+    networks = (
+        Allow(),
+        Allow(deny=frozenset({Host("evil.com")})),
+        Hosts(),
+        Hosts(allow=frozenset({Host("example.com")})),
+    )
+    approvals = ("default", "auto", "never", "yolo", "confirm")
+    settings_variants: tuple[tuple[str, ...], ...] = (
+        (),
+        ("--settings", '{"customKey":true}'),
+        ("--settings", '{"toolPermission":"always-proceed"}'),
+        ("--settings", '{"toolPermission":"strict"}'),
+        ("--settings", "{bad json"),
+    )
+
+    for sandbox in sandboxes:
+        for network in networks:
+            for approval in approvals:
+                for interactive in (False, True):
+                    for extra_args in settings_variants:
+                        policy = PermissionPolicy(
+                            sandbox=sandbox,
+                            network=network,
+                            approval=approval,
+                        )
+                        spec = _bind(
+                            _spec(policy, interactive=interactive, extra_args=extra_args),
+                            tmp_path,
+                        )
+                        assert spec.permissions is not None
+                        case = (sandbox, network, approval, interactive, extra_args)
+                        compiled_elements = [line.element for line in spec.permissions.lines]
+                        assert len(compiled_elements) == len(set(compiled_elements)), (
+                            f"Duplicate compiled elements for {case}: {compiled_elements}"
+                        )
+                        report_lines = agy_permission_report(spec)
+                        report_elements = [line.element for line in report_lines]
+                        assert len(report_elements) == len(set(report_elements)), (
+                            f"Duplicate report elements for {case}: {report_elements}"
+                        )
+                        argv = project_agy_spec_to_cli_args(spec, base_command=("agy",))
+                        if spec.permissions.unsandboxed:
+                            assert "--sandbox" not in argv, (
+                                f"Dead --sandbox emitted when unsandboxed for {case}: {argv}"
+                            )
+                            assert "--mode" not in argv, (
+                                f"Dead --mode auto emitted when unsandboxed for {case}: {argv}"
+                            )
+                        if approval == "auto":
+                            status = _report_by_element(spec)["approval: auto"][0]
+                            assert status == ("native" if "--mode" in argv else "unsupported")
+                        assert not ("--dangerously-skip-permissions" in argv and "--mode" in argv)

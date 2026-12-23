@@ -10,15 +10,6 @@ from typing import TYPE_CHECKING, ClassVar
 
 from meridian.lib.config.harness_models import AgyHarnessProfileBase
 from meridian.lib.config.schema import declared_env_var
-from meridian.lib.core.permission_policy import (
-    Allow,
-    EnforcementReport,
-    Hosts,
-    ReportLine,
-    ReportStatus,
-    complete_report,
-    network_policy_element,
-)
 from meridian.lib.core.refs import is_chat_id
 from meridian.lib.core.types import HarnessId, TransportId
 from meridian.lib.harness.adapter import (
@@ -34,7 +25,11 @@ from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.content import project_headless_content
 from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
 from meridian.lib.harness.agy.idle import detect_ttl, format_idle_prompt
-from meridian.lib.harness.agy.permissions import AgyPermissions, compile_agy_permissions
+from meridian.lib.harness.agy.permissions import (
+    AgyLaunchSpec,
+    agy_permission_report,
+    compile_agy_permissions,
+)
 from meridian.lib.harness.agy.process_identity import agy_rows_dir
 from meridian.lib.harness.agy.state import (
     ADOPT_ENV,
@@ -67,7 +62,6 @@ from meridian.lib.launch.composition import (
     join_content_blocks,
 )
 from meridian.lib.launch.launch_types import CompositionWarning, ResolvedLaunchSpec
-from meridian.lib.launch.permissions import meridian_tool_report
 from meridian.lib.state.native_identity import LaunchIntent
 from meridian.lib.utils.json_shapes import json_list, json_object
 
@@ -76,18 +70,6 @@ if TYPE_CHECKING:
 
 # The custom-agent setting, carried from the launch's config to bind and to descendants.
 _CUSTOM_AGENT_ENV = declared_env_var(AgyHarnessProfileBase, "custom_agent")
-
-
-class AgyLaunchSpec(ResolvedLaunchSpec):
-    # The roots beyond the working directory the session may use (``SpawnParams``): the
-    # command adds them with ``--add-dir``.
-    workspace_roots: tuple[Path, ...] = ()
-    # Resolved once at bind (``bind_agy_spec``): the one ``--settings`` value and the report
-    # lines for it. ``None`` on a spec that did not pass through bind.
-    permissions: AgyPermissions | None = None
-    # Bound decision: the native agent carries the profile, rather than the first
-    # message (spawns) or the hook (interactive launches).
-    custom_agent: bool = True
 
 
 def bind_agy_spec(
@@ -334,14 +316,6 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         return overlay
 
 
-def _unsandboxed(spec: AgyLaunchSpec) -> bool:
-    """Whether agy's terminal sandbox is off, which ``--sandbox`` cannot turn back on."""
-
-    return spec.permission_policy.approval == "never" or bool(
-        spec.permissions and spec.permissions.unsandboxed
-    )
-
-
 def project_agy_spec_to_cli_args(
     spec: ResolvedLaunchSpec, *, base_command: tuple[str, ...]
 ) -> list[str]:
@@ -355,107 +329,14 @@ def project_agy_spec_to_cli_args(
         command += ["--agent", spec.agent_name]
     if spec.continue_session_id:
         command += ["--conversation", spec.continue_session_id]
-    approval = spec.permission_policy.approval
-    if approval == "never":
-        command.append("--dangerously-skip-permissions")
-    elif approval == "auto":
-        command += ["--mode", "auto"]
-    if spec.permission_policy.sandbox in {"workspace-write", "read-only"} and not (
-        _unsandboxed(spec) and isinstance(spec.permission_policy.network, Allow)
-    ):
-        command.append("--sandbox")
-    if spec.permissions is not None and spec.permissions.settings:
-        command += ["--settings", spec.permissions.settings]
+    assert spec.permissions is not None  # set at bind
+    command.extend(spec.permissions.cli_args)
     for root in _split_roots(spec)[0]:
         command += ["--add-dir", root.as_posix()]
     command.extend(spec.extra_args)
     if spec.interactive and spec.user_turn_content:
         command += ["--prompt-interactive", spec.user_turn_content]
     return command
-
-
-_APPROVAL_LINES: dict[str, tuple[ReportStatus, str]] = {
-    "never": ("native", "--dangerously-skip-permissions"),
-    "auto": ("native", "--mode auto"),
-}
-
-
-_FULL_ACCESS_LINES: dict[str, tuple[ReportStatus, str]] = {
-    "never": ("native", "--dangerously-skip-permissions disables agy's terminal sandbox"),
-    "auto": (
-        "unsupported",
-        "agy --mode auto requires the terminal sandbox; use approval: never or leave "
-        "approval unset for full access",
-    ),
-    "confirm": ("unsupported", "agy has no unsandboxed mode that keeps approval: confirm"),
-}
-
-
-def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
-    policy = spec.permission_policy
-    assert isinstance(spec, AgyLaunchSpec)
-    unsandboxed = _unsandboxed(spec)
-    reported: list[ReportLine] = []
-    if policy.approval in _APPROVAL_LINES:
-        status, note = _APPROVAL_LINES[policy.approval]
-        reported.append(ReportLine(f"approval: {policy.approval}", status, note))
-    if policy.sandbox in {"workspace-write", "read-only"}:
-        if policy.approval == "never":
-            reported.append(
-                ReportLine(
-                    f"sandbox: {policy.sandbox}",
-                    "unsupported",
-                    "--dangerously-skip-permissions disables agy's terminal sandbox, "
-                    "even with --sandbox",
-                )
-            )
-        elif not unsandboxed:
-            # Otherwise the compile reports it: it knows what --settings carried.
-            reported.append(
-                ReportLine(
-                    f"sandbox: {policy.sandbox}",
-                    "partial",
-                    "--sandbox confines shell commands; /tmp and the project remain writable; "
-                    "file tools are unverified"
-                    + (
-                        "; Meridian write commands cannot reach ~/.meridian"
-                        if not spec.interactive
-                        else ""
-                    ),
-                )
-            )
-    elif policy.sandbox == "danger-full-access" and policy.approval in _FULL_ACCESS_LINES:
-        # Under approval: default the compile reports it: it knows what --settings carried.
-        status, note = _FULL_ACCESS_LINES[policy.approval]
-        reported.append(ReportLine("sandbox: danger-full-access", status, note))
-    if not unsandboxed:
-        network = policy.network
-        if isinstance(network, Hosts) and not network.allow - network.deny:
-            reported.append(
-                ReportLine(
-                    network_policy_element(policy.network),
-                    "partial",
-                    "agy's terminal sandbox blocks shell network by default; "
-                    "settings.json read_url rules can still allow domains",
-                )
-            )
-        else:
-            reported.append(
-                ReportLine(
-                    network_policy_element(policy.network),
-                    "unsupported",
-                    "agy's terminal sandbox blocks shell network by default; "
-                    "Meridian does not project network rules for agy",
-                )
-            )
-    if spec.permissions is not None:
-        reported.extend(spec.permissions.lines)
-    reported.append(
-        meridian_tool_report(
-            note="uses agy's user MCP config; interactive sessions also need the project hooks"
-        )
-    )
-    return complete_report(policy, reported, harness="agy")
 
 
 # Options without a channel or runner mechanism in a plugin-held interactive session.
