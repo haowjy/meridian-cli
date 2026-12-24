@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -23,14 +24,15 @@ POST_KILL_WAIT_SECS = 1.0
 
 
 def birth_time_unverified(created_at_epoch: float) -> bool:
-    """Return True when process birth time was not observed.
+    """Return True when process birth time was not observed, or can't be compared.
 
+    A recorded ``NaN`` survives ``json`` and passes every "differs by more than" check.
     The sentinel means "unknown", not "process born at epoch zero".
     Adapters must skip PID-reuse numeric comparisons in this state; callers
     decide whether an unknown birth time is safe for their policy layer.
     """
 
-    return created_at_epoch == PROCESS_BIRTH_UNKNOWN_EPOCH
+    return created_at_epoch == PROCESS_BIRTH_UNKNOWN_EPOCH or not math.isfinite(created_at_epoch)
 
 
 class RootIdentity(Enum):

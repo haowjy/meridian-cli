@@ -358,17 +358,25 @@ pid 1697171 · TTL 2.0h · stop with: meridian artifact stop reports
 ```
 
 Only your tailnet can open that URL, and it can open everything in the folder, so serve one that
-holds only what you mean to share. The serve keeps running after your terminal or session ends.
-Stop it when you're done:
+holds only what you mean to share. The serve keeps running after your terminal or session ends,
+and stops by itself when its lifetime passes: the URL stops working and its Tailscale route is
+removed, even if the machine was asleep at the time. Set the lifetime to how long someone needs
+the page:
+
+```bash
+meridian artifact serve reports --ttl 30m    # default 2h; also 90s or 1d
+```
+
+`--persistent` keeps a serve until you stop it. To see what is being served, or stop it early:
 
 ```bash
 meridian artifact list            # every serve, with its folder and URL
 meridian artifact stop reports    # by name (the folder's, or --slug) or local port
 ```
 
-Don't count on the lifetime to do that. `--ttl 30m` (default `2h`) marks when a serve expires,
-but an expired one keeps serving until `meridian artifact gc` or your next `artifact serve`
-removes it. `--persistent` never expires.
+A serve doesn't come back after a crash or reboot, but its Tailscale route can stay behind and
+publish whatever program uses that port next. `meridian artifact gc`, or your next
+`artifact serve`, removes it, except for a `--persistent` serve, which you stop yourself.
 
 `--funnel` publishes to the public internet, where anyone with the URL can read the folder. It
 needs Funnel allowed for your tailnet.

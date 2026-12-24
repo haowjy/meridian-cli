@@ -1,45 +1,32 @@
 from __future__ import annotations
 
 import json
-import random
-import re
-import socket
 import subprocess
 import sys
-import time
-from collections.abc import Callable, Collection
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import IO
 
 import psutil
 
+from meridian.lib.artifact import tailscale
+from meridian.lib.artifact._serve_dir import PortInUseError, ServeRequest
 from meridian.lib.artifact.store import (
     Serve,
-    is_valid_slug,
+    drop_serve,
     load_serves,
     save_serves,
-    serves_lock_path,
+    serves_lock,
 )
+from meridian.lib.artifact.tailscale import ArtifactError
 from meridian.lib.context.resolved import ResolvedContext
 from meridian.lib.platform.detach import detached_popen_kwargs
-from meridian.lib.platform.locking import lock_file
 from meridian.lib.platform.process_scope.base import PROCESS_BIRTH_UNKNOWN_EPOCH
 from meridian.lib.platform.process_scope.fallback import terminate_tree_sync
 from meridian.lib.platform.python_module import module_argv
 
 DEFAULT_TTL_SECONDS = 2 * 60 * 60
-FUNNEL_PORT = 10000
-PORT_MIN = 49152
-PORT_MAX = 65535
-
-
-class ArtifactError(RuntimeError):
-    """An artifact operation could not be completed."""
-
-
-class PortInUseError(ArtifactError):
-    """An explicitly requested port is unavailable."""
 
 
 def parse_ttl(value: str) -> int:
@@ -52,113 +39,12 @@ def parse_ttl(value: str) -> int:
         raise ValueError("TTL must be a positive duration such as 30m, 2h, 90s, or 1d") from exc
     if amount <= 0:
         raise ValueError("TTL must be greater than zero")
-    return amount * units[value[-1].lower()]
-
-
-def _parse_created(value: str) -> datetime | None:
+    seconds = amount * units[value[-1].lower()]
     try:
-        parsed = datetime.fromisoformat(value.removesuffix("Z") + "+00:00")
-    except ValueError:
-        return None
-    return parsed.astimezone(UTC)
-
-
-def is_expired(serve: Serve, now: datetime) -> bool:
-    if serve.ttl_seconds is None:
-        return False
-    created = _parse_created(serve.created)
-    return created is not None and created + timedelta(seconds=serve.ttl_seconds) < now
-
-
-def local_port_available(port: int) -> bool:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        try:
-            probe.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
-
-
-def pick_port(
-    occupied: Collection[int],
-    bind_probe: Callable[[int], bool] = local_port_available,
-    *,
-    attempts: int = 20,
-    choose: Callable[[int, int], int] = random.randint,
-) -> int:
-    for _ in range(attempts):
-        port = choose(PORT_MIN, PORT_MAX)
-        if port not in occupied and bind_probe(port):
-            return port
-    raise ArtifactError(f"could not find a free port after {attempts} attempts")
-
-
-def _tailscale(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["tailscale", *args], capture_output=True, text=True, check=False)
-
-
-def tailscale_dns_name() -> str:
-    result = _tailscale(["status", "--json"])
-    if result.returncode != 0:
-        raise ArtifactError(result.stderr.strip() or "tailscale status failed")
-    try:
-        payload: object = json.loads(result.stdout)
-    except (json.JSONDecodeError, KeyError, TypeError) as exc:
-        raise ArtifactError("tailscale status did not include Self.DNSName") from exc
-    if not isinstance(payload, dict):
-        raise ArtifactError("tailscale status did not include Self.DNSName")
-    self_status = cast("dict[str, object]", payload).get("Self")
-    if not isinstance(self_status, dict):
-        raise ArtifactError("tailscale status did not include Self.DNSName")
-    dns_name = cast("dict[str, object]", self_status).get("DNSName")
-    if not isinstance(dns_name, str) or not dns_name.rstrip("."):
-        raise ArtifactError("tailscale status did not include Self.DNSName")
-    return dns_name.rstrip(".")
-
-
-def tailscale_serve_ports() -> set[int]:
-    try:
-        result = _tailscale(["serve", "status", "--json"])
-    except OSError:
-        return set()
-    if result.returncode != 0:
-        return set()
-    try:
-        payload: object = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return set()
-    if not isinstance(payload, dict):
-        return set()
-    tcp = cast("dict[str, object]", payload).get("TCP")
-    if not isinstance(tcp, dict):
-        return set()
-    ports: set[int] = set()
-    for value in cast("dict[object, object]", tcp):
-        if not isinstance(value, (str, int)) or isinstance(value, bool):
-            continue
-        try:
-            port = int(value)
-        except ValueError:
-            continue
-        if 1 <= port <= 65535:
-            ports.add(port)
-    return ports
-
-
-def launch_http_server(directory: Path, port: int, slug: str) -> subprocess.Popen[Any]:
-    if not is_valid_slug(slug):
-        raise ArtifactError("refusing to launch a server with an invalid artifact slug")
-    return subprocess.Popen(
-        module_argv("meridian.lib.artifact._serve_dir", str(directory), str(port), slug),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        **detached_popen_kwargs(),
-    )
-
-
-def process_created_epoch(pid: int) -> float:
-    return psutil.Process(pid).create_time()
+        _ = datetime.now(UTC) + timedelta(seconds=seconds)
+    except OverflowError as exc:
+        raise ValueError("TTL is too long; use --persistent for no expiry") from exc
+    return seconds
 
 
 def terminate_pid(pid: int, process_created_at: float | None = None) -> None:
@@ -178,97 +64,6 @@ def pid_alive(pid: int, process_created_at: float | None = None) -> bool:
         return False
 
 
-def derive_slug(
-    directory: Path,
-    override: str | None,
-    occupied: Collection[str],
-    local_port: int,
-) -> str:
-    source = override if override is not None else directory.name
-    base = re.sub(r"-+", "-", re.sub(r"[^a-z0-9-]", "-", source.lower())).strip("-")
-    base = base[:64].rstrip("-")
-    if not is_valid_slug(base) or source in {".", "..", "/"}:
-        raise ArtifactError("slug must contain at least one letter or number")
-    candidate = base
-    suffix = str(local_port)
-    attempt = 1
-    while candidate in occupied:
-        current_suffix = suffix if attempt == 1 else f"{suffix}-{attempt}"
-        candidate = f"{base[: 63 - len(current_suffix)].rstrip('-')}-{current_suffix}"
-        attempt += 1
-    if not is_valid_slug(candidate):
-        raise ArtifactError("could not derive a safe artifact slug")
-    return candidate
-
-
-def _tailscale_register(local_port: int, slug: str, *, funnel: bool) -> None:
-    if not is_valid_slug(slug):
-        raise ArtifactError("refusing to register an invalid artifact slug")
-    command = "funnel" if funnel else "serve"
-    public_port = tailnet_port(local_port, funnel=funnel)
-    result = _tailscale(
-        [
-            command,
-            "--bg",
-            f"--https={public_port}",
-            "--set-path",
-            f"/{slug}",
-            f"http://127.0.0.1:{local_port}",
-        ]
-    )
-    if result.returncode != 0:
-        message = result.stderr.strip() or f"tailscale {command} failed"
-        if funnel:
-            message += f"; public Funnel setup on port {FUNNEL_PORT} failed"
-        raise ArtifactError(message)
-
-
-def tailnet_port(local_port: int, *, funnel: bool) -> int:
-    return FUNNEL_PORT if funnel else local_port
-
-
-def tailscale_off(slug: str, public_port: int, *, funnel: bool) -> bool:
-    """Remove only one Tailscale Serve/Funnel listener."""
-    if not is_valid_slug(slug):
-        raise ArtifactError("refusing to remove an invalid artifact slug")
-    if not 1 <= public_port <= 65535:
-        raise ArtifactError("refusing to remove an invalid artifact port")
-    command = "funnel" if funnel else "serve"
-    args = [command, f"--https={public_port}", f"--set-path=/{slug}", "off"]
-    try:
-        result = _tailscale(args)
-    except OSError as exc:
-        print(str(exc), file=sys.stderr)
-        return False
-    if result.returncode == 0:
-        return True
-    if funnel and result.returncode != 0:
-        try:
-            fallback = _tailscale(["serve", f"--https={public_port}", f"--set-path=/{slug}", "off"])
-        except OSError as exc:
-            print(str(exc), file=sys.stderr)
-            return False
-        if fallback.returncode == 0:
-            return True
-        message = fallback.stderr.strip() or result.stderr.strip()
-        if message:
-            print(message, file=sys.stderr)
-        return False
-    if result.stderr.strip():
-        print(result.stderr.strip(), file=sys.stderr)
-    return False
-
-
-def build_url(slug: str, public_port: int) -> str:
-    if not is_valid_slug(slug):
-        raise ArtifactError("refusing to build a URL for an invalid artifact slug")
-    return f"https://{tailscale_dns_name()}:{public_port}/{slug}/"
-
-
-def _now_utc() -> datetime:
-    return datetime.now(UTC)
-
-
 def _active_work_id() -> str | None:
     """Work item the serving session is in, from its chat's attachment.
 
@@ -280,46 +75,40 @@ def _active_work_id() -> str | None:
     return ResolvedContext.from_environment().work_id or None
 
 
-def wait_for_http_server(proc: subprocess.Popen[Any], port: int, *, timeout: float = 2.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return False
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.1):
-                return True
-        except OSError:
-            time.sleep(0.05)
-    return False
+def _end_serve(serve: Serve, lock: IO[bytes]) -> None:
+    """Remove the route, then the process holding its port, then the record.
+
+    In that order an interruption never leaves a route pointing at a free port,
+    nor a route or process nothing records.
+    """
+    tailscale.remove_route(serve, lock)
+    terminate_pid(serve.pid, serve.process_created_at)
+    drop_serve(serve)
 
 
-def _sweep_expired_locked(now: datetime) -> tuple[list[Serve], list[str]]:
-    serves = load_serves()
-    expired = [serve for serve in serves if is_expired(serve, now)]
-    if not expired:
-        save_serves(serves)
-        return [], []
+def _is_over(serve: Serve) -> bool:
+    """Expired, or its server died: nothing restarts it, so only a stale route can remain."""
+    if serve.ttl_seconds is None:
+        return False
+    return serve.is_expired() or not pid_alive(serve.pid, serve.process_created_at)
+
+
+def sweep_expired() -> tuple[list[Serve], list[str]]:
+    """End every serve that is over but could not end itself."""
     removed: list[Serve] = []
     failed: list[str] = []
-    for serve in expired:
-        public_port = tailnet_port(serve.local_port, funnel=serve.funnel)
-        if not tailscale_off(serve.slug, public_port, funnel=serve.funnel):
-            failed.append(serve.slug)
-            continue
-        try:
-            terminate_pid(serve.pid, serve.process_created_at)
-        except OSError:
-            failed.append(serve.slug)
-            continue
-        removed.append(serve)
-    removed_slugs = {serve.slug for serve in removed}
-    save_serves([serve for serve in serves if serve.slug not in removed_slugs])
+    with serves_lock() as lock:
+        serves = load_serves()
+        save_serves(serves)
+        for serve in filter(_is_over, serves):
+            try:
+                _end_serve(serve, lock)
+            except (ArtifactError, OSError) as exc:
+                print(f"could not remove expired /{serve.slug}: {exc}", file=sys.stderr)
+                failed.append(serve.slug)
+            else:
+                removed.append(serve)
     return removed, failed
-
-
-def sweep_expired(*, now: datetime | None = None) -> tuple[list[Serve], list[str]]:
-    with lock_file(serves_lock_path()):
-        return _sweep_expired_locked(now or _now_utc())
 
 
 def start_serve(
@@ -330,111 +119,56 @@ def start_serve(
     slug: str | None = None,
     port: int | None = None,
 ) -> tuple[Serve, str]:
-    with lock_file(serves_lock_path()):
-        _sweep_expired_locked(_now_utc())
-        serves = load_serves()
-        occupied_ports = {serve.local_port for serve in serves} | tailscale_serve_ports()
-        if port is not None and (port in occupied_ports or not local_port_available(port)):
-            raise PortInUseError(f"port {port} is already in use")
-        proc: subprocess.Popen[Any] | None = None
-        local_port = 0
-        resolved_slug = ""
-        process_created_at: float | None = None
-        attempts = 1 if port is not None else 3
-        for _ in range(attempts):
-            local_port = port if port is not None else pick_port(occupied_ports)
-            occupied_ports.add(local_port)
-            resolved_slug = derive_slug(
-                directory, slug, {serve.slug for serve in serves}, local_port
-            )
-            proc = launch_http_server(directory, local_port, resolved_slug)
-            try:
-                process_created_at = process_created_epoch(proc.pid)
-            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-                terminate_pid(proc.pid)
-                proc = None
-                continue
-            if wait_for_http_server(proc, local_port):
-                break
-            terminate_pid(proc.pid, process_created_at)
-            proc = None
-        if proc is None:
-            raise ArtifactError(
-                f"static HTTP server did not become ready after {attempts} attempt(s)"
-            )
-        if process_created_at is None:
-            raise ArtifactError("could not record static HTTP server process identity")
-
-        created = _now_utc().isoformat().replace("+00:00", "Z")
-        serve = Serve(
-            slug=resolved_slug,
-            local_port=local_port,
-            dir=str(directory),
-            work_id=_active_work_id(),
-            created=created,
-            ttl_seconds=ttl_seconds,
-            funnel=funnel,
-            pid=proc.pid,
-            process_created_at=process_created_at,
-        )
-        registered = False
-        try:
-            _tailscale_register(local_port, resolved_slug, funnel=funnel)
-            registered = True
-            public_port = tailnet_port(local_port, funnel=funnel)
-            url = build_url(resolved_slug, public_port)
-            save_serves([*serves, serve])
-        except Exception:
-            cleanup_succeeded = not registered or tailscale_off(
-                resolved_slug,
-                tailnet_port(local_port, funnel=funnel),
-                funnel=funnel,
-            )
-            if cleanup_succeeded:
-                terminate_pid(proc.pid, process_created_at)
-            else:
-                save_serves([*serves, serve])
-            raise
-        return serve, url
+    """Start the process that owns the serve, and wait for its one answer."""
+    sweep_expired()
+    request = ServeRequest(
+        dir=str(directory),
+        slug=slug,
+        port=port,
+        ttl_seconds=ttl_seconds,
+        funnel=funnel,
+        work_id=_active_work_id(),
+    )
+    process = subprocess.Popen(
+        module_argv("meridian.lib.artifact._serve_dir", json.dumps(asdict(request))),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        **detached_popen_kwargs(),
+    )
+    assert process.stdout is not None
+    with process.stdout as answers:
+        line = answers.readline()
+    if not line:
+        raise ArtifactError(f"the artifact server exited with status {process.wait()}")
+    answer = json.loads(line)
+    if "error" in answer:
+        raise (PortInUseError if answer["port_in_use"] else ArtifactError)(answer["error"])
+    return Serve(**answer["serve"]), answer["url"]
 
 
 def stop_serve(ref: str) -> bool:
-    with lock_file(serves_lock_path()):
+    with serves_lock() as lock:
         serves = load_serves()
-        serve = next(
-            (item for item in serves if item.slug == ref or str(item.local_port) == ref),
-            None,
+        serve = next((item for item in serves if item.slug == ref), None) or next(
+            (item for item in serves if str(item.local_port) == ref), None
         )
         if serve is None:
             save_serves(serves)
             return False
-        public_port = tailnet_port(serve.local_port, funnel=serve.funnel)
-        if not tailscale_off(serve.slug, public_port, funnel=serve.funnel):
-            raise ArtifactError(f"failed to remove Tailscale path /{serve.slug}")
-        terminate_pid(serve.pid, serve.process_created_at)
-        save_serves([item for item in serves if item.slug != serve.slug])
+        _end_serve(serve, lock)
         return True
 
 
 __all__ = [
     "DEFAULT_TTL_SECONDS",
-    "FUNNEL_PORT",
     "ArtifactError",
     "PortInUseError",
-    "build_url",
-    "derive_slug",
-    "is_expired",
-    "launch_http_server",
-    "local_port_available",
     "parse_ttl",
-    "pick_port",
     "pid_alive",
     "start_serve",
     "stop_serve",
     "sweep_expired",
-    "tailnet_port",
-    "tailscale_dns_name",
-    "tailscale_off",
-    "tailscale_serve_ports",
     "terminate_pid",
 ]

@@ -2,6 +2,22 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.43.9
+
+### Artifact serves started before the upgrade
+
+- **What changed.** `meridian artifact serve` now stops by itself when its `--ttl` passes. A serve
+  started by 0.43.8 or older has no such deadline: it keeps serving its folder, publicly if you used
+  `--funnel`, until something removes it.
+- **What to do.** With Tailscale running, run `meridian artifact gc` once after upgrading. It stops
+  the serves that are already past their lifetime. If `meridian artifact list` still shows one from
+  before the upgrade, run `gc` again after its TTL passes, or end it now with
+  `meridian artifact stop <slug>`.
+- **If `gc` prints "Failed to remove",** Tailscale couldn't be reached and those folders are still
+  being served. Start Tailscale and run it again.
+
+See [Show someone a page or a folder in a browser](work.md#show-someone-a-page-or-a-folder-in-a-browser).
+
 ## 0.43.0
 
 ### `explorer` and `web-researcher` come from packages
