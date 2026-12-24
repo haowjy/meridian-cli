@@ -54,7 +54,8 @@ class PiRpcHarness:
         self.commands = root / "commands.jsonl"
         self.output: list[RawHarnessEvent] = []
         self.settled_turns = 0
-        self.connection = PiRpcConnection(timing=PiRpcTimingPolicy(clock=self.clock))
+        self.timing = PiRpcTimingPolicy(clock=self.clock)
+        self.connection = PiRpcConnection(timing=self.timing)
         self.spec = spec or ResolvedLaunchSpec(harness="pi", prompt=prompt)
         shim = root / "pi"
         shim.write_text(
@@ -146,10 +147,14 @@ class PiRpcHarness:
             ),
             description="Pi stabilization after assessed evidence",
         )
-        await self.advance_timer()
-
-    async def advance_timer(self) -> None:
+        # The drain's timer for the window is the only one now. Advance after it sleeps:
+        # a drain that finds the window already over sleeps 1 ms on a clock nobody moves.
         await wait_until(lambda: self.clock.next_deadline() is not None, description="Pi timer")
         deadline = self.clock.next_deadline()
         assert deadline is not None
         self.clock.advance(deadline - self.clock.monotonic() + 0.001)
+
+    def expire_first_event_window(self) -> None:
+        """Move past the first-event deadline, which ``start`` has already set."""
+        # The whole window, not the next timer: the drain's descendant poll is due sooner.
+        self.clock.advance(self.timing.first_event_timeout_seconds + 0.001)

@@ -98,7 +98,7 @@ async def test_pi_spawn_manager_startup_diagnostics(
     async with rpc.manager(monkeypatch) as manager:
         if expected_error is not None:
             await wait_until(rpc.commands.is_file, description="initial prompt read by Pi")
-            await rpc.advance_timer()
+            rpc.expire_first_event_window()
         else:
             await rpc.stabilize()
         outcome = await asyncio.wait_for(manager.wait_for_completion(rpc.spawn_id), 10)
@@ -150,7 +150,7 @@ async def test_malformed_line_does_not_satisfy_first_event_watchdog(
                 await asyncio.wait_for(anext(events), 10)
             ).event_type != "meridian.lifecycle.parse_error":
                 pass
-            await rpc.advance_timer()
+            rpc.expire_first_event_window()
             async with asyncio.timeout(10):
                 closed = [
                     event
