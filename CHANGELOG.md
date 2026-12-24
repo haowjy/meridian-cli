@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.6] - 2026-12-24
+
+### Changed
+- When a Codex or OpenCode spawn stops with nothing left running, Meridian now asks it to check its report against what it was asked to do, and to go back to work if something was left untried. Before, it asked only whether the spawn was finished, and some closed on a report that listed work they hadn't done.
+
 ## [0.43.5] - 2026-12-23
 
 ### Removed
