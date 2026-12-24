@@ -369,6 +369,11 @@ def execute_prepared_spawn_create(
             template_vars=prepared_request.template_vars,
             context_from_resolved=context_ref_values(prepared_request.context_refs),
             composed_prompt=prepared_surface.content.final_prompt,
+            append_instructions=(
+                prepared_surface.content.composed_content.append_instructions or None
+                if prepared_surface.content.composed_content is not None
+                else None
+            ),
             goal=prepared_goal,
             model_selection_requested_token=prepared_request.model_selection_requested_token,
             model_selection_canonical_id=prepared_request.model_selection_canonical_id,

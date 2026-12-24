@@ -518,7 +518,9 @@ The model calls `mcp_meridian_meridian` with the arguments after `meridian` in
 Config writes, root launches and other ungranted actions are refused.
 These commands go through the tool on the first attempt, not through a shell or
 `BypassSandbox`. Meridian allows `mcp(meridian/meridian)` in `~/.gemini/antigravity-cli/settings.json` so calls do not prompt once agy has loaded that file. On the first hook call the session also
-gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool;
+gets the same spawn and prompting guidance other harnesses get at launch, worded for the tool, plus
+any per-model or per-agent [`append_instructions`](reference/agent-profile.md#per-model-and-per-agent-instructions-append_instructions)
+resolved for the launch;
 its own chat and spawn IDs arrive one message later, so the first prompt lacks them.
 
 A model's shell command recognizes the registered conversation when it receives the

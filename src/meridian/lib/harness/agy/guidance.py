@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from meridian.lib.harness.adapter import RunPromptPolicy
@@ -117,4 +117,45 @@ def session_facts(row: dict[str, str]) -> str:
         project_root=Path(row["project_root"]),
         work_link=session_work_link_path(runtime_root, chat_id),
         task_link=session_task_link_path(runtime_root, chat_id),
+    )
+
+
+def append_instructions(
+    cwd: Path,
+    *,
+    row: dict[str, Any] | None,
+    request: dict[str, Any] | None,
+) -> str:
+    """Per-model and per-agent instructions stored on this session's launch snapshot."""
+
+    from meridian.lib.launch.composition import render_append_instructions_block
+    from meridian.lib.ops.runtime import resolve_runtime_root
+    from meridian.lib.state.spawn_store import get_spawn, get_spawn_launch_policy_snapshot
+
+    spawn_id: str | None = None
+    runtime_root: Path | None = None
+    if row is not None:
+        raw_spawn_id = row.get("spawn_id")
+        raw_runtime_root = row.get("runtime_root")
+        if isinstance(raw_spawn_id, str) and raw_spawn_id.strip():
+            spawn_id = raw_spawn_id.strip()
+        if isinstance(raw_runtime_root, str) and raw_runtime_root.strip():
+            runtime_root = Path(raw_runtime_root)
+    if spawn_id is None and request is not None:
+        raw_adopt = request.get("adopt_spawn_id")
+        if isinstance(raw_adopt, str) and raw_adopt.strip():
+            spawn_id = raw_adopt.strip()
+    if spawn_id is None:
+        return ""
+    if runtime_root is None:
+        runtime_root = resolve_runtime_root(_project_root(cwd))
+    record = get_spawn(runtime_root, spawn_id)
+    if record is None:
+        return ""
+    snapshot = get_spawn_launch_policy_snapshot(runtime_root, record)
+    if snapshot is None or not snapshot.append_instructions:
+        return ""
+    return render_append_instructions_block(
+        snapshot.append_instructions,
+        model=snapshot.model_selection_canonical_id or snapshot.model,
     )

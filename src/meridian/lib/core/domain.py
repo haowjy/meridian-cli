@@ -177,3 +177,14 @@ class AvailableSkillEntry(BaseModel):
     name: str
     skill_type: str = "reference"
     source_path: str | None = None
+
+
+class AppendInstructionPiece(BaseModel):
+    """One resolved ``append_instructions`` entry from a Mars launch bundle."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str
+    name: str | None = None
+    file: str | None = None
+    text: str

@@ -9,11 +9,16 @@ from typing import Literal
 from meridian.lib.catalog.agent import AgentMode, AgentProfile, parse_agent_profile
 from meridian.lib.catalog.catalog_session import CatalogSession
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
-from meridian.lib.catalog.model_aliases import AliasEntry
+from meridian.lib.catalog.model_aliases import AliasEntry, run_mars_models_for_harness
 from meridian.lib.config.agent_routing import configured_agent_routing
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.core.caller_boundary import CallerBoundaryCheck
-from meridian.lib.core.domain import AvailableSkillEntry, SkillContent, SkillDeliveryMode
+from meridian.lib.core.domain import (
+    AppendInstructionPiece,
+    AvailableSkillEntry,
+    SkillContent,
+    SkillDeliveryMode,
+)
 from meridian.lib.core.overrides import (
     EXECUTION_POLICY_FIELDS,
     ExecutionPolicyField,
@@ -172,6 +177,8 @@ class ResolvedLaunchPolicy:
     """How loaded skills reach the prompt; snapshotted so an exact continue keeps it."""
     agent_opt_out: bool = False
     """True when ``-a ""`` was requested or inherited from the source."""
+    append_instructions: tuple[AppendInstructionPiece, ...] = ()
+    """Per-model and per-agent instructions resolved by Mars."""
 
 
 ResolvedPolicies = ResolvedLaunchPolicy
@@ -856,6 +863,7 @@ def _resolve_policy_from_snapshot(
         alias_catalog=replayed.alias_catalog,
         bundle_available_skills=replayed.available_skills,
         skill_delivery=snapshot.skill_delivery,
+        append_instructions=replayed.append_instructions,
     )
 
 
@@ -1014,6 +1022,127 @@ def _model_selection_from_replayed_snapshot(
     )
 
 
+def _canonical_model_id_on_harness(token: str, *, harness: str, project_root: Path) -> str:
+    """Map a harness launch name (e.g. agy's ``gemini-4-neon-high``) back to its canonical ID."""
+
+    normalized = token.strip()
+    if not normalized or not harness.strip():
+        return normalized
+    rows = run_mars_models_for_harness(harness, project_root) or ()
+    matches: list[str] = []
+    for row in rows:
+        model_id = row.get("model_id")
+        if not isinstance(model_id, str) or not model_id.strip():
+            continue
+        canonical = model_id.strip()
+        launch = row.get("harness_model_id")
+        provider = row.get("provider")
+        names = {canonical}
+        if isinstance(launch, str) and launch.strip():
+            names.add(launch.strip())
+        if isinstance(provider, str) and provider.strip():
+            names.add(f"{provider.strip()}/{canonical}")
+        if normalized in names:
+            matches.append(canonical)
+    unique = list(dict.fromkeys(matches))
+    if len(unique) == 1:
+        return unique[0]
+    if normalized in unique:
+        return normalized
+    return normalized
+
+
+def _continue_model_changed(
+    *,
+    snapshot: LaunchPolicySnapshot,
+    bundle: bundle_adapter.BundleResult,
+    harness: str,
+    project_root: Path,
+) -> tuple[bool, str]:
+    stored_canonical = (snapshot.model_selection_canonical_id or snapshot.model or "").strip()
+    stored_harness = (snapshot.model_selection_harness_model_id or "").strip()
+    new_canonical = (bundle.model or "").strip()
+    new_harness = (bundle.harness_model or "").strip()
+    if stored_canonical == new_canonical:
+        return False, stored_canonical
+    if stored_harness and stored_harness in {new_harness, new_canonical}:
+        return False, stored_canonical or new_canonical
+    if stored_canonical and stored_canonical == new_harness:
+        return False, stored_canonical
+    mapped_stored = _canonical_model_id_on_harness(
+        stored_canonical, harness=harness, project_root=project_root
+    )
+    mapped_new = _canonical_model_id_on_harness(
+        new_canonical, harness=harness, project_root=project_root
+    )
+    if mapped_stored == mapped_new:
+        return False, mapped_stored
+    return True, mapped_new
+
+
+def _resolve_continue_append_instructions(
+    *,
+    surface: SurfacePolicyInput,
+    snapshot: LaunchPolicySnapshot,
+    bundle: bundle_adapter.BundleResult,
+    harness: str,
+    requested_model: str,
+    explicit_override: bool,
+) -> tuple[tuple[AppendInstructionPiece, ...], str]:
+    """Replay stored pieces on same-model continue; resolve with recorded agent on model change."""
+
+    model_changed, canonical_new_model = _continue_model_changed(
+        snapshot=snapshot,
+        bundle=bundle,
+        harness=harness,
+        project_root=surface.catalog.project_root,
+    )
+    if not model_changed:
+        return snapshot.append_instructions, canonical_new_model
+
+    agent = None if snapshot.agent_opt_out else ((snapshot.agent or "").strip() or None)
+    resolve_model = requested_model if explicit_override else canonical_new_model
+    resolve_literal = not explicit_override
+    if agent is not None:
+        try:
+            resolved_bundle = bundle_adapter.request_and_resolve(
+                bundle_adapter.BundleRequest(
+                    agent=agent,
+                    project_root=surface.catalog.project_root,
+                    builtin_agents=surface.config.builtin_agents,
+                    model_override=resolve_model or None,
+                    literal_model=resolve_literal,
+                    harness_override=harness,
+                    excluded_harnesses=_excluded_harnesses_for_surface(surface),
+                    no_refresh_models=True,
+                ),
+                harness_registry=surface.harness_registry,
+            )
+            return resolved_bundle.append_instructions, (
+                resolved_bundle.model or canonical_new_model
+            )
+        except bundle_adapter.MarsTooOldError:
+            raise
+        except (FileNotFoundError, RuntimeError):
+            pass
+    if canonical_new_model == (bundle.model or "").strip():
+        return bundle.append_instructions, canonical_new_model
+    fallback_bundle = bundle_adapter.request_and_resolve(
+        bundle_adapter.BundleRequest(
+            agent=None,
+            project_root=surface.catalog.project_root,
+            builtin_agents=surface.config.builtin_agents,
+            model_override=canonical_new_model or None,
+            literal_model=True,
+            harness_override=harness,
+            excluded_harnesses=_excluded_harnesses_for_surface(surface),
+            no_refresh_models=True,
+        ),
+        harness_registry=surface.harness_registry,
+    )
+    return fallback_bundle.append_instructions, (fallback_bundle.model or canonical_new_model)
+
+
 def _excluded_harnesses_for_surface(surface: SurfacePolicyInput) -> tuple[HarnessId, ...]:
     if surface.surface != LaunchCompositionSurface.SPAWN_PREPARE:
         return ()
@@ -1085,6 +1214,16 @@ def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
         if network_given:
             explicit_sources["network_source"] = ProvenanceLevel.CLI
         with_rules = _with_current_bundle_rules(replayed, surface, snapshot, bundle)
+        resolved_append_instructions, canonical_model_id = _resolve_continue_append_instructions(
+            surface=surface,
+            snapshot=snapshot,
+            bundle=bundle,
+            harness=session.continue_harness or str(replayed.harness),
+            requested_model=model,
+            explicit_override=(
+                intent is not None and intent.selection_source == "explicit_override"
+            ),
+        )
         # Only a level given on this continue is typed; a stored one moves silently.
         bundle_warnings = "\n".join(
             bundle_adapter.warnings_to_print(bundle, effort_typed="effort" in changed)
@@ -1100,18 +1239,19 @@ def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
                 else with_rules.warnings
             ),
             execution_policy=execution_policy,
-            model=bundle.model or None,
-            routing=replace(replayed.routing, model=bundle.model or None),
+            model=canonical_model_id or bundle.model or None,
+            routing=replace(replayed.routing, model=canonical_model_id or bundle.model or None),
             model_selection=ModelSelectionContext(
                 requested_token=model,
                 selected_model_token=selected_token,
-                canonical_model_id=bundle.model,
+                canonical_model_id=canonical_model_id or bundle.model,
                 harness_provenance=bundle.provenance.get("harness_source", "cli"),
                 harness_model_id=bundle.harness_model,
                 provider_constraint=bundle.provider_constraint,
                 catalog_row=bundle.catalog_row,
             ),
             selection_report=bundle.selection_report,
+            append_instructions=resolved_append_instructions,
             field_provenance=replace(
                 replayed.field_provenance,
                 model_source=ProvenanceLevel.CLI,

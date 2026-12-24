@@ -86,6 +86,7 @@ class PrimaryLaunchOutput(BaseModel):
     # A plugin-held primary's dry-run directory and environment overlay.
     command_cwd: str | None = None
     command_env: dict[str, str] = Field(default_factory=dict)
+    append_instructions: str | None = None
     launcher_diagnostics_path: Path | None = None
 
     @computed_field
@@ -148,6 +149,9 @@ class PrimaryLaunchOutput(BaseModel):
         if self.permission_report:
             lines.append("Permissions:")
             lines.extend(format_report_lines(self.permission_report))
+        if self.append_instructions:
+            lines.append("")
+            lines.append(self.append_instructions)
         if self.launcher_diagnostics_path is not None:
             lines.append(format_launcher_diagnostics_pointer(self.launcher_diagnostics_path))
         return "\n".join(lines)
@@ -602,5 +606,6 @@ def run_primary_launch(
             launch_result.command_cwd.as_posix() if dry_run and launch_result.command_cwd else None
         ),
         command_env=launch_result.command_env if dry_run else {},
+        append_instructions=launch_result.append_instructions if dry_run else None,
         launcher_diagnostics_path=launch_result.launcher_diagnostics_path,
     )

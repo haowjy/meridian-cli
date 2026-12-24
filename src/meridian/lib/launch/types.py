@@ -99,6 +99,7 @@ class LaunchResult(BaseModel):
     plugin_hosted_harness: HarnessId | None = None
     command_cwd: Path | None = None
     command_env: dict[str, str] = Field(default_factory=dict)
+    append_instructions: str | None = None
     user_settings: tuple[UserSettings, ...] = Field(default=(), exclude=True, repr=False)
 
 

@@ -112,6 +112,7 @@ from .composition import (
     build_inline_file_contributions,
     build_reference_routing,
     join_content_blocks,
+    render_append_instructions_block,
     replace_capabilities_block,
 )
 from .cwd import LaunchDirectoryContext
@@ -1061,6 +1062,10 @@ def _resolve_spawn_prepare_projection(
         agent_profile_body=agent_profile_body,
         report_instruction=build_report_instruction(),
         guidance_blocks=guidance_blocks,
+        append_instructions=render_append_instructions_block(
+            policy.append_instructions,
+            model=policy.model,
+        ),
         launch_preamble=build_spawn_preamble(),
         passthrough_system_fragments=(),
         user_task_prompt=join_content_blocks(task_contract, cleaned_user_prompt),
@@ -1132,6 +1137,10 @@ def _resolve_primary_projection(
         agent_profile_body=agent_profile_body,
         report_instruction="",
         guidance_blocks=guidance_blocks,
+        append_instructions=render_append_instructions_block(
+            policy.append_instructions,
+            model=policy.model,
+        ),
         launch_preamble=build_primary_preamble(),
         passthrough_system_fragments=passthrough_system_fragments,
         user_task_prompt=request.prompt,
@@ -1423,6 +1432,7 @@ def prepare_launch_surface(
                 available_skills=policies.bundle_available_skills,
                 profile=profile,
                 skill_delivery=policies.skill_delivery,
+                append_instructions=policies.append_instructions,
             )
         }
     )
@@ -1437,6 +1447,7 @@ def prepare_launch_surface(
                     model_selection=model_selection,
                     execution_policy=execution_policy,
                     selection_report=policies.selection_report,
+                    append_instructions=policies.append_instructions,
                     field_provenance={
                         **original.field_provenance,
                         **{

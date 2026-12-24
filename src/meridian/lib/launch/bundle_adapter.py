@@ -34,7 +34,11 @@ from meridian.lib.catalog.mars_cli import (
     mars_unknown_flag,
     require_mars_version,
 )
-from meridian.lib.core.domain import AvailableSkillEntry, SkillDeliveryMode
+from meridian.lib.core.domain import (
+    AppendInstructionPiece,
+    AvailableSkillEntry,
+    SkillDeliveryMode,
+)
 from meridian.lib.core.permission_policy import (
     Allow,
     Hosts,
@@ -130,6 +134,7 @@ class BundleResult:
     skills_loaded: tuple[LoadedSkillEntry, ...]
     skills_available: tuple[AvailableSkillEntry, ...]
     skills_missing: tuple[str, ...]
+    append_instructions: tuple[AppendInstructionPiece, ...] = ()
 
 
 def _normalize_str(value: object) -> str:
@@ -204,6 +209,22 @@ def _parse_skills_available(raw: object) -> tuple[AvailableSkillEntry, ...]:
                     )
                 )
     return tuple(entries)
+
+
+def _parse_append_instructions(raw: object) -> tuple[AppendInstructionPiece, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise _bundle_schema_error("'append_instructions' must be a list when present")
+    pieces: list[AppendInstructionPiece] = []
+    for item in cast("list[object]", raw):
+        try:
+            piece = AppendInstructionPiece.model_validate(item)
+        except ValidationError as exc:
+            raise _bundle_schema_error(f"invalid 'append_instructions' entry: {exc}") from exc
+        if piece.text.strip():
+            pieces.append(piece)
+    return tuple(pieces)
 
 
 def _bundle_schema_error(message: str) -> RuntimeError:
@@ -777,6 +798,7 @@ def _parse_bundle_payload(
         skills_loaded=skills_loaded,
         skills_available=skills_available,
         skills_missing=_as_str_tuple(skills_obj.get("missing")),
+        append_instructions=_parse_append_instructions(payload.get("append_instructions")),
     )
 
 
@@ -980,6 +1002,7 @@ def bundle_to_resolved_policy(
         alias_catalog=alias_catalog,
         bundle_available_skills=bundle.skills_available,
         skill_delivery=skill_delivery,
+        append_instructions=bundle.append_instructions,
     )
 
 

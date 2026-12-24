@@ -7,10 +7,12 @@
 Codex managed primary uses these channels:
 
 - `baseInstructions`: agent/profile or role instructions
-- `developerInstructions`: Meridian runtime instructions, skills, and reporting guidance
+- `developerInstructions`: Meridian runtime instructions, skills, per-model/per-agent `append_instructions`, and reporting guidance
 - `turn/start input`: the visible user turn
 
 That keeps Meridian's system content out of the visible TUI prompt on managed paths.
+
+On `thread/resume`, Meridian sends the resolved `developerInstructions` (replayed on same-model continue, or re-resolved when `--continue -m` changes the model), but Codex `app-server` (observed on `codex-cli 0.179.0`) keeps the initial `developerInstructions` message from `thread/start` in the rollout history and does not append or replace it with the resumed request's `developerInstructions`. Naming the model in `# Instructions for <model>` limits confusion when switching models.
 
 ## Fresh Session Bootstrap
 

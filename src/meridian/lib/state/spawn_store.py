@@ -468,6 +468,7 @@ def reopen_spawn(
     *,
     desc: str | None = None,
     work_id: str | None = None,
+    launch_policy_snapshot: LaunchPolicySnapshot | None = None,
     clock: Clock | None = None,
 ) -> SpawnRecord:
     paths = RuntimePaths.from_root_dir(runtime_root)
@@ -479,6 +480,11 @@ def reopen_spawn(
         raise ValueError(f"Cannot reopen {spawn_id}: its last launch has no outcome")
     k = observed.launch_number
     started = (clock or RealClock()).utc_now_iso()
+    resolved_policy_hash = (
+        write_policy(runtime_root, launch_policy_snapshot)
+        if launch_policy_snapshot is not None
+        else None
+    )
 
     def next_launch(current: SpawnRecord) -> SpawnRecord:
         terminal = current.terminal
@@ -498,27 +504,28 @@ def reopen_spawn(
         owed = current.owed_launches
         if current.launch_mode == BACKGROUND_LAUNCH_MODE and current.parent_id:
             owed = (*owed, OwedLaunch(n=k, parent_id=current.parent_id))
-        return current.model_copy(
-            update={
-                **_launch_fields(
-                    runtime_root,
-                    launch,
-                    goal=effective_goal,
-                    desc=effective_desc,
-                    forked_from_history_id=current.forked_from_history_id,
-                    started_at=started,
-                    status=SpawnStatus.RUNNING,
-                ),
-                # The prior owner's generation belongs to the launch that just ended.
-                "session_instance_id": None,
-                "goal": effective_goal,
-                "desc": effective_desc,
-                "work_id": work_id.strip() or None if work_id is not None else current.work_id,
-                "launch": LaunchRef(n=k + 1),
-                "prior_usage": current.prior_usage.plus(terminal),
-                "owed_launches": owed,
-            }
-        )
+        updates: dict[str, object] = {
+            **_launch_fields(
+                runtime_root,
+                launch,
+                goal=effective_goal,
+                desc=effective_desc,
+                forked_from_history_id=current.forked_from_history_id,
+                started_at=started,
+                status=SpawnStatus.RUNNING,
+            ),
+            # The prior owner's generation belongs to the launch that just ended.
+            "session_instance_id": None,
+            "goal": effective_goal,
+            "desc": effective_desc,
+            "work_id": work_id.strip() or None if work_id is not None else current.work_id,
+            "launch": LaunchRef(n=k + 1),
+            "prior_usage": current.prior_usage.plus(terminal),
+            "owed_launches": owed,
+        }
+        if resolved_policy_hash is not None:
+            updates["launch_policy_hash"] = resolved_policy_hash
+        return current.model_copy(update=updates)
 
     def commit() -> LockedMutationResult:
         return _write_state_locked(

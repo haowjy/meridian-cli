@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from meridian.lib.core.domain import AvailableSkillEntry, SkillContent, SkillDeliveryMode
+from meridian.lib.core.domain import (
+    AppendInstructionPiece,
+    AvailableSkillEntry,
+    SkillContent,
+    SkillDeliveryMode,
+)
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.tools import ToolRule, ToolsField
 
@@ -55,6 +60,9 @@ class LaunchPolicySnapshot(BaseModel):
     # Older builds also wrote `bundle_inventory_prompt`; reads ignore it.
     # A snapshot an older build wrote has no mode; those launches delivered inline.
     skill_delivery: SkillDeliveryMode = "inline"
+    # Per-model and per-agent instructions resolved by Mars. Empty on snapshots an older build
+    # wrote so an exact continue replays none until the model changes.
+    append_instructions: tuple[AppendInstructionPiece, ...] = ()
 
 
 __all__ = ["LaunchPolicySnapshot"]

@@ -293,6 +293,7 @@ class SpawnActionOutput(BaseModel):
     context_from_resolved: tuple[str, ...] = ()
     report: str | None = None
     composed_prompt: str | None = None
+    append_instructions: str | None = None
     goal: str | None = None
     model_selection_requested_token: str | None = None
     model_selection_canonical_id: str | None = None
@@ -418,6 +419,8 @@ class SpawnActionOutput(BaseModel):
                 wire["template_vars"] = dict(self.template_vars)
             if self.composed_prompt is not None:
                 wire["composed_prompt"] = self.composed_prompt
+            if self.append_instructions:
+                wire["append_instructions"] = self.append_instructions
             if self.goal is not None:
                 wire["goal"] = self.goal
             goal_contract_preview = self.goal_contract_preview
@@ -576,6 +579,9 @@ class SpawnActionOutput(BaseModel):
         if self.permission_report:
             lines.append("Permissions:")
             lines.extend(format_report_lines(self.permission_report))
+        if self.status == "dry-run" and self.append_instructions:
+            lines.append("")
+            lines.append(self.append_instructions)
         if self.exit_code is not None:
             lines.append(f"Exit code: {self.exit_code}")
         transcript_command = self._transcript_command()

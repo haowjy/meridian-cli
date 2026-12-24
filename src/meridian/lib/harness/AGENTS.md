@@ -207,7 +207,12 @@ same transcript reader as interactive sessions.
   entries at `PreInvocation` and confirms them at `Stop`. The per-call path never reads the
   whole transcript. Its guidance comes from the launch builders in `guidance.py` (local
   imports, about 0.4 s, so only the call that registers a conversation, the one `PreInvocation`
-  after the row appears and the first one after a compaction pay it); never fork that text. The row file the server writes is the signal that
+  after the row appears and the first one after a compaction pay it); never fork that text.
+  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot` (via `row` or
+  `request["adopt_spawn_id"]`) and renders `# Instructions for <model>` with the shared
+  composition builder, so interactive `meridian agy` gets the same per-model instructions once,
+  re-injects them after `CHECKPOINT`, and injects the new model's block after `--continue -m`.
+  The row file the server writes is the signal that
   the session's facts can be injected, and `guard.sh` lets the hook run for it until the
   `briefed` marker exists. Whether the model's context holds a block is read from the
   transcript (`context.py`: the steps after the last `CHECKPOINT`), never from "this
