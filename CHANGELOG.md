@@ -6,6 +6,24 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.9] - 2026-12-24
+
+### Upgrade notes
+- Run `meridian artifact gc` once after upgrading, with Tailscale running. Folders shared by an older version don't stop at their `--ttl` by themselves, including public `--funnel` ones. See [Artifact serves started before the upgrade](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#artifact-serves-started-before-the-upgrade).
+
+### Changed
+- `meridian artifact serve` refuses a path or port that another Tailscale route already uses. Before, a `--funnel` serve could replace that route, and a private serve could become reachable through it.
+
+### Fixed
+- `meridian artifact serve` stops at its `--ttl`. The URL stops working and its Tailscale route is removed without another command, even if the session that started it has ended, the machine slept past the deadline, or the clock was set back. Before, an expired serve stayed up until the next `artifact serve` or `artifact gc`.
+- `artifact serve` fails, instead of printing a dead link, when its lifetime passes before Tailscale finishes publishing it.
+- Interrupting `artifact serve`, or another program taking its port, no longer leaves a route published that Meridian doesn't track.
+- `artifact stop` and `artifact gc` leave a route alone if it has since been pointed somewhere else.
+- `artifact gc` and `artifact serve` clear serves whose process died and records whose route was already gone; those records used to stay forever.
+- `artifact stop <name>` stops the serve with that name even when another serve uses the same number as its port.
+- `meridian artifact` commands fail with Tailscale's message after 30 seconds instead of hanging, for example when Funnel still needs approval.
+- Process cleanup no longer signals a process when the recorded start time is not a number.
+
 ## [0.43.8] - 2026-12-24
 
 ### Changed
