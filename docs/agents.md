@@ -178,7 +178,7 @@ Backups, replacing the list, keeping a model to one harness and the full merge r
 Mars's `config/choosing-models.md`, in the docs folder `meridian mars -h` prints. The overlay's
 other fields (`effort`, `sandbox`, `approval`, `network`, `tools`, `append_instructions`) are in the
 [overlay reference](reference/agent-profile.md#overlays-agentsname) and
-[per-model instructions](reference/agent-profile.md#per-model-and-per-agent-instructions-append_instructions).
+[your own instructions](reference/agent-profile.md#your-own-instructions-append_instructions).
 
 ## Write an agent
 
