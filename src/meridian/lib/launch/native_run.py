@@ -324,7 +324,11 @@ def _bind(
     source: BindSource,
 ) -> NativeRun:
     if policy is not None:
-        attempt.own_policy(policy)
+        stored = policy
+        if snapshot_append_instructions(policy) != policy.held_append_instructions:
+            # The harness may take the new block and this process die before recording it.
+            stored = policy.model_copy(update={"held_append_instructions": None})
+        attempt.own_policy(stored)
     if assigned:
         outcome = attempt.bind(entry, source)
         if isinstance(outcome, Conflict):

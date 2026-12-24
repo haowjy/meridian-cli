@@ -926,10 +926,11 @@ def _with_current_bundle_rules(
     A snapshot an older build wrote can hold agent rules with no ``capability``: native keys
     alone, which Mars cannot take. Such a snapshot keeps all its rules and gains the current
     project-wide denies, so it never opens a tool. It keeps its own project allows and asks,
-    and a project deny removed since stays.
+    and a project deny removed since stays. Those denies come from Mars asked without the agent,
+    so none is missing for an exemption the agent has.
 
     The snapshot's ``append_instructions`` are replayed too, unless the model changed or an
-    older build recorded none: then they come from the same bundle.
+    older build recorded none: then they come from Mars asked with the agent.
     """
 
     effort = policy.execution_policy.effort
@@ -969,14 +970,14 @@ def _with_current_bundle_rules(
         effort=effort,
     )
     warning: str | None = None
-    bundle = None
+    agent_bundle = None
     if (
         agent is not None
         and not snapshot.agent_opt_out
         and (sendable or resolve_append_instructions)
     ):
         try:
-            bundle = ask(agent=agent)
+            agent_bundle = ask(agent=agent)
         except bundle_adapter.MarsTooOldError:
             raise
         except (FileNotFoundError, RuntimeError) as exc:
@@ -989,11 +990,10 @@ def _with_current_bundle_rules(
                 f"Could not resolve agent '{agent}' ({_first_line(exc)}); applied the "
                 f"project-wide tool rules {lost}."
             )
+    bundle = (agent_bundle if sendable else agentless_bundle) or ask()
     if sendable:
-        bundle = bundle or ask()
         rules = bundle.tool_rules
     else:
-        bundle = bundle or agentless_bundle or ask()
         denies = tuple(
             rule
             for rule in bundle.tool_rules
@@ -1022,7 +1022,7 @@ def _with_current_bundle_rules(
         platform_tool_rules=policy.platform_tool_rules or bundle.platform_tool_rules,
         execution_policy=execution_policy,
         append_instructions=(
-            bundle.append_instructions
+            (agent_bundle or bundle).append_instructions
             if resolve_append_instructions
             else policy.append_instructions
         ),

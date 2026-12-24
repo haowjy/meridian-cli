@@ -115,7 +115,7 @@ def _start_codex_recording_rpc(
     return connection, calls
 
 
-def _policy(model: str, *texts: str, held: str = "") -> LaunchPolicySnapshot:
+def _policy(model: str, *texts: str, held: str | None = "") -> LaunchPolicySnapshot:
     pieces = tuple(AppendInstructionPiece(source="alias", text=text) for text in texts)
     return LaunchPolicySnapshot(
         model=model, harness="codex", append_instructions=pieces, held_append_instructions=held
@@ -129,9 +129,11 @@ def _launch(
     *,
     operation: Literal["fresh", "resume", "fork"] = "resume",
     fails: str | None = None,
+    dies: bool = False,
 ) -> tuple[CodexConnection, list[str], LaunchPolicySnapshot]:
     """Run one launch the way the runners do; return the text it injected and the policy its
-    session stored. ``fails`` names the RPC the app-server refuses."""
+    session stored. ``fails`` names the RPC the app-server refuses; ``dies`` ends Meridian
+    after Codex accepted and before that was recorded."""
 
     chat = session_store.start_session(tmp_path, "codex", "", policy.model).chat_id
     record = session_store.chat_record(tmp_path, chat)
@@ -151,7 +153,7 @@ def _launch(
         policy=policy,
     )
     connection, calls = _start_codex_recording_rpc(tmp_path, monkeypatch, spec, fails=fails)
-    if connection.state == "connected":
+    if connection.state == "connected" and not dies:
         native_run.connected(connection)
     session_store.stop_session(tmp_path, chat)
 
@@ -201,7 +203,7 @@ def test_a_retry_after_a_failed_start_sends_the_text_again(
         tmp_path, monkeypatch, _policy("terra", "TERRA", held=LUNA), fails="thread/resume"
     )
     assert connection.state == "failed"
-    assert stored.held_append_instructions == LUNA
+    assert stored.held_append_instructions is None
 
     _, injected, stored = _launch(tmp_path, monkeypatch, stored)
     assert len(injected) == 1 and injected[0].endswith(TERRA)
@@ -221,10 +223,24 @@ def test_a_continue_after_a_refused_injection_sends_it_again(
     # The launch goes on, and says what the model did not get.
     assert connection.state == "connected"
     assert connection.append_instructions_refused is not None
-    assert stored.held_append_instructions == LUNA
+    assert stored.held_append_instructions is None
     assert stored.append_instructions == _policy("terra", *texts).append_instructions
 
     connection, injected, stored = _launch(tmp_path, monkeypatch, stored)
     assert connection.append_instructions_refused is None
     assert len(injected) == 1 and sent in injected[0]
     assert stored.held_append_instructions == (TERRA if texts else "")
+
+
+@pytest.mark.parametrize(("texts", "sent"), [(("LUNA",), LUNA), ((), "disregard")])
+def test_a_continue_after_an_unrecorded_change_sends_even_the_earlier_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, texts: tuple[str, ...], sent: str
+) -> None:
+    held = LUNA if texts else ""
+    _, _, stored = _launch(tmp_path, monkeypatch, _policy("terra", "TERRA", held=held), dies=True)
+    assert stored.held_append_instructions is None
+
+    # Back to what was recorded before: the thread may hold terra's, so it is told again.
+    _, injected, stored = _launch(tmp_path, monkeypatch, _policy("luna", *texts, held=None))
+    assert len(injected) == 1 and sent in injected[0]
+    assert stored.held_append_instructions == held
