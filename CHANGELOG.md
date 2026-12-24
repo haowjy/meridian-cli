@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.7] - 2026-12-24
+
+### Added
+- **Your own instructions, from Mars config.** `append_instructions` adds text to the prompt of the runs it applies to, on every harness. Set it under `[settings]` for every run, on a model alias, on an agent, or on an agent's model entry. `--dry-run` shows it. See [how to set it](https://github.com/haowjy/meridian-cli/blob/main/docs/reference/agent-profile.md#your-own-instructions-append_instructions).
+- Continuing or forking a session with another model gives the model that model's instructions. If Codex refuses the update, the run goes on, its report says so, and the next `--continue` sends it again.
+
+### Changed
+- Meridian installs [Mars 0.52.0](https://github.com/haowjy/mars-agents/releases/tag/v0.52.0). It adds `[settings] disabled-models`, which turns off a model, lab or provider in one line: agents that list it run their next model, and asking for it fails naming the file that turned it off. See [how to disable models](https://github.com/haowjy/mars-agents/blob/main/docs/config/choosing-models.md#disable-models-labs-or-providers).
+
+### Fixed
+- `meridian codex --continue <uuid> -m <alias>` works for a session Meridian did not start; it used to reject the alias.
+
 ## [0.43.6] - 2026-12-24
 
 ### Changed
