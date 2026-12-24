@@ -207,7 +207,7 @@ RunPrimaryAttach = Callable[
         ResolvedLaunchSpec,
         ProcessLauncher,
         Callable[[ProcessIdentity], None] | None,
-        Callable[[str], None],
+        Callable[[HarnessConnection[Any]], None],
         UsageSeed,
     ],
     PrimaryAttachOutcome,
@@ -372,7 +372,7 @@ def _execute_via_managed_attach(
         launch_spec,
         process_launcher,
         on_running,
-        native_run.observe,
+        native_run.connected,
         usage_seed,
     )
     return PrimaryExecutionResult(
@@ -560,7 +560,7 @@ async def _run_primary_attach(
     spec: ResolvedLaunchSpec,
     process_launcher: ProcessLauncher,
     on_running: Callable[[ProcessIdentity], None] | None = None,
-    session_id_observer: Callable[[str], None] | None = None,
+    on_connected: Callable[[HarnessConnection[Any]], None] | None = None,
     usage_seed: UsageSeed = None,
 ) -> PrimaryAttachOutcome:
 
@@ -593,7 +593,7 @@ async def _run_primary_attach(
             tui_command_builder=passthrough.build_tui_command(connection, spec),
             process_launcher=process_launcher,
             on_running=on_running,
-            session_id_observer=session_id_observer,
+            on_connected=on_connected,
             fold=fold,
         )
         return await launcher.run(
@@ -621,7 +621,7 @@ def run_primary_attach(
     spec: ResolvedLaunchSpec,
     process_launcher: ProcessLauncher,
     on_running: Callable[[ProcessIdentity], None] | None = None,
-    session_id_observer: Callable[[str], None] | None = None,
+    on_connected: Callable[[HarnessConnection[Any]], None] | None = None,
     usage_seed: UsageSeed = None,
 ) -> PrimaryAttachOutcome:
 
@@ -638,7 +638,7 @@ def run_primary_attach(
                 spec=spec,
                 process_launcher=process_launcher,
                 on_running=on_running,
-                session_id_observer=session_id_observer,
+                on_connected=on_connected,
                 usage_seed=usage_seed,
             )
         )
@@ -1141,7 +1141,7 @@ def run_harness_process(
         resolved_harness_session_id=resolved_harness_session_id,
         turn_observed=turn_observed,
         launcher_diagnostics_path=launcher_diagnostics_path,
-        warning=plugin_warning,
+        warning=plugin_warning or "\n".join(facts.warnings) or None,
     )
 
 

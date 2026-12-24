@@ -8,6 +8,7 @@ and that an adapter whose port returns None launches on the source session.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 from meridian.lib.core.types import HarnessId
@@ -113,7 +114,7 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         spec,
         launcher,
         on_running,
-        session_id_observer,
+        on_connected,
         usage_seed,
     ):
         assert spec.native_identity is not None
@@ -134,7 +135,7 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         )
         assert target is not None and target != source
         assert json.loads(target.read_text().splitlines()[0])["payload"]["id"] == target_id
-        session_id_observer(target_id)
+        on_connected(SimpleNamespace(session_id=target_id, append_instructions_refused=None))
         observed.append(target_id)
         return PrimaryAttachOutcome(exit_code=0, session_id=target_id, tui_pid=None)
 

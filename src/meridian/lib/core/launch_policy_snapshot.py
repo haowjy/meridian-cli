@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from meridian.lib.core.domain import AvailableSkillEntry, SkillContent, SkillDeliveryMode
+from meridian.lib.core.domain import (
+    AppendInstructionPiece,
+    AvailableSkillEntry,
+    SkillContent,
+    SkillDeliveryMode,
+)
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.tools import ToolRule, ToolsField
 
@@ -55,6 +60,13 @@ class LaunchPolicySnapshot(BaseModel):
     # Older builds also wrote `bundle_inventory_prompt`; reads ignore it.
     # A snapshot an older build wrote has no mode; those launches delivered inline.
     skill_delivery: SkillDeliveryMode = "inline"
+    # Per-model and per-agent instructions resolved by Mars. None when not recorded (snapshots
+    # an older build or the agy plugin wrote): the next continue resolves and stores them.
+    # An empty tuple means resolved with no instructions.
+    append_instructions: tuple[AppendInstructionPiece, ...] | None = None
+    # The per-model block the harness session holds, written only once the harness accepted it.
+    # None is unknown: a launch set out to change the block and has not recorded that it did.
+    held_append_instructions: str | None = ""
 
 
 __all__ = ["LaunchPolicySnapshot"]

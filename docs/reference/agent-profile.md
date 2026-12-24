@@ -98,7 +98,7 @@ models:
 ```
 
 An entry is a model name (an alias, else a model ID, as `-m` takes it) or a mapping with `model`
-and any of `when`, `no-fallback`, `effort`, `sandbox`, `approval` and `network`. The settings
+and any of `when`, `no-fallback`, `effort`, `sandbox`, `approval`, `network` and `append_instructions` (`append-instructions`). The settings
 apply when that model runs. `when` is a one-line guide for whoever picks a model;
 `meridian spawn subagents NAME` shows it. `mars check` reports as errors a `model` or concrete
 `model-policies` rule beside `models`, an empty `models`, a model listed twice, and `no-fallback`
@@ -127,7 +127,7 @@ model-policies:
 | `model-glob` | Glob against the canonical model ID | `model-glob: "openai/*"` |
 
 Matching is first-match-wins by list order, with no specificity ranking. An `override:` sets only
-`sandbox`, `network`, `approval` and `effort`; Mars fails to load a `mars.toml` rule with any
+`sandbox`, `network`, `approval`, `effort` and `append_instructions` (`append-instructions`); Mars fails to load a `mars.toml` rule with any
 other key, and `meridian mars migrate` deletes `harness`, `autocompact` and `autocompact_pct` from
 authored profile rules. Set compaction on the model alias ([Compaction](#compaction-by-harness))
 and `harness` on the profile or the alias. A `model-glob` rule is override-only: it never becomes
@@ -300,6 +300,50 @@ directories. A package that names one in its profiles sets `uses-providers = ["m
 `[package]`, or `mars check` fails with `skill-ref.provider`. Skill authoring, variants and
 `metadata.type` are in Mars's `config/skill-compilation.md`, in the docs folder `meridian mars -h`
 prints.
+
+## Your own instructions (`append_instructions`)
+
+Use `append_instructions` (also spelled `append-instructions`) to add your own text to the prompt: for every run, for one model, or for one agent, without editing the package an agent comes from. Put it in `~/.mars/config.toml` to have it in every project. Unlike `prompting` on an alias (which advises the caller choosing a model), `append_instructions` is delivered to the running model itself.
+
+Add text without discarding a lower layer's text by splicing `"..."`:
+
+```toml
+# mars.toml (requires Mars >= 0.52.0)
+[settings]
+min_mars_version = "0.52.0"
+append_instructions = ["...", "Write reports in plain language."]
+
+[models.terra]
+append_instructions = ["...", "Keep running until every listed check has a result."]
+
+[agents.coder]
+append_instructions = ["...", "Run pytest before reporting."]
+
+[[agents.coder.model-policies]]
+match = { alias = "terra" }
+override = { append_instructions = "Verify each edit with a targeted test." }
+```
+
+`meridian spawn -a coder -m terra` gets all four, in this order. With `-m opus` it gets the first and the third. An agent's entry or rule named by alias applies only when the run is started by that alias; `[models.terra]` text also applies when it is started by the full model ID.
+
+**Where it can be set.** Five places accept `append_instructions`:
+
+- `[settings]` in your own config (applies to every run, with an agent or without). A package can't set it.
+- `[models.<alias>]` in Mars config or a package alias (applies whenever a run resolves to that alias's current model, whether started by alias or by full model ID).
+- `[agents.<name>]` in Mars config (applies to that agent on any model).
+- An entry in an agent's `models` list, in config or a package profile.
+- A `model-policies` rule's `override` (adds text for a model without changing the agent's default model).
+
+**How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher config layer (`~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
+
+**How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--append-system-prompt` on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
+
+**Resume and model changes.** The launch snapshot stores the resolved pieces:
+
+- `--continue` on the same model replays the stored pieces. Sessions where `append_instructions` were not recorded (older builds, untracked sessions, or rows created by the `agy` plugin) resolve them on the next continue and store the result, using the alias the session was launched with while it still names the same model.
+- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. A continued or forked Codex session keeps the instructions it started with, so Meridian sends it one message with the new block, worded as replacing the earlier one, which stays in history until a compaction. If Codex refuses that message, the run goes on without the new text, its report says so (`meridian spawn wait` and `spawn show` print it; an interactive session prints it when it closes), and the next `--continue` sends it again. On `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them; `/new` conversations in the same `meridian agy` process also receive the launch's text.
+- `--fork`, `--fork-fresh`, `--from` and fallback to a backup model resolve for the model finally chosen.
+- Switching models inside a running harness (`/model`) does not change `append_instructions` mid-session.
 
 ## Harness-native passthrough
 
@@ -717,11 +761,11 @@ override = { effort = "medium", sandbox = "workspace-write" }
 
 **Supported fields.** `model`, `models`, `cross-family` (requires Mars `>= 0.46.0`), `harness`, `effort`, `approval` (`default`, `confirm`,
 `auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
-`network` (`allow`, `deny`, `allowlist`) and `tools`. Mars checks these when it loads
+`network` (`allow`, `deny`, `allowlist`), `tools` and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
 `mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command
 and launch (an unknown `cross-family` category instead warns and is ignored). Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
-`[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval` and
-`network`. `timeout` is not supported; it resolves through CLI, environment, profile and
+`[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval`,
+`network` and `append_instructions`. `timeout` is not supported; it resolves through CLI, environment, profile and
 Meridian config.
 
 **Tool rules.** A `[agents.<name>.tools]` table merges into the profile's tool policy. The form

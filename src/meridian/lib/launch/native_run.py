@@ -7,13 +7,14 @@ from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
 from meridian.lib.core.types import SpawnId
 from meridian.lib.harness.attempt_facts import AttemptFacts
 from meridian.lib.launch.artifact_io import LifecycleLog, record_identity_failure
+from meridian.lib.launch.composition import snapshot_append_instructions
 from meridian.lib.launch.session_scope import SessionAttempt
 from meridian.lib.state import session_identity, session_store, spawn_store
 from meridian.lib.state.native_binding import Conflict
@@ -33,6 +34,7 @@ from meridian.lib.state.spawn.model import RunBoundaryOutcome
 if TYPE_CHECKING:
     from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
     from meridian.lib.harness.adapter import SubprocessHarness
+    from meridian.lib.harness.connections.base import HarnessConnection
     from meridian.lib.launch.context import LaunchContext
     from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 
@@ -47,6 +49,7 @@ class NativeRun:
     assigned_session_id: str | None
     fork_source_id: str | None
     on_accepted: Callable[[str], None] | None = None
+    policy: LaunchPolicySnapshot | None = None
     _first_seen: bool = False
     _noted: dict[str, Conflict | None] = field(
         default_factory=lambda: dict[str, Conflict | None](),
@@ -64,6 +67,18 @@ class NativeRun:
     @property
     def current_key(self) -> NativeKey | None:
         return self._current_key
+
+    def connected(self, connection: HarnessConnection[Any]) -> None:
+        """The harness accepted the session: record its ID and the per-model text it now holds."""
+        if connection.session_id:
+            self.observe(connection.session_id)
+        if self.policy is None or connection.append_instructions_refused is not None:
+            return
+        held = snapshot_append_instructions(self.policy)
+        if held != self.policy.held_append_instructions:
+            self.attempt.own_policy(
+                self.policy.model_copy(update={"held_append_instructions": held})
+            )
 
     def observe(self, session_id: str) -> None:
         """Only first owned signals can contradict pre-exec facts."""
@@ -309,7 +324,11 @@ def _bind(
     source: BindSource,
 ) -> NativeRun:
     if policy is not None:
-        attempt.own_policy(policy)
+        stored = policy
+        if snapshot_append_instructions(policy) != policy.held_append_instructions:
+            # The harness may take the new block and this process die before recording it.
+            stored = policy.model_copy(update={"held_append_instructions": None})
+        attempt.own_policy(stored)
     if assigned:
         outcome = attempt.bind(entry, source)
         if isinstance(outcome, Conflict):
@@ -317,7 +336,7 @@ def _bind(
         entry = outcome.key
         if on_accepted is not None:
             on_accepted(assigned)
-    return NativeRun(attempt, identity, entry, assigned, fork_source, on_accepted)
+    return NativeRun(attempt, identity, entry, assigned, fork_source, on_accepted, policy)
 
 
 @dataclass(frozen=True)

@@ -1009,7 +1009,6 @@ async def execute_with_streaming(
 
                         def record_started(
                             connection: HarnessConnection[Any],
-                            captured_observer: Callable[[str], None] = native_run.observe,
                             attempt_fold: AttemptFold = fold,
                         ) -> None:
                             nonlocal attempt_pid
@@ -1017,9 +1016,9 @@ async def execute_with_streaming(
                             if attempt_pid is not None:
                                 observe_child(attempt_pid)
                             attempt_fold.bind_scope(connection.session_id)
-                            native_id = connection.session_id
-                            if native_id:
-                                captured_observer(native_id)
+                            native_run.connected(connection)
+                            if connection.append_instructions_refused:
+                                facts.warnings.append(connection.append_instructions_refused)
 
                         attempt = await _run_streaming_attempt(
                             run=run,

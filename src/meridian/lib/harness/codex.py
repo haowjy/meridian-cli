@@ -10,6 +10,7 @@ from typing import ClassVar, cast
 from uuid import uuid4
 
 from meridian.lib.core.domain import SpawnStatus
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId, SpawnId, TransportId
 from meridian.lib.harness.adapter import (
     BootstrapMode,
@@ -89,6 +90,7 @@ from meridian.lib.launch.composition import (
     join_content_blocks,
     render_system_instruction_blocks,
     render_task_context,
+    snapshot_append_instructions,
 )
 from meridian.lib.launch.constants import DRY_RUN_REPORT_PATH
 from meridian.lib.launch.launch_types import (
@@ -179,6 +181,13 @@ def project_codex_primary_preview(
         project_root=project_root,
     )
     session_id = spec.continue_session_id or "<session>"
+    steps = [
+        "Start the owned Codex app-server and wait for its WebSocket endpoint.",
+        "Bootstrap or resume the native thread over JSON-RPC.",
+    ]
+    if spec.codex_runtime is not None and spec.codex_runtime.resume_append_instructions:
+        steps.append("Deliver replacement per-model instructions via thread/inject_items.")
+    steps.append("Attach the Codex TUI to the managed thread; no black-box fallback.")
     return ManagedPrimaryPreview(
         backend_command=tuple(backend),
         bootstrap_method="POST",
@@ -189,11 +198,7 @@ def project_codex_primary_preview(
             "ws://127.0.0.1:<port>",
             spec.user_turn_content,
         ),
-        steps=(
-            "Start the owned Codex app-server and wait for its WebSocket endpoint.",
-            "Bootstrap or resume the native thread over JSON-RPC.",
-            "Attach the Codex TUI to the managed thread; no black-box fallback.",
-        ),
+        steps=tuple(steps),
         model=spec.model,
     )
 
@@ -704,11 +709,30 @@ CODEX_SEMANTICS = _CodexSemantics(
 )
 
 
-def _bind_codex_runtime(spec: ResolvedLaunchSpec, env: Mapping[str, str]) -> ResolvedLaunchSpec:
+def _replacement_append_instructions(policy: LaunchPolicySnapshot) -> str | None:
+    """What a resumed or forked thread must be told, or None when it holds the run's block."""
+
+    current = snapshot_append_instructions(policy)
+    if current == policy.held_append_instructions:
+        return None
+    earlier = "any earlier ones under a heading that starts `# Instructions for`"
+    if not current:
+        return f"Your per-model instructions no longer apply: disregard {earlier}."
+    return f"The instructions below replace {earlier}.\n\n{current}"
+
+
+def _bind_codex_runtime(
+    spec: ResolvedLaunchSpec, env: Mapping[str, str], policy: LaunchPolicySnapshot | None
+) -> ResolvedLaunchSpec:
     return spec.model_copy(
         update={
             "codex_runtime": CodexRuntimeResolution(
                 mcp_env_vars=tuple(sorted(env)),
+                resume_append_instructions=(
+                    _replacement_append_instructions(policy)
+                    if policy is not None and spec.continue_session_id
+                    else None
+                ),
             )
         }
     )

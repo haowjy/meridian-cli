@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
 from meridian.lib.catalog.model_aliases import MarsResultCache
 from meridian.lib.config.loader import load_config
-from meridian.lib.core.domain import AvailableSkillEntry
+from meridian.lib.core.domain import AppendInstructionPiece, AvailableSkillEntry
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import (
     NetworkPolicy,
@@ -108,6 +108,7 @@ class FakeBundleResult:
     skills_loaded: tuple[LoadedSkillEntry, ...] = ()
     skills_available: tuple[AvailableSkillEntry, ...] = ()
     skills_missing: tuple[str, ...] = ()
+    append_instructions: tuple[AppendInstructionPiece, ...] = ()
 
 
 def _direct_prepared_surface(

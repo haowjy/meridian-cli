@@ -7,10 +7,23 @@
 Codex managed primary uses these channels:
 
 - `baseInstructions`: agent/profile or role instructions
-- `developerInstructions`: Meridian runtime instructions, skills, and reporting guidance
+- `developerInstructions`: Meridian runtime instructions, skills, per-model/per-agent `append_instructions`, and reporting guidance
 - `turn/start input`: the visible user turn
 
 That keeps Meridian's system content out of the visible TUI prompt on managed paths.
+
+A resumed or forked thread keeps the `developerInstructions` it was started with and ignores new ones until its next compaction (observed on `codex-cli 0.179.0`). So a change of model or agent would leave the old per-model `append_instructions` in force. Meridian keeps two records in the session's `LaunchPolicySnapshot`:
+
+- `append_instructions`: what the run should have. Written before Codex starts, never cleared.
+- `held_append_instructions`: the block the thread holds. A launch about to change it writes `None`, unknown, before Codex starts (`native_run._bind`), and writes the block only after Codex accepted the start, resume, fork or injection (`NativeRun.connected`). A fork starts with its source's.
+
+When the two differ, unknown included, `_bind_codex_runtime` words a replacement and the connection sends it with `thread/inject_items`, as one developer message holding only the per-model block. That needs `capabilities.experimentalApi` on `initialize`. If Codex refuses it, the launch goes on, the run's report carries a warning, and the next continue sends it again, because the held record stays unknown. One field for both lost the text silently when a start failed and was retried.
+
+Unknown covers a launch that died, or was refused, partway through a change: the thread may hold the old block or the new one, so the next continue sends even when its block equals the old one. The cost is a repeated message.
+
+A session from an older build has no held record, which reads as holding none: it is sent nothing unless it now has a block. The one gap: an older build drops the record when it continues or forks a newer build's session. A later continue on a model with no text then sends nothing, and the thread's old text stays.
+
+Compaction needs no record of its own: it drops the earlier developer messages and re-adds the latest launch's `developerInstructions`, which contain the block the run should have.
 
 ## Fresh Session Bootstrap
 

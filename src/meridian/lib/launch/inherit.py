@@ -261,6 +261,7 @@ def resolve_fork_launch(
         source_native_store=resolved.source_native_store,
         continue_source_tracked=resolved.tracked,
         continue_source_ref=source_ref,
+        held_append_instructions=snapshot.held_append_instructions if snapshot else "",
     )
     return ResolvedForkLaunch(
         resolved=resolved,

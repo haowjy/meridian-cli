@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
     from meridian.lib.launch.launch_types import ResolvedLaunchSpec
     from meridian.lib.launch.reference import ReferenceItem
 
-from meridian.lib.core.domain import AvailableSkillEntry
+from meridian.lib.core.domain import AppendInstructionPiece, AvailableSkillEntry
 from meridian.lib.launch.reference import (
     measure_rendered_reference_block_bytes,
     render_reference_blocks,
@@ -20,6 +22,7 @@ SYSTEM_INSTRUCTION_BLOCK_ORDER: tuple[str, ...] = (
     "supplemental_documents",
     "available_skills_listing",
     "guidance_blocks",
+    "append_instructions",
     "report_instruction",
 )
 
@@ -136,6 +139,9 @@ class ComposedLaunchContent:
     guidance_blocks: tuple[CompositionBlock, ...] = ()
     """Ordered guidance (skill triggers, capabilities, prompting, rules, context paths)."""
 
+    append_instructions: str = ""
+    """Rendered per-model and per-agent append_instructions block."""
+
 
 @dataclass(frozen=True)
 class ProjectedContent:
@@ -203,6 +209,26 @@ def build_inline_file_contributions(
 
 def join_content_blocks(*blocks: str) -> str:
     return "\n\n".join(block.strip() for block in blocks if block.strip())
+
+
+def render_append_instructions_block(
+    pieces: Sequence[AppendInstructionPiece],
+    *,
+    model: str | None,
+) -> str:
+    """Render resolved ``append_instructions`` pieces under a heading naming the model."""
+
+    body = join_content_blocks(*(piece.text for piece in pieces))
+    return f"# Instructions for {model or 'this model'}\n\n{body}" if body else ""
+
+
+def snapshot_append_instructions(snapshot: LaunchPolicySnapshot) -> str:
+    """The per-model block a session with this launch snapshot should have."""
+
+    return render_append_instructions_block(
+        snapshot.append_instructions or (),
+        model=snapshot.model_selection_canonical_id or snapshot.model,
+    )
 
 
 def render_guidance_blocks(guidance_blocks: tuple[CompositionBlock, ...]) -> str:
@@ -386,8 +412,10 @@ __all__ = [
     "has_capabilities_block",
     "join_content_blocks",
     "project_inline_content",
+    "render_append_instructions_block",
     "render_guidance_blocks",
     "render_system_instruction_blocks",
     "render_task_context",
     "replace_capabilities_block",
+    "snapshot_append_instructions",
 ]

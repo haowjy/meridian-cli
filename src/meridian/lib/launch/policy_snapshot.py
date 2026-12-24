@@ -7,7 +7,12 @@ from typing import Protocol
 from meridian.lib.catalog.agent import AgentProfile
 from meridian.lib.catalog.mars_cli import MarsRoot
 from meridian.lib.catalog.model_aliases import AliasEntry
-from meridian.lib.core.domain import AvailableSkillEntry, SkillContent, SkillDeliveryMode
+from meridian.lib.core.domain import (
+    AppendInstructionPiece,
+    AvailableSkillEntry,
+    SkillContent,
+    SkillDeliveryMode,
+)
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.tools import ToolRule, legacy_tool_rules
@@ -102,6 +107,7 @@ def overlay_continue_selection(
     execution_policy: ResolvedExecutionPolicy,
     selection_report: dict[str, object] | None,
     field_provenance: dict[str, str],
+    append_instructions: tuple[AppendInstructionPiece, ...],
 ) -> LaunchPolicySnapshot:
     """Write a continue's routing and policy onto a snapshot copy; persist the same flat fields."""
 
@@ -119,6 +125,7 @@ def overlay_continue_selection(
             "execution_policy": execution_policy,
             "selection_report": selection_report,
             "field_provenance": field_provenance,
+            "append_instructions": append_instructions,
         }
     )
 
@@ -137,6 +144,7 @@ def build_launch_policy_snapshot(
     available_skills: tuple[AvailableSkillEntry, ...] = (),
     profile: AgentProfile | None = None,
     skill_delivery: SkillDeliveryMode,
+    append_instructions: tuple[AppendInstructionPiece, ...] = (),
 ) -> LaunchPolicySnapshot:
 
     model = (request.model or "").strip()
@@ -175,6 +183,8 @@ def build_launch_policy_snapshot(
         matched_policy_rule=request.matched_policy_rule,
         selection_report=request.selection_report,
         skill_delivery=skill_delivery,
+        append_instructions=append_instructions,
+        held_append_instructions=request.session.held_append_instructions,
     )
 
 

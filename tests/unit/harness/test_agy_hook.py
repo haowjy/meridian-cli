@@ -724,3 +724,137 @@ def test_adopt_handle_falls_back_for_plain_spawn_id(
     request = read_json(request_path(proc_dir, "c1"))
     assert request is not None
     assert request.get("adopt_spawn_id") == "p1"
+
+
+def test_append_instructions_lifecycle_and_new_conversation(
+    agy_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pins agy hook delivery: once, after compaction, on model change, and on /new."""
+    from meridian.lib.core.domain import AppendInstructionPiece
+    from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
+    from meridian.lib.harness.agy.state import PROJECT_ENV
+    from meridian.lib.ops.runtime import resolve_runtime_root
+    from meridian.lib.state import spawn_store
+
+    monkeypatch.delenv("_MERIDIAN_AGY_RUNNER", raising=False)
+    monkeypatch.setenv(PROJECT_ENV, str(agy_home))
+    pid = os.getpid()
+    runtime_root = resolve_runtime_root(agy_home)
+
+    def _record_launch(
+        spawn_id: str,
+        *,
+        model: str,
+        pieces: tuple[AppendInstructionPiece, ...] | None,
+    ) -> None:
+        spawn_store.start_spawn(
+            runtime_root,
+            chat_id="c1",
+            model=model,
+            agent="coder",
+            harness="agy",
+            kind="primary",
+            prompt="",
+            spawn_id=spawn_id,
+            launch_policy_snapshot=LaunchPolicySnapshot(
+                model=model,
+                harness="agy",
+                agent="coder",
+                model_selection_canonical_id=model,
+                append_instructions=pieces,
+            ),
+        )
+
+    luna_piece = AppendInstructionPiece(source="alias", name="luna", text="LUNA_GUIDANCE")
+    terra_piece = AppendInstructionPiece(source="alias", name="terra", text="TERRA_GUIDANCE")
+    _record_launch("p-luna", model="model-luna", pieces=(luna_piece,))
+    monkeypatch.setenv(ADOPT_ENV, format_adopt_handle("p-luna", launcher_pid=os.getppid()))
+
+    payload_c1 = _payload("c1", agy_home, cwd=str(agy_home))
+    transcript_c1 = Path(json.loads(payload_c1)["transcriptPath"])
+    transcript_c1.parent.mkdir(parents=True, exist_ok=True)
+    transcript_c1.write_text("", encoding="utf-8")
+
+    # 1. First call delivers static guidance + append_instructions once.
+    first_msgs = _messages(run_hook("PreInvocation", pid, payload_c1))
+    luna_blocks = [m for m in first_msgs if "LUNA_GUIDANCE" in m]
+    assert len(luna_blocks) == 1
+    assert "# Instructions for model-luna" in luna_blocks[0]
+    transcript_c1.write_text(
+        "".join(_step("SYSTEM_MESSAGE", m) for m in first_msgs), encoding="utf-8"
+    )
+
+    # 2. Not duplicated on repeat PreInvocation or when row appears (facts_due).
+    assert run_hook("PreInvocation", pid, payload_c1) is None
+    proc = process_dir(pid)
+    assert proc is not None
+    write_private_json(
+        proc / "rows" / "c1.json",
+        {
+            "spawn_id": "p-luna",
+            "chat_id": "c1",
+            "project_root": str(agy_home),
+            "runtime_root": str(runtime_root),
+        },
+    )
+    facts_msgs = _messages(run_hook("PreInvocation", pid, payload_c1))
+    assert any(m.startswith("# Meridian session") for m in facts_msgs)
+    assert not any("LUNA_GUIDANCE" in m for m in facts_msgs)
+    with transcript_c1.open("a", encoding="utf-8") as handle:
+        for m in facts_msgs:
+            handle.write(_step("SYSTEM_MESSAGE", m))
+
+    # 3. Re-injected after compaction (CHECKPOINT drops earlier context).
+    with transcript_c1.open("a", encoding="utf-8") as handle:
+        handle.write(_step("CHECKPOINT", "compacted"))
+    post_compact_msgs = _messages(run_hook("PreInvocation", pid, payload_c1))
+    assert sum("LUNA_GUIDANCE" in m for m in post_compact_msgs) == 1
+    with transcript_c1.open("a", encoding="utf-8") as handle:
+        for m in post_compact_msgs:
+            handle.write(_step("SYSTEM_MESSAGE", m))
+
+    # 4. New block injected after model change (resumed launch row with new model).
+    _record_launch("p-terra", model="model-terra", pieces=(terra_piece,))
+    write_private_json(
+        proc / "rows" / "c1.json",
+        {
+            "spawn_id": "p-terra",
+            "chat_id": "c1",
+            "project_root": str(agy_home),
+            "runtime_root": str(runtime_root),
+        },
+    )
+    with transcript_c1.open("a", encoding="utf-8") as handle:
+        handle.write(_step("CHECKPOINT", "recheck"))
+    switched_msgs = _messages(run_hook("PreInvocation", pid, payload_c1))
+    terra_blocks = [m for m in switched_msgs if "TERRA_GUIDANCE" in m]
+    assert len(terra_blocks) == 1
+    assert "# Instructions for model-terra" in terra_blocks[0]
+    assert not any("LUNA_GUIDANCE" in m for m in switched_msgs)
+
+    # 5. /new second conversation in the same agy process also gets the launch's text.
+    payload_c2 = _payload("c2", agy_home, cwd=str(agy_home))
+    transcript_c2 = Path(json.loads(payload_c2)["transcriptPath"])
+    transcript_c2.parent.mkdir(parents=True, exist_ok=True)
+    transcript_c2.write_text("", encoding="utf-8")
+    c2_first_msgs = _messages(run_hook("PreInvocation", pid, payload_c2))
+    assert sum("LUNA_GUIDANCE" in m for m in c2_first_msgs) == 1
+    c2_req = read_json(request_path(proc, "c2"))
+    assert c2_req is not None
+    assert "adopt_spawn_id" not in c2_req
+
+    # Even after holds.py writes c2's own minimal row (append_instructions=None), compaction
+    # in /new still falls back to the launcher's snapshot and re-delivers LUNA_GUIDANCE.
+    _record_launch("p-c2-minimal", model="model-luna", pieces=None)
+    write_private_json(
+        proc / "rows" / "c2.json",
+        {
+            "spawn_id": "p-c2-minimal",
+            "chat_id": "c2",
+            "project_root": str(agy_home),
+            "runtime_root": str(runtime_root),
+        },
+    )
+    transcript_c2.write_text(_step("CHECKPOINT", "compacted"), encoding="utf-8")
+    c2_post_compact = _messages(run_hook("PreInvocation", pid, payload_c2))
+    assert sum("LUNA_GUIDANCE" in m for m in c2_post_compact) == 1

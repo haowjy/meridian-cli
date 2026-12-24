@@ -119,6 +119,8 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             Path(str(request.get("cwd") or Path.cwd().parent)),
             transcript,
             registration=registration,
+            request=request,
+            agy_pid=agy_pid,
         )
     except Exception:
         # Guidance and the turn queue are independent: a failure in either loses only its own.
@@ -254,6 +256,8 @@ def _guidance(
     transcript: str | None,
     *,
     registration: Segment | None,
+    request: dict[str, Any] | None = None,
+    agy_pid: int | None = None,
 ) -> list[str]:
     """The guidance blocks the model's current context lacks.
 
@@ -311,6 +315,20 @@ def _guidance(
                 texts.append(facts)
         except Exception:
             _log_error("PreInvocation facts")
+    if registered or recheck or facts_due:
+        try:
+            launch_spawn_id = (
+                resolve_adopt_spawn_id(os.environ.get(ADOPT_ENV), agy_pid)
+                if agy_pid is not None
+                else None
+            )
+            instructions = guidance.append_instructions(
+                cwd, row=row, request=request, launch_spawn_id=launch_spawn_id
+            )
+            if instructions and not segment.holds(instructions):
+                texts.append(instructions)
+        except Exception:
+            _log_error("append instructions")
     return texts
 
 

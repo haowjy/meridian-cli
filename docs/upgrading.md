@@ -55,7 +55,7 @@ Meridian requires `mars-agents==0.50.0` (installed automatically with Meridian; 
     `harnesses = ["claude"]` instead of `[settings.meridian.agent_copy]`. If `mars.toml` already
     has `[settings.meridian.agent_copy]`, re-running `meridian init --link .claude` rewrites it
     into `[settings.native_agents]`, preserving its `harnesses` list and dropping the emptied old
-    table. Mars 0.50 still accepts the old keys with a deprecation warning (removed in Mars 0.52).
+    table. Mars 0.50 still accepts the old keys with a deprecation warning (removed in Mars 0.53).
   - **First launch re-syncs stale host records:** Mars 0.50 launch lookups read the winner the last
     `mars sync` recorded (reading host winners from Meridian's bundle in place). On the first real
     launch in a project whose `.mars/machine.lock` is missing or has a stale

@@ -135,6 +135,8 @@ def _build_spec() -> ResolvedLaunchSpec:
 
 
 class FakeManagedConnection:
+    append_instructions_refused: str | None = None
+
     def __init__(
         self,
         *,
@@ -867,7 +869,7 @@ async def test_primary_attach_initial_id_mismatch_is_typed(tmp_path: Path) -> No
         connection=connection,
         tui_command_builder=lambda sid: ("codex", "resume", sid),
         process_launcher=process_launcher,
-        session_id_observer=native_run.observe,
+        on_connected=native_run.connected,
     )
     spec = _build_spec().model_copy(
         update={

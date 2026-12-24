@@ -389,6 +389,11 @@ class HarnessConnection(Generic[SpecT], ABC):
     def scope_snapshot(self) -> ProcessScopeSnapshot | None:
         return None
 
+    @property
+    def append_instructions_refused(self) -> str | None:
+        """Why the harness session lacks the run's per-model instructions; None when it has them."""
+        return None
+
     @abstractmethod
     async def start(self, config: ConnectionConfig, spec: SpecT) -> None: ...
 

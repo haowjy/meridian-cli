@@ -7,6 +7,7 @@ from types import MappingProxyType
 from typing import Any, Generic, Protocol, TypeVar, cast
 
 from meridian.lib.core.delivery import MessageRoute
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import (
     UNENFORCED_POLICY,
     EffectiveBounds,
@@ -96,8 +97,10 @@ class HarnessProjectionPorts(Generic[SpecT]):
     # Resolves the spec's facts that depend on the launch environment or child cwd once at
     # bind, so every projection and the connection read one value.
     bind_spec: Callable[[SpecT, Mapping[str, str], Path], SpecT] | None = None
-    # Resolves runtime facts that need the final child environment.
-    bind_runtime: Callable[[SpecT, Mapping[str, str]], SpecT] | None = None
+    # Resolves runtime facts that need the final child environment or the launch's snapshot.
+    bind_runtime: (
+        Callable[[SpecT, Mapping[str, str], LaunchPolicySnapshot | None], SpecT] | None
+    ) = None
     managed_primary: ManagedPrimaryProjectionPorts[SpecT, object] | None = None
 
 
@@ -385,13 +388,14 @@ def bind_launch_runtime(
     spec: SpecT,
     *,
     env: Mapping[str, str],
+    policy: LaunchPolicySnapshot | None,
 ) -> SpecT:
     """Project runtime facts after all child environment overlays are applied."""
 
     bundle = _require_launch_spec(harness_id, spec)
     if bundle.projections.bind_runtime is None:
         return spec
-    return cast("SpecT", bundle.projections.bind_runtime(spec, env))
+    return cast("SpecT", bundle.projections.bind_runtime(spec, env, policy))
 
 
 def project_subprocess_spec(

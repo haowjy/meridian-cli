@@ -176,8 +176,9 @@ agents use.
 
 Backups, replacing the list, keeping a model to one harness and the full merge rules are in
 Mars's `config/choosing-models.md`, in the docs folder `meridian mars -h` prints. The overlay's
-other fields (`effort`, `sandbox`, `approval`, `network`, `tools`) are in the
-[overlay reference](reference/agent-profile.md#overlays-agentsname).
+other fields (`effort`, `sandbox`, `approval`, `network`, `tools`, `append_instructions`) are in the
+[overlay reference](reference/agent-profile.md#overlays-agentsname) and
+[your own instructions](reference/agent-profile.md#your-own-instructions-append_instructions).
 
 ## Write an agent
 

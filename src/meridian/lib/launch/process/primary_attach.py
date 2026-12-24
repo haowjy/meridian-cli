@@ -208,7 +208,7 @@ class PrimaryAttachLauncher:
         durable: bool = True,
         on_running: Callable[[ProcessIdentity], None] | None = None,
         fold: AttemptFold | None = None,
-        session_id_observer: Callable[[str], None] | None = None,
+        on_connected: Callable[[HarnessConnection[Any]], None] | None = None,
         clock: Clock | None = None,
     ) -> None:
         self._launch = launch
@@ -225,7 +225,7 @@ class PrimaryAttachLauncher:
         if durable:
             self._event_hooks += self._process_ports.event_sinks(launch)
         self._facts = self._fold.facts
-        self._session_id_observer = session_id_observer
+        self._on_connected = on_connected
         self._metadata = _LauncherMetadata(managed_backend=True)
         self._metadata_lock = Lock()
         # The turn state the stream last reported, and the runtime requests (approvals,
@@ -350,6 +350,8 @@ class PrimaryAttachLauncher:
             )
             connection_started = True
             session_id = self._connection.session_id
+            if self._connection.append_instructions_refused:
+                self._facts.warnings.append(self._connection.append_instructions_refused)
 
             with self._metadata_lock:
                 self._metadata.backend_pid = self._connection.subprocess_pid
@@ -614,8 +616,8 @@ class PrimaryAttachLauncher:
     def _set_harness_session_id(self, session_id: str | None) -> None:
         if session_id is None:
             return
-        if self._session_id_observer is not None:
-            self._session_id_observer(session_id)
+        if self._on_connected is not None:
+            self._on_connected(self._connection)
         should_write = False
         with self._metadata_lock:
             if (

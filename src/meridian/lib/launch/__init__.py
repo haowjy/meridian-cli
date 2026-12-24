@@ -275,6 +275,11 @@ def launch_primary(
                 else preview_context.harness.contract.capabilities.terminal_surface_mode.value
             ),
             command_cwd=preview_context.binding.child_cwd if plugin_held else None,
+            append_instructions=(
+                prepared.content.composed_content.append_instructions or None
+                if prepared.content.composed_content is not None
+                else None
+            ),
             user_settings=preview_context.user_settings if plugin_held else (),
             command_env=(
                 {
