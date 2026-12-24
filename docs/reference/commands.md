@@ -85,7 +85,6 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn stats [REF] [--session REF] [--flat]` | Totals (runs, successes, failures, cost, duration) for a spawn and its descendants, or with no `REF` the whole project; `--session` counts only one chat's runs. Each reference reads its own project; an unknown one is `not_found` |
 | `meridian spawn report show ID` | One spawn's report |
 | `meridian spawn report search "query" [--spawn REF]` | Search all spawn reports, or one spawn's; inside a spawn with no `--spawn`, its own. `--spawn <machine>/<id>` runs on that machine |
-| `meridian spawn message ADDRESS --message TEXT` | Deprecated name of `meridian message`; removed in 0.31.0 |
 
 `spawn list` filters: `--view` (`active` default, `recent`, `all`, `running`, `completed`,
 `failed`, `cancelled`, `timed_out`), `--status`, `--failed`, `--model`, `--profile NAME`,
@@ -403,10 +402,11 @@ Teaching: [Troubleshooting](../troubleshooting.md). Keys: [Configuration](config
 | `meridian doctor --global` | Adds machine-wide committed-orphan and ad-hoc retention scans; run from the root process, not inside a spawn |
 | `meridian doctor --prune [--global]` | Remove stale spawn artifacts and telemetry past retention; `--global` also removes committed orphan roots and eligible ad-hoc runtime and context roots machine-wide |
 | `meridian skills list`, `meridian skills NAME [RESOURCE-PATH]` | List or read the operational skills bundled with Meridian. They read the installed package only and never create or update `.mars/` |
-| `meridian artifact serve\|list\|stop\|gc` | Share a directory as a temporary Tailscale URL; `list` changes nothing, `gc` removes expired serves |
-| `meridian kg check\|graph`, `meridian qi graph\|list\|check`, `meridian mermaid check` | Markdown link health and topology, `AGENTS.md` and `.context/` locations, mermaid diagram syntax |
+| `meridian artifact serve\|list\|stop\|gc` | Share a directory as a Tailscale URL; `list` changes nothing, `gc` removes expired serves. See [Show someone a page](../work.md#show-someone-a-page-or-a-folder-in-a-browser) |
+| `meridian kg check\|graph`, `meridian qi graph\|list\|check`, `meridian mermaid check` | Markdown link health and topology, `AGENTS.md` and `.context/` locations, mermaid diagram syntax. See [Check the documents](../work.md#check-the-documents-agents-read-and-write) |
+| `meridian completion bash\|zsh\|fish\|install` | Print or install shell completion. See [Complete commands with Tab](../getting-started.md#complete-commands-with-tab) |
 | `meridian models list` | Raw catalog models without routing claims (the same data as `meridian.models.list`) |
-| `meridian streaming serve` | Deprecated; removed in 0.31.0, use `meridian spawn` |
+| `meridian streaming serve` | Deprecated; use `meridian spawn` |
 
 `meridian doctor` reports `stale_spawn_artifacts` (artifact directories of completed spawns past
 the retention window), `stale_telemetry_segments` (this project's segments that retention would

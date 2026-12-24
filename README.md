@@ -1,6 +1,6 @@
 # meridian-cli
 
-Let coding harnesses call each other. meridian-cli lets agents running in Claude Code, Codex CLI, and OpenCode spawn named specialist agents in the other harnesses, each with the model, cost, and tool environment you configured.
+Let coding harnesses call each other. meridian-cli lets agents running in Claude Code, Codex CLI, OpenCode, Pi and Antigravity (`agy`) spawn named specialist agents in the other harnesses, each with the model, cost, and tool environment you configured.
 
 It is for people who already use more than one AI coding CLI and want one team of agents instead of separate chat sessions.
 
@@ -15,8 +15,6 @@ Without meridian-cli, those choices are trapped inside separate CLIs. Switching 
 meridian-cli turns that handoff into a command. A caller can delegate to a named specialist, pass only the context that agent needs, and pick up the result from disk. Use the expensive model where judgment matters, use cheaper agents where throughput matters, and keep every agent inside the harness that fits the job.
 
 ## One Harness Can Call Another
-
-> **Demo placeholder:** add a short terminal recording or screenshot here showing one coding harness spawning an agent in another harness, then collecting the result with `meridian spawn wait` or `meridian spawn show`.
 
 ## Install
 
@@ -47,7 +45,7 @@ if none is installed.
 
 </details>
 
-You need at least one harness installed: [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex), [OpenCode](https://opencode.ai) or Pi.
+You need at least one harness installed: [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex), [OpenCode](https://opencode.ai), Pi or Antigravity (`agy`).
 
 ## Set Up a Project
 
@@ -99,7 +97,7 @@ graph TB
 
     subgraph Packages
         Sources["git sources"] -->|"mars add/sync"| Store[".mars/"]
-        Store -->|"materialize targets"| Tool[".claude/ · .codex/ · .opencode/ · .pi/"]
+        Store -->|"materialize targets"| Tool[".claude/ · .codex/ · .opencode/ · .pi/ · .agy/"]
     end
 
     subgraph Runtime
@@ -107,9 +105,11 @@ graph TB
         Router --> Claude["Claude Code"]
         Router --> Codex["Codex CLI"]
         Router --> OpenCode["OpenCode"]
+        Router --> Pi["Pi"]
+        Router --> Agy["Antigravity"]
     end
 
-    subgraph State[".meridian/"]
+    subgraph State["~/.meridian/"]
         Spawns["spawns + reports"]
         Sessions["sessions"]
         Work["work items"]
@@ -117,7 +117,7 @@ graph TB
 
     Agents --> Primary
     Primary --> State
-    Claude & Codex & OpenCode -->|"meridian CLI"| State
+    Claude & Codex & OpenCode & Pi & Agy -->|"meridian CLI"| State
 ```
 
 ## Agent Packages
@@ -134,6 +134,7 @@ graph TB
 - [Work items](docs/work.md) — work items, checkouts, shared context
 - [Messaging](docs/messaging.md) — sessions, people and machines
 - [Notifications](docs/notifications.md) and [hooks](docs/hooks.md)
+- [Dashboard](docs/dashboard.md) and [statusline](docs/statusline.md) — see what every session is doing
 - [Harness notes](docs/harnesses.md) — Claude, Codex, OpenCode, Pi and agy
 - [Troubleshooting](docs/troubleshooting.md) — symptom, command, fix
 - [Command reference](docs/reference/commands.md), [configuration](docs/reference/configuration.md), [agent profiles](docs/reference/agent-profile.md), [extensions and MCP](docs/reference/extensions-and-mcp.md)

@@ -98,8 +98,8 @@ everywhere below. Steps 1 to 7 need the `meridian` command, so do them before st
    - ~/.meridian/meridian-pi/sessions/, if it exists: Pi sessions that older Meridian
      builds launched, which live only here, not in Pi's own store. Newer Pi
      sessions are in Pi's store and stay.
-   - session archives in another folder, if history.archive.destination in a Meridian
-     config points there.
+   - session archives, if a Meridian config still has the old history.archive.destination
+     key: session archiving has been removed, but the folder it wrote to may remain.
    Control sockets live inside ~/.meridian/s/ and go with it; also delete /tmp/meridian-<my uid>/
    if it exists (from older builds or a long MERIDIAN_HOME).
 

@@ -123,7 +123,7 @@ the harness, the command and the permissions the harness will enforce, and runs 
 meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
 ```
 
-`meridian spawn subagents` lists the [built-in subagent](spawning.md#choose-the-agent-and-model)
+`meridian spawn subagents` lists the [built-in `session-miner`](spawning.md#choose-the-agent-and-model)
 at your terminal. Add `--all` to see every agent the project has, or pass an agent's name to see
 what it runs on.
 
@@ -137,11 +137,27 @@ what it runs on.
 | `meridian machine status` | The same for each saved remote machine (it prints nothing when you have none) |
 | `meridian doctor` | The project, the state directory and stale files. It checks no harness |
 
+## Complete commands with Tab
+
+For bash, zsh or fish, install the completion script once and open a new shell:
+
+```bash
+meridian completion install --shell bash --add-to-startup
+```
+
+In zsh it loads only if `compinit` runs after the `fpath` line this adds to `~/.zshrc`; put
+`autoload -Uz compinit && compinit` below that line. `meridian completion zsh` (or `bash`, `fish`)
+prints the script, for a setup you manage yourself.
+
 ## Where to go next
 
 - [spawning.md](spawning.md): delegate work and read the results.
 - [agents.md](agents.md): choose, change and write agents.
 - [work.md](work.md): work items, checkouts and shared context.
+- [messaging.md](messaging.md): talk to other sessions, people and machines.
+- [notifications.md](notifications.md) and [hooks.md](hooks.md): be told when something needs you,
+  or run your own command on it.
+- [dashboard.md](dashboard.md) and [statusline.md](statusline.md): see what every session is doing.
 - [reference/commands.md](reference/commands.md) and
   [reference/configuration.md](reference/configuration.md): every command and key.
 - [troubleshooting.md](troubleshooting.md): when something goes wrong.

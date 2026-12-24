@@ -127,6 +127,24 @@ becomes a `MERIDIAN_CONTEXT_<NAME>_DIR` variable in sessions. The remaining keys
 (`autosync`, the `{user_home}` and `{project}` placeholders, extra `[context.NAME]` tables)
 are in [reference/configuration.md](reference/configuration.md).
 
+### Use your own checkout
+
+If you already have a context's repo checked out and want to edit it there, instead of in
+Meridian's clone under `~/.meridian/git/`, point the remote at your checkout in your user
+config:
+
+```toml
+# ~/.meridian/config.toml
+[git."git@github.com:team/docs.git"]
+path = "~/code/docs"
+```
+
+The key is the `remote` exactly as the context writes it (a trailing `.git` or `/` doesn't
+matter). Every project that uses that remote now resolves into `~/code/docs`, which
+`meridian context --verbose` shows. Sync leaves your checkout alone, so committing and pulling
+are yours; to have the daemon do it, set `autosync = true` on the context, and keep the checkout
+on the default branch.
+
 ### The sync daemon
 
 `meridian-sync`, which ships with meridian-cli, keeps each git context's clone in step with
@@ -308,3 +326,49 @@ what an agent may touch. There is no way to switch off a committed root except t
 directory. Skills in a root's `.claude/skills/` are not loaded into a Claude session
 Meridian launches (checked on Claude Code 2.1.322). Names match `^[a-z][a-z0-9_-]*$`. The
 full schema is in [reference/configuration.md](reference/configuration.md).
+
+## Check the documents agents read and write
+
+Agents find their way through `AGENTS.md`, `.context/` and links between documents, and follow a
+broken link to nothing. Run these before committing what a session wrote:
+
+```bash
+meridian kg check docs         # broken links and leftover conflict markers
+meridian qi check              # .context/ folders without CONTEXT.md, broken links in AGENTS.md
+meridian mermaid check docs    # Mermaid diagram syntax
+```
+
+`kg check` reports a broken link as a warning and exits 0; add `--strict` to fail a script or CI
+on it. `meridian qi list` shows where the guidance files are, `meridian qi graph src/auth` prints
+the guidance beside a path, and `meridian kg graph docs/index.md` shows what a page links to.
+
+## Show someone a page or a folder in a browser
+
+When an agent leaves an HTML report you want to read on another device, serve its folder over
+[Tailscale](https://tailscale.com/) instead of copying files around. You need `tailscale`
+installed and signed in, with Serve enabled for your tailnet.
+
+```bash
+meridian artifact serve reports
+```
+
+```
+https://host.example.ts.net:50947/reports/
+pid 1697171 · TTL 2.0h · stop with: meridian artifact stop reports
+```
+
+Only your tailnet can open that URL, and it can open everything in the folder, so serve one that
+holds only what you mean to share. The serve keeps running after your terminal or session ends.
+Stop it when you're done:
+
+```bash
+meridian artifact list            # every serve, with its folder and URL
+meridian artifact stop reports    # by name (the folder's, or --slug) or local port
+```
+
+Don't count on the lifetime to do that. `--ttl 30m` (default `2h`) marks when a serve expires,
+but an expired one keeps serving until `meridian artifact gc` or your next `artifact serve`
+removes it. `--persistent` never expires.
+
+`--funnel` publishes to the public internet, where anyone with the URL can read the folder. It
+needs Funnel allowed for your tailnet.

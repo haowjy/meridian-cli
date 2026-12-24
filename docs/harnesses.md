@@ -332,6 +332,21 @@ Meridian package, so a launch builds nothing.
 A primary does not stop when a child notification arrives. A spawn finishes when its parent is
 idle, its descendants are done, and every result it owes has been delivered.
 
+### Long background commands in a spawn
+
+A `bash` command a Pi spawn leaves running in the background sends the agent one ping after 55
+minutes, so it looks at the job instead of waiting on a hung one. New output, or a `bash_manage`
+call on the task, restarts the clock. For a job you expect to run quietly for hours, set a
+longer interval at launch:
+
+```bash
+meridian spawn -a coder -m MODEL --prompt-file train.md --task-ping-interval 3h
+```
+
+`MODEL` is one that routes to Pi. `--no-task-ping-reset-on-activity` pings after the interval even
+while the job logs, for a command that can print forever without finishing.
+`pi_task_ping_interval_seconds` under `[timeouts]` sets the interval for every spawn.
+
 ### Where Pi keeps sessions
 
 Agent and auth state are in `~/.pi/agent`, or `PI_CODING_AGENT_DIR`. Sessions go where Pi keeps
