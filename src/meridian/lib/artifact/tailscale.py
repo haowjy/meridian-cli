@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from typing import cast
-from urllib.parse import urlsplit
+from typing import IO, cast
 
 from meridian.lib.artifact.store import FUNNEL_PORT, Serve, is_valid_slug
 
@@ -22,8 +21,13 @@ def _output_text(value: str | bytes | None) -> str:
     return (value.decode(errors="replace") if isinstance(value, bytes) else value or "").strip()
 
 
-def _tailscale(args: list[str]) -> str:
-    """Run one command and return its stdout."""
+def _tailscale(args: list[str], lock: IO[bytes] | None = None) -> str:
+    """Run one command and return its stdout.
+
+    A command that changes routes inherits the caller's registry lock. If the caller is
+    killed, the lock stays held until the command finishes, so no cleanup can find its
+    route absent just before it appears.
+    """
     try:
         result = subprocess.run(
             ["tailscale", *args],
@@ -32,6 +36,7 @@ def _tailscale(args: list[str]) -> str:
             text=True,
             check=False,
             timeout=_TIMEOUT_SECONDS,
+            pass_fds=(lock.fileno(),) if lock else (),
         )
     except subprocess.TimeoutExpired as exc:
         said = " ".join(filter(None, (_output_text(exc.stderr), _output_text(exc.stdout))))
@@ -46,8 +51,13 @@ def _tailscale(args: list[str]) -> str:
     return result.stdout
 
 
-def _as_dict(value: object) -> dict[str, object]:
-    return cast("dict[str, object]", value) if isinstance(value, dict) else {}
+def _object(value: object) -> dict[str, object]:
+    """A JSON object; Go prints an unset one as ``null`` or leaves it out."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ArtifactError("tailscale printed a status Meridian can't read")
+    return cast("dict[str, object]", value)
 
 
 def _tailscale_json(args: list[str]) -> dict[str, object]:
@@ -55,11 +65,11 @@ def _tailscale_json(args: list[str]) -> dict[str, object]:
         value: object = json.loads(_tailscale(args))
     except json.JSONDecodeError as exc:
         raise ArtifactError(f"tailscale {args[0]} printed invalid JSON") from exc
-    return _as_dict(value)
+    return _object(value)
 
 
 def dns_name() -> str:
-    name = _as_dict(_tailscale_json(["status", "--json"]).get("Self")).get("DNSName")
+    name = _object(_tailscale_json(["status", "--json"]).get("Self")).get("DNSName")
     if not isinstance(name, str) or not name.rstrip("."):
         raise ArtifactError("tailscale status did not include Self.DNSName")
     return name.rstrip(".")
@@ -70,38 +80,47 @@ def _serve_config() -> dict[str, object]:
 
 
 def listening_ports() -> set[int]:
-    try:
-        config = _serve_config()
-    except ArtifactError:
-        return set()
-    return {int(port) for port in _as_dict(config.get("TCP")) if port.isdecimal()}
+    return {int(port) for port in _object(_serve_config().get("TCP")) if port.isdecimal()}
 
 
-def _route_exists(serve: Serve) -> bool:
-    """Whether the serve's public path still points at its local port."""
-    for host_port, web in _as_dict(_serve_config().get("Web")).items():
+def _published_at(serve: Serve) -> list[tuple[str, object]]:
+    """What Tailscale publishes at the serve's port and path, as (URL, target)."""
+    found: list[tuple[str, object]] = []
+    for host_port, web in _object(_serve_config().get("Web")).items():
         if host_port.rpartition(":")[2] != str(serve.public_port):
             continue
-        handler = _as_dict(_as_dict(_as_dict(web).get("Handlers")).get(f"/{serve.slug}"))
-        proxy = handler.get("Proxy")
-        if isinstance(proxy, str) and urlsplit(proxy).port == serve.local_port:
-            return True
-    return False
+        for path, value in _object(_object(web).get("Handlers")).items():
+            # Tailscale replaces /x when /x/ is added, and the reverse.
+            if path.rstrip("/") == f"/{serve.slug}":
+                handler = _object(value)
+                found.append((f"https://{host_port}{path}", handler.get("Proxy") or handler))
+    return found
 
 
-def add_route(serve: Serve) -> None:
+def _target(serve: Serve) -> str:
+    return f"http://127.0.0.1:{serve.local_port}"
+
+
+def add_route(serve: Serve, lock: IO[bytes]) -> None:
     if not is_valid_slug(serve.slug):
         raise ArtifactError("refusing to register an invalid artifact slug")
+    for url, target in _published_at(serve):
+        if target != _target(serve):
+            raise ArtifactError(
+                f"{url} already publishes {target}; choose another name with --slug"
+            )
+    command = "funnel" if serve.funnel else "serve"
     try:
         _tailscale(
             [
-                "funnel" if serve.funnel else "serve",
+                command,
                 "--bg",
                 f"--https={serve.public_port}",
                 "--set-path",
                 f"/{serve.slug}",
-                f"http://127.0.0.1:{serve.local_port}",
-            ]
+                _target(serve),
+            ],
+            lock,
         )
     except ArtifactError as exc:
         if serve.funnel:
@@ -109,17 +128,18 @@ def add_route(serve: Serve) -> None:
         raise
 
 
-def remove_route(serve: Serve) -> None:
+def remove_route(serve: Serve, lock: IO[bytes]) -> None:
     """Remove only this serve's path; one that is already gone counts as removed.
 
-    ``tailscale ... off`` fails for a missing path, and the path may since have been
-    published again by someone else, so look before removing. ``serve off`` also
-    withdraws Funnel once the port has no path left.
+    ``tailscale ... off`` fails for a missing path, and removes whatever is there, so
+    look first. ``serve off`` also withdraws Funnel once the port has no path left.
     """
     if not is_valid_slug(serve.slug):
         raise ArtifactError("refusing to remove an invalid artifact slug")
-    if _route_exists(serve):
-        _tailscale(["serve", f"--https={serve.public_port}", f"--set-path=/{serve.slug}", "off"])
+    if any(target == _target(serve) for _url, target in _published_at(serve)):
+        _tailscale(
+            ["serve", f"--https={serve.public_port}", f"--set-path=/{serve.slug}", "off"], lock
+        )
 
 
 def route_url(serve: Serve, host: str) -> str:

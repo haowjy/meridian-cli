@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
+from meridian.lib.platform.locking import lock_file
 from meridian.lib.state.user_paths import get_user_home
 
 FUNNEL_PORT = 10000
+_LOCK_TIMEOUT_SECONDS = 90.0
 
 
 @dataclass(frozen=True)
@@ -39,7 +43,10 @@ class Serve:
     def expires_at(self) -> datetime | None:
         if self.ttl_seconds is None:
             return None
-        return self.created_at + timedelta(seconds=self.ttl_seconds)
+        try:
+            return self.created_at + timedelta(seconds=self.ttl_seconds)
+        except OverflowError:  # Older builds accepted any --ttl.
+            return datetime.max.replace(tzinfo=UTC)
 
     def is_expired(self, now: datetime | None = None) -> bool:
         expires_at = self.expires_at
@@ -67,9 +74,12 @@ def serves_path() -> Path:
     return get_user_home() / "serves.json"
 
 
-def serves_lock_path() -> Path:
+@contextmanager
+def serves_lock() -> Generator[IO[bytes]]:
+    """Serialize every change to the registry and to the routes it describes."""
     path = serves_path()
-    return path.with_name(f"{path.name}.lock")
+    with lock_file(path.with_name(f"{path.name}.lock"), timeout=_LOCK_TIMEOUT_SECONDS) as handle:
+        yield handle
 
 
 def _serve_from_json(value: object) -> Serve | None:
@@ -145,7 +155,7 @@ def save_serves(serves: list[Serve]) -> None:
 
 
 def drop_serve(serve: Serve) -> None:
-    """Forget one serve. The caller holds ``serves_lock_path()``."""
+    """Forget one serve. The caller holds ``serves_lock()``."""
     save_serves(
         [
             item
@@ -162,6 +172,6 @@ __all__ = [
     "is_valid_slug",
     "load_serves",
     "save_serves",
-    "serves_lock_path",
+    "serves_lock",
     "serves_path",
 ]
