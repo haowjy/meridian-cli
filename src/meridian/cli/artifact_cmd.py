@@ -13,8 +13,8 @@ from cyclopts import Parameter
 
 from meridian.cli.app_tree import artifact_app
 from meridian.cli.invocation import current_output_sink, get_global_options
-from meridian.lib.artifact import service
-from meridian.lib.artifact.store import Serve, load_serves
+from meridian.lib.artifact import service, tailscale
+from meridian.lib.artifact.store import load_serves
 
 _DEFAULT_TTL = f"{service.DEFAULT_TTL_SECONDS // 3600}h"
 
@@ -48,13 +48,6 @@ def _duration(seconds: float) -> str:
     if seconds >= 60:
         return f"{seconds / 60:.1f}m"
     return f"{seconds}s"
-
-
-def _created_at(serve: Serve) -> datetime:
-    try:
-        return datetime.fromisoformat(serve.created.removesuffix("Z") + "+00:00")
-    except ValueError:
-        return datetime.now(UTC)
 
 
 @artifact_app.command(name="serve")
@@ -121,21 +114,19 @@ def cmd_artifact_list(
         return
     now = datetime.now(UTC)
     try:
-        dns_name = service.tailscale_dns_name()
-    except (service.ArtifactError, OSError) as exc:
+        dns_name = tailscale.dns_name()
+    except service.ArtifactError as exc:
         dns_name = None
         current_output_sink().warning(f"artifact URLs unavailable: {exc}")
     print(f"{'SLUG':<22} {'LOCAL':<7} {'ALIVE':<6} {'AGE':<8} {'TTL':<11} {'DIRECTORY':<30} URL")
     for serve in serves:
-        created = _created_at(serve)
-        age = _duration((now - created).total_seconds())
+        age = _duration((now - serve.created_at).total_seconds())
         ttl = (
             "persistent"
-            if serve.ttl_seconds is None
-            else _duration(serve.ttl_seconds - (now - created).total_seconds())
+            if serve.expires_at is None
+            else _duration((serve.expires_at - now).total_seconds())
         )
-        public_port = service.tailnet_port(serve.local_port, funnel=serve.funnel)
-        url = f"https://{dns_name}:{public_port}/{serve.slug}/" if dns_name else "unavailable"
+        url = tailscale.route_url(serve, dns_name) if dns_name else "unavailable"
         alive = "yes" if service.pid_alive(serve.pid, serve.process_created_at) else "no"
         print(
             f"{serve.slug:<22} {serve.local_port:<7} {alive:<6} {age:<8} "

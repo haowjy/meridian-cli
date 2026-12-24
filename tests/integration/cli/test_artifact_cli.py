@@ -7,7 +7,11 @@ import os
 import struct
 import subprocess
 import sys
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime
 from http.client import HTTPConnection
 from pathlib import Path
 
@@ -17,22 +21,44 @@ from meridian.cli.app_tree import artifact_app
 from meridian.cli.artifact_cmd import (
     cmd_artifact_gc,  # noqa: F401 -- imports register commands on artifact_app
 )
-from meridian.lib.artifact import service, store
+from meridian.lib.artifact import _serve_dir, service, store, tailscale
 from meridian.lib.artifact.store import Serve
 from tests.support.process_observation import HANG_GUARD, read_ready
 
 
-def test_teardown_is_surgically_scoped_to_slug(monkeypatch: pytest.MonkeyPatch) -> None:
-    commands: list[list[str]] = []
+class FakeTailscale:
+    """The Serve config, with the real CLI's failure on removing a missing path."""
 
-    def fake_tailscale(args: list[str]) -> subprocess.CompletedProcess[str]:
-        commands.append(args)
-        return subprocess.CompletedProcess(args, 0, "", "")
+    def __init__(self) -> None:
+        self.routes: dict[tuple[str, str], str] = {}
+        self.offline = False
 
-    monkeypatch.setattr(service, "_tailscale", fake_tailscale)
-    assert service.tailscale_off("my-report", 50000, funnel=False)
+    def __call__(self, args: list[str]) -> str:
+        if self.offline:
+            raise tailscale.ArtifactError("tailscale offline")
+        if args == ["status", "--json"]:
+            return json.dumps({"Self": {"DNSName": "host.ts.net."}})
+        if args == ["serve", "status", "--json"]:
+            web: dict[str, dict[str, dict[str, object]]] = {}
+            for (port, path), target in self.routes.items():
+                handlers = web.setdefault(f"host.ts.net:{port}", {"Handlers": {}})["Handlers"]
+                handlers[path] = {"Proxy": target}
+            return json.dumps({"TCP": {port: {} for port, _path in self.routes}, "Web": web})
+        port = args[-3 if args[-1] == "off" else -4].removeprefix("--https=")
+        if args[-1] == "off":
+            if self.routes.pop((port, args[-2].removeprefix("--set-path=")), None) is None:
+                raise tailscale.ArtifactError("handler does not exist")
+        else:
+            self.routes[port, args[-2]] = args[-1]
+        return ""
 
-    assert commands == [["serve", "--https=50000", "--set-path=/my-report", "off"]]
+
+@pytest.fixture
+def fake_tailscale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeTailscale:
+    fake = FakeTailscale()
+    monkeypatch.setattr(tailscale, "_tailscale", fake)
+    monkeypatch.setattr(store, "serves_path", lambda: tmp_path / "serves.json")
+    return fake
 
 
 class _FakeProcess:
@@ -48,59 +74,45 @@ def _serve(
     *,
     created: str = "2026-01-01T00:00:00Z",
     ttl: int | None = 60,
-    pid: int = 4242,
-    process_created_at: float | None = 1000.0,
+    funnel: bool = False,
+    directory: str = "/tmp",
 ) -> Serve:
-    return Serve(slug, port, "/tmp", None, created, ttl, False, pid, process_created_at)
+    return Serve(slug, port, directory, None, created, ttl, funnel, 4242, 1000.0)
 
 
-@pytest.mark.integration
-def test_prefix_static_server_serves_tailscale_forwarded_paths(tmp_path: Path) -> None:
-    (tmp_path / "index.html").write_text("artifact home", encoding="utf-8")
-    subdirectory = tmp_path / "sub"
-    subdirectory.mkdir()
-    (subdirectory / "file.txt").write_text("nested artifact", encoding="utf-8")
-    # Keep the real parser and request handler; let the OS choose the port
-    # at bind, rather than trying to claim a port released by a probe socket.
-    server = """
+# The real parser and request handler; the OS chooses the port at bind, rather than
+# claiming a port released by a probe socket. Tailscale stays unreachable.
+_SERVER = """
 import os, struct
-from meridian.lib.artifact import _serve_dir
+from meridian.lib.artifact import _serve_dir, tailscale
 
 class ObservableServer(_serve_dir.ThreadingHTTPServer):
     def __init__(self, address, handler):
         super().__init__((address[0], 0), handler)
         os.write(1, struct.pack("!H", self.server_port))
 
+def offline(args):
+    raise tailscale.ArtifactError("tailscale offline")
+
+tailscale._tailscale = offline
 _serve_dir.ThreadingHTTPServer = ObservableServer
 _serve_dir.main()
 """
+
+
+@contextmanager
+def _running_server(serve: Serve, home: Path) -> Iterator[int]:
     proc = subprocess.Popen(
-        [sys.executable, "-c", server, str(tmp_path), "12345", "demo"],
+        [sys.executable, "-c", _SERVER, json.dumps(asdict(serve))],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
+        env={**os.environ, "MERIDIAN_HOME": str(home)},
     )
-
-    def request(path: str) -> tuple[int, str | None, bytes]:
-        connection = HTTPConnection("127.0.0.1", port, timeout=HANG_GUARD)
-        try:
-            connection.request("GET", path)
-            response = connection.getresponse()
-            return response.status, response.getheader("Location"), response.read()
-        finally:
-            connection.close()
-
     try:
         assert proc.stdout is not None
         (port,) = struct.unpack("!H", read_ready(proc.stdout.fileno(), 2))
-        status, _location, body = request("/demo/")
-        assert status == 200
-        assert body == b"artifact home"
-        assert request("/demo/sub/file.txt") == (200, None, b"nested artifact")
-        redirect_status, location, _body = request("/demo")
-        assert redirect_status == 301
-        assert location == "/demo/"
-        assert request("/other/")[0] == 404
+        yield port
     finally:
         try:
             proc.terminate()
@@ -111,6 +123,99 @@ _serve_dir.main()
                 proc.wait()
             if proc.stdout is not None:
                 proc.stdout.close()
+
+
+def _get(port: int, path: str) -> tuple[int, str | None, bytes]:
+    connection = HTTPConnection("127.0.0.1", port, timeout=HANG_GUARD)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        return response.status, response.getheader("Location"), response.read()
+    finally:
+        connection.close()
+
+
+@pytest.mark.integration
+def test_prefix_static_server_serves_tailscale_forwarded_paths(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    (site / "sub").mkdir(parents=True)
+    (site / "index.html").write_text("artifact home", encoding="utf-8")
+    (site / "sub" / "file.txt").write_text("nested artifact", encoding="utf-8")
+
+    with _running_server(_serve("demo", 12345, ttl=None, directory=str(site)), tmp_path) as port:
+        status, _location, body = _get(port, "/demo/")
+        assert status == 200
+        assert body == b"artifact home"
+        assert _get(port, "/demo/sub/file.txt") == (200, None, b"nested artifact")
+        redirect_status, location, _body = _get(port, "/demo")
+        assert redirect_status == 301
+        assert location == "/demo/"
+        assert _get(port, "/other/")[0] == 404
+
+
+@pytest.mark.integration
+def test_expired_server_keeps_its_port_but_not_its_files_until_the_route_is_gone(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "secret.txt").write_text("secret", encoding="utf-8")
+
+    with _running_server(_serve("demo", 12345, directory=str(tmp_path)), tmp_path) as port:
+        status, _location, body = _get(port, "/demo/secret.txt")
+
+    assert status == 410
+    assert b"secret" not in body
+
+
+@pytest.mark.parametrize("funnel", [False, True])
+def test_server_ends_itself_at_the_deadline(
+    funnel: bool,
+    tmp_path: Path,
+    fake_tailscale: FakeTailscale,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    over = _serve("over", 50000, funnel=funnel)
+    other = _serve("other", 50001, funnel=funnel, ttl=None)
+    store.save_serves([over, other])
+    for serve in (over, other):
+        tailscale.add_route(serve)
+
+    class IdleServer:
+        def __init__(self, *_args: object) -> None: ...
+
+        def serve_forever(self) -> None: ...
+
+    monkeypatch.setattr(_serve_dir, "ThreadingHTTPServer", IdleServer)
+    monkeypatch.setattr(sys, "argv", ["_serve_dir", json.dumps(asdict(over))])
+    _serve_dir.main()
+
+    assert [path for _port, path in fake_tailscale.routes] == ["/other"]
+    assert [item.slug for item in store.load_serves()] == ["other"]
+
+
+def test_sweep_clears_what_a_crash_or_reboot_left(fake_tailscale: FakeTailscale) -> None:
+    now = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+    # None of these processes is alive: PID 4242's recorded birth matches nothing.
+    routed = _serve("routed", 50000)
+    unrouted = _serve("unrouted", 50001)
+    crashed_early = _serve("crashed-early", 50002, created=now, ttl=3600)
+    persistent = _serve("persistent", 50003, ttl=None)
+    republished = _serve("republished", 50004, funnel=True)
+    store.save_serves([routed, unrouted, crashed_early, persistent, republished])
+    for serve in (routed, crashed_early, persistent):
+        tailscale.add_route(serve)
+    fake_tailscale.routes["10000", "/republished"] = "http://127.0.0.1:8080"
+
+    removed, failed = service.sweep_expired()
+
+    assert {item.slug for item in removed} == {
+        "routed",
+        "unrouted",
+        "crashed-early",
+        "republished",
+    }
+    assert failed == []
+    assert [item.slug for item in store.load_serves()] == ["persistent"]
+    assert [path for _port, path in fake_tailscale.routes] == ["/persistent", "/republished"]
 
 
 @pytest.mark.parametrize("slug", ["", "..", "x\nroot"])
@@ -137,11 +242,7 @@ def test_invalid_persisted_slugs_are_dropped_without_tailscale_calls(
     )
     calls: list[list[str]] = []
     monkeypatch.setattr(store, "serves_path", lambda: state_path)
-    monkeypatch.setattr(
-        service,
-        "_tailscale",
-        lambda args: calls.append(args) or subprocess.CompletedProcess(args, 0, "", ""),
-    )
+    monkeypatch.setattr(tailscale, "_tailscale", lambda args: calls.append(args) or "")
 
     assert service.sweep_expired()[0] == []
     assert not service.stop_serve(slug)
@@ -152,26 +253,22 @@ def test_invalid_persisted_slugs_are_dropped_without_tailscale_calls(
 def test_tailscale_boundaries_reject_invalid_slug_without_subprocess(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(service, "_tailscale", lambda _args: pytest.fail("tailscale must not run"))
-    with pytest.raises(service.ArtifactError):
-        service._tailscale_register(50000, "", funnel=False)
-    with pytest.raises(service.ArtifactError):
-        service.tailscale_off("/", 50000, funnel=False)
+    monkeypatch.setattr(
+        tailscale, "_tailscale", lambda _args: pytest.fail("tailscale must not run")
+    )
+    with pytest.raises(tailscale.ArtifactError):
+        tailscale.add_route(_serve("", 50000))
+    with pytest.raises(tailscale.ArtifactError):
+        tailscale.remove_route(_serve("/", 50000))
 
 
 def test_stop_failure_preserves_entry_and_pid(
-    tmp_path: Path,
+    fake_tailscale: FakeTailscale,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    state_path = tmp_path / "serves.json"
-    monkeypatch.setattr(store, "serves_path", lambda: state_path)
     store.save_serves([_serve("report", 50000)])
-    monkeypatch.setattr(
-        service,
-        "_tailscale",
-        lambda args: subprocess.CompletedProcess(args, 1, "", "tailscale offline"),
-    )
+    fake_tailscale.offline = True
     monkeypatch.setattr(
         service, "terminate_pid", lambda *_args: pytest.fail("pid must remain alive")
     )
@@ -184,28 +281,24 @@ def test_stop_failure_preserves_entry_and_pid(
     assert "tailscale offline" in capsys.readouterr().err
 
 
-def test_failed_post_registration_rollback_persists_recovery_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_failed_registration_that_cannot_be_undone_stays_recorded(
+    tmp_path: Path, fake_tailscale: FakeTailscale, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state_path = tmp_path / "serves.json"
-    monkeypatch.setattr(store, "serves_path", lambda: state_path)
     monkeypatch.setattr(service, "pick_port", lambda _occupied: 50000)
-    monkeypatch.setattr(service, "tailscale_serve_ports", lambda: set())
-    monkeypatch.setattr(service, "launch_http_server", lambda *_args: _FakeProcess())
+    monkeypatch.setattr(service, "launch_http_server", lambda _serve: _FakeProcess())
     monkeypatch.setattr(service, "wait_for_http_server", lambda *_args: True)
     monkeypatch.setattr(service, "process_created_epoch", lambda _pid: 1000.0)
-    monkeypatch.setattr(service, "_tailscale_register", lambda *_args, **_kwargs: None)
+
+    def go_offline(serve: Serve) -> None:
+        fake_tailscale.offline = True
+        raise tailscale.ArtifactError("connection lost")
+
+    monkeypatch.setattr(tailscale, "add_route", go_offline)
     monkeypatch.setattr(
-        service,
-        "tailscale_dns_name",
-        lambda: (_ for _ in ()).throw(service.ArtifactError("status failed")),
-    )
-    monkeypatch.setattr(service, "tailscale_off", lambda *_args, **_kwargs: False)
-    monkeypatch.setattr(
-        service, "terminate_pid", lambda *_args: pytest.fail("server must stay tracked")
+        service, "terminate_pid", lambda *_args: pytest.fail("server must keep its port")
     )
 
-    with pytest.raises(service.ArtifactError, match="status failed"):
+    with pytest.raises(service.ArtifactError, match="connection lost"):
         service.start_serve(tmp_path, ttl_seconds=60, funnel=False, slug="recovery")
 
     assert [item.slug for item in store.load_serves()] == ["recovery"]
@@ -248,24 +341,18 @@ def test_routed_cli_list_format_json_emits_json(tmp_path: Path) -> None:
 
 
 def test_concurrent_serves_are_serialized_without_lost_entries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, fake_tailscale: FakeTailscale, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    state_path = tmp_path / "serves.json"
-    monkeypatch.setattr(store, "serves_path", lambda: state_path)
-    monkeypatch.setattr(service, "tailscale_serve_ports", lambda: set())
     monkeypatch.setattr(service, "pick_port", lambda occupied: min({50000, 50001} - set(occupied)))
 
     class FakeProcess:
         def __init__(self, pid: int) -> None:
             self.pid = pid
 
-    monkeypatch.setattr(
-        service, "launch_http_server", lambda _directory, port, _slug: FakeProcess(port)
-    )
+    monkeypatch.setattr(service, "launch_http_server", lambda serve: FakeProcess(serve.local_port))
     monkeypatch.setattr(service, "wait_for_http_server", lambda _proc, _port: True)
     monkeypatch.setattr(service, "process_created_epoch", float)
-    monkeypatch.setattr(service, "_tailscale_register", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(service, "tailscale_dns_name", lambda: "host.ts.net")
+    monkeypatch.setattr(service, "pid_alive", lambda *_args: True)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [
@@ -284,3 +371,6 @@ def test_concurrent_serves_are_serialized_without_lost_entries(
     serves = store.load_serves()
     assert {item.slug for item in serves} == {"one", "two"}
     assert {item.local_port for item in serves} == {50000, 50001}
+    assert set(fake_tailscale.routes) == {
+        (str(item.local_port), f"/{item.slug}") for item in serves
+    }

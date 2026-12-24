@@ -402,7 +402,7 @@ Teaching: [Troubleshooting](../troubleshooting.md). Keys: [Configuration](config
 | `meridian doctor --global` | Adds machine-wide committed-orphan and ad-hoc retention scans; run from the root process, not inside a spawn |
 | `meridian doctor --prune [--global]` | Remove stale spawn artifacts and telemetry past retention; `--global` also removes committed orphan roots and eligible ad-hoc runtime and context roots machine-wide |
 | `meridian skills list`, `meridian skills NAME [RESOURCE-PATH]` | List or read the operational skills bundled with Meridian. They read the installed package only and never create or update `.mars/` |
-| `meridian artifact serve\|list\|stop\|gc` | Share a directory as a Tailscale URL; `list` changes nothing, `gc` removes expired serves. See [Show someone a page](../work.md#show-someone-a-page-or-a-folder-in-a-browser) |
+| `meridian artifact serve\|list\|stop\|gc` | Share a directory as a Tailscale URL that stops working when its `--ttl` (default `2h`) passes; `list` changes nothing, `gc` clears what a crash or reboot left behind. See [Show someone a page](../work.md#show-someone-a-page-or-a-folder-in-a-browser) |
 | `meridian kg check\|graph`, `meridian qi graph\|list\|check`, `meridian mermaid check` | Markdown link health and topology, `AGENTS.md` and `.context/` locations, mermaid diagram syntax. See [Check the documents](../work.md#check-the-documents-agents-read-and-write) |
 | `meridian completion bash\|zsh\|fish\|install` | Print or install shell completion. See [Complete commands with Tab](../getting-started.md#complete-commands-with-tab) |
 | `meridian models list` | Raw catalog models without routing claims (the same data as `meridian.models.list`) |

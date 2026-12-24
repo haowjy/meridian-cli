@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state.user_paths import get_user_home
+
+FUNNEL_PORT = 10000
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,24 @@ class Serve:
     funnel: bool
     pid: int
     process_created_at: float | None = None
+
+    @property
+    def public_port(self) -> int:
+        return FUNNEL_PORT if self.funnel else self.local_port
+
+    @property
+    def created_at(self) -> datetime:
+        return datetime.fromisoformat(self.created)
+
+    @property
+    def expires_at(self) -> datetime | None:
+        if self.ttl_seconds is None:
+            return None
+        return self.created_at + timedelta(seconds=self.ttl_seconds)
+
+    def is_expired(self, now: datetime | None = None) -> bool:
+        expires_at = self.expires_at
+        return expires_at is not None and expires_at <= (now or datetime.now(UTC))
 
 
 _SLUG_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -124,8 +144,21 @@ def save_serves(serves: list[Serve]) -> None:
     )
 
 
+def drop_serve(serve: Serve) -> None:
+    """Forget one serve. The caller holds ``serves_lock_path()``."""
+    save_serves(
+        [
+            item
+            for item in load_serves()
+            if (item.slug, item.local_port) != (serve.slug, serve.local_port)
+        ]
+    )
+
+
 __all__ = [
+    "FUNNEL_PORT",
     "Serve",
+    "drop_serve",
     "is_valid_slug",
     "load_serves",
     "save_serves",
