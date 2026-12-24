@@ -1,19 +1,25 @@
-"""Pins Codex app-server request sequence for resume/fork per-model instruction injection."""
+"""A continued Codex thread gets the per-model instructions it lacks, once Codex accepts them."""
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any, Literal, cast
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 from meridian.lib.core.caller_boundary import CALLER_BOUNDARY_ENV
+from meridian.lib.core.domain import AppendInstructionPiece
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId, SpawnId
+from meridian.lib.harness.bundle import bind_launch_runtime
 from meridian.lib.harness.connections.base import ConnectionConfig
 from meridian.lib.harness.connections.codex_ws import CodexConnection, _CodexRpcError
-from meridian.lib.launch.launch_types import CodexRuntimeResolution, ResolvedLaunchSpec
+from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.native_run import bind_entry
+from meridian.lib.launch.session_scope import SessionAttempt
+from meridian.lib.state import session_store
 from meridian.lib.state.paths import LaunchPaths
 
 
@@ -41,7 +47,7 @@ def _start_codex_recording_rpc(
     monkeypatch: pytest.MonkeyPatch,
     spec: ResolvedLaunchSpec,
     *,
-    fail_inject: bool = False,
+    fails: str | None = None,
 ) -> tuple[CodexConnection, list[tuple[str, dict[str, object] | None]]]:
     calls: list[tuple[str, dict[str, object] | None]] = []
     connection = CodexConnection()
@@ -63,8 +69,8 @@ def _start_codex_recording_rpc(
     ) -> dict[str, object]:
         _ = timeout_seconds
         calls.append((method, params))
-        if method == "thread/inject_items" and fail_inject:
-            raise _CodexRpcError(-32601, "Method not found")
+        if method == fails:
+            raise _CodexRpcError(-32601, "refused")
         if method in {"thread/start", "thread/resume", "thread/fork"}:
             return {"thread": {"id": "thread-123"}}
         return {}
@@ -97,7 +103,8 @@ def _start_codex_recording_rpc(
     )
 
     async def _run() -> None:
-        await connection.start(config, spec)
+        with suppress(_CodexRpcError):
+            await connection.start(config, spec)
         for task in (connection._reader_task, connection._backend_exit_task):
             if task is not None:
                 task.cancel()
@@ -108,129 +115,116 @@ def _start_codex_recording_rpc(
     return connection, calls
 
 
-def test_codex_resume_and_fork_inject_items_sequence(
+def _policy(model: str, *texts: str, held: str = "") -> LaunchPolicySnapshot:
+    pieces = tuple(AppendInstructionPiece(source="alias", text=text) for text in texts)
+    return LaunchPolicySnapshot(
+        model=model, harness="codex", append_instructions=pieces, held_append_instructions=held
+    )
+
+
+def _launch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    policy: LaunchPolicySnapshot,
+    *,
+    operation: Literal["fresh", "resume", "fork"] = "resume",
+    fails: str | None = None,
+) -> tuple[CodexConnection, list[str], LaunchPolicySnapshot]:
+    """Run one launch the way the runners do; return the text it injected and the policy its
+    session stored. ``fails`` names the RPC the app-server refuses."""
+
+    chat = session_store.start_session(tmp_path, "codex", "", policy.model).chat_id
+    record = session_store.chat_record(tmp_path, chat)
+    assert record is not None
+    spec = ResolvedLaunchSpec(
+        harness="codex",
+        model=policy.model,
+        prompt="hi",
+        continue_session_id=None if operation == "fresh" else "source-thread",
+        continue_fork=operation == "fork",
+    )
+    spec = bind_launch_runtime(HarnessId.CODEX, spec, env={CALLER_BOUNDARY_ENV: "x"}, policy=policy)
+    native_run = bind_entry(
+        SessionAttempt(tmp_path, chat, record.session_instance_id, None, record),
+        spec.model_copy(update={"continue_session_id": None}),
+        harness="codex",
+        policy=policy,
+    )
+    connection, calls = _start_codex_recording_rpc(tmp_path, monkeypatch, spec, fails=fails)
+    if connection.state == "connected":
+        native_run.connected(connection)
+    session_store.stop_session(tmp_path, chat)
+
+    injected = [
+        item["content"][0]["text"]
+        for method, params in calls
+        if method == "thread/inject_items"
+        for item in cast("Any", params)["items"]
+    ]
+    record = session_store.chat_record(tmp_path, chat)
+    assert record is not None
+    stored = session_store.get_session_launch_policy_snapshot(tmp_path, record)
+    assert stored is not None
+    return connection, injected, stored
+
+
+LUNA = "# Instructions for luna\n\nLUNA"
+TERRA = "# Instructions for terra\n\nTERRA"
+
+
+def test_a_continued_thread_is_sent_only_what_it_lacks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # 1. Fresh session: no thread/inject_items, enables experimentalApi on initialize.
-    conn, calls = _start_codex_recording_rpc(
-        tmp_path,
-        monkeypatch,
-        ResolvedLaunchSpec(
-            harness="codex",
-            model="gpt-5.3",
-            prompt="hi",
-            codex_runtime=CodexRuntimeResolution(mcp_env_vars=(CALLER_BOUNDARY_ENV,)),
-        ),
-    )
-    methods = [m for m, _ in calls]
-    assert methods == ["initialize", "initialized", "thread/start", "turn/start"]
-    assert calls[0][1] is not None
-    assert calls[0][1]["capabilities"] == {"experimentalApi": True}
-    assert conn.append_instructions_delivered is True
-    assert conn.startup_warnings == ()
+    _, injected, stored = _launch(tmp_path, monkeypatch, _policy("luna", "LUNA"), operation="fresh")
+    assert injected == []
+    assert stored.held_append_instructions == LUNA
 
-    # 2. Resume with unchanged append_instructions: no thread/inject_items.
-    conn, calls = _start_codex_recording_rpc(
-        tmp_path,
-        monkeypatch,
-        ResolvedLaunchSpec(
-            harness="codex",
-            model="gpt-5.3",
-            prompt="hi",
-            continue_session_id="019d0000-0000-7000-8000-000000000001",
-            continue_fork=False,
-            codex_runtime=CodexRuntimeResolution(
-                mcp_env_vars=(CALLER_BOUNDARY_ENV,), resume_append_instructions=None
-            ),
-        ),
-    )
-    assert [m for m, _ in calls] == ["initialize", "initialized", "thread/resume", "turn/start"]
-    assert conn.append_instructions_delivered is True
+    _, injected, _ = _launch(tmp_path, monkeypatch, _policy("luna", "LUNA", held=LUNA))
+    assert injected == []
 
-    # 3. Resume with changed model: calls thread/inject_items with one developer message.
-    replacement = "The model changed.\n\n# Instructions for gpt-5.4\n\nTERRA_ONLY"
-    conn, calls = _start_codex_recording_rpc(
-        tmp_path,
-        monkeypatch,
-        ResolvedLaunchSpec(
-            harness="codex",
-            model="gpt-5.4",
-            prompt="hi",
-            continue_session_id="019d0000-0000-7000-8000-000000000001",
-            continue_fork=False,
-            codex_runtime=CodexRuntimeResolution(
-                mcp_env_vars=(CALLER_BOUNDARY_ENV,), resume_append_instructions=replacement
-            ),
-        ),
-    )
-    assert [m for m, _ in calls] == [
-        "initialize",
-        "initialized",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-    ]
-    assert calls[3][1] == {
-        "threadId": "thread-123",
-        "items": [
-            {
-                "type": "message",
-                "role": "developer",
-                "content": [{"type": "input_text", "text": replacement}],
-            }
-        ],
-    }
-    assert conn.append_instructions_delivered is True
-    assert conn.startup_warnings == ()
+    for operation in ("resume", "fork"):
+        _, injected, stored = _launch(
+            tmp_path, monkeypatch, _policy("terra", "TERRA", held=LUNA), operation=operation
+        )
+        assert len(injected) == 1 and injected[0].endswith(TERRA) and "replace" in injected[0]
+        assert stored.held_append_instructions == TERRA
 
-    # 4. Fork with changed model: calls thread/fork then thread/inject_items then turn/start.
-    conn, calls = _start_codex_recording_rpc(
-        tmp_path,
-        monkeypatch,
-        ResolvedLaunchSpec(
-            harness="codex",
-            model="gpt-5.4",
-            prompt="hi",
-            continue_session_id="019d0000-0000-7000-8000-000000000001",
-            continue_fork=True,
-            codex_runtime=CodexRuntimeResolution(
-                mcp_env_vars=(CALLER_BOUNDARY_ENV,), resume_append_instructions=replacement
-            ),
-        ),
-    )
-    assert [m for m, _ in calls] == [
-        "initialize",
-        "initialized",
-        "thread/fork",
-        "thread/inject_items",
-        "turn/start",
-    ]
-    assert conn.append_instructions_delivered is True
+    # A session an older build made records neither, and may hold nothing.
+    _, injected, _ = _launch(tmp_path, monkeypatch, _policy("plain"))
+    assert injected == []
 
-    # 5. thread/inject_items failure: warns, continues launch, marks undelivered.
-    conn, calls = _start_codex_recording_rpc(
+
+def test_a_retry_after_a_failed_start_sends_the_text_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection, _, stored = _launch(
+        tmp_path, monkeypatch, _policy("terra", "TERRA", held=LUNA), fails="thread/resume"
+    )
+    assert connection.state == "failed"
+    assert stored.held_append_instructions == LUNA
+
+    _, injected, stored = _launch(tmp_path, monkeypatch, stored)
+    assert len(injected) == 1 and injected[0].endswith(TERRA)
+    assert stored.held_append_instructions == TERRA
+
+
+@pytest.mark.parametrize(("texts", "sent"), [(("TERRA",), TERRA), ((), "disregard")])
+def test_a_continue_after_a_refused_injection_sends_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, texts: tuple[str, ...], sent: str
+) -> None:
+    connection, _, stored = _launch(
         tmp_path,
         monkeypatch,
-        ResolvedLaunchSpec(
-            harness="codex",
-            model="gpt-5.4",
-            prompt="hi",
-            continue_session_id="019d0000-0000-7000-8000-000000000001",
-            continue_fork=False,
-            codex_runtime=CodexRuntimeResolution(
-                mcp_env_vars=(CALLER_BOUNDARY_ENV,), resume_append_instructions=replacement
-            ),
-        ),
-        fail_inject=True,
+        _policy("terra", *texts, held=LUNA),
+        fails="thread/inject_items",
     )
-    assert conn.state == "connected"
-    assert [m for m, _ in calls] == [
-        "initialize",
-        "initialized",
-        "thread/resume",
-        "thread/inject_items",
-        "turn/start",
-    ]
-    assert conn.append_instructions_delivered is False
-    assert len(conn.startup_warnings) == 1
-    assert "thread/inject_items" in conn.startup_warnings[0]
+    # The launch goes on, and says what the model did not get.
+    assert connection.state == "connected"
+    assert connection.append_instructions_refused is not None
+    assert stored.held_append_instructions == LUNA
+    assert stored.append_instructions == _policy("terra", *texts).append_instructions
+
+    connection, injected, stored = _launch(tmp_path, monkeypatch, stored)
+    assert connection.append_instructions_refused is None
+    assert len(injected) == 1 and sent in injected[0]
+    assert stored.held_append_instructions == (TERRA if texts else "")

@@ -135,7 +135,7 @@ def append_instructions(
     snapshot that explicitly recorded ``append_instructions`` (including an empty tuple).
     """
 
-    from meridian.lib.launch.composition import render_append_instructions_block
+    from meridian.lib.launch.composition import snapshot_append_instructions
     from meridian.lib.ops.runtime import resolve_runtime_root
     from meridian.lib.state.spawn_store import get_spawn, get_spawn_launch_policy_snapshot
 
@@ -175,10 +175,5 @@ def append_instructions(
         snapshot = get_spawn_launch_policy_snapshot(candidate_runtime, record)
         if snapshot is None or snapshot.append_instructions is None:
             continue
-        if not snapshot.append_instructions:
-            return ""
-        return render_append_instructions_block(
-            snapshot.append_instructions,
-            model=snapshot.model_selection_canonical_id or snapshot.model,
-        )
+        return snapshot_append_instructions(snapshot)
     return ""

@@ -11,6 +11,7 @@ from asyncio.subprocess import Process
 from collections.abc import AsyncIterator, Awaitable, Callable
 from io import BufferedWriter
 from pathlib import Path
+from textwrap import shorten
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 import websockets
@@ -194,8 +195,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._helper_thread_ids: set[str] = set()
         self._startup_emitter: StartupPhaseEmitter | None = None
         self._event_stream_ended = False
-        self._startup_warnings: list[str] = []
-        self._append_instructions_delivered = True
+        self._append_instructions_refused: str | None = None
 
     @property
     def state(self) -> ConnectionState:
@@ -210,12 +210,8 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         return self._spawn_id
 
     @property
-    def startup_warnings(self) -> tuple[str, ...]:
-        return tuple(self._startup_warnings)
-
-    @property
-    def append_instructions_delivered(self) -> bool:
-        return self._append_instructions_delivered
+    def append_instructions_refused(self) -> str | None:
+        return self._append_instructions_refused
 
     @property
     def capabilities(self) -> ConnectionCapabilities:
@@ -384,13 +380,10 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
             thread_result = await self._bootstrap_thread(spec)
             self._thread_id = _extract_thread_id(thread_result)
 
-            resume_instructions = (
-                spec.codex_runtime.resume_append_instructions
-                if spec.codex_runtime is not None
-                else None
-            )
-            if not self._is_fresh_session(spec) and resume_instructions:
-                await self._inject_resume_append_instructions(resume_instructions)
+            if spec.codex_runtime and spec.codex_runtime.resume_append_instructions:
+                await self._inject_append_instructions(
+                    spec.codex_runtime.resume_append_instructions
+                )
 
             if not self._primary_observer_mode:
                 await self._request(
@@ -416,14 +409,10 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
             await reap_on_ownership_transfer_failure(self._cleanup_start_failure)
             raise
 
-    async def _inject_resume_append_instructions(self, text: str) -> None:
-        """Deliver changed per-model instructions into a resumed or forked Codex thread.
-
-        Codex's ``thread/resume`` and ``thread/fork`` do not replay updated
-        ``developerInstructions`` into an already-started rollout until the next compaction.
-        ``thread/inject_items`` appends one developer message so the next turn sees the new
-        model's instructions immediately. Failure warns and continues without marking them
-        delivered.
+    async def _inject_append_instructions(self, text: str) -> None:
+        """Append one developer message: a continued thread ignores new
+        ``developerInstructions`` until its next compaction. The call is experimental, so a
+        refusal is reported and the launch goes on.
         """
 
         try:
@@ -442,17 +431,10 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                 timeout_seconds=self._connect_timeout(),
             )
         except Exception as exc:
-            self._append_instructions_delivered = False
-            warning = (
-                "Could not deliver per-model instructions to Codex via thread/inject_items "
-                f"({exc}); continuing without them."
-            )
-            self._startup_warnings.append(warning)
-            logger.warning(
-                "Codex thread/inject_items failed; continuing without per-model instructions "
-                "(spawn_id=%s, error=%s).",
-                self._spawn_id,
-                exc,
+            reason = shorten(str(exc), 200)
+            self._append_instructions_refused = (
+                "Codex refused the update to this session's per-model instructions, so the "
+                f"model ran without it; the next continue sends it again. ({reason})"
             )
 
     async def _require_tool_hook(self, spec: ResolvedLaunchSpec, cwd: Path) -> None:

@@ -6,6 +6,7 @@ from enum import IntEnum
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
     from meridian.lib.launch.launch_types import ResolvedLaunchSpec
     from meridian.lib.launch.reference import ReferenceItem
 
@@ -217,44 +218,17 @@ def render_append_instructions_block(
 ) -> str:
     """Render resolved ``append_instructions`` pieces under a heading naming the model."""
 
-    texts = [piece.text.strip() for piece in pieces if piece.text.strip()]
-    if not texts:
-        return ""
-    normalized_model = (model or "").strip()
-    heading = (
-        f"# Instructions for {normalized_model}" if normalized_model else "# Model Instructions"
+    body = join_content_blocks(*(piece.text for piece in pieces))
+    return f"# Instructions for {model or 'this model'}\n\n{body}" if body else ""
+
+
+def snapshot_append_instructions(snapshot: LaunchPolicySnapshot) -> str:
+    """The per-model block a session with this launch snapshot should have."""
+
+    return render_append_instructions_block(
+        snapshot.append_instructions or (),
+        model=snapshot.model_selection_canonical_id or snapshot.model,
     )
-    return f"{heading}\n\n" + "\n\n".join(texts)
-
-
-def render_resume_append_instructions(
-    *,
-    current: str,
-    previous: str | None,
-    model: str | None,
-) -> str | None:
-    """Return the replacement message to inject on resume/fork, or None if unchanged."""
-
-    current_clean = current.strip()
-    previous_clean = previous.strip() if previous is not None else None
-    if previous_clean is not None and current_clean == previous_clean:
-        return None
-    if not current_clean:
-        if not previous_clean:
-            return None
-        normalized_model = (model or "").strip()
-        target = f" ({normalized_model})" if normalized_model else ""
-        return (
-            f"The model for this session has changed{target}. "
-            "Disregard any earlier model-specific instructions above."
-        )
-    if previous_clean:
-        return (
-            "The model for this session has changed. "
-            "Follow these instructions instead of any earlier model-specific instructions above."
-            f"\n\n{current_clean}"
-        )
-    return current_clean
 
 
 def render_guidance_blocks(guidance_blocks: tuple[CompositionBlock, ...]) -> str:
@@ -440,8 +414,8 @@ __all__ = [
     "project_inline_content",
     "render_append_instructions_block",
     "render_guidance_blocks",
-    "render_resume_append_instructions",
     "render_system_instruction_blocks",
     "render_task_context",
     "replace_capabilities_block",
+    "snapshot_append_instructions",
 ]

@@ -97,7 +97,6 @@ class ReplayedLaunchPolicySnapshot:
     model_selection: ReplayedModelSelection | None = None
     selection_report: dict[str, object] | None = None
     alias_catalog: dict[str, AliasEntry] | None = None
-    append_instructions: tuple[AppendInstructionPiece, ...] | None = None
 
 
 def overlay_continue_selection(
@@ -108,27 +107,27 @@ def overlay_continue_selection(
     execution_policy: ResolvedExecutionPolicy,
     selection_report: dict[str, object] | None,
     field_provenance: dict[str, str],
-    append_instructions: tuple[AppendInstructionPiece, ...] | None = None,
+    append_instructions: tuple[AppendInstructionPiece, ...],
 ) -> LaunchPolicySnapshot:
     """Write a continue's routing and policy onto a snapshot copy; persist the same flat fields."""
 
-    updates: dict[str, object] = {
-        "model": model_selection.canonical_model_id,
-        "harness": harness,
-        "model_selection_requested_token": model_selection.requested_token,
-        "model_selection_selected_token": model_selection.selected_model_token,
-        "model_selection_canonical_id": model_selection.canonical_model_id,
-        "model_selection_harness_model_id": model_selection.harness_model_id,
-        "model_selection_harness_provenance": model_selection.harness_provenance,
-        "model_selection_provider_constraint": model_selection.provider_constraint,
-        "model_selection_catalog_row": model_selection.catalog_row,
-        "execution_policy": execution_policy,
-        "selection_report": selection_report,
-        "field_provenance": field_provenance,
-    }
-    if append_instructions is not None:
-        updates["append_instructions"] = append_instructions
-    return snapshot.model_copy(update=updates)
+    return snapshot.model_copy(
+        update={
+            "model": model_selection.canonical_model_id,
+            "harness": harness,
+            "model_selection_requested_token": model_selection.requested_token,
+            "model_selection_selected_token": model_selection.selected_model_token,
+            "model_selection_canonical_id": model_selection.canonical_model_id,
+            "model_selection_harness_model_id": model_selection.harness_model_id,
+            "model_selection_harness_provenance": model_selection.harness_provenance,
+            "model_selection_provider_constraint": model_selection.provider_constraint,
+            "model_selection_catalog_row": model_selection.catalog_row,
+            "execution_policy": execution_policy,
+            "selection_report": selection_report,
+            "field_provenance": field_provenance,
+            "append_instructions": append_instructions,
+        }
+    )
 
 
 def managed_model_override_from_persisted_model(model: str) -> str | None:
@@ -145,7 +144,7 @@ def build_launch_policy_snapshot(
     available_skills: tuple[AvailableSkillEntry, ...] = (),
     profile: AgentProfile | None = None,
     skill_delivery: SkillDeliveryMode,
-    append_instructions: tuple[AppendInstructionPiece, ...] | None = (),
+    append_instructions: tuple[AppendInstructionPiece, ...] = (),
 ) -> LaunchPolicySnapshot:
 
     model = (request.model or "").strip()
@@ -185,6 +184,7 @@ def build_launch_policy_snapshot(
         selection_report=request.selection_report,
         skill_delivery=skill_delivery,
         append_instructions=append_instructions,
+        held_append_instructions=request.session.held_append_instructions,
     )
 
 
@@ -238,7 +238,6 @@ def replay_launch_policy_snapshot(
         model_selection=model_selection,
         selection_report=snapshot.selection_report,
         alias_catalog=alias_catalog,
-        append_instructions=snapshot.append_instructions,
     )
 
 

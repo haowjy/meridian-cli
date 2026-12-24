@@ -12,7 +12,16 @@ Codex managed primary uses these channels:
 
 That keeps Meridian's system content out of the visible TUI prompt on managed paths.
 
-On `thread/resume` and `thread/fork`, Codex `app-server` (observed on `codex-cli 0.179.0`) keeps the initial `developerInstructions` message from `thread/start` in the rollout history and does not append or replace it until the next compaction. When per-model `append_instructions` change (or were not recorded on the source snapshot), Meridian enables `capabilities.experimentalApi` on `initialize` and calls `thread/inject_items` after `thread/resume` or `thread/fork` to append a single developer message with the replacement per-model block (worded as replacing earlier per-model instructions; only the per-model block, not all `developerInstructions`). After compaction, Codex drops the earlier developer messages and uses the latest `developerInstructions`, leaving one copy. If `thread/inject_items` fails, Meridian warns, continues the launch, and clears `append_instructions` on the persisted snapshot so undelivered text is never stored as delivered.
+A resumed or forked thread keeps the `developerInstructions` it was started with and ignores new ones until its next compaction (observed on `codex-cli 0.179.0`). So a change of model or agent would leave the old per-model `append_instructions` in force. Meridian keeps two records in the session's `LaunchPolicySnapshot`:
+
+- `append_instructions`: what the run should have. Written before Codex starts, never cleared.
+- `held_append_instructions`: the block the thread holds. Written only after Codex accepted the start, resume, fork or injection (`NativeRun.connected`). A fork starts with its source's.
+
+When the two differ, `_bind_codex_runtime` words a replacement and the connection sends it with `thread/inject_items`, as one developer message holding only the per-model block. That needs `capabilities.experimentalApi` on `initialize`. If Codex refuses it, the launch goes on, the run's report carries a warning, and the next continue sends it again, because the held record did not move. One field for both lost the text silently when a start failed and was retried.
+
+A missing held record only costs a repeated message, as on a session from an older build. The one gap: a launch that dies between Codex accepting a change and Meridian recording it (milliseconds, up to `turn/start`), followed by a continue back on the earlier model, is not told to go back.
+
+Compaction needs no record of its own: it drops the earlier developer messages and re-adds the latest launch's `developerInstructions`, which contain the block the run should have.
 
 ## Fresh Session Bootstrap
 

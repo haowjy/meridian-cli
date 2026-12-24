@@ -56,6 +56,8 @@ class _IdleResidentBackend:
 
 
 class _ReportThenHangConnection:
+    append_instructions_refused: str | None = None
+
     def __init__(self, request_handler: object | None = None) -> None:
         _ = request_handler
         self.state = "created"
@@ -158,6 +160,8 @@ class _ReportThenHangConnection:
 
 
 class _OpenCodeTerminalWithScopeConnection:
+    append_instructions_refused: str | None = None
+
     def __init__(self, request_handler: object | None = None) -> None:
         _ = request_handler
         self.state = "created"
@@ -358,6 +362,7 @@ async def _execute_with_context(
 
 
 class ClaudeSeedConnection:
+    append_instructions_refused: str | None = None
     observed_start_session_id: str | None = None
 
     def __init__(self, request_handler: object | None = None) -> None:

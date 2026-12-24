@@ -10,6 +10,7 @@ from typing import ClassVar, cast
 from uuid import uuid4
 
 from meridian.lib.core.domain import SpawnStatus
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import HarnessId, SpawnId, TransportId
 from meridian.lib.harness.adapter import (
     BootstrapMode,
@@ -89,6 +90,7 @@ from meridian.lib.launch.composition import (
     join_content_blocks,
     render_system_instruction_blocks,
     render_task_context,
+    snapshot_append_instructions,
 )
 from meridian.lib.launch.constants import DRY_RUN_REPORT_PATH
 from meridian.lib.launch.launch_types import (
@@ -271,7 +273,6 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             "agent",
             "adhoc_agent_payload",
             "appended_system_prompt",
-            "resume_append_instructions",
             "user_turn_content",
         }
     )
@@ -429,13 +430,6 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             agent_name=run.agent,
             base_instructions=run.adhoc_agent_payload.strip() or None,
             developer_instructions=run.appended_system_prompt,
-            codex_runtime=(
-                CodexRuntimeResolution(
-                    resume_append_instructions=run.resume_append_instructions,
-                )
-                if run.resume_append_instructions
-                else None
-            ),
             user_turn_content=run.user_turn_content,
         )
 
@@ -715,14 +709,29 @@ CODEX_SEMANTICS = _CodexSemantics(
 )
 
 
-def _bind_codex_runtime(spec: ResolvedLaunchSpec, env: Mapping[str, str]) -> ResolvedLaunchSpec:
-    existing = spec.codex_runtime
+def _replacement_append_instructions(policy: LaunchPolicySnapshot) -> str | None:
+    """What a resumed or forked thread must be told, or None when it holds the run's block."""
+
+    current = snapshot_append_instructions(policy)
+    if current == policy.held_append_instructions:
+        return None
+    earlier = "any earlier ones under a heading that starts `# Instructions for`"
+    if not current:
+        return f"Your per-model instructions no longer apply: disregard {earlier}."
+    return f"The instructions below replace {earlier}.\n\n{current}"
+
+
+def _bind_codex_runtime(
+    spec: ResolvedLaunchSpec, env: Mapping[str, str], policy: LaunchPolicySnapshot | None
+) -> ResolvedLaunchSpec:
     return spec.model_copy(
         update={
             "codex_runtime": CodexRuntimeResolution(
                 mcp_env_vars=tuple(sorted(env)),
                 resume_append_instructions=(
-                    existing.resume_append_instructions if existing is not None else None
+                    _replacement_append_instructions(policy)
+                    if policy is not None and spec.continue_session_id
+                    else None
                 ),
             )
         }

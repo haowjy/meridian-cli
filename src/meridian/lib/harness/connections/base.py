@@ -390,12 +390,9 @@ class HarnessConnection(Generic[SpecT], ABC):
         return None
 
     @property
-    def startup_warnings(self) -> tuple[str, ...]:
-        return ()
-
-    @property
-    def append_instructions_delivered(self) -> bool:
-        return True
+    def append_instructions_refused(self) -> str | None:
+        """Why the harness session lacks the run's per-model instructions; None when it has them."""
+        return None
 
     @abstractmethod
     async def start(self, config: ConnectionConfig, spec: SpecT) -> None: ...

@@ -64,6 +64,9 @@ class LaunchPolicySnapshot(BaseModel):
     # an older build or the agy plugin wrote): the next continue resolves and stores them.
     # An empty tuple means resolved with no instructions.
     append_instructions: tuple[AppendInstructionPiece, ...] | None = None
+    # The per-model block the harness session holds, written only once the harness accepted it.
+    # It differs from the block `append_instructions` renders to until that one is delivered.
+    held_append_instructions: str = ""
 
 
 __all__ = ["LaunchPolicySnapshot"]

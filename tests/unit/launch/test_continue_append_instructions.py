@@ -72,10 +72,8 @@ def _continue_surface(
     catalog = CatalogSession(project_root=tmp_path)
     intent = ConversationModelSelection(
         requested_token=requested_model,
-        selected_token=requested_model,
-        mars_model=requested_model,
-        routing_token=requested_model,
-        literal_model=literal_model,
+        # A recorded canonical ID is what makes the replayed model a literal one.
+        canonical_model_id=requested_model if literal_model else None,
         selection_source=selection_source,
     )
     return SurfacePolicyInput(
