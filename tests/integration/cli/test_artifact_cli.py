@@ -158,9 +158,11 @@ def test_lifetime_ends_after_its_elapsed_time_whatever_the_clock_says(
 def run_server(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, Any]]:
     """Run the server process's ``main`` to its end in this process; returns its answer."""
 
-    def run(directory: Path, slug: str, *, funnel: bool = True) -> dict[str, Any]:
+    def run(
+        directory: Path, slug: str, *, funnel: bool = True, port: int | None = None
+    ) -> dict[str, Any]:
         answers: list[dict[str, Any]] = []
-        request = _serve_dir.ServeRequest(str(directory), slug, None, 60, funnel, None)
+        request = _serve_dir.ServeRequest(str(directory), slug, port, 60, funnel, None)
         monkeypatch.setattr(_serve_dir._ArtifactServer, "serve_forever", lambda _self: None)
         monkeypatch.setattr(_serve_dir._ArtifactServer, "wait_until_over", lambda _self: None)
         monkeypatch.setattr(_serve_dir, "_answer", answers.append)
@@ -194,14 +196,57 @@ def test_server_refuses_a_path_someone_else_publishes(
     fake_tailscale: FakeTailscale,
     run_server: Callable[..., dict[str, Any]],
 ) -> None:
-    fake_tailscale.routes["10000", "/demo"] = "http://127.0.0.1:8080"
+    existing = {("10000", "/demo"): "http://127.0.0.1:8080"}
+    fake_tailscale.routes = dict(existing)
 
     answer = run_server(tmp_path, "demo")
 
-    assert (
-        "https://host.ts.net:10000/demo already publishes http://127.0.0.1:8080" in answer["error"]
-    )
-    assert fake_tailscale.routes == {("10000", "/demo"): "http://127.0.0.1:8080"}
+    published = "https://host.ts.net:10000/demo already publishes http://127.0.0.1:8080"
+    assert published in answer["error"]
+    assert fake_tailscale.routes == existing
+    assert store.load_serves() == []
+
+
+@pytest.mark.parametrize("path", ["/", "/demo"])
+def test_server_refuses_a_port_an_existing_route_forwards_to(
+    path: str,
+    tmp_path: Path,
+    fake_tailscale: FakeTailscale,
+    run_server: Callable[..., dict[str, Any]],
+) -> None:
+    existing = {("10000", path): "http://127.0.0.1:50123"}
+    fake_tailscale.routes = dict(existing)
+
+    assert run_server(tmp_path, "demo", port=50123)["port_in_use"]
+
+    assert fake_tailscale.routes == existing
+    assert store.load_serves() == []
+
+
+def test_used_ports_reads_every_kind_of_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    config = {
+        "TCP": {"443": {"HTTPS": True}, "8443": {"TCPForward": "127.0.0.1:5432"}},
+        "Web": {"host:443": {"Handlers": {"/": {"Proxy": "https+insecure://localhost:3000/app"}}}},
+        "Foreground": {
+            "id": {"Web": {"host:9": {"Handlers": {"/x": {"Proxy": "http://[::1]:4"}}}}}
+        },
+    }
+    monkeypatch.setattr(tailscale, "_tailscale", lambda *_args: json.dumps(config))
+    assert tailscale.used_ports() == {443, 8443, 5432, 3000, 4}
+
+
+def test_lifetime_passing_during_startup_is_a_failure(
+    tmp_path: Path,
+    fake_tailscale: FakeTailscale,
+    run_server: Callable[..., dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    times = iter([0.0])
+    monkeypatch.setattr(_serve_dir, "_elapsed_clock", lambda: next(times, 60.0))
+
+    assert "lifetime passed" in run_server(tmp_path, "late")["error"]
+
+    assert fake_tailscale.routes == {}
     assert store.load_serves() == []
 
 

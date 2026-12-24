@@ -16,10 +16,14 @@ that one answer from its stdout. A launcher that set up the route for a server i
 publish a port some other program had taken, or die with the route half made.
 
 - **Claim to route is one hold of the registry lock,** so nothing sweeps a half-made serve. If the
-  launcher is gone when the answer is written, the process takes the serve down again.
+  launcher is already gone when the answer is written, the process takes the serve down again. A
+  launcher killed after that write but before it reads leaves a serve nobody was told about; it is
+  recorded, so `list` shows it and `stop` or its TTL ends it.
 - **A `tailscale` command that changes routes inherits the lock's descriptor.** If its caller is
   killed, the command runs on and may still add the route. The lock stays held until it exits, so
-  a sweep can't find the route absent and forget it too early.
+  a sweep can't find the route absent and forget it too early. The 30-second limit on a command dies
+  with its caller, so an orphan that hangs blocks every other `artifact` change until it exits;
+  they fail after 90 seconds and remove nothing.
 - **It keeps the port until the route is gone.** `--bg` routes live in Tailscale's own state: they
   survive the server and a reboot, answering 502 while nothing listens. Any program that then binds
   the port is published at that URL, on the internet for a Funnel. If Tailscale is down at the
@@ -35,10 +39,11 @@ past `Serve.expires_at` (including those started by 0.43.8 and older, whose serv
 deadline) and serves whose process is gone, since nothing restarts one. `--persistent` serves are
 never swept.
 
-A route belongs to a serve only if its path and full target match. Teardown leaves any other target
-alone, and a new serve refuses a path that already has one: Tailscale would replace it silently. A
-status Meridian can't read is an error, never "no route". `tailscale ... off` fails when the path is
-already gone, so teardown looks first.
+A route belongs to a serve only if its path and full target match, and teardown leaves any other
+target alone. A new serve can't match a route it didn't add: it never takes a port that some
+Tailscale route already forwards to, and it refuses a path that is already published, which
+Tailscale would replace silently. A status Meridian can't read is an error, never "no route".
+`tailscale ... off` fails when the path is already gone, so teardown looks first.
 
 Tailscale's foreground mode, which drops a route when its client dies, would also cover crashes,
 but it allows one client per public port and every Funnel serve shares port 10000.

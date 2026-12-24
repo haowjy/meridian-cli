@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from typing import IO, cast
 
@@ -79,8 +80,24 @@ def _serve_config() -> dict[str, object]:
     return _tailscale_json(["serve", "status", "--json"])
 
 
-def listening_ports() -> set[int]:
-    return {int(port) for port in _object(_serve_config().get("TCP")) if port.isdecimal()}
+def used_ports() -> set[int]:
+    """Every port Tailscale listens on or forwards to, in any kind of route.
+
+    A port a route forwards to is published even while nothing listens on it.
+    """
+    ports: set[int] = set()
+    pending = [_serve_config()]
+    while pending:
+        for key, value in pending.pop().items():
+            if key == "TCP":
+                ports.update(int(port) for port in _object(value) if port.isdecimal())
+            if isinstance(value, dict):
+                pending.append(cast("dict[str, object]", value))
+            elif key in ("Proxy", "TCPForward") and (
+                port := re.search(r":(\d+)(?=/|$)", str(value))
+            ):
+                ports.add(int(port[1]))
+    return ports
 
 
 def _published_at(serve: Serve) -> list[tuple[str, object]]:
@@ -101,14 +118,14 @@ def _target(serve: Serve) -> str:
     return f"http://127.0.0.1:{serve.local_port}"
 
 
+def require_unpublished(serve: Serve) -> None:
+    for url, target in _published_at(serve):
+        raise ArtifactError(f"{url} already publishes {target}; choose another name with --slug")
+
+
 def add_route(serve: Serve, lock: IO[bytes]) -> None:
     if not is_valid_slug(serve.slug):
         raise ArtifactError("refusing to register an invalid artifact slug")
-    for url, target in _published_at(serve):
-        if target != _target(serve):
-            raise ArtifactError(
-                f"{url} already publishes {target}; choose another name with --slug"
-            )
     command = "funnel" if serve.funnel else "serve"
     try:
         _tailscale(
@@ -150,7 +167,8 @@ __all__ = [
     "ArtifactError",
     "add_route",
     "dns_name",
-    "listening_ports",
     "remove_route",
+    "require_unpublished",
     "route_url",
+    "used_ports",
 ]

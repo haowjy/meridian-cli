@@ -119,7 +119,9 @@ class _ArtifactHandler(SimpleHTTPRequestHandler):
 def _claim_port(requested: int | None, occupied: Collection[int]) -> _ArtifactServer:
     """Bind the port and keep it: a free port someone only looked up can be taken before use."""
     if requested is not None and requested in occupied:
-        raise PortInUseError(f"port {requested} is already in use")
+        raise PortInUseError(
+            f"port {requested} is already in use by another serve or a Tailscale route"
+        )
     for _ in range(_PORT_ATTEMPTS):
         port = requested if requested is not None else random.randint(PORT_MIN, PORT_MAX)
         if port in occupied:
@@ -153,7 +155,7 @@ def _claim(request: ServeRequest) -> _ArtifactServer:
     """Take a port and a name, and record them. The caller holds ``serves_lock()``."""
     serves = load_serves()
     server = _claim_port(
-        request.port, {serve.local_port for serve in serves} | tailscale.listening_ports()
+        request.port, {serve.local_port for serve in serves} | tailscale.used_ports()
     )
     port = server.server_port
     source = request.slug if request.slug is not None else os.path.basename(request.dir)
@@ -168,6 +170,8 @@ def _claim(request: ServeRequest) -> _ArtifactServer:
         pid=os.getpid(),
         process_created_at=psutil.Process().create_time(),
     )
+    # Before recording: a serve that never had a route must not remove one.
+    tailscale.require_unpublished(server.serve)
     save_serves([*serves, server.serve])
     return server
 
@@ -205,6 +209,10 @@ def main() -> None:
             server = _claim(request)
             Thread(target=server.serve_forever, daemon=True).start()
             tailscale.add_route(server.serve, lock)
+        if server.is_over():
+            raise ArtifactError(
+                "the lifetime passed before Tailscale finished publishing; use a longer --ttl"
+            )
         # Fails if the launcher is gone; a serve nobody was told about should not stay up.
         _answer({"serve": asdict(server.serve), "url": tailscale.route_url(server.serve, host)})
     except (ArtifactError, OSError) as exc:
