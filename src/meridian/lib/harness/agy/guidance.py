@@ -125,37 +125,60 @@ def append_instructions(
     *,
     row: dict[str, Any] | None,
     request: dict[str, Any] | None,
+    launch_spawn_id: str | None = None,
 ) -> str:
-    """Per-model and per-agent instructions stored on this session's launch snapshot."""
+    """Per-model and per-agent instructions stored on this session's launch snapshot.
+
+    Checks the conversation's own row first, then ``request["adopt_spawn_id"]``, then
+    ``launch_spawn_id`` (the ``meridian agy`` launcher's row, so ``/new`` conversations in
+    the same ``agy`` process also receive the launch's instructions). Stops at the first
+    snapshot that explicitly recorded ``append_instructions`` (including an empty tuple).
+    """
 
     from meridian.lib.launch.composition import render_append_instructions_block
     from meridian.lib.ops.runtime import resolve_runtime_root
     from meridian.lib.state.spawn_store import get_spawn, get_spawn_launch_policy_snapshot
 
-    spawn_id: str | None = None
-    runtime_root: Path | None = None
+    candidates: list[tuple[str, Path | None]] = []
     if row is not None:
         raw_spawn_id = row.get("spawn_id")
         raw_runtime_root = row.get("runtime_root")
+        row_runtime = (
+            Path(raw_runtime_root)
+            if isinstance(raw_runtime_root, str) and raw_runtime_root.strip()
+            else None
+        )
         if isinstance(raw_spawn_id, str) and raw_spawn_id.strip():
-            spawn_id = raw_spawn_id.strip()
-        if isinstance(raw_runtime_root, str) and raw_runtime_root.strip():
-            runtime_root = Path(raw_runtime_root)
-    if spawn_id is None and request is not None:
+            candidates.append((raw_spawn_id.strip(), row_runtime))
+    if request is not None:
         raw_adopt = request.get("adopt_spawn_id")
         if isinstance(raw_adopt, str) and raw_adopt.strip():
-            spawn_id = raw_adopt.strip()
-    if spawn_id is None:
+            candidates.append((raw_adopt.strip(), None))
+    if isinstance(launch_spawn_id, str) and launch_spawn_id.strip():
+        candidates.append((launch_spawn_id.strip(), None))
+    if not candidates:
         return ""
-    if runtime_root is None:
-        runtime_root = resolve_runtime_root(_project_root(cwd))
-    record = get_spawn(runtime_root, spawn_id)
-    if record is None:
-        return ""
-    snapshot = get_spawn_launch_policy_snapshot(runtime_root, record)
-    if snapshot is None or not snapshot.append_instructions:
-        return ""
-    return render_append_instructions_block(
-        snapshot.append_instructions,
-        model=snapshot.model_selection_canonical_id or snapshot.model,
-    )
+
+    default_runtime: Path | None = None
+    seen: set[str] = set()
+    for spawn_id, candidate_runtime in candidates:
+        if spawn_id in seen:
+            continue
+        seen.add(spawn_id)
+        if candidate_runtime is None:
+            if default_runtime is None:
+                default_runtime = resolve_runtime_root(_project_root(cwd))
+            candidate_runtime = default_runtime
+        record = get_spawn(candidate_runtime, spawn_id)
+        if record is None:
+            continue
+        snapshot = get_spawn_launch_policy_snapshot(candidate_runtime, record)
+        if snapshot is None or snapshot.append_instructions is None:
+            continue
+        if not snapshot.append_instructions:
+            return ""
+        return render_append_instructions_block(
+            snapshot.append_instructions,
+            model=snapshot.model_selection_canonical_id or snapshot.model,
+        )
+    return ""

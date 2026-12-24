@@ -283,7 +283,6 @@ class SpawnLifecycleService:
                 ),
                 desc=reservation.desc,
                 work_id=reservation.work_id,
-                launch_policy_snapshot=reservation.launch_policy_snapshot,
                 clock=reservation.clock,
             )
             self._record = row

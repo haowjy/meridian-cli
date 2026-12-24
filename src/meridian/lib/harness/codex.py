@@ -179,6 +179,13 @@ def project_codex_primary_preview(
         project_root=project_root,
     )
     session_id = spec.continue_session_id or "<session>"
+    steps = [
+        "Start the owned Codex app-server and wait for its WebSocket endpoint.",
+        "Bootstrap or resume the native thread over JSON-RPC.",
+    ]
+    if spec.codex_runtime is not None and spec.codex_runtime.resume_append_instructions:
+        steps.append("Deliver replacement per-model instructions via thread/inject_items.")
+    steps.append("Attach the Codex TUI to the managed thread; no black-box fallback.")
     return ManagedPrimaryPreview(
         backend_command=tuple(backend),
         bootstrap_method="POST",
@@ -189,11 +196,7 @@ def project_codex_primary_preview(
             "ws://127.0.0.1:<port>",
             spec.user_turn_content,
         ),
-        steps=(
-            "Start the owned Codex app-server and wait for its WebSocket endpoint.",
-            "Bootstrap or resume the native thread over JSON-RPC.",
-            "Attach the Codex TUI to the managed thread; no black-box fallback.",
-        ),
+        steps=tuple(steps),
         model=spec.model,
     )
 
@@ -268,6 +271,7 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             "agent",
             "adhoc_agent_payload",
             "appended_system_prompt",
+            "resume_append_instructions",
             "user_turn_content",
         }
     )
@@ -425,6 +429,13 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             agent_name=run.agent,
             base_instructions=run.adhoc_agent_payload.strip() or None,
             developer_instructions=run.appended_system_prompt,
+            codex_runtime=(
+                CodexRuntimeResolution(
+                    resume_append_instructions=run.resume_append_instructions,
+                )
+                if run.resume_append_instructions
+                else None
+            ),
             user_turn_content=run.user_turn_content,
         )
 
@@ -705,10 +716,14 @@ CODEX_SEMANTICS = _CodexSemantics(
 
 
 def _bind_codex_runtime(spec: ResolvedLaunchSpec, env: Mapping[str, str]) -> ResolvedLaunchSpec:
+    existing = spec.codex_runtime
     return spec.model_copy(
         update={
             "codex_runtime": CodexRuntimeResolution(
                 mcp_env_vars=tuple(sorted(env)),
+                resume_append_instructions=(
+                    existing.resume_append_instructions if existing is not None else None
+                ),
             )
         }
     )

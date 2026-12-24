@@ -156,6 +156,7 @@ class PrimaryAttachOutcome:
     cancelled: bool = False
     facts: AttemptFacts = field(default_factory=AttemptFacts)
     launcher_diagnostics_path: Path | None = None
+    append_instructions_delivered: bool = True
 
 
 class _StartupTelemetry:
@@ -350,6 +351,32 @@ class PrimaryAttachLauncher:
             )
             connection_started = True
             session_id = self._connection.session_id
+            startup_warnings: tuple[str, ...] = getattr(self._connection, "startup_warnings", ())
+            append_delivered: bool = getattr(
+                self._connection, "append_instructions_delivered", True
+            )
+            if startup_warnings:
+                telemetry.clear()
+                for warning in startup_warnings:
+                    sys.stderr.write(f"warning: {warning}\n")
+                sys.stderr.flush()
+            if not append_delivered and self._durable:
+                from meridian.lib.state import spawn_store
+
+                record = spawn_store.get_spawn(self._launch.runtime_root, self._launch.spawn_id)
+                snapshot = (
+                    spawn_store.get_spawn_launch_policy_snapshot(self._launch.runtime_root, record)
+                    if record is not None
+                    else None
+                )
+                if snapshot is not None and snapshot.append_instructions is not None:
+                    spawn_store.update_spawn(
+                        self._launch.runtime_root,
+                        self._launch.spawn_id,
+                        launch_policy_snapshot=snapshot.model_copy(
+                            update={"append_instructions": None}
+                        ),
+                    )
 
             with self._metadata_lock:
                 self._metadata.backend_pid = self._connection.subprocess_pid
@@ -454,6 +481,9 @@ class PrimaryAttachLauncher:
                 tui_pid=launched.pid,
                 cancelled=cancelled,
                 launcher_diagnostics_path=window.captured_path,
+                append_instructions_delivered=getattr(
+                    self._connection, "append_instructions_delivered", True
+                ),
             )
         except Exception:
             telemetry.fail()

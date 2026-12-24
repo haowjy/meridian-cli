@@ -190,6 +190,7 @@ class SpawnParams(BaseModel):
     continue_harness_session_id: str | None = None
     continue_fork: bool = False
     appended_system_prompt: str | None = None
+    resume_append_instructions: str | None = None
     user_turn_content: str | None = None
     reference_items: tuple[Any, ...] = ()
     pi_harness_profile: PiHarnessProfileConfig | None = None

@@ -194,6 +194,8 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         self._helper_thread_ids: set[str] = set()
         self._startup_emitter: StartupPhaseEmitter | None = None
         self._event_stream_ended = False
+        self._startup_warnings: list[str] = []
+        self._append_instructions_delivered = True
 
     @property
     def state(self) -> ConnectionState:
@@ -206,6 +208,14 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
     @property
     def spawn_id(self) -> SpawnId:
         return self._spawn_id
+
+    @property
+    def startup_warnings(self) -> tuple[str, ...]:
+        return tuple(self._startup_warnings)
+
+    @property
+    def append_instructions_delivered(self) -> bool:
+        return self._append_instructions_delivered
 
     @property
     def capabilities(self) -> ConnectionCapabilities:
@@ -356,7 +366,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
             await self._request(
                 "initialize",
                 {
-                    "capabilities": {},
+                    "capabilities": {"experimentalApi": True},
                     "clientInfo": {
                         "name": "meridian",
                         "version": __version__,
@@ -373,6 +383,14 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                 self._emit_startup_phase(StartupPhase.INITIALIZING_SESSION)
             thread_result = await self._bootstrap_thread(spec)
             self._thread_id = _extract_thread_id(thread_result)
+
+            resume_instructions = (
+                spec.codex_runtime.resume_append_instructions
+                if spec.codex_runtime is not None
+                else None
+            )
+            if not self._is_fresh_session(spec) and resume_instructions:
+                await self._inject_resume_append_instructions(resume_instructions)
 
             if not self._primary_observer_mode:
                 await self._request(
@@ -397,6 +415,45 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
             self._transition("failed")
             await reap_on_ownership_transfer_failure(self._cleanup_start_failure)
             raise
+
+    async def _inject_resume_append_instructions(self, text: str) -> None:
+        """Deliver changed per-model instructions into a resumed or forked Codex thread.
+
+        Codex's ``thread/resume`` and ``thread/fork`` do not replay updated
+        ``developerInstructions`` into an already-started rollout until the next compaction.
+        ``thread/inject_items`` appends one developer message so the next turn sees the new
+        model's instructions immediately. Failure warns and continues without marking them
+        delivered.
+        """
+
+        try:
+            await self._request(
+                "thread/inject_items",
+                {
+                    "threadId": self._require_thread_id("thread/inject_items"),
+                    "items": [
+                        {
+                            "type": "message",
+                            "role": "developer",
+                            "content": [{"type": "input_text", "text": text}],
+                        }
+                    ],
+                },
+                timeout_seconds=self._connect_timeout(),
+            )
+        except Exception as exc:
+            self._append_instructions_delivered = False
+            warning = (
+                "Could not deliver per-model instructions to Codex via thread/inject_items "
+                f"({exc}); continuing without them."
+            )
+            self._startup_warnings.append(warning)
+            logger.warning(
+                "Codex thread/inject_items failed; continuing without per-model instructions "
+                "(spawn_id=%s, error=%s).",
+                self._spawn_id,
+                exc,
+            )
 
     async def _require_tool_hook(self, spec: ResolvedLaunchSpec, cwd: Path) -> None:
         """Refuse the launch unless Codex lists the shell-rule hook as trusted and enabled.

@@ -12,7 +12,7 @@ Codex managed primary uses these channels:
 
 That keeps Meridian's system content out of the visible TUI prompt on managed paths.
 
-On `thread/resume`, Meridian sends the resolved `developerInstructions` (replayed on same-model continue, or re-resolved when `--continue -m` changes the model), but Codex `app-server` (observed on `codex-cli 0.179.0`) keeps the initial `developerInstructions` message from `thread/start` in the rollout history and does not append or replace it with the resumed request's `developerInstructions`. Naming the model in `# Instructions for <model>` limits confusion when switching models.
+On `thread/resume` and `thread/fork`, Codex `app-server` (observed on `codex-cli 0.179.0`) keeps the initial `developerInstructions` message from `thread/start` in the rollout history and does not append or replace it until the next compaction. When per-model `append_instructions` change (or were not recorded on the source snapshot), Meridian enables `capabilities.experimentalApi` on `initialize` and calls `thread/inject_items` after `thread/resume` or `thread/fork` to append a single developer message with the replacement per-model block (worded as replacing earlier per-model instructions; only the per-model block, not all `developerInstructions`). After compaction, Codex drops the earlier developer messages and uses the latest `developerInstructions`, leaving one copy. If `thread/inject_items` fails, Meridian warns, continues the launch, and clears `append_instructions` on the persisted snapshot so undelivered text is never stored as delivered.
 
 ## Fresh Session Bootstrap
 

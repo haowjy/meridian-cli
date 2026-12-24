@@ -389,6 +389,14 @@ class HarnessConnection(Generic[SpecT], ABC):
     def scope_snapshot(self) -> ProcessScopeSnapshot | None:
         return None
 
+    @property
+    def startup_warnings(self) -> tuple[str, ...]:
+        return ()
+
+    @property
+    def append_instructions_delivered(self) -> bool:
+        return True
+
     @abstractmethod
     async def start(self, config: ConnectionConfig, spec: SpecT) -> None: ...
 

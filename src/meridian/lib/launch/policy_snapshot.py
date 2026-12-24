@@ -97,7 +97,7 @@ class ReplayedLaunchPolicySnapshot:
     model_selection: ReplayedModelSelection | None = None
     selection_report: dict[str, object] | None = None
     alias_catalog: dict[str, AliasEntry] | None = None
-    append_instructions: tuple[AppendInstructionPiece, ...] = ()
+    append_instructions: tuple[AppendInstructionPiece, ...] | None = None
 
 
 def overlay_continue_selection(
@@ -145,7 +145,7 @@ def build_launch_policy_snapshot(
     available_skills: tuple[AvailableSkillEntry, ...] = (),
     profile: AgentProfile | None = None,
     skill_delivery: SkillDeliveryMode,
-    append_instructions: tuple[AppendInstructionPiece, ...] = (),
+    append_instructions: tuple[AppendInstructionPiece, ...] | None = (),
 ) -> LaunchPolicySnapshot:
 
     model = (request.model or "").strip()

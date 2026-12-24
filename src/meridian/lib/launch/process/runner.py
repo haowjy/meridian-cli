@@ -375,6 +375,15 @@ def _execute_via_managed_attach(
         native_run.observe,
         usage_seed,
     )
+    if not managed_outcome.append_instructions_delivered:
+        record = spawn_store.get_spawn(launch.runtime_root, launch.spawn_id)
+        snapshot = (
+            spawn_store.get_spawn_launch_policy_snapshot(launch.runtime_root, record)
+            if record is not None
+            else None
+        )
+        if snapshot is not None:
+            native_run.attempt.own_policy(snapshot.model_copy(update={"append_instructions": None}))
     return PrimaryExecutionResult(
         exit_code=managed_outcome.exit_code,
         managed_session_id=native_run.entry.session_id,

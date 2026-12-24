@@ -10,6 +10,7 @@ from meridian.lib.core.context_ref import ContextRef, SourceLaunchSettings
 from meridian.lib.core.overrides import KNOWN_APPROVAL_VALUES, KNOWN_EFFORT_VALUES
 from meridian.lib.core.permission_policy import KNOWN_SANDBOX_VALUES
 from meridian.lib.core.types import HarnessId
+from meridian.lib.launch.composition import render_append_instructions_block
 from meridian.lib.launch.fork import resolve_fork_fresh
 from meridian.lib.launch.request import InheritedOverrides, InheritPath, SessionRequest, present
 from meridian.lib.state.native_identity import NativeSessionUnavailable
@@ -249,6 +250,13 @@ def resolve_fork_launch(
         if resolved_fork_dir != project_root.expanduser().resolve():
             overrides = overrides.model_copy(update={"task_dir": resolved_fork_dir.as_posix()})
 
+    source_append_instructions: str | None = None
+    if snapshot is not None and snapshot.append_instructions is not None:
+        source_append_instructions = render_append_instructions_block(
+            snapshot.append_instructions,
+            model=snapshot.model_selection_canonical_id or snapshot.model,
+        )
+
     warnings = tuple(w for w in (fork_fresh_note, resolved.warning, *inherit_warnings) if w)
     session = SessionRequest(
         requested_harness_session_id=resolved.authoritative_harness_session_id,
@@ -261,6 +269,7 @@ def resolve_fork_launch(
         source_native_store=resolved.source_native_store,
         continue_source_tracked=resolved.tracked,
         continue_source_ref=source_ref,
+        source_append_instructions=source_append_instructions,
     )
     return ResolvedForkLaunch(
         resolved=resolved,

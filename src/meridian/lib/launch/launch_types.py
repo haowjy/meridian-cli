@@ -111,9 +111,10 @@ class ClaudeRuntimeResolution:
 
 @dataclass(frozen=True)
 class CodexRuntimeResolution:
-    """Per-launch stdio MCP environment."""
+    """Per-launch Codex runtime settings (stdio MCP env and resume instruction injection)."""
 
-    mcp_env_vars: tuple[str, ...]
+    mcp_env_vars: tuple[str, ...] = ()
+    resume_append_instructions: str | None = None
 
 
 class ResolvedLaunchSpec(BaseModel):

@@ -259,6 +259,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             "model_override_explicit",
             "reference_items",
             "task_cwd",
+            "resume_append_instructions",
         }
     )
 

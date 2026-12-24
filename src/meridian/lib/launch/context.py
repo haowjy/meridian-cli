@@ -113,6 +113,7 @@ from .composition import (
     build_reference_routing,
     join_content_blocks,
     render_append_instructions_block,
+    render_resume_append_instructions,
     replace_capabilities_block,
 )
 from .cwd import LaunchDirectoryContext
@@ -527,6 +528,7 @@ def materialize_launch_artifacts(
     skills: tuple[str, ...],
     agent: str | None,
     prompt_payload: PreparedPromptPayload,
+    resume_append_instructions: str | None = None,
     extra_args: tuple[str, ...] = (),
     control_root: str | None = None,
     task_cwd: str | None = None,
@@ -561,6 +563,7 @@ def materialize_launch_artifacts(
         continue_harness_session_id=continue_harness_session_id,
         continue_fork=continue_fork,
         appended_system_prompt=prompt_payload.appended_system_prompt,
+        resume_append_instructions=resume_append_instructions,
         reference_items=reference_items,
         user_turn_content=prompt_payload.user_turn_content,
         pi_harness_profile=pi_harness_profile,
@@ -1825,6 +1828,19 @@ def bind_launch_context(
         skills=resolved_request.skills,
         agent=resolved_request.agent,
         prompt_payload=prompt_payload,
+        resume_append_instructions=(
+            render_resume_append_instructions(
+                current=(
+                    prepared.content.composed_content.append_instructions
+                    if prepared.content.composed_content is not None
+                    else ""
+                ),
+                previous=resolved_request.session.source_append_instructions,
+                model=resolved_request.model_selection_canonical_id or resolved_request.model,
+            )
+            if effective_session_id
+            else None
+        ),
         extra_args=tuple(resolved_request.extra_args),
         control_root=resolved_control_root.as_posix(),
         task_cwd=(task_cwd.as_posix() if task_cwd is not None else None),

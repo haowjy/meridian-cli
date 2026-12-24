@@ -227,6 +227,36 @@ def render_append_instructions_block(
     return f"{heading}\n\n" + "\n\n".join(texts)
 
 
+def render_resume_append_instructions(
+    *,
+    current: str,
+    previous: str | None,
+    model: str | None,
+) -> str | None:
+    """Return the replacement message to inject on resume/fork, or None if unchanged."""
+
+    current_clean = current.strip()
+    previous_clean = previous.strip() if previous is not None else None
+    if previous_clean is not None and current_clean == previous_clean:
+        return None
+    if not current_clean:
+        if not previous_clean:
+            return None
+        normalized_model = (model or "").strip()
+        target = f" ({normalized_model})" if normalized_model else ""
+        return (
+            f"The model for this session has changed{target}. "
+            "Disregard any earlier model-specific instructions above."
+        )
+    if previous_clean:
+        return (
+            "The model for this session has changed. "
+            "Follow these instructions instead of any earlier model-specific instructions above."
+            f"\n\n{current_clean}"
+        )
+    return current_clean
+
+
 def render_guidance_blocks(guidance_blocks: tuple[CompositionBlock, ...]) -> str:
 
     ordered = sorted(guidance_blocks, key=lambda b: (b.phase, b.priority))
@@ -410,6 +440,7 @@ __all__ = [
     "project_inline_content",
     "render_append_instructions_block",
     "render_guidance_blocks",
+    "render_resume_append_instructions",
     "render_system_instruction_blocks",
     "render_task_context",
     "replace_capabilities_block",

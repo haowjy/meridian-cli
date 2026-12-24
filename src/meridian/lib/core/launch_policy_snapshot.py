@@ -60,9 +60,10 @@ class LaunchPolicySnapshot(BaseModel):
     # Older builds also wrote `bundle_inventory_prompt`; reads ignore it.
     # A snapshot an older build wrote has no mode; those launches delivered inline.
     skill_delivery: SkillDeliveryMode = "inline"
-    # Per-model and per-agent instructions resolved by Mars. Empty on snapshots an older build
-    # wrote so an exact continue replays none until the model changes.
-    append_instructions: tuple[AppendInstructionPiece, ...] = ()
+    # Per-model and per-agent instructions resolved by Mars. None when not recorded (snapshots
+    # an older build or the agy plugin wrote): the next continue resolves and stores them.
+    # An empty tuple means resolved with no instructions.
+    append_instructions: tuple[AppendInstructionPiece, ...] | None = None
 
 
 __all__ = ["LaunchPolicySnapshot"]

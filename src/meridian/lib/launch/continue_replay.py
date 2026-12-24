@@ -10,6 +10,7 @@ from uuid import UUID
 from meridian.lib.catalog.model_aliases import run_mars_models_for_harness
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.harness.model_observation import observe_session_model
+from meridian.lib.launch.composition import render_append_instructions_block
 from meridian.lib.launch.policy_snapshot import managed_model_override_from_persisted_model
 from meridian.lib.launch.request import SessionRequest, present
 from meridian.lib.state.history_index import indexed_last_executed_model
@@ -393,6 +394,13 @@ def build_continue_replay_contract(
         snapshot_model=snapshot_model,
     )
 
+    source_append_instructions: str | None = None
+    if snapshot is not None and snapshot.append_instructions is not None:
+        source_append_instructions = render_append_instructions_block(
+            snapshot.append_instructions,
+            model=snapshot.model_selection_canonical_id or snapshot.model,
+        )
+
     session = SessionRequest(
         requested_harness_session_id=source.harness_session_id,
         initial_model_selection=seed_event,
@@ -407,6 +415,7 @@ def build_continue_replay_contract(
         source_control_root=source.source_control_root,
         source_execution_cwd=source.source_execution_cwd,
         source_native_store=source.source_native_store,
+        source_append_instructions=source_append_instructions,
     )
 
     return ContinueReplayContract(

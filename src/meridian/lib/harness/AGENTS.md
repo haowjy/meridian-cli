@@ -208,10 +208,13 @@ same transcript reader as interactive sessions.
   whole transcript. Its guidance comes from the launch builders in `guidance.py` (local
   imports, about 0.4 s, so only the call that registers a conversation, the one `PreInvocation`
   after the row appears and the first one after a compaction pay it); never fork that text.
-  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot` (via `row` or
-  `request["adopt_spawn_id"]`) and renders `# Instructions for <model>` with the shared
-  composition builder, so interactive `meridian agy` gets the same per-model instructions once,
-  re-injects them after `CHECKPOINT`, and injects the new model's block after `--continue -m`.
+  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot` (falling back from
+  `row` to `request["adopt_spawn_id"]` and then the process's `ADOPT_ENV` launch row when a
+  snapshot did not record `append_instructions`, so `/new` conversations in the same
+  `meridian agy` process also get the launch's text) and renders `# Instructions for <model>`
+  with the shared composition builder, so interactive `meridian agy` gets the same per-model
+  instructions once, re-injects them after `CHECKPOINT`, and injects the new model's block
+  after `--continue -m`.
   The row file the server writes is the signal that
   the session's facts can be injected, and `guard.sh` lets the hook run for it until the
   `briefed` marker exists. Whether the model's context holds a block is read from the

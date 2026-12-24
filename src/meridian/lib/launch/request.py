@@ -104,6 +104,9 @@ class SessionRequest(BaseModel):
     continue_source_ref: str | None = None
     primary_session_mode: str | None = None
     conversation_intent: ConversationModelSelection | None = None
+    # Rendered append_instructions block from the source snapshot when continuing/forking;
+    # empty string when the source explicitly recorded none, None when not recorded.
+    source_append_instructions: str | None = None
 
     @property
     def source_ref(self) -> str:

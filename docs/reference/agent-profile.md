@@ -336,8 +336,8 @@ override = { append_instructions = "Verify each edit with a targeted test." }
 
 **Resume and model changes.** The launch snapshot stores the resolved pieces:
 
-- `--continue` on the same model replays the stored pieces (sessions recorded before this feature get none).
-- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. On Codex, `thread/resume` keeps the initial `developerInstructions` from `thread/start` in the rollout history; on `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them.
+- `--continue` on the same model replays the stored pieces. Sessions where `append_instructions` were not recorded (older builds, untracked sessions, or rows created by the `agy` plugin) resolve them on the next continue and store the result.
+- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. On Codex, `thread/resume` and `thread/fork` do not replay updated `developerInstructions` into an existing rollout until the next compaction, so Meridian delivers the replacement per-model block via `thread/inject_items` (keeping the earlier block in history until compaction; if `thread/inject_items` fails, Meridian warns, continues, and does not mark the text delivered). On `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them; `/new` conversations in the same `meridian agy` process also receive the launch's text.
 - `--fork`, `--fork-fresh`, `--from` and fallback to a backup model resolve for the model finally chosen.
 - Switching models inside a running harness (`/model`) does not change `append_instructions` mid-session.
 
