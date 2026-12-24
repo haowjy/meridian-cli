@@ -301,9 +301,9 @@ directories. A package that names one in its profiles sets `uses-providers = ["m
 `metadata.type` are in Mars's `config/skill-compilation.md`, in the docs folder `meridian mars -h`
 prints.
 
-## Per-model and per-agent instructions (`append_instructions`)
+## Your own instructions (`append_instructions`)
 
-Use `append_instructions` (also spelled `append-instructions`) when a model or agent needs extra guidance in its prompt — for example, a model-specific work habit or a project rule for one agent. Unlike `prompting` on an alias (which advises the caller choosing a model), `append_instructions` is delivered to the running model itself.
+Use `append_instructions` (also spelled `append-instructions`) to add your own text to the prompt: for every run, for one model, or for one agent, without editing the package an agent comes from. Put it in `~/.mars/config.toml` to have it in every project. Unlike `prompting` on an alias (which advises the caller choosing a model), `append_instructions` is delivered to the running model itself.
 
 Add text without discarding a lower layer's text by splicing `"..."`:
 
@@ -311,6 +311,7 @@ Add text without discarding a lower layer's text by splicing `"..."`:
 # mars.toml (requires Mars >= 0.52.0)
 [settings]
 min_mars_version = "0.52.0"
+append_instructions = ["...", "Write reports in plain language."]
 
 [models.terra]
 append_instructions = ["...", "Keep running until every listed check has a result."]
@@ -323,14 +324,17 @@ match = { alias = "terra" }
 override = { append_instructions = "Verify each edit with a targeted test." }
 ```
 
-**Where it can be set.** Four places accept `append_instructions`:
+`meridian spawn -a coder -m terra` gets all four, in this order. With `-m opus` it gets the first and the third. An agent's entry or rule named by alias applies only when the run is started by that alias; `[models.terra]` text also applies when it is started by the full model ID.
 
+**Where it can be set.** Five places accept `append_instructions`:
+
+- `[settings]` in your own config (applies to every run, with an agent or without). A package can't set it.
 - `[models.<alias>]` in Mars config or a package alias (applies whenever a run resolves to that alias's current model, whether started by alias or by full model ID).
 - `[agents.<name>]` in Mars config (applies to that agent on any model).
 - An entry in an agent's `models` list, in config or a package profile.
 - A `model-policies` rule's `override` (adds text for a model without changing the agent's default model).
 
-**How pieces combine.** Every matching place is appended in order: alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher config layer (`~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
+**How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher config layer (`~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
 
 **How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--append-system-prompt` on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
 
