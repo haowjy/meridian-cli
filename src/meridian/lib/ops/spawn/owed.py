@@ -4,6 +4,7 @@ import errno
 import os
 import time
 from collections.abc import Collection, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -188,6 +189,7 @@ def discover_owed_scope(
     excluded: frozenset[str] = frozenset(),
     require_primary: bool = False,
     deadline: float | None = None,
+    snapshot: history_index.HistorySnapshot | None = None,
 ) -> OwedSpawnScope:
     """Discover one caller's fixed set of potentially owed background launches.
 
@@ -205,18 +207,22 @@ def discover_owed_scope(
     current = read_derived(runtime_root, caller_spawn_id)
     if require_primary and not is_live_chat_primary(current, chat_id=chat_id):
         raise ValueError("Spawn collection caller is not this chat's primary")
-    if parent_ids is None:
-        parent_ids = owned_parent_ids(
-            runtime_root,
-            current,
-            chat_id=chat_id,
-            caller_spawn_id=caller_spawn_id,
-            deadline=deadline,
-        )
-    if not parent_ids:
-        return OwedSpawnScope(parent_ids=(), candidates=())
 
-    owed = owed_launches(history_index.HistoryIndex(runtime_root), parent_ids, deadline=deadline)
+    with (
+        nullcontext(snapshot)
+        if snapshot is not None
+        else history_index.HistoryIndex(runtime_root).snapshot(deadline=deadline)
+    ) as snap:
+        if parent_ids is None:
+            parent_ids = owned_parent_ids(
+                runtime_root,
+                current,
+                chat_id=chat_id,
+                caller_spawn_id=caller_spawn_id,
+                snapshot=snap,
+            )
+        owed = owed_launches(snap, parent_ids)
+
     consumed = owed_consumed_ids(runtime_root, parent_ids)
     candidates = tuple(
         key for key in owed if str(key) not in consumed and key.spawn_id not in excluded
@@ -268,9 +274,9 @@ def resolve_owed_finished_rows(
     runtime_root: Path,
     chat_id: str,
     caller_spawn_id: str,
-    parent_ids: tuple[str, ...],
-    excluded_refs: Collection[LaunchKey],
-    deadline: float | None = None,
+    parent_ids: tuple[str, ...] | None = None,
+    excluded_refs: Collection[LaunchKey] = (),
+    snapshot: history_index.HistorySnapshot | None = None,
 ) -> tuple[SpawnRecord, ...]:
     """Resolve every finished owed row for no-argument wait, oldest first, uncapped."""
 
@@ -279,12 +285,12 @@ def resolve_owed_finished_rows(
         chat_id=chat_id,
         caller_spawn_id=caller_spawn_id,
         parent_ids=parent_ids,
-        deadline=deadline,
+        snapshot=snapshot,
     )
-    snapshot = read_owed_snapshot(runtime_root=runtime_root, scope=scope)
+    owed_snapshot = read_owed_snapshot(runtime_root=runtime_root, scope=scope)
     return tuple(
         row
-        for row in snapshot.rows
+        for row in owed_snapshot.rows
         if LaunchKey.of(row) not in excluded_refs and is_terminal_spawn_status(row.status)
     )
 

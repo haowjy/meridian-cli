@@ -45,7 +45,6 @@ from meridian.lib.machines.resolve import MachineError, resolve_machine, this_ma
 from meridian.lib.ops.runtime import resolve_runtime_root_for_read
 from meridian.lib.state import session_identity, session_store, spawn_store
 from meridian.lib.state.caller import same_runtime_root
-from meridian.lib.state.history_changes import HistoryCoordinationError
 from meridian.lib.state.history_index import (
     HistoryIndex,
     HistoryIndexIncomplete,
@@ -359,7 +358,7 @@ def locate_run(project_root: Path, ref: str, *, runtime_root: Path | None = None
     # can't answer in time, name the owner rather than fail the command.
     try:
         running = HistoryIndex(located.runtime_root).spawns(status=set(ACTIVE_SPAWN_STATUSES))
-    except (HistoryIndexIncomplete, HistoryCoordinationError):
+    except HistoryIndexIncomplete:
         running = ()
     occupant = session_identity.live_observer_for_chat(
         located.runtime_root, chat_id, records=running

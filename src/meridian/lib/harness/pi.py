@@ -101,7 +101,6 @@ from meridian.lib.launch.composition import (
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec, TerminalSurfaceMode
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.state import pi_lifecycle
-from meridian.lib.state.history_changes import HistoryCoordinationError
 from meridian.lib.state.history_index import HistoryIndexIncomplete
 from meridian.lib.state.native_identity import (
     LaunchIntent,
@@ -167,7 +166,6 @@ def _pi_owed_parent_ids(
         )
     except (
         HistoryIndexIncomplete,
-        HistoryCoordinationError,
         OSError,
         SpawnStateQuarantined,
     ) as exc:

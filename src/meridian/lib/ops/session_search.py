@@ -409,7 +409,7 @@ def _search_corpus(payload: SessionSearchInput, *, query: str) -> SessionSearchO
             global_scope=payload.global_scope,
             work_id=payload.work_id,
         )
-    except (ValueError, OSError, HistoryIndexIncomplete, sqlite3.Error) as exc:
+    except (ValueError, OSError, HistoryIndexIncomplete) as exc:
         return SessionSearchOutput(matches=(), errors=(f"Corpus discovery: {exc}",))
 
     projections: list[tuple[SessionCorpusScope, SearchProjection]] = []

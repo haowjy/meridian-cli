@@ -100,10 +100,6 @@ nested `agy` that inherits the variable cannot claim the parent's row), and
 control socket, idle sidecar and child-result watcher. Plain `agy` runs without a
 Meridian launcher, and later conversations from `/clear`, carry no adopt handle and still
 create and hold their own rows in `holds.py`.
-The MCP memory watcher uses only rows this server owns, never rows borrowed from
-a peer. It reads the held rows without taking `ConversationHolds._lock`, so it can
-report a thread stuck while holding that lock.
-See [telemetry](../telemetry/.context/CONTEXT.md).
 
 `meridian agy` requires a terminal; `--dry-run` previews the command without creating a row.
 `PluginPrimaryPorts` owns unsupported options, exit chat attribution and the adopt-row
@@ -142,23 +138,29 @@ process-wide, and an older conversation opened in that process, a custom-agent o
 must not gain a profile. Profile blocks are kept out of `Segment.texts`, so a profile that
 quotes a guidance heading cannot suppress the guidance.
 
-`agy/permissions.py` turns the bundle's uncovered `deny`/`ask` rules that carry `native_permission`
-(Mars's `agy` permission strings; read as given, no shape filter) into one inline
-`--settings '{"permissions":...}'`, compiled once per launch in `bind_agy_spec` (argv and the
-report read the result) on launch and `--continue`. Under `approval: default` with
-`sandbox: danger-full-access`, or `workspace-write`/`read-only` with `network: allow`, it also sets
-`toolPermission: "always-proceed"` in that `--settings` (and the launch omits `--sandbox`), unless
-the person's own `--settings` sets `toolPermission` (without reading `settings.json` or emitting
-`permissions` when no rules are carried). `always-proceed` and `--dangerously-skip-permissions` each
-turn agy's terminal sandbox off even when `--sandbox` is passed (agy 1.6.2), so never report a
-sandbox under them. `agy` uses the last `--settings` and
+`agy/permissions.py` is the single owner of `agy`'s permission CLI flags (`--dangerously-skip-permissions`,
+`--mode auto`, `--sandbox`, `--settings`) and `agy_permission_report`, compiled once per launch in
+`bind_agy_spec` (argv and the report read the same `AgyPermissions` result) on launch and `--continue`.
+It normalizes `approval` `"never"` and `"yolo"` identically, and turns the bundle's uncovered `deny`/`ask`
+rules that carry `native_permission` (Mars's `agy` permission strings; read as given, no shape filter) into
+one inline `--settings '{"permissions":...}'`. Under `approval: default` or headless `approval: auto`,
+`sandbox: danger-full-access` or a constrained sandbox wanting outbound network (`network: allow` or a
+non-empty `Hosts` allowlist `allow - deny`) sets `toolPermission: "always-proceed"` in `--settings` (and
+omits `--mode auto` and `--sandbox`). Under headless `approval: default` with a constrained sandbox and no
+outbound network, it sets `toolPermission: "proceed-in-sandbox"` (keeps the terminal sandbox on and enforces
+`permissions.deny`, while auto-proceeding inside the sandbox without prompts). A person's own `toolPermission`
+in `--settings` always wins (and an explicit `"always-proceed"` there marks the launch unsandboxed and omits
+`--sandbox` and `--mode auto`); `settings.json` is not read and `"permissions"` is not emitted when no rules are carried.
+`always-proceed` and `--dangerously-skip-permissions` each turn agy's terminal sandbox off even when `--sandbox`
+or `--mode auto` is passed (agy 1.6.2), so never emit either, or report a sandbox or `approval: auto`, under
+them. With the sandbox on, `write_file` and approved `BypassSandbox` commands still write to `$HOME`. `agy` uses the last `--settings` and
 `--settings` replaces a list, so ours are added to the list agy would have used: the person's
 `--settings` (inline JSON or file path; its other keys stay) if it has that list, else their
 `settings.json`. Lists we add nothing to (`allow` always) are left as agy reads them; don't union
 them, or a person's own `--settings` stops overriding their `settings.json`. The person's
 `--settings` leaves `extra_args`. An unreadable source adds a report warning and the launch goes on
 (an unreadable `--settings` is passed as given, without ours). It never writes `allow`, and leaves `ask`
-out of interactive launches under `approval: never` or its own `always-proceed`. Headless ask rules become denies. A continue has the rules because the plugin's snapshot has
+out of interactive launches under `approval: never`/`yolo` or `always-proceed`. Headless ask rules become denies. A continue has the rules because the plugin's snapshot has
 `tool_rules_recorded=False` (nothing recorded, as against recorded-none): replay asks Mars with `--agent` and no
 `--agent-tool-rules`, so the agent's current profile rules apply.
 

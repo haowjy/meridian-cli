@@ -381,7 +381,7 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
                     snapshot=snap,
                     active_rows=listed,
                 )
-        except history_index.INDEX_READ_ERRORS:
+        except (history_index.HistoryIndexIncomplete, OSError):
             continue
         found.extend(zip(rows, entries, strict=True))
     found.sort(key=lambda item: item[0].started_at or "", reverse=True)

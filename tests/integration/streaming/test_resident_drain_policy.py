@@ -13,6 +13,7 @@ from meridian.lib.harness.semantics import (
     normalize_event,
 )
 from meridian.lib.state import spawn_store
+from meridian.lib.state.history_index import HistoryIndexIncomplete
 from meridian.lib.state.spawn_signals import write_spawn_signal
 from meridian.lib.streaming import descendant_evidence as descendant_evidence_module
 from meridian.lib.streaming.drain_policy import (
@@ -262,16 +263,14 @@ async def test_terminal_done_depends_on_readable_descendant_evidence(
     harness = ResidentDrainHarness(tmp_path)
     coordinator = harness.coordinator()
     readable = False
-    projection = descendant_evidence_module.HistoryIndex.descendant_projection
+    snapshot = descendant_evidence_module.HistoryIndex.snapshot
 
-    def read_descendants(index, root_spawn_id, *, deadline=None):
+    def read_snapshot(index, *, deadline=None):
         if not readable:
-            raise OSError("descendant evidence unavailable")
-        return projection(index, root_spawn_id, deadline=deadline)
+            raise HistoryIndexIncomplete("descendant evidence unavailable")
+        return snapshot(index, deadline=deadline)
 
-    monkeypatch.setattr(
-        descendant_evidence_module.HistoryIndex, "descendant_projection", read_descendants
-    )
+    monkeypatch.setattr(descendant_evidence_module.HistoryIndex, "snapshot", read_snapshot)
     try:
         waiting = await coordinator.handle_terminal_event(_EVENT, _SUCCESS, _TERMINATE)
         assert waiting.recorded_outcome is None and waiting.emit_turn_boundary

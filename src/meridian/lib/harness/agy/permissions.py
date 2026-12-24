@@ -1,4 +1,8 @@
-"""The agent's scoped tool rules as ``agy`` permissions, passed inline with ``--settings``.
+"""Compile Meridian's permission policy for ``agy``: CLI flags, ``--settings``, and report.
+
+This module is the single owner of ``agy``'s sandbox, network, approval, and tool-rule
+projection. Each launch resolves one sandbox/approval outcome once at bind, emits the exact
+CLI flags from that outcome, and builds the permission report from the same state.
 
 Mars decides what ``agy`` can carry: a rule it spells as ``agy`` permission strings
 (``command(git reset --hard)``) arrives with them in ``native_permission`` and a ``note`` on
@@ -19,24 +23,48 @@ from typing import cast
 
 import frontmatter  # pyright: ignore[reportMissingTypeStubs]  # python-frontmatter ships no types.
 
-from meridian.lib.core.permission_policy import Allow, ReportLine, rule_element
+from meridian.lib.core.permission_policy import (
+    CONSTRAINED_SANDBOX_MODES,
+    Allow,
+    EnforcementReport,
+    Hosts,
+    PermissionPolicy,
+    ReportLine,
+    complete_report,
+    network_policy_element,
+    rule_element,
+)
 from meridian.lib.harness.agy.state import user_settings_path
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.launch.permissions import meridian_tool_report
 
-# ``agy`` ignores ``ask`` under ``--dangerously-skip-permissions`` (approval ``never``).
+# ``agy`` ignores ``ask`` under ``--dangerously-skip-permissions`` or ``always-proceed``.
 _ASK_IGNORED = "agy ignores ask rules under --dangerously-skip-permissions"
 _ASK_IGNORED_ALWAYS_PROCEED = "agy ignores ask rules under toolPermission: always-proceed"
-_FULL_ACCESS = "sandbox: danger-full-access"
+_ALWAYS_PROCEED = "always-proceed"
+_SKIP_APPROVALS = frozenset({"never", "yolo"})
 
 
 @dataclass(frozen=True)
 class AgyPermissions:
-    """What a launch passes to ``agy``: one ``--settings`` value and the arguments around it."""
+    """What a launch passes to ``agy``: CLI flags, ``--settings``, extra args, and report lines."""
 
     settings: str | None
     extra_args: tuple[str, ...]
     lines: tuple[ReportLine, ...]
-    unsandboxed: bool = False
+    unsandboxed: bool
+    cli_args: tuple[str, ...]
+
+
+class AgyLaunchSpec(ResolvedLaunchSpec):
+    # The roots beyond the working directory the session may use (``SpawnParams``): the
+    # command adds them with ``--add-dir``.
+    workspace_roots: tuple[Path, ...] = ()
+    # Resolved once at bind (``bind_agy_spec``); argv and the report need a bound spec.
+    permissions: AgyPermissions | None = None
+    # Bound decision: the native agent carries the profile, rather than the first
+    # message (spawns) or the hook (interactive launches).
+    custom_agent: bool = True
 
 
 # agy parses flags Go-style, so one dash works as well as two.
@@ -91,29 +119,188 @@ def _strings(permissions: dict[str, object], action: str) -> list[str]:
     )
 
 
+def _default_tool_permission(policy: PermissionPolicy, *, interactive: bool) -> str | None:
+    """The ``toolPermission`` Meridian sets when the person's ``--settings`` sets none.
+
+    ``always-proceed`` is the only mode that turns the terminal sandbox off and still runs
+    commands; ``proceed-in-sandbox`` keeps it on without prompts nobody headless can answer.
+    """
+
+    if policy.approval != "default" and (interactive or policy.approval != "auto"):
+        return None
+    wants_network = isinstance(policy.network, Allow) or bool(
+        policy.network.allow - policy.network.deny
+    )
+    constrained = policy.sandbox in CONSTRAINED_SANDBOX_MODES
+    if policy.sandbox == "danger-full-access" or (constrained and wants_network):
+        return _ALWAYS_PROCEED
+    if constrained and not interactive and policy.approval == "default":
+        return "proceed-in-sandbox"
+    return None
+
+
+def _approval_line(
+    policy: PermissionPolicy, *, unsandboxed: bool, user_set: bool
+) -> ReportLine | None:
+    element = f"approval: {policy.approval}"
+    if policy.approval in _SKIP_APPROVALS:
+        return ReportLine(element, "native", "--dangerously-skip-permissions")
+    if policy.approval != "auto":
+        return None
+    if not unsandboxed:
+        return ReportLine(element, "native", "--mode auto")
+    return ReportLine(
+        element,
+        "unsupported",
+        "your --settings sets toolPermission=always-proceed, which overrides --mode auto"
+        if user_set
+        else "agy --mode auto forces the offline terminal sandbox on; headless uses "
+        "--settings toolPermission=always-proceed instead",
+    )
+
+
+def _sandbox_line(
+    policy: PermissionPolicy,
+    *,
+    interactive: bool,
+    default: str | None,
+    tool_permission: object,
+    user_set: bool,
+    unreadable: bool,
+) -> ReportLine | None:
+    """What the launch does with ``sandbox``; ``default`` is what Meridian wanted to set."""
+
+    if policy.sandbox == "default":
+        return None
+    element = f"sandbox: {policy.sandbox}"
+    full_access = policy.sandbox == "danger-full-access"
+    if policy.approval in _SKIP_APPROVALS:
+        return ReportLine(
+            element,
+            "native" if full_access else "unsupported",
+            "--dangerously-skip-permissions disables agy's terminal sandbox",
+        )
+    if tool_permission == _ALWAYS_PROCEED:
+        if user_set:
+            note = (
+                "your --settings sets toolPermission=always-proceed, which disables "
+                "agy's terminal sandbox and skips approval prompts"
+            )
+        elif full_access:
+            note = (
+                "--settings toolPermission=always-proceed disables agy's terminal sandbox "
+                "and skips approval prompts"
+            )
+        else:
+            wanted = "network: allow" if isinstance(policy.network, Allow) else "network allowlist"
+            note = (
+                f"agy's terminal sandbox blocks all shell network; {wanted} sets "
+                "--settings toolPermission=always-proceed, which disables the terminal "
+                "sandbox and skips approval prompts"
+            )
+        return ReportLine(element, "partial" if full_access else "unsupported", note)
+    if not full_access:
+        how = (
+            "--sandbox with --settings toolPermission=proceed-in-sandbox confines shell commands "
+            "and auto-proceeds inside the sandbox without prompts (deny rules hold)"
+            if tool_permission == "proceed-in-sandbox"
+            else "--sandbox confines shell commands"
+        )
+        return ReportLine(
+            element,
+            "partial",
+            f"{how}; /tmp and the project remain writable; file tools and BypassSandbox commands "
+            "agy approves run outside it"
+            + ("" if interactive else "; Meridian write commands cannot reach ~/.meridian"),
+        )
+    if default is not None:
+        note = (
+            "cannot merge toolPermission=always-proceed into unreadable --settings; "
+            "agy's default sandbox remains on"
+            if unreadable
+            else f"your --settings sets toolPermission={tool_permission}; "
+            "agy's terminal sandbox stays on"
+        )
+    elif policy.approval == "auto":
+        note = (
+            "agy --mode auto requires the terminal sandbox; use approval: never or leave "
+            "approval unset for full access"
+        )
+    else:
+        note = "agy has no unsandboxed mode that keeps approval: confirm"
+    return ReportLine(element, "unsupported", note)
+
+
+def _network_line(policy: PermissionPolicy) -> ReportLine:
+    """What the terminal sandbox does with ``network`` while it is on."""
+
+    network = policy.network
+    blocked = isinstance(network, Hosts) and not network.allow - network.deny
+    return ReportLine(
+        network_policy_element(network),
+        "partial" if blocked else "unsupported",
+        "agy's terminal sandbox blocks shell network by default; "
+        + (
+            "settings.json read_url rules can still allow domains"
+            if blocked
+            else "Meridian does not project network rules for agy"
+        ),
+    )
+
+
+def _merge_settings(
+    doc: dict[str, object],
+    carried: dict[str, list[str]],
+    tool_permission: str | None,
+    cwd: Path,
+) -> tuple[str, ReportLine | None]:
+    """The person's ``--settings`` with our rules and ``toolPermission`` added.
+
+    ``settings.json`` is read only when rules are carried. The line names one that could not
+    be read.
+    """
+
+    merged = dict(doc)
+    problem: ReportLine | None = None
+    if any(carried.values()):
+        sources = [doc]
+        stored = user_settings_path()
+        try:
+            sources.append(_read_settings(str(stored), inline=False, cwd=cwd))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            problem = ReportLine(
+                "agy settings.json",
+                "partial",
+                f"cannot read {stored}: {exc}; your own deny and ask rules are not in --settings",
+            )
+        permissions = dict(_permissions_of(doc))
+        for action, ours in carried.items():
+            if not ours:
+                continue
+            # The source agy reads this list from: a later ``--settings`` replaces the key.
+            empty: dict[str, object] = {}
+            source = next((s for s in sources if action in _permissions_of(s)), empty)
+            theirs = _strings(_permissions_of(source), action)
+            permissions[action] = list(dict.fromkeys([*theirs, *ours]))
+        merged["permissions"] = permissions
+    if tool_permission is not None:
+        merged["toolPermission"] = tool_permission
+    return json.dumps(merged, separators=(",", ":")), problem
+
+
 def compile_agy_permissions(
     spec: ResolvedLaunchSpec, cwd: Path, *, agent_file: Path | None = None
 ) -> AgyPermissions:
-    """The one ``--settings`` value (``None`` when nothing needs one), the other extra args and
-    report lines.
+    """Resolve ``agy``'s sandbox, approval, network, and tool-rule projection in one pass.
 
-    The lines name each carried rule, a rule ``approval: never`` or ``toolPermission:
-    always-proceed`` leaves out, ``sandbox: danger-full-access`` or ``network: allow``
-    unsandboxing under ``approval: default``,
-    and a settings source of the person's that could not be merged (their ``--settings``
-    stays as they gave it, and ``settings.json`` is left out of ours).
+    Returns the permission CLI flags, the single ``--settings`` value (``None`` when nothing
+    needs one), the remaining ``extra_args``, whether ``agy``'s terminal sandbox is off, and
+    the report lines for every policy element this module decides.
     """
 
     policy = spec.permission_policy
-    unsandbox_for_full_access = (
-        policy.sandbox == "danger-full-access" and policy.approval == "default"
-    )
-    unsandbox_for_network = (
-        policy.sandbox in {"workspace-write", "read-only"}
-        and isinstance(policy.network, Allow)
-        and policy.approval == "default"
-    )
-    unsandbox_via_always_proceed = unsandbox_for_full_access or unsandbox_for_network
     given, extra_args = _split_settings_arg(spec.extra_args)
     doc: dict[str, object] = {}
     given_error: OSError | ValueError | None = None
@@ -122,20 +309,47 @@ def compile_agy_permissions(
             doc = _read_settings(given, inline=given.lstrip().startswith("{"), cwd=cwd)
         except (OSError, ValueError) as exc:
             given_error = exc
-    # A toolPermission the person passed in --settings is theirs to keep.
-    tool_permission = doc.get("toolPermission", "always-proceed")
-    unsandboxed = (
-        unsandbox_via_always_proceed and given_error is None and tool_permission == "always-proceed"
+
+    # A toolPermission the person passed in --settings always wins over Meridian's default.
+    default = _default_tool_permission(policy, interactive=spec.interactive)
+    user_set = "toolPermission" in doc
+    ours = default if given_error is None and not user_set else None
+    tool_permission = doc["toolPermission"] if user_set else ours
+
+    # Both turn the sandbox off whatever else is passed, ``--sandbox`` and ``--mode auto``
+    # included, so neither of those is passed with them.
+    skip_permissions = policy.approval in _SKIP_APPROVALS
+    unsandboxed = skip_permissions or tool_permission == _ALWAYS_PROCEED
+    flags: list[str] = []
+    if skip_permissions:
+        flags.append("--dangerously-skip-permissions")
+    elif policy.approval == "auto" and not unsandboxed:
+        flags += ["--mode", "auto"]
+    if policy.sandbox in CONSTRAINED_SANDBOX_MODES and not unsandboxed:
+        flags.append("--sandbox")
+
+    decided = (
+        _approval_line(policy, unsandboxed=unsandboxed, user_set=user_set),
+        _sandbox_line(
+            policy,
+            interactive=spec.interactive,
+            default=default,
+            tool_permission=tool_permission,
+            user_set=user_set,
+            unreadable=given_error is not None,
+        ),
+        # Unsandboxed, complete_report's unrestricted default applies.
+        None if unsandboxed else _network_line(policy),
     )
-    ask_ignored = policy.approval == "never" or unsandboxed
+    lines = [line for line in decided if line is not None]
+
     carried: dict[str, list[str]] = {"deny": [], "ask": []}
-    lines: list[ReportLine] = []
     for rule in policy.rules:
         permissions = list(rule.native_permission)
         if rule.covered_by is not None or rule.action == "allow" or not permissions:
             continue
-        if rule.action == "ask" and ask_ignored and spec.interactive:
-            note = _ASK_IGNORED_ALWAYS_PROCEED if unsandboxed else _ASK_IGNORED
+        if rule.action == "ask" and unsandboxed and spec.interactive:
+            note = _ASK_IGNORED if skip_permissions else _ASK_IGNORED_ALWAYS_PROCEED
             lines.append(ReportLine(rule_element(rule), "unsupported", note))
             continue
         action = "deny" if rule.action == "ask" and not spec.interactive else rule.action
@@ -180,105 +394,61 @@ def compile_agy_permissions(
                         else "agent file still allows the tool; run `meridian mars sync`",
                     )
                 )
+
     has_rules = any(carried.values())
-    if not has_rules and not unsandbox_via_always_proceed:
-        return AgyPermissions(given, extra_args, tuple(lines))
-    sources: list[dict[str, object]] = []
-    problems: list[str] = []
-    if has_rules:
-        stored = user_settings_path()
-        try:
-            sources.append(_read_settings(str(stored), inline=False, cwd=cwd))
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError) as exc:
-            problems.append(f"cannot read {stored}: {exc}")
+    settings = given
     if given_error is not None:
-        if has_rules and unsandbox_via_always_proceed:
-            omitted = "without the agent's rules or toolPermission=always-proceed"
-        elif has_rules:
-            omitted = "without the agent's rules"
-        else:
-            omitted = "without toolPermission=always-proceed"
-        lines.append(
-            ReportLine(
-                "agy --settings",
-                "partial",
-                f"cannot read {given}: {given_error}; passed as given, {omitted}",
-            )
-        )
-        if unsandbox_for_full_access:
-            lines.append(
-                ReportLine(
-                    _FULL_ACCESS,
-                    "unsupported",
-                    "cannot merge toolPermission=always-proceed into unreadable --settings; "
-                    "agy's default sandbox remains on",
-                )
-            )
-        return AgyPermissions(given, extra_args, tuple(lines))
-    if given is not None:
-        sources.append(doc)
-    for problem in problems:
-        lines.append(
-            ReportLine(
-                "agy settings.json",
-                "partial",
-                f"{problem}; your own deny and ask rules are not in --settings",
-            )
-        )
-    merged = dict(doc)
-    if has_rules:
-        permissions = dict(cast("dict[str, object]", doc.get("permissions", {})))
-        for action, ours in carried.items():
-            if not ours:
-                continue
-            # The source agy reads this list from: a later ``--settings`` replaces the key.
-            empty: dict[str, object] = {}
-            source = next((s for s in reversed(sources) if action in _permissions_of(s)), empty)
-            theirs = _strings(_permissions_of(source), action)
-            permissions[action] = list(dict.fromkeys([*theirs, *ours]))
-        merged["permissions"] = permissions
-    if unsandbox_via_always_proceed:
-        merged["toolPermission"] = tool_permission
-        if unsandbox_for_full_access:
-            lines.append(
-                ReportLine(
-                    _FULL_ACCESS,
-                    "partial",
-                    "--settings toolPermission=always-proceed disables agy's terminal sandbox "
-                    "and skips approval prompts",
-                )
-                if unsandboxed
-                else ReportLine(
-                    _FULL_ACCESS,
-                    "unsupported",
-                    f"your --settings sets toolPermission={tool_permission}; "
-                    "agy's terminal sandbox stays on",
-                )
-            )
-        elif unsandboxed:
-            lines.append(
-                ReportLine(
-                    f"sandbox: {policy.sandbox}",
-                    "unsupported",
-                    "agy's terminal sandbox blocks all shell network; network: allow sets "
-                    "--settings toolPermission=always-proceed, which disables the terminal "
-                    "sandbox and skips approval prompts",
-                )
-            )
-        else:
+        omitted = [
+            *(["the agent's rules"] if has_rules else []),
+            *([f"toolPermission={default}"] if default is not None else []),
+        ]
+        if omitted:
             lines.append(
                 ReportLine(
                     "agy --settings",
                     "partial",
-                    f"your --settings sets toolPermission={tool_permission}; "
-                    "agy's terminal sandbox stays on",
+                    f"cannot read {given}: {given_error}; passed as given, "
+                    f"without {' or '.join(omitted)}",
                 )
             )
+    elif has_rules or ours is not None:
+        settings, problem = _merge_settings(doc, carried, ours, cwd)
+        if problem is not None:
+            lines.append(problem)
+    if (
+        user_set
+        and default is not None
+        and tool_permission not in (default, _ALWAYS_PROCEED)
+        and policy.sandbox in CONSTRAINED_SANDBOX_MODES  # full access says so on its own line
+    ):
+        kept = (
+            "agy's terminal sandbox stays on"
+            if default == _ALWAYS_PROCEED
+            else f"Meridian did not set {default}"
+        )
+        lines.append(
+            ReportLine(
+                "agy --settings",
+                "partial",
+                f"your --settings sets toolPermission={tool_permission}; {kept}",
+            )
+        )
+
+    if settings is not None:
+        flags += ["--settings", settings]
     return AgyPermissions(
-        json.dumps(merged, separators=(",", ":")),
-        extra_args,
-        tuple(lines),
-        unsandboxed=unsandboxed,
+        settings, extra_args, tuple(lines), unsandboxed=unsandboxed, cli_args=tuple(flags)
     )
+
+
+def agy_permission_report(spec: ResolvedLaunchSpec) -> EnforcementReport:
+    """The complete permission report for one bound ``agy`` launch."""
+
+    assert isinstance(spec, AgyLaunchSpec) and spec.permissions is not None
+    reported = [
+        *spec.permissions.lines,
+        meridian_tool_report(
+            note="uses agy's user MCP config; interactive sessions also need the project hooks"
+        ),
+    ]
+    return complete_report(spec.permission_policy, reported, harness="agy")

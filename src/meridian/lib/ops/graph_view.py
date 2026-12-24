@@ -23,8 +23,8 @@ from meridian.lib.ops.work_views import (
     recent_projects,
 )
 from meridian.lib.state.history_index import (
-    INDEX_READ_ERRORS,
     HistoryIndex,
+    HistoryIndexIncomplete,
     SpawnLink,
 )
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -232,7 +232,7 @@ def graph_view(
         query_deadline = None if has_live else deadline
         try:
             links = idx.spawn_links(deadline=query_deadline)
-        except INDEX_READ_ERRORS:
+        except HistoryIndexIncomplete:
             continue
 
         link_by_id: dict[str, SpawnLink] = {lnk.spawn_id: lnk for lnk in links}
@@ -300,7 +300,7 @@ def graph_view(
 
         try:
             hydrated = idx.spawns(spawn_id=needed_ids, deadline=query_deadline)
-        except INDEX_READ_ERRORS:
+        except HistoryIndexIncomplete:
             continue
         by_id: dict[str, SpawnRecord] = {row.id: row for row in hydrated}
 
