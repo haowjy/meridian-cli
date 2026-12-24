@@ -1688,6 +1688,9 @@ class SpawnSubagentOutput(BaseModel):
         if path := _decided_by(selected):
             first += f"   [{path}]"
         lines = [first]
+        if selected.fell_back_reason == "model_disabled" and selected.fell_back_message:
+            # Mars leaves a disabled model out of `models`, so no row below says why.
+            lines.append(f"{selected.fell_back_from} is off: {selected.fell_back_message}")
         if self.mode == "primary":
             lines.append(f"Start it with `meridian -a {self.name}` (or a handoff).")
             if self.skipped_harnesses:

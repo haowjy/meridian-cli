@@ -1,4 +1,5 @@
 import os
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, cast
@@ -178,6 +179,12 @@ def _normalize_toml_payload(
         raise ValueError(f"{message.removesuffix('.')} in '{path}'.") from None
 
 
+def check_config_text(text: str, *, path: Path) -> None:
+    """Raise what loading ``path`` would raise if it held ``text``."""
+
+    _normalize_toml_payload(payload=cast("dict[str, object]", tomllib.loads(text)), path=path)
+
+
 def _normalize_toml_payload_values(
     *,
     payload: dict[str, object],
@@ -191,6 +198,11 @@ def _normalize_toml_payload_values(
             continue
         if key == _LEGACY_AGENTS_SECTION:
             raise _legacy_agents_section_error(path=path)
+        if key == "git":
+            # `[git."<url>"]` is read by plugin_api.config, from the user config only.
+            if path != resolve_user_config_path(None):
+                warn_config(f"Ignoring [git] in '{path}': it is read from your user config only.")
+            continue
         if key in USER_ONLY_SECTIONS:
             if not is_user_config_file(path):
                 warn_config(

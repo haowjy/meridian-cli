@@ -98,11 +98,10 @@ def register_misc_commands(
             Parameter(name="--debug", help="Enable wire-level debug tracing."),
         ] = False,
     ) -> None:
-        """Deprecated: removed in 0.31.0. Use `meridian spawn` instead."""
+        """Deprecated: use `meridian spawn` instead."""
 
         print(
-            "meridian: `streaming serve` is deprecated and will be removed in 0.31.0; "
-            "use `meridian spawn` instead.",
+            "meridian: `streaming serve` is deprecated; use `meridian spawn` instead.",
             file=sys.stderr,
         )
         options = get_global_options()

@@ -31,14 +31,10 @@ load_all_pi_extensions = false
 background_tasks.enabled = true
 spawn_watch.enabled = true
 
-[output]
-show = ["lifecycle", "error"]
-verbosity = "verbose"
-
 [primary]
 autocompact_pct = 70
-effort = "high"                      # TOML only: `config show` does not list it
-timeout = 90                         # TOML only
+effort = "high"
+timeout = 90                         # TOML only: `config show` does not list it
 
 [state]
 retention_days = 30                  # -1 = never prune, 0 = prune immediately
@@ -55,9 +51,8 @@ remote = "git@github.com:team/kb.git"
 path = "knowledge"
 ```
 
-Run against Meridian 0.30.0: `config show` accepts the file as written, and prints the changed
-values with `[source: file]`. A `workspace_missing_root` warning appears when `../prompts` does
-not exist.
+`config show` accepts the file as written, and prints the changed values with `[source: file]`. A
+`workspace_missing_root` warning appears when `../prompts` does not exist.
 
 ## Files and precedence
 
@@ -156,8 +151,10 @@ it overrides the file.
 | `primary.agent` | str | unset | Agent a bare `meridian` launches; `-a ""` clears it for one launch | `MERIDIAN_AGENT` |
 | `primary.autocompact` | int | unset | Compaction threshold in context tokens (1000 or more) | `MERIDIAN_AUTOCOMPACT` |
 | `primary.autocompact_pct` | int | unset | Compaction threshold as a percentage of the window (1-100) | `MERIDIAN_AUTOCOMPACT_PCT` |
-| `output.show` | list | `lifecycle`, `sub-run`, `error`, `system` | Stream categories shown | |
-| `output.verbosity` | str | unset | `quiet`, `normal`, `verbose`, `debug` | |
+| `primary.effort` | str | unset | Reasoning effort of the primary (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`) | |
+| `primary.sandbox` | str | unset | Sandbox of the primary: `default`, `read-only`, `workspace-write`, `danger-full-access` | |
+| `primary.approval` | str | unset | Approval of the primary: `default`, `confirm`, `auto`, `never` | |
+| `output.show`, `output.verbosity`, `output.format` | | | Accepted and listed by `config show`, but no command reads them: choose output with `--format`, `--json` or `--verbose` | |
 | `state.retention_days` | int | 30 | Age for pruning stale state (`-1` never, `0` immediately) | `MERIDIAN_STATE_RETENTION_DAYS` |
 | `environment.ignore_direnv` | bool | `false` | Undo inherited direnv changes before a harness launch; see [below](#ignoring-direnv-during-harness-launches) | `MERIDIAN_IGNORE_DIRENV` |
 | `experimental.skill_delivery` | `inline`\|`named` | `inline` | How a profile's loaded skills reach the prompt; see [below](#skill-delivery-experimental) | `MERIDIAN_EXPERIMENTAL_SKILL_DELIVERY` |
@@ -167,15 +164,12 @@ it overrides the file.
 `notify.*`, `idle.*` and `harness.<h>.idle.*` have a table with defaults and variables in
 [Notifications](../notifications.md); this page does not repeat it.
 
-**TOML only** (accepted in the file; `config set/get/reset` do not take them):
+**TOML only** (accepted in the file; `config set/get/reset` do not take them and `config show`
+does not list them):
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `primary.effort` | str | Reasoning effort of the primary (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`); sent to Mars as `--config-effort` |
-| `primary.sandbox` | str | Sandbox of the primary: `default`, `read-only`, `workspace-write`, `danger-full-access` |
-| `primary.approval` | str | Approval of the primary: `default`, `confirm`, `auto`, `never` |
 | `primary.timeout` | float | Timeout of the primary, in minutes (above 0) |
-| `output.format` | str | Output format, `text` by default (`MERIDIAN_FORMAT`) |
 | `harness.claude.spawn_watch.enabled` | bool | Load `meridian-spawn-watch` in interactive Claude primaries (default `true`) |
 | `harness.pi.load_all_pi_extensions` | bool | Keep ambient extensions in spawned Pi sessions and scan `extra_extension_paths` in both roles (default `false`; a primary always keeps native discovery) |
 | `harness.pi.extra_extension_paths` | list | Extension roots scanned only when `load_all_pi_extensions = true` (default: Pi's user extension dir) |
@@ -183,14 +177,13 @@ it overrides the file.
 | `harness.pi.spawn_watch.enabled` | bool | The `meridian-spawn-watch` extension in Pi (`/spawn`; default `true`) |
 | `harness.pi.disable_managed_bash` | bool | Legacy spelling of `background_tasks.enabled = false` |
 | `[env]` | table of strings | Variables added to every spawned harness; `meridian.local.toml` overrides `meridian.toml`, and the project overrides the user file |
-| `work.default_worktree`, `work.worktree_base`, `work.artifacts.sync` | | The `config init` scaffold lists them and `config show` accepts them; no command reads them in 0.30 |
+| `work.default_worktree`, `work.worktree_base`, `work.artifacts.sync` | | Accepted, and no command reads them |
 
 `model` under any `[harness.<harness>]` table is removed; it never selected launch models.
 Use `-m`, an agent's `models` list or a Mars alias instead.
 
-`primary.model` and `primary.harness` are no longer read; delete them (the `config init` scaffold
-still prints them as comments). Pi's `session-boundary` extension is always loaded in both roles
-and has no switch.
+`primary.model` and `primary.harness` are no longer read; delete them. Pi's `session-boundary`
+extension is always loaded in both roles and has no switch.
 
 **User file only.** Command hooks, `[message]` and `[inbox]` are read from `~/.meridian/config.toml`
 alone: a row in a project file is ignored with a warning, because those run outside the sandbox or
@@ -491,6 +484,9 @@ installed or logged in, and an empty `targets = []` is closed. `default_model` a
 are the project's routing defaults when no stronger CLI, environment or profile setting is present;
 `default_harness` cannot revive a rejected route.
 
+`disabled-models`, also under `[settings]`, keeps a model, a lab or a provider from running for any
+agent: [Turn a model off for every agent](../agents.md#turn-a-model-off-for-every-agent).
+
 ### Native agent copies
 
 Meridian delegates through `meridian spawn` and reads agents from `.mars/agents/`, so under Meridian
@@ -581,7 +577,7 @@ as `never`), `MERIDIAN_SANDBOX`, `MERIDIAN_AUTOCOMPACT`, `MERIDIAN_AUTOCOMPACT_P
 (minutes, above 0) and `MERIDIAN_RESIDENT_REARM_BUDGET`. Values: [Agent profile reference](agent-profile.md).
 
 **Other config inputs.** `MERIDIAN_HOOKS_ENABLED` (`false` turns off every hook, notifications
-included), `MERIDIAN_DEBUG` (debug telemetry output), `MERIDIAN_FORMAT`, and the Pi settings
+included), `MERIDIAN_DEBUG` (debug telemetry output), and the Pi settings
 `MERIDIAN_PI_BINARY` (executable), `MERIDIAN_PI_EXTENSION_INSTALL_ROOT`,
 `MERIDIAN_PI_EXTENSION_SOURCE_ROOT`, `MERIDIAN_PI_LOAD_ALL_EXTENSIONS`, `MERIDIAN_PI_MANAGED_BASH`
 and `MERIDIAN_PI_DISABLE_MANAGED_BASH`. The variable of each `meridian.toml` key is in the table above.

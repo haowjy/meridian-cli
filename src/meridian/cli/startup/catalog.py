@@ -978,7 +978,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
         StateRequirement.RUNTIME_WRITE,
         TelemetryMode.SEGMENT,
         "text",
-        "Deprecated: streaming serve is removed in 0.31.0; use meridian spawn.",
+        "Deprecated: use meridian spawn instead.",
     ),
     _descriptor(
         ("test",),

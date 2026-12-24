@@ -90,8 +90,3 @@ Only `fqid` is required; `args` defaults to `{}`. A success returns
 
 `meridian serve` has no project root of its own, so it writes no telemetry to a project; its
 events go to stderr and `meridian telemetry` does not show them.
-
-Run against 0.30.0: `ext list`, `ext show`, `ext commands --json`, and `ext run` for a success
-(exit 0), a missing path (`not_found`, exit 1), a missing required argument (`args_invalid`,
-exit 1), a non-object `--args` (exit 7) and an unknown command (exit 1). The MCP tools were not
-called from a client.

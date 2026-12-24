@@ -8,8 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer
 from meridian.lib.catalog.mars_cli import MarsRoot
 from meridian.lib.config.context_config import ContextSourceType
 from meridian.lib.config.dynamic_sections import DYNAMIC_SECTION_DESCRIPTORS
-from meridian.lib.config.loader import OPTION_CATALOG
-from meridian.lib.config.models import MeridianConfig, PrimaryConfig
+from meridian.lib.config.loader import OPTION_CATALOG, check_config_text
+from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.preserving_edit import (
     mutate_project_config,
     reset_scalar_option,
@@ -351,11 +351,11 @@ def _format_value_for_text(value: object) -> str:
 
 def _scaffold_template() -> str:
     defaults = _default_values()
-    primary_defaults = PrimaryConfig()
     sections: tuple[tuple[str, ...], ...] = (
         (
             "# Meridian configuration.",
-            "# All values shown are built-in defaults. Uncomment to override.",
+            "# Values shown are built-in defaults unless a comment says otherwise.",
+            "# Uncomment a key, and its [table], to set it.",
             "# Environment variables (MERIDIAN_*) take precedence over file values.",
             "",
             "# -- Execution defaults -----------------------------------------------------",
@@ -390,30 +390,19 @@ def _scaffold_template() -> str:
             "[primary]",
             "# Default agent profile launched when running `meridian` without `-a`.",
             "# Without this, meridian launches with no profile.",
-            '# agent = ""',
-            "# Model override for the primary agent.",
-            '# model = ""',
-            "# Harness override for the primary agent.",
-            '# harness = ""',
-            "# Context compaction threshold for the primary agent (int 1-100).",
-            f"# autocompact = {primary_defaults.autocompact or 65}",
-            "# Effort level for the primary agent.",
-            '# effort = ""',
-            "# Sandbox policy for the primary agent.",
-            '# sandbox = ""',
-            "# Approval mode for the primary agent.",
-            '# approval = ""',
-            "# Timeout for the primary agent (minutes).",
-            f"# timeout = {primary_defaults.timeout or 30.0}",
-            "",
-            "# -- Output streaming -------------------------------------------------------",
-            "[output]",
-            "# Event categories shown while streaming output.",
-            f"# show = {_toml_literal(cast('tuple[str, ...]', defaults['output.show']))}",
-            "# Output verbosity preset (quiet, normal, verbose, debug).",
-            '# verbosity = ""',
-            "# Output format (text, json).",
-            '# format = "text"',
+            '# agent = "product-manager"',
+            "# The rest are unset by default; the values below are examples.",
+            "# The primary's model comes from its agent's models list, or -m for one launch.",
+            "# Compact at this many context tokens (int, 1000 or more).",
+            "# autocompact = 150000",
+            "# Reasoning effort: none, minimal, low, medium, high, xhigh, max, auto.",
+            '# effort = "high"',
+            "# Sandbox: default, read-only, workspace-write, danger-full-access.",
+            '# sandbox = "workspace-write"',
+            "# Approval: default, confirm, auto, never.",
+            '# approval = "confirm"',
+            "# Timeout in minutes.",
+            "# timeout = 60.0",
             "",
             "# -- Idle notifications -----------------------------------------------------",
             "[idle]",
@@ -671,6 +660,7 @@ def config_set_sync(payload: ConfigSetInput) -> ConfigSetOutput:
 
     def edit(text: str) -> tuple[str, None]:
         result = set_scalar_option(text, option=option, value=value)
+        check_config_text(result.text, path=path)
         return result.text, None
 
     mutate_project_config(

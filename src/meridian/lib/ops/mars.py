@@ -65,8 +65,10 @@ class MarsRoute(BaseModel):
     note: str | None = None
     # Only when the list's default was replaced: the default `model` replaces.
     fell_back_from: str | None = None
-    # Why the default was replaced: "no_route" or "cross_family_lab".
+    # Why the default was replaced: "no_route", "model_disabled" or "cross_family_lab".
     fell_back_reason: str | None = None
+    # With "model_disabled": the `disabled-models` entry and the file it is in.
+    fell_back_message: str | None = None
     # Only when no route exists (`harness` is then None): Mars's words for why.
     error: str | None = None
 

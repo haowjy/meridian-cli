@@ -60,7 +60,6 @@ class OutputConfig(ConfigModel):
             value_kind="str",
             file_aliases=(file_alias("output", "format"),),
             env_vars=("MERIDIAN_FORMAT",),
-            command_visible=False,
         ),
     ] = "text"
 
@@ -444,7 +443,6 @@ class PrimaryConfig(ConfigModel):
             "primary.effort",
             value_kind="str",
             file_aliases=(file_alias("primary", "effort"),),
-            command_visible=False,
         ),
     ] = None
     sandbox: Annotated[
@@ -453,7 +451,6 @@ class PrimaryConfig(ConfigModel):
             "primary.sandbox",
             value_kind="str",
             file_aliases=(file_alias("primary", "sandbox"),),
-            command_visible=False,
         ),
     ] = None
     approval: Annotated[
@@ -462,7 +459,6 @@ class PrimaryConfig(ConfigModel):
             "primary.approval",
             value_kind="str",
             file_aliases=(file_alias("primary", "approval"),),
-            command_visible=False,
         ),
     ] = None
     timeout: float | None = None

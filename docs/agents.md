@@ -2,7 +2,7 @@
 
 An agent is a markdown profile: a model list, skills, tool limits and a system prompt. This page
 shows how to see which agents you have, run one on a different model, change which models it
-uses, write a new one, make one the default for `meridian`, and limit what it can do. The
+uses, turn a model off, write a new one, make one the default for `meridian`, and limit what it can do. The
 examples run in the project [getting started](getting-started.md) builds (`meridian-base`), from
 a plain terminal.
 
@@ -179,6 +179,66 @@ Mars's `config/choosing-models.md`, in the docs folder `meridian mars -h` prints
 other fields (`effort`, `sandbox`, `approval`, `network`, `tools`, `append_instructions`) are in the
 [overlay reference](reference/agent-profile.md#overlays-agentsname) and
 [your own instructions](reference/agent-profile.md#your-own-instructions-append_instructions).
+
+## Turn a model off for every agent
+
+When a model shouldn't run at all (its cost, its quality, or a lab you don't want reading your
+code), disable it once instead of editing every agent's list. In your user file it holds in
+every project, and a project can't turn the model back on:
+
+```toml
+# ~/.mars/config.toml
+[settings]
+min_mars_version = "0.52.1"
+disabled-models = [{ model = "neon" }]
+```
+
+```bash
+meridian spawn -m neon -p "Say hi" --dry-run
+```
+
+```
+Spawn setup failed before initialization: model `gemini-4-neon` is disabled by { model = "neon" } in /home/you/.mars/config.toml
+```
+
+`model` takes an alias or a model name. `neon` is an alias `meridian-base` defines, and an alias
+covers every version its pattern takes, not only the one it names today: `gemini-3-neon` is off
+too, on any provider, and so is a later `neon` the alias moves on to. Any other value turns off the
+one model of that name.
+
+Aliases come from packages and config files, so in a project where none defines `neon` the entry
+turns off nothing but a model literally called `neon`. A spawn and `meridian mars sync` warn
+there:
+
+```
+warning: { model = "neon" } in /home/you/.mars/config.toml disables nothing: `neon` is not an alias here, and Mars knows no model of that name
+```
+
+To cover such projects too, match the name itself: `{ model-glob = "gemini-*-neon*" }`. The
+other kinds of entry are `{ lab = "openai" }` (every model that lab made) and
+`{ provider = "openrouter" }` (every route through that provider). Entries in
+`~/.mars/config.toml`, `mars.toml` and `mars.local.toml` add up.
+
+What an agent does when its model is off:
+
+- **Its default is off:** it runs its next backup, and the launch warns.
+  `meridian spawn subagents NAME` says why:
+
+  ```
+  explorer runs on haiku (claude-haiku-5-5) · claude, in place of its default neon   [~/code/app/.mars/agents/explorer.md]
+  neon is off: model `gemini-4-neon` is disabled by { model = "neon" } in /home/you/.mars/config.toml
+  ```
+
+- **A backup is off:** it is left out of the lists. `meridian mars agents show NAME` names it.
+- **Every model on its list is off:** the agent can't run. It never falls back to the
+  harness's default.
+- **It lists no model:** the harness picks its own, which Mars can't check, so the launch warns.
+
+`min_mars_version` stops an older standalone `mars` from skipping the entry: before 0.52.0 it
+ignores `disabled-models`, and 0.52.0 refuses a file with a `model` entry. The list governs what
+Meridian launches and what `meridian mars sync` writes into agent files, not a model you switch to
+inside a running session. Matching rules and edge cases are under "Disable models, labs, or
+providers" in Mars's `config/choosing-models.md`, in the docs folder `meridian mars -h` prints.
 
 ## Write an agent
 

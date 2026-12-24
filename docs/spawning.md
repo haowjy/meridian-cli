@@ -42,6 +42,37 @@ so the launch detaches even when automatic detachment is off.
 Pass `--goal "..."` to state the exit condition the spawn must reach. A goal is a
 checkable end state ("`pytest tests/auth` passes"), not a restatement of the task.
 
+## Attach files and reuse a brief
+
+`-f` puts a file in front of the agent with the launch, so it doesn't spend a turn finding and
+reading it. Repeat it for more; the brief still comes from `--prompt-file` or `-p`:
+
+```bash
+meridian spawn --prompt-file review-brief.md -f src/main.py -f docs
+```
+
+A text file goes in whole, up to 100 KiB. A directory goes in as a tree of its files. A larger or
+binary file is only named, for the agent to read from disk. Relative paths resolve against the
+spawn's task directory, `kb:notes/auth.md` names a file in the knowledge base, and
+`meridian -f` does the same for a primary.
+
+When you send the same task about different things, write the brief once with `{{NAME}}`
+placeholders and fill them at launch:
+
+```markdown
+Review {{AREA}} for {{CONCERN}}.
+Report each finding with its file and line.
+```
+
+```bash
+meridian spawn --prompt-file review-brief.md --prompt-var AREA=src/auth --prompt-var CONCERN="error handling"
+meridian spawn --prompt-file review-brief.md --prompt-var AREA=src/api --prompt-var CONCERN=@concerns.md
+```
+
+`KEY=@FILE` takes the value from a file (not with `--machine`). A placeholder with no value stops
+the launch, naming it, so a half-filled brief never runs. Add `--dry-run --json` and read
+`composed_prompt` to see the filled brief.
+
 ## Choose the agent and model
 
 ```bash
@@ -208,6 +239,14 @@ meridian spawn stats --session p12   # every run in p12's chat
 ```
 
 A reference that names nothing fails with a not-found error rather than printing zero runs.
+
+To find what an earlier spawn concluded, search the reports instead of redoing the work, then
+read the one that matches:
+
+```bash
+meridian spawn report search "rate limit"   # every report in this project
+meridian spawn report show p12
+```
 
 `report search "text" --spawn REF` searches one spawn's reports instead of the project's. Like
 `report show --spawn`, a reference on a saved machine runs the search there, so you can look
@@ -587,11 +626,20 @@ A harness that ends itself with SIGTERM also gives `143`; tell the two apart by 
 
 ## Other flags
 
-`-f FILE` attaches a reference file (repeatable; it does not supply the prompt).
 `--desc "label"` names the spawn in dashboards. `--task-dir PATH` sets the checkout for this
 spawn only ([work.md](work.md)). `--approval`, `--sandbox`, `--network`, `--yolo` set
 permissions for one launch; [reference/agent-profile.md](reference/agent-profile.md) says which
-harness honors which. `meridian spawn -h --advanced` lists every flag.
+harness honors which. `meridian spawn -h` lists every flag.
+
+To let one spawn's shell reach only the hosts its task needs, name them:
+
+```bash
+meridian spawn --prompt-file brief.md --sandbox workspace-write \
+  --network allowlist --network-allow github.com --network-deny gist.github.com
+```
+
+Check the `network:` line of `--dry-run`: how completely a harness enforces the list varies
+([network rules](reference/agent-profile.md#permissions-by-harness)).
 
 A child inherits the caller's sandbox when it leaves the sandbox unset. If it leaves
 network unset, Meridian takes the stricter of the caller's network policy and the
