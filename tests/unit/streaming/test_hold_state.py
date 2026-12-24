@@ -737,6 +737,8 @@ ASK_TEXT: list[
     (EXPIRY, (), False, False, False, ("your reply is this spawn's report", "--long"), ()),
     # A mid-turn expiry keeps #886's nudge: the reply closes nothing there.
     (EXPIRY, (CHILD,), True, True, True, ("spawn done", "Finishing cancels"), ("spawn wait",)),
+    # With nothing running, the turn-end ask has the child check its report against the request.
+    (RESET, (), True, False, False, ("against what you were asked", "is kept", "spawn done"), ()),
     # The turn-end ask keeps its report rule, and loses `spawn wait`.
     (RESET, (CHILD,), True, False, False, ("is kept", "spawn done"), ("spawn wait",)),
 ]

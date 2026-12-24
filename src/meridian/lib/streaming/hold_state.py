@@ -489,11 +489,13 @@ def _running_lines(blockers: Sequence[DiagnosticBlocker]) -> tuple[list[str], li
     return descendants, tasks, awaiting
 
 
-_REARM_FORMS = (
-    '`meridian spawn rearm --reason "..."`. The next check comes 270 s after you go idle; '
+_REARM_COMMAND = '`meridian spawn rearm --reason "..."`.'
+_NEXT_CHECK = (
+    "The next check comes 270 s after you go idle; "
     "add `--long` for a wait Meridian cannot see, such as remote CI, and it comes at the "
     "idle limit."
 )
+_REARM_FORMS = f"{_REARM_COMMAND} {_NEXT_CHECK}"
 
 
 def _unread_line(wake: Sequence[FinishedChild]) -> str:
@@ -576,11 +578,25 @@ def _ask_body(
         details.append(f"Background tasks are still running: {'; '.join(tasks)}.")
     if awaiting:
         details.append("Background tasks finished, but their follow-up result is pending.")
+    replied = has_candidate and not skips_ask and not wake
+    if replied and not details:
+        # Asked only "are you finished?", some models close on a report that lists work they
+        # never tried, so this has them check the report against the request.
+        return (
+            "Before this spawn closes, check your previous report against what you were asked "
+            "to do. If any requested item has no result and nothing blocks it, run "
+            f"{_REARM_COMMAND} Do that work now; a list of unrun items is not a finished task. "
+            "If you are still waiting on background work or a child spawn, rearm instead of "
+            "closing. If your previous report gives a result or specific blocker for every item "
+            "and no work is still in progress, run `meridian spawn done` and end the turn. Your "
+            f"previous reply is kept as this spawn's report. {_NEXT_CHECK} Then finish with a "
+            "complete report."
+        )
     if details:
         message = " ".join(details) + " "
     else:
         message = "Before this spawn closes, confirm whether you are actually finished. "
-    if has_candidate and not skips_ask and not wake:
+    if replied:
         message += (
             "Your previous reply is kept as this spawn's report. If it is the final report, "
             "run `meridian spawn done` and end the turn. "
