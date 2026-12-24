@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.8] - 2026-12-24
+
+### Changed
+- Meridian installs [Mars 0.52.1](https://github.com/haowjy/mars-agents/releases/tag/v0.52.1). `[settings] disabled-models` now takes `{ model = "neon" }`: an alias turns off every version its pattern takes. See [how to turn a model off](https://github.com/haowjy/meridian-cli/blob/main/docs/agents.md#turn-a-model-off-for-every-agent).
+- `meridian config show` lists `primary.effort`, `primary.sandbox`, `primary.approval` and `output.format`.
+- The docs teach prompt variables, reference files, shell completion, artifact sharing, the document checks and your own checkout for a git context.
+
+### Fixed
+- `meridian config set` refuses a value that would stop the config from loading, such as `primary.effort bogus`, instead of writing it.
+- `meridian spawn subagents NAME` says why an agent's disabled default model was replaced.
+- `[git."<url>"]` in your user config works without an "Ignoring unknown Meridian config key 'git'" warning.
+- Every commented line in the `meridian.toml` that `meridian init` writes now loads when uncommented, and keys nothing reads are gone.
+- `meridian streaming serve` says it is deprecated, not that it was removed in 0.31.0.
+
 ## [0.43.7] - 2026-12-24
 
 ### Added
