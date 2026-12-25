@@ -1,4 +1,6 @@
+pub mod acp;
 pub mod claude;
+pub mod codex;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -28,12 +30,18 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub session: NativeSession,
+    pub replace_system_prompt_file: Option<PathBuf>,
     pub system_prompt_file: Option<PathBuf>,
     pub agent: Option<String>,
     pub permission_mode: PermissionMode,
+    pub permission_prompt_stdio: bool,
+    pub include_partial_messages: bool,
     pub tools: Option<Vec<String>>,
+    pub allowed_tools: Vec<String>,
     pub disallowed_tools: Vec<String>,
     pub mcp_config: Option<PathBuf>,
+    pub strict_mcp_config: bool,
+    pub setting_sources: Option<String>,
     pub settings_file: Option<PathBuf>,
     pub lockdown_dir: Option<PathBuf>,
     pub prompt_cache: PromptCache,
@@ -217,6 +225,11 @@ pub enum HolderAction {
 pub enum HarnessEvent {
     #[serde(rename = "native.bound")]
     NativeBound { native_id: String },
+    #[serde(rename = "models.discovered")]
+    ModelsDiscovered {
+        models: Vec<String>,
+        model_names: BTreeMap<String, String>,
+    },
     #[serde(rename = "turn.started")]
     TurnStarted { intent: Option<IntentId> },
     #[serde(rename = "phase")]

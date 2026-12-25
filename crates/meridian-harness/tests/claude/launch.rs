@@ -10,12 +10,18 @@ fn request(session: NativeSession) -> LaunchRequest {
         model: Some("claude-haiku-5-5".into()),
         effort: Some("high".into()),
         session,
+        replace_system_prompt_file: None,
         system_prompt_file: Some("/state/runs/1/system-prompt.md".into()),
         agent: Some("coder".into()),
         permission_mode: PermissionMode::Default,
+        permission_prompt_stdio: true,
+        include_partial_messages: false,
         tools: Some(vec!["Read".into(), "Write".into()]),
+        allowed_tools: Vec::new(),
         disallowed_tools: vec!["WebFetch".into()],
         mcp_config: Some("/state/runs/1/mcp.json".into()),
+        strict_mcp_config: false,
+        setting_sources: None,
         lockdown_dir: None,
         settings_file: Some("/state/runs/1/settings.json".into()),
         prompt_cache: PromptCache::FiveMinutes,
@@ -121,4 +127,63 @@ fn a_resume_names_the_native_session_and_a_bare_request_adds_only_the_mode() {
     );
     assert!(recipe.env.is_empty());
     assert_eq!(recipe.cache_ttl_secs, None);
+}
+
+#[test]
+fn flow_writer_login_launch_isolates_tools_and_preserves_keychain_auth() {
+    let recipe = plan_launch(&LaunchRequest {
+        cwd: "/work/ws".into(),
+        model: None,
+        effort: None,
+        session: NativeSession::New { id: None },
+        replace_system_prompt_file: Some("/run/flow/sessions/thr_1/system-prompt.md".into()),
+        system_prompt_file: None,
+        agent: None,
+        permission_mode: PermissionMode::DontAsk,
+        permission_prompt_stdio: false,
+        include_partial_messages: true,
+        tools: Some(Vec::new()),
+        allowed_tools: vec!["mcp__flow__*".into()],
+        disallowed_tools: Vec::new(),
+        mcp_config: Some("/run/flow/sessions/thr_1/mcp-config.json".into()),
+        strict_mcp_config: true,
+        setting_sources: Some(String::new()),
+        settings_file: None,
+        lockdown_dir: None,
+        prompt_cache: PromptCache::HarnessDefault,
+        autocompact_pct: None,
+        account_dir: None,
+    });
+    let args = argv(&recipe.argv);
+    assert_eq!(
+        args,
+        [
+            "claude",
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--system-prompt-file",
+            "/run/flow/sessions/thr_1/system-prompt.md",
+            "--setting-sources",
+            "",
+            "--mcp-config",
+            "/run/flow/sessions/thr_1/mcp-config.json",
+            "--strict-mcp-config",
+            "--permission-mode",
+            "dontAsk",
+            "--tools",
+            "",
+            "--allowedTools",
+            "mcp__flow__*",
+        ]
+    );
+    assert!(!args.contains(&"--append-system-prompt-file"));
+    assert!(!args.contains(&"--bare"));
+    assert!(!args.contains(&"--permission-prompt-tool"));
+    assert!(!recipe.env.contains_key("CLAUDE_CONFIG_DIR"));
+    assert_eq!(recipe.env_remove, ["CLAUDECODE"]);
 }

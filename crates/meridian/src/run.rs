@@ -262,7 +262,7 @@ impl Run {
                             if let Some(identity) = self.identity.take() {
                                 self.work =
                                     Some(Work::Sweep(tokio::task::spawn_blocking(move || {
-                                        identity.sweep()
+                                        holder::sweep(&identity)
                                     })));
                             } else {
                                 // The holder lets the harness exec only after logging its
@@ -867,7 +867,7 @@ fn read_batch(path: PathBuf, reader: Option<Reader>, through: Option<u64>) -> Re
         if through.is_some_and(|seq| reader.seq == seq) {
             return Ok((Some(reader), records, true));
         }
-        let Some(record) = reader.next()? else {
+        let Some(record) = reader.next_record()? else {
             return Ok((Some(reader), records, true));
         };
         records.push_back(record);

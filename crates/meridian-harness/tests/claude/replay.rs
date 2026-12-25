@@ -458,3 +458,160 @@ fn unreadable_lines_are_counted_and_change_nothing() {
     assert_eq!(daemon.machine.totals(), before.totals());
     assert!(!daemon.machine.turn_active());
 }
+
+#[test]
+fn flow_partial_stream_replays_four_turns_without_duplicate_text() {
+    use meridian_harness::{StreamKind, TurnOutcome};
+
+    let daemon = play(&fixture("flow-partial-stream"));
+    assert_eq!(daemon.machine.ignored(), Default::default());
+    assert!(daemon.machine.exited());
+    assert_eq!(daemon.machine.totals().turns, 4);
+
+    // Split events into per-turn slices (from TurnStarted through TurnEnded).
+    let events: Vec<&HarnessEvent> = daemon
+        .outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::Event(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::AskOpened { .. })),
+        "dontAsk + allowedTools should produce zero asks"
+    );
+
+    let mut turns: Vec<Vec<&HarnessEvent>> = Vec::new();
+    let mut current: Option<Vec<&HarnessEvent>> = None;
+    for event in &events {
+        if matches!(event, HarnessEvent::TurnStarted { .. }) {
+            current = Some(vec![*event]);
+        } else if let Some(buf) = &mut current {
+            buf.push(*event);
+            if matches!(event, HarnessEvent::TurnEnded { .. }) {
+                turns.push(current.take().unwrap());
+            }
+        }
+    }
+    assert_eq!(turns.len(), 4);
+
+    fn text_deltas<'a>(turn: &[&'a HarnessEvent]) -> Vec<&'a str> {
+        turn.iter()
+            .filter_map(|e| match e {
+                HarnessEvent::Stream {
+                    kind: StreamKind::Text,
+                    text,
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Turn 1: partial text deltas without duplication on the subsequent assistant line.
+    assert_eq!(text_deltas(&turns[0]), ["PONG1 ", "7429"]);
+    assert!(matches!(
+        turns[0].last(),
+        Some(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Ok,
+            final_text: Some(text),
+            ..
+        }) if text == "PONG1 7429"
+    ));
+
+    // Turn 2: MCP tool call executes without asks, then streams text deltas without duplication.
+    assert!(turns[1].iter().any(|e| matches!(
+        e,
+        HarnessEvent::ToolStart { name, .. } if name == "mcp__flow__ping"
+    )));
+    assert!(turns[1].iter().any(|e| matches!(
+        e,
+        HarnessEvent::ToolEnd {
+            is_error: false,
+            ..
+        }
+    )));
+    let turn2_streamed: String = text_deltas(&turns[1]).concat();
+    assert!(turn2_streamed.starts_with("The ping tool returned `{\"pong\":true}`."));
+    assert!(matches!(
+        turns[1].last(),
+        Some(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Ok,
+            final_text: Some(text),
+            ..
+        }) if text == &turn2_streamed
+    ));
+
+    // Turn 3: partial text delta before interrupt, no duplicate on aborted assistant, ends Interrupted.
+    assert_eq!(text_deltas(&turns[2]), ["1. The sun"]);
+    assert!(matches!(
+        turns[2].last(),
+        Some(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Interrupted,
+            ..
+        })
+    ));
+    assert_eq!(
+        daemon
+            .machine
+            .intent_state(&IntentRef::Interrupt(IntentId("req-int-1".into()))),
+        Some(IntentState::Accepted)
+    );
+
+    // Turn 4: warm follow-up after Turn 3's late `cancelled` lifecycle event.
+    assert_eq!(text_deltas(&turns[3]), ["AFTER_INTER", "RUPT"]);
+    assert!(matches!(
+        turns[3].last(),
+        Some(HarnessEvent::TurnEnded {
+            outcome: TurnOutcome::Ok,
+            final_text: Some(text),
+            ..
+        }) if text == "AFTER_INTERRUPT"
+    ));
+}
+
+#[test]
+fn thinking_deltas_stream_reasoning_without_duplicating_assistant_and_skip_subagents() {
+    use meridian_harness::StreamKind;
+
+    let mut daemon = Daemon::default();
+    daemon.intend(Intent::SendTurn {
+        id: IntentId("t1".into()),
+        text: "think".into(),
+    });
+    for line in [
+        r#"{"type":"command_lifecycle","command_uuid":"t1","state":"queued"}"#,
+        r#"{"type":"command_lifecycle","command_uuid":"t1","state":"started"}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":1,"output_tokens":1}}}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1 "}}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 2"}}}"#,
+        // Subagent stream event must be skipped completely.
+        r#"{"type":"stream_event","parent_tool_use_id":"toolu_sub","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"subagent noise"}}}"#,
+        // Full assistant line for msg_1 must NOT duplicate the streamed thinking block.
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","content":[{"type":"thinking","thinking":"step 1 step 2"}],"usage":{"input_tokens":1,"output_tokens":5}}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_stop","index":0}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_delta","usage":{"input_tokens":1,"output_tokens":10}}}"#,
+        r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"message_stop"}}"#,
+    ] {
+        daemon.record(LogRecord::Stdout(line.into()));
+    }
+    assert_eq!(daemon.machine.ignored(), Default::default());
+    let streams: Vec<(StreamKind, &str)> = daemon
+        .outputs
+        .iter()
+        .filter_map(|o| match o {
+            Output::Event(HarnessEvent::Stream { kind, text }) => Some((*kind, text.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        streams,
+        [
+            (StreamKind::Reasoning, "step 1 "),
+            (StreamKind::Reasoning, "step 2"),
+        ]
+    );
+}

@@ -1,0 +1,181 @@
+name: Release meridian-flow
+
+on:
+  push:
+    tags: ["meridian-flow-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. meridian-flow-v0.1.0)"
+        required: false
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: release-meridian-flow-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            ext: tar.gz
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            ext: tar.gz
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            ext: tar.gz
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            ext: zip
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build meridian-flow and meridian-hold
+        run: cargo build --release --locked --target ${{ matrix.target }} -p meridian-flow -p meridian-hold
+
+      - name: Apple codesign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_DEVELOPER_ID: ${{ secrets.APPLE_DEVELOPER_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [ -z "${APPLE_DEVELOPER_ID:-}" ]; then
+            echo "APPLE_DEVELOPER_ID not set; skipping macOS codesign."
+            exit 0
+          fi
+          BIN_DIR="target/${{ matrix.target }}/release"
+          codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID" "$BIN_DIR/meridian-flow"
+          codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID" "$BIN_DIR/meridian-hold"
+          if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+            zip -j notarize.zip "$BIN_DIR/meridian-flow" "$BIN_DIR/meridian-hold"
+            xcrun notarytool submit notarize.zip \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+              --wait
+            rm -f notarize.zip
+          fi
+
+      - name: Azure Trusted Signing (Windows)
+        if: runner.os == 'Windows'
+        env:
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERT_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
+        shell: pwsh
+        run: |
+          if (-not $env:AZURE_SIGNING_ENDPOINT) {
+            Write-Host "AZURE_SIGNING_ENDPOINT not set; skipping Windows signing."
+            exit 0
+          }
+          Write-Host "Signing Windows binaries with Azure Trusted Signing ($env:AZURE_SIGNING_ENDPOINT)..."
+          $BinDir = "target/${{ matrix.target }}/release"
+          signtool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 `
+            "$BinDir/meridian-flow.exe" "$BinDir/meridian-hold.exe"
+
+      - name: Package Unix tarball and raw binaries
+        if: matrix.ext == 'tar.gz'
+        run: |
+          mkdir -p dist
+          BIN_DIR="target/${{ matrix.target }}/release"
+          tar -czf "dist/meridian-flow-${{ matrix.target }}.tar.gz" \
+            -C "$BIN_DIR" meridian-flow meridian-hold
+          cp "$BIN_DIR/meridian-flow" "dist/meridian-flow-${{ matrix.target }}"
+          cp "$BIN_DIR/meridian-hold" "dist/meridian-hold-${{ matrix.target }}"
+
+      - name: Package Windows zip and raw binaries
+        if: matrix.ext == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $BinDir = "target/${{ matrix.target }}/release"
+          Compress-Archive -Path "$BinDir/meridian-flow.exe", "$BinDir/meridian-hold.exe" `
+            -DestinationPath "dist/meridian-flow-${{ matrix.target }}.zip" -Force
+          Copy-Item -Path "$BinDir/meridian-flow.exe" -Destination "dist/meridian-flow-${{ matrix.target }}.exe" -Force
+          Copy-Item -Path "$BinDir/meridian-hold.exe" -Destination "dist/meridian-hold-${{ matrix.target }}.exe" -Force
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: meridian-flow-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-artifacts
+        run: |
+          sha256sum meridian-flow-* meridian-hold-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Generate per-target update manifests
+        working-directory: release-artifacts
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${RELEASE_TAG#meridian-flow-v}"
+          BASE_URL="https://github.com/${REPO}/releases/download/${RELEASE_TAG}"
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            EXT=""
+            if [ "$TARGET" = "x86_64-pc-windows-msvc" ]; then
+              EXT=".exe"
+            fi
+            FLOW_BIN="meridian-flow-${TARGET}${EXT}"
+            HOLD_BIN="meridian-hold-${TARGET}${EXT}"
+            FLOW_SHA="$(sha256sum "$FLOW_BIN" | awk '{print $1}')"
+            HOLD_SHA="$(sha256sum "$HOLD_BIN" | awk '{print $1}')"
+            jq -n \
+              --arg version "$VERSION" \
+              --arg url "${BASE_URL}/${FLOW_BIN}" \
+              --arg sha256 "$FLOW_SHA" \
+              --arg holder_url "${BASE_URL}/${HOLD_BIN}" \
+              --arg holder_sha256 "$HOLD_SHA" \
+              '{version: $version, url: $url, sha256: $sha256, holder_url: $holder_url, holder_sha256: $holder_sha256}' \
+              > "manifest-${TARGET}.json"
+            cat "manifest-${TARGET}.json"
+          done
+
+      - name: Publish GitHub Release
+        if: startsWith(env.RELEASE_TAG, 'meridian-flow-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" release-artifacts/* \
+            --latest=false \
+            --title "$RELEASE_TAG" \
+            --generate-notes \
+            --repo "${{ github.repository }}"

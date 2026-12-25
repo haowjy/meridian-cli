@@ -1,0 +1,15 @@
+pub mod auth;
+pub mod config;
+pub mod driver;
+pub mod hook_guard;
+pub mod keychain;
+pub mod local_llm;
+pub mod mcp_proxy;
+pub mod model_discovery;
+pub mod outbox;
+pub mod protocol;
+pub mod service;
+pub mod session;
+pub mod updater;
+pub mod workspace;
+pub mod ws;

@@ -36,3 +36,4 @@ libc.workspace = true
 uuid.workspace = true
 toml.workspace = true
 meridian-harness = { path = "../meridian-harness" }
+meridian-hold-client = { path = "../meridian-hold-client" }

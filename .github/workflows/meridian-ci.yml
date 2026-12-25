@@ -98,9 +98,43 @@ jobs:
             exit 1
           fi
 
-      # Members that claim to build on Windows; checked, not linked or tested.
+      # `rust-windows` builds the other members that claim Windows. This one is checked, not
+      # linked or tested.
       - name: Windows compile check
-        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold -p meridian-harness -p meridian
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian
+
+  rust-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Lint
+        run: cargo clippy --locked -p meridian-hold -p meridian-hold-client -p meridian-harness -p meridian-flow --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked -p meridian-hold -p meridian-hold-client -p meridian-harness -p meridian-flow
+
+      - name: meridian-hold has no dependencies
+        shell: bash
+        run: |
+          tree=$(cargo tree --locked -p meridian-hold --edges normal --prefix none --target all)
+          if [ "$(printf '%s\n' "$tree" | wc -l)" -ne 1 ]; then
+            echo "::error::meridian-hold must have no dependencies:"
+            printf '%s\n' "$tree"
+            exit 1
+          fi
 
   rust-crash-matrix:
     runs-on: ubuntu-latest
