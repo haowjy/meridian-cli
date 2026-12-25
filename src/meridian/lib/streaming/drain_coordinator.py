@@ -12,6 +12,7 @@ from meridian.lib.streaming.drain_teardown import (
 
 if TYPE_CHECKING:
     from meridian.lib.core.clock import Clock
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import RawHarnessEvent
     from meridian.lib.harness.semantics import NormalizedHarnessEvent, TerminalEventOutcome
     from meridian.lib.state.spawn_signals import SpawnSignalKind
@@ -19,8 +20,6 @@ if TYPE_CHECKING:
     from meridian.lib.streaming.spawn_session import DrainOutcome
 
 
-# What a terminal event does to the retained report text.
-ReportStep = Literal["capture", "add", "clear", "keep"]
 type DrainStep = RawHarnessEvent | Literal["aux", "timeout", "eof"]
 
 

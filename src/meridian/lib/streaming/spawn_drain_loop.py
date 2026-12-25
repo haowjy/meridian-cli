@@ -16,7 +16,6 @@ from meridian.lib.streaming.drain_coordinator import (
     DrainLoopDecision,
     DrainPlan,
     DrainTerminalDecision,
-    ReportStep,
 )
 from meridian.lib.streaming.drain_policy import DrainAction
 from meridian.lib.streaming.drain_wait import (
@@ -28,6 +27,7 @@ from meridian.lib.streaming.drain_wait import (
 from meridian.lib.streaming.spawn_session import DrainOutcome, SpawnSession
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import HarnessConnection
     from meridian.lib.harness.semantics import NormalizedHarnessEvent, TerminalEventOutcome
     from meridian.lib.observability.debug_tracer import DebugTracer
@@ -40,7 +40,7 @@ PublishTerminal = Callable[
 FanOutEvent = Callable[[SpawnId, "NormalizedHarnessEvent"], None]
 FanOutTurnBoundary = Callable[[SpawnId, "TerminalEventOutcome"], Awaitable[None]]
 RunEventHooks = Callable[[SpawnId, RawHarnessEvent], None]
-UpdateReport = Callable[[SpawnId, ReportStep], None]
+type UpdateReport = Callable[[SpawnId, ReportStep], None]
 
 
 def _ignore_report(spawn_id: SpawnId, step: ReportStep) -> None:

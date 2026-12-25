@@ -38,7 +38,6 @@ from meridian.lib.streaming.descendant_evidence import (
     DescendantRefreshOwner,
     ReconciledDescendantEvidence,
 )
-from meridian.lib.streaming.drain_coordinator import ReportStep
 from meridian.lib.streaming.hold_state import (
     BACKEND_DEAD_OUTCOME,
     NATIVE_WAKE_SETTLE_SECONDS,
@@ -65,6 +64,7 @@ from meridian.lib.streaming.rearm_window import RearmWindow
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import RawHarnessEvent
     from meridian.lib.harness.connections.resident_backend import ResidentBackendControl
 
@@ -255,7 +255,7 @@ class _HoldProfile:
                 and not context.directives.rearm
             )
             if only_checked:
-                self._turn_report = "keep"
+                self._turn_report = "skip_reply"
             else:
                 self._turn_report = "add" if self._state.report_kept else "capture"
         step = decide(

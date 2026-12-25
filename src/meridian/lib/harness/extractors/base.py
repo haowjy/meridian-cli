@@ -22,6 +22,8 @@ from meridian.lib.state.native_identity import NativeKey
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
+    from meridian.lib.harness.attempt_facts import ReportStep
+
 ExtractorSpecT = TypeVar("ExtractorSpecT", bound=ResolvedLaunchSpec, covariant=True)
 
 
@@ -102,11 +104,8 @@ class AttemptFold:
         self.facts.set_text(text)
         self.text_source = source
 
-    def capture_completion_candidate(self, *, add: bool = False) -> None:
-        self.facts.capture_completion_candidate(add=add)
-
-    def clear_completion_candidate(self) -> None:
-        self.facts.clear_completion_candidate()
+    def update_report(self, step: ReportStep) -> None:
+        self.facts.update_report(step)
 
     def fold_stdout(self, path: Path, harness_id: str) -> None:
         """Captured black-box JSONL uses exactly the live fold and isolation boundary."""

@@ -40,7 +40,7 @@ from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
 )
-from meridian.lib.streaming.drain_coordinator import DrainPlan, ReportStep
+from meridian.lib.streaming.drain_coordinator import DrainPlan
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.drain_policy import TURN_BOUNDARY_EVENT_TYPE
 from meridian.lib.streaming.spawn_dispatch import dispatch_start
@@ -58,6 +58,7 @@ ControlServerFactory = Callable[[SpawnId, Path, "SpawnManager"], ControlSocketSe
 
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import (
         ConnectionConfig,
         HarnessConnection,
@@ -640,14 +641,9 @@ class SpawnManager:
         if step == "keep":
             return
         for hook in self._event_hooks.get(spawn_id, ()):
-            if step == "clear":
-                clear = getattr(hook, "clear_completion_candidate", None)
-                if callable(clear):
-                    clear()
-                continue
-            capture = getattr(hook, "capture_completion_candidate", None)
-            if callable(capture):
-                capture(add=step == "add")
+            update = getattr(hook, "update_report", None)
+            if callable(update):
+                update(step)
 
     async def shutdown(
         self,
