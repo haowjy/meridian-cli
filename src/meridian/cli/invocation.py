@@ -165,4 +165,5 @@ __all__ = [
     "emit_error",
     "get_global_options",
     "invocation_scope",
+    "placed_by_session",
 ]

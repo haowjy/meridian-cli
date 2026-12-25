@@ -92,7 +92,7 @@ When you launch a session in a project and a package has a newer release that it
 
 ```text
 $ meridian -a tech-lead
-Mars package updates:
+Mars package updates in /home/me/my-project:
   meridian-base v0.35.10 → v0.35.11
 Upgrade before launching? [Y/n]
 ```
@@ -101,8 +101,9 @@ Enter upgrades: you see what `meridian mars upgrade` prints, and the session sta
 agents and skills (one you continue keeps the agent prompt it started with). `n` keeps the locked
 versions, and the next launch asks again. With nothing newer there is no question, but a launch
 still runs `meridian mars sync` when there is something to install: a package someone added to
-`mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`. When
-nothing changed, it prints nothing.
+`mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`. That
+sync comes before any question, so after such an edit you are asked about newer releases at the
+next launch. When nothing changed, the launch leaves nothing on screen.
 
 That check does not see a file deleted from a harness folder such as `.claude/`, a new entry in
 `targets`, or a change to `[settings.native_agents]`. Run `meridian mars sync` after one of those.
@@ -111,10 +112,12 @@ Ctrl-C skips whichever step is running, and the launch goes on. It also goes on 
 for example offline. If Ctrl-C stopped an upgrade that was already writing files, say yes at the next
 launch to finish it.
 
-Choose how far a launch goes with `primary.auto_update`:
+Choose how far a launch goes with `primary.auto_update`, in a `meridian.toml` beside the project's
+`mars.toml`:
 
-```bash
-meridian config set primary.auto_update sync    # this project; "upgrade", "sync" or "off"
+```toml
+[primary]
+auto_update = "sync"    # or "upgrade", "off"
 ```
 
 - `upgrade` (the default) suits a project where you want new releases as they come out. An upgrade
@@ -125,7 +128,7 @@ meridian config set primary.auto_update sync    # this project; "upgrade", "sync
 - `off` suits a project whose installed files you manage yourself, or a slow connection. Run
   `meridian mars sync` or `meridian mars upgrade` when you want them.
 
-To set it for all your projects, put `auto_update = "sync"` under `[primary]` in
+It holds in the project's subfolders too. To set it for all your projects, put the same lines in
 `~/.meridian/config.toml`; a project's own value wins. An upgrade also changes the agents and
 skills of sessions already open in the same checkout. Packages you installed for yourself with
 `--user` are not checked: run `meridian mars --user upgrade`.

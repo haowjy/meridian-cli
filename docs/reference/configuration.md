@@ -246,7 +246,7 @@ strict permission mode may refuse to read them.
 
 | Value | Before the harness starts |
 | --- | --- |
-| `upgrade` (default) | Check what `meridian mars upgrade` would change. If it would move a package, ask to run it, and run `meridian mars sync` if you say no. If it finds only other changes, run the sync. If it finds none, or can't finish, run nothing |
+| `upgrade` (default) | Check what `meridian mars upgrade` would change. If it would only move packages to newer versions, ask to run it, and run `meridian mars sync` if you say no. If a sync has something to install, run the sync without asking. If nothing would change, or the check can't finish, run nothing |
 | `sync` | Run `meridian mars sync` every time; never look for newer versions |
 | `off` | Neither |
 
@@ -257,14 +257,15 @@ auto_update = "sync"
 ```
 
 [Keep packages up to date](../getting-started.md#keep-packages-up-to-date) shows the question and
-says when to pick each value. It does not apply to spawns, to a launch an agent makes, to
+says when to pick each value. The value comes from the project whose `mars.toml` is used, so it also
+holds in that project's subfolders. It does not apply to spawns, to a launch an agent makes, to
 `--dry-run`, or without a terminal to ask on (`--no-input` included); `--yes` answers yes. Mars's
-output goes to stderr, so a launch's stdout stays parseable. The `upgrade` check gives up after 10
-seconds, and it [misses a few changes](../getting-started.md#keep-packages-up-to-date) that a sync
-would install. It says nothing when a package source can't be reached or refuses access, which
-`meridian doctor` reports, and prints one line when the versions in `mars.toml` conflict. In every
-mode, any launch still runs a sync when the last one was made by another Meridian version or with
-another `spawn.builtin_agents`.
+output goes to stderr, so a launch's stdout stays parseable. The `upgrade` check shows one line
+while it runs and gives up after 10 seconds, and it [misses a few
+changes](../getting-started.md#keep-packages-up-to-date) that a sync would install. It says nothing
+when a package source can't be reached or refuses access, which `meridian doctor` reports, and
+prints one line when the versions in `mars.toml` conflict. In every mode, any launch still runs a
+sync when the last one was made by another Meridian version or with another `spawn.builtin_agents`.
 
 ### Ignoring direnv during harness launches
 
