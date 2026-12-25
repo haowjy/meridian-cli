@@ -8,6 +8,7 @@ launch's stdout may be parsed.
 
 from __future__ import annotations
 
+import select
 import subprocess
 import sys
 from collections.abc import Generator
@@ -34,6 +35,9 @@ from meridian.lib.platform.launch_gate import LaunchGate
 # Every launch by hand waits for the check. It takes about half a second online and
 # fails at once with no network; only a network that swallows packets reaches the limit.
 _CHECK_TIMEOUT_SECONDS = 10
+
+# A launch nobody is watching must still start.
+_ANSWER_TIMEOUT_SECONDS = 15
 
 # Mars's exit code for a source, I/O, HTTP or git failure; 2 is a config or resolution error.
 _MARS_SOURCE_FAILURE = 3
@@ -233,8 +237,8 @@ def _run_unattended(
 
 
 def _confirm(root: Path, moves: tuple[_Move, ...]) -> bool:
-    """Enter means yes, and so does ``--yes``. Ctrl-C and Ctrl-D mean no: they skip the upgrade,
-    not the launch."""
+    """Enter means yes, and so does ``--yes``. Ctrl-C, Ctrl-D and no answer in time mean no: they
+    skip the upgrade, not the launch."""
 
     _say(f"Mars package updates in {root}:")
     for move in moves:
@@ -243,10 +247,19 @@ def _confirm(root: Path, moves: tuple[_Move, ...]) -> bool:
         return True
     while True:
         # Keys pressed before the question are not an answer to it.
-        with suppress(OSError, termios.error):
-            termios.tcflush(sys.stdin, termios.TCIFLUSH)
-        print("Upgrade before launching? [Y/n] ", end="", file=sys.stderr, flush=True)
+        _discard_typed_keys()
+        print(
+            f"Upgrade before launching? [Y/n] (no in {_ANSWER_TIMEOUT_SECONDS}s) ",
+            end="",
+            file=sys.stderr,
+            flush=True,
+        )
         try:
+            if not select.select([sys.stdin], [], [], _ANSWER_TIMEOUT_SECONDS)[0]:
+                # An answer typed without Enter would otherwise reach the harness.
+                _discard_typed_keys()
+                _say("\nNo answer, so the launch goes on without the upgrade.")
+                return False
             line = sys.stdin.readline()
         except KeyboardInterrupt:
             line = ""
@@ -258,6 +271,11 @@ def _confirm(root: Path, moves: tuple[_Move, ...]) -> bool:
             return True
         if answer in ("n", "no"):
             return False
+
+
+def _discard_typed_keys() -> None:
+    with suppress(OSError, termios.error):
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
 
 
 __all__ = ["update_packages"]
