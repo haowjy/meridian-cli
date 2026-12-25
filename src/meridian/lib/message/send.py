@@ -27,6 +27,7 @@ from meridian.lib.core.refs import RefAmbiguous, RefNotFound, is_chat_id, is_spa
 from meridian.lib.harness.injected_marker import MARKER
 from meridian.lib.inbox.filing import FilingOptions, file_from_command
 from meridian.lib.inbox.store import MESSAGE_ID, InboxError
+from meridian.lib.machines.ask import UPDATE_THERE
 from meridian.lib.machines.call import (
     MESSAGE_LIMIT_SECONDS,
     Buffered,
@@ -500,7 +501,8 @@ def _delivered_or_failed(
             wait_command=wait_command if isinstance(wait_command, str) else None,
         )
     error = json_object(parsed.get("error")) or {}
-    text = error.get("text")
+    given = error.get("text")
+    text = given.strip() if isinstance(given, str) and given.strip() else "unknown error"
     kind = error_kind(error.get("kind"), unknown="maybe_delivered")
     recovery = None
     retry = None
@@ -552,9 +554,16 @@ def _delivered_or_failed(
                     )
                 ),
             )
+            # Only a finished spawn's `not_running` has a `resume`.
+            if kind == "not_running" and resume and plan.get("wakes_finished") is not True:
+                text = (
+                    f"{text} {machine} runs an older Meridian ({answer.version}), where a message "
+                    f"can't wake a finished spawn, even with `--wake`: {UPDATE_THERE} and send it "
+                    "again, or continue the spawn yourself."
+                )
     return Failed(
         kind,
-        text.strip() if isinstance(text, str) and text.strip() else "unknown error",
+        text,
         receiver,
         recovery,
         retry,

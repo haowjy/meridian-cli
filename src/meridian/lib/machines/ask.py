@@ -14,6 +14,8 @@ from meridian.lib.machines.results import Answered, NotSent, Unanswered
 from meridian.lib.state.saved_machines import SavedMachine
 from meridian.lib.utils.json_shapes import json_object
 
+UPDATE_THERE = "update it there (`uv tool install --upgrade meridian-cli`)"
+
 # An error kind is a short word: what the other side sends is not trusted to be one.
 _KIND_RE = re.compile(r"[a-z_]{1,32}")
 
@@ -61,7 +63,7 @@ def ask_machine(target: SavedMachine, argv: Sequence[str]) -> dict[str, object]:
                 kind,
                 (
                     f"{target.name} runs Meridian {result.version}, {machine_label()} {__version__}"
-                    f": update it there (`uv tool install --upgrade meridian-cli`). {command}"
+                    f": {UPDATE_THERE}. {command}"
                     f" said: {text[:300]}"
                 ),
             )
@@ -147,4 +149,4 @@ def _error(answer: Answered) -> tuple[str, str]:
     return "failed", answer.stderr.strip() or answer.stdout.strip() or f"exit status {answer.exit}"
 
 
-__all__ = ["ask_machine", "call_failure"]
+__all__ = ["UPDATE_THERE", "ask_machine", "call_failure"]
