@@ -645,14 +645,22 @@ fn gate_leftover_tools_are_listed_and_not_killed() {
         listed += leftovers.len();
         maybe_missed += usize::from(incomplete);
         let found: Vec<u32> = leftovers.iter().map(|it| it.pid).collect();
-        assert_eq!(
-            found,
-            if mode == "spawn-child" {
-                vec![tool]
-            } else {
-                vec![]
-            }
-        );
+        if mode == "spawn-sip-child" {
+            // SIP hides `/bin/sleep`'s environment on normal Macs; CI runners with SIP off show it.
+            assert!(
+                found == vec![tool] || (found.is_empty() && incomplete),
+                "unexpected SIP leftover result: found={found:?}, incomplete={incomplete}"
+            );
+        } else {
+            assert_eq!(
+                found,
+                if mode == "spawn-child" {
+                    vec![tool]
+                } else {
+                    vec![]
+                }
+            );
+        }
         assert!(incomplete || (mode == "spawn-child" && !cfg!(target_os = "macos")));
         scene.conversation_opens("a2");
         assert!(alive(tool));
