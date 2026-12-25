@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -53,9 +53,14 @@ struct Call(Mutex<CallState>);
 
 #[derive(Default)]
 struct CallState {
-    pid: Option<libc::pid_t>,
+    child: Option<Child>,
     /// Someone owns the reply: the call finished or was cancelled.
     ended: bool,
+}
+
+struct OutputPipes {
+    stdout: Option<ChildStdout>,
+    stderr: Option<ChildStderr>,
 }
 
 impl Call {
@@ -66,9 +71,8 @@ impl Call {
             return false;
         }
         state.ended = true;
-        if let Some(pid) = state.pid {
-            // SAFETY: a pid in the state has not been reaped, so it still names our child.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        if let Some(child) = &mut state.child {
+            let _ = child.kill();
         }
         true
     }
@@ -78,24 +82,31 @@ impl Call {
         !std::mem::replace(&mut lock(&self.0).ended, true)
     }
 
-    fn start(&self, command: &mut Command) -> Option<io::Result<Child>> {
+    fn start(&self, command: &mut Command) -> Option<io::Result<OutputPipes>> {
         let mut state = lock(&self.0);
         if state.ended {
             return None;
         }
-        let child = command.spawn();
-        state.pid = child.as_ref().ok().map(|child| child.id() as libc::pid_t);
-        Some(child)
+        Some(command.spawn().map(|mut child| {
+            let pipes = OutputPipes {
+                stdout: child.stdout.take(),
+                stderr: child.stderr.take(),
+            };
+            state.child = Some(child);
+            pipes
+        }))
     }
 
-    fn reap(&self, child: &mut Child) -> io::Result<i32> {
-        wait_until_exited(child.id() as libc::pid_t);
+    fn reap(&self) -> Option<io::Result<i32>> {
+        let pid = lock(&self.0).child.as_ref()?.id();
+        wait_until_exited(pid as libc::pid_t);
         let mut state = lock(&self.0);
-        state.pid = None;
-        let status = child.wait()?;
-        Ok(status
-            .code()
-            .unwrap_or_else(|| -status.signal().unwrap_or(0)))
+        // Shutdown can win the race while the worker drains the pipes or waits.
+        Some(state.child.take()?.wait().map(|status| {
+            status
+                .code()
+                .unwrap_or_else(|| -status.signal().unwrap_or(0))
+        }))
     }
 }
 
@@ -202,12 +213,11 @@ impl Server {
     }
 
     fn run(&self, call: &Call, words: &[String]) -> Value {
-        let (mut child, answer) = match self.start(call, words) {
+        let (OutputPipes { stdout, stderr }, answer) = match self.start(call, words) {
             Some(Ok(started)) => started,
             Some(Err(text)) => return self.tool_error(&text),
             None => return Value::Null, // Cancelled, so the reply is not ours.
         };
-        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let (answer, stdout, stderr) = thread::scope(|scope| {
             let answer = scope.spawn(|| read_answer(answer));
             let stderr = scope.spawn(|| read_output(stderr));
@@ -218,9 +228,10 @@ impl Server {
                 stderr.join().unwrap_or_default(),
             )
         });
-        let code = match call.reap(&mut child) {
-            Ok(code) => code,
-            Err(error) => return self.tool_error(&os_error(&error)),
+        let code = match call.reap() {
+            Some(Ok(code)) => code,
+            Some(Err(error)) => return self.tool_error(&os_error(&error)),
+            None => return Value::Null,
         };
         let output = format_result(&stdout, &stderr, code);
         match answer {
@@ -234,8 +245,12 @@ impl Server {
         }
     }
 
-    /// The child and the channel its answer arrives on, or `None` when a cancel came first.
-    fn start(&self, call: &Call, words: &[String]) -> Option<Result<(Child, UnixStream), String>> {
+    /// The output pipes and answer channel, or `None` when a cancel came first.
+    fn start(
+        &self,
+        call: &Call,
+        words: &[String],
+    ) -> Option<Result<(OutputPipes, UnixStream), String>> {
         let _one_at_a_time = lock(&self.starting);
         let (answer, child_end) = match answer_channel() {
             Ok(ends) => ends,
@@ -252,7 +267,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         Some(match call.start(&mut command)? {
-            Ok(child) => Ok((child, answer)),
+            Ok(pipes) => Ok((pipes, answer)),
             // Python names the program after an OS error, and only then.
             Err(error) if error.raw_os_error().is_some() => {
                 Err(format!("{}: '{program}'", os_error(&error)))
@@ -290,10 +305,7 @@ impl Server {
             call.cancel();
         }
         for call in calls.values() {
-            let pid = lock(&call.0).pid;
-            if let Some(pid) = pid {
-                wait_until_exited(pid);
-            }
+            let _ = call.reap();
         }
         std::process::exit(0)
     }
