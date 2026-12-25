@@ -119,9 +119,7 @@ fn read_shim(shim: &Path, search: Option<&OsStr>) -> Result<ResolvedCommand, Str
             flags.insert(0, flag);
             start = rest.trim_end();
         }
-        let runs_node = ["\"%_prog%\"", "\"%node%\"", "node.exe\"", "node"]
-            .iter()
-            .any(|node| start.ends_with(node));
+        let runs_node = is_node_command(start);
         let runs_itself = start.trim_start_matches('@').is_empty() && flags.is_empty();
         let known = match extension(&path).as_deref() {
             Some("js" | "cjs" | "mjs") => runs_node,
@@ -161,6 +159,24 @@ fn read_shim(shim: &Path, search: Option<&OsStr>) -> Result<ResolvedCommand, Str
     })
 }
 
+fn is_node_command(start: &str) -> bool {
+    let preceded_by_boundary = |prefix: &str| {
+        prefix.is_empty()
+            || prefix.ends_with(|c: char| c.is_whitespace() || matches!(c, '@' | '&' | '|'))
+    };
+    if let Some(prefix) = start
+        .strip_suffix("\"%_prog%\"")
+        .or_else(|| start.strip_suffix("\"%node%\""))
+        .or_else(|| start.strip_suffix("node"))
+    {
+        return preceded_by_boundary(prefix);
+    }
+    if let Some(prefix) = start.strip_suffix("node.exe\"") {
+        return prefix.ends_with(['\\', '/', '"']);
+    }
+    false
+}
+
 /// npm's `codex` is a script that may start the real one as a child. Take the real one instead.
 fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
     // A shim's script is its last argument; anywhere else the script is the program.
@@ -180,7 +196,12 @@ fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
     let root = script.ancestors().nth(2).ok_or("it has no package")?;
     // Where node would look for the platform's package, then inside the launcher's own.
     root.ancestors()
-        .map(|directory| directory.join("node_modules/@openai").join(&package))
+        .map(|directory| {
+            directory
+                .join("node_modules")
+                .join("@openai")
+                .join(&package)
+        })
         .chain([root.to_owned()])
         .map(|directory| directory.join(&binary))
         .find(|path| is_executable(path))

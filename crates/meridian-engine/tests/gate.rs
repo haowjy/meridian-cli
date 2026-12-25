@@ -683,6 +683,11 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
             script_arg(&["--no-warnings", "--x=1"]),
         ),
         (OLD_SHIM.to_owned(), &node, script_arg(&[])),
+        (
+            "@\"%node%\" \"%~dp0\\node_modules\\SCRIPT\" %*\r\n".to_owned(),
+            &node,
+            script_arg(&[]),
+        ),
         (NATIVE_SHIM.to_owned(), &native_tool, vec![]),
     ] {
         put(&shim, &text.replace("SCRIPT", r"tool\cli.js"));
@@ -694,6 +699,8 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
         "@other.exe %*\r\n",
         "@\"%OTHER%\\cli.js\" %*\r\n",
         "@python \"%~dp0\\node_modules\\tool\\cli.js\" %*\r\n",
+        "@my_node \"%~dp0\\node_modules\\tool\\cli.js\" %*\r\n",
+        "\"%~dp0\\fake-node.exe\" \"%~dp0\\node_modules\\tool\\cli.js\" %*\r\n",
         "@node \"%~dp0\\node_modules\\absent.js\" %*\r\n",
         "@node \"%~dp0\\node_modules\\tool\\cli.js\" %*\r\n\"%~dp0\\node_modules\\tool\\tool.exe\" %*\r\n",
     ] {
