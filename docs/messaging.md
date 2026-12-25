@@ -121,7 +121,9 @@ that runs it becomes the parent.
 
 The sender's own limits still apply. A session that may not start spawns can't wake one, and
 neither can a sandboxed one when the spawn runs with more access than that session may give. The
-error says which it was and prints only commands that session may run. If two messages race to
+error says which it was and leaves out the commands it knows that session may not run. For a spawn
+on another machine, or one that can't be reached, it can still suggest one, which then refuses and
+says why. If two messages race to
 wake the same finished spawn, one starts it, the other is delivered to the running spawn, and
 both print the wait command.
 
@@ -314,7 +316,7 @@ message woke it at the same moment, yours has `wait_command` without `woken`:
 
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
 and `error.command` is the suggested command. The text output leaves out commands
-your session may not run, such as `meridian spawn` when it may not start spawns; the JSON keeps
+it knows your session may not run, such as `meridian spawn` when it may not start spawns; the JSON keeps
 them. `error.wake_command`, on `cold` and on a finished spawn that `--wake` would start, sends
 the text anyway. When there is another way to use the text, `error.alternative_command`
 holds it: the `spawn --from` command after a `/clear`, `spawn --continue` for a session
