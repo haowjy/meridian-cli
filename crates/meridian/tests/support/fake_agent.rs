@@ -18,6 +18,19 @@ fn main() {
         Some(at) => args[at + 1].parse().expect("milliseconds"),
         None => 0,
     };
+    let alloc_mb: usize = match args.iter().position(|arg| arg == "--alloc-mb") {
+        Some(at) => args[at + 1].parse().expect("megabytes"),
+        None => 0,
+    };
+    let _balloon: Vec<u8> = if alloc_mb > 0 {
+        let mut buf = vec![0u8; alloc_mb * 1024 * 1024];
+        for i in (0..buf.len()).step_by(4096) {
+            buf[i] = 1;
+        }
+        buf
+    } else {
+        Vec::new()
+    };
     let (sender, lines) = channel();
     std::thread::spawn(move || {
         for line in stdin().lines() {
