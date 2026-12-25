@@ -210,7 +210,9 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
                 decision = ProfileDecision(action="fail", outcome=_UNREADABLE)
                 return HoldStep(HoldState(), decision)
             return _wait(state, facts, leave_awaiting=end is None)
-        if not facts.active_turn and state.turn_due is None:
+        if not facts.active_turn:
+            if state.turn_due is not None:
+                return _wait(state, facts, leave_awaiting=end is None)
             return _close(facts)
     if facts.expired:
         return _expiry(state, facts)
