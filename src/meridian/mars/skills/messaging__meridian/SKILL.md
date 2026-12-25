@@ -37,7 +37,8 @@ path (another machine can't read your paths: send the content). The human doesn'
 read messages: a lead reaches them with `notify__meridian`, a subagent through its
 report. Don't message your own subagents to hurry them; `spawn wait` returns their
 results. Don't message the session that launched you just to say you're done or to preview
-your report: the report reaches it, and each message can wake it for a paid turn.
+your report: the report reaches it, and each message can wake it for a paid turn. Do
+answer what it asked you.
 
 **Reading one.** It opens with `[Meridian] Message from spawn pNN (chat cNN)` and, when
 the sender can take a reply, the exact command to answer with: use that command as
