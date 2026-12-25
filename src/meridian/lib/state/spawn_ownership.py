@@ -14,37 +14,27 @@ def is_owed_child(row: SpawnRecord) -> bool:
     return row.launch_mode == BACKGROUND_LAUNCH_MODE
 
 
-def is_live_chat_primary(row: SpawnRecord | None, *, chat_id: str) -> bool:
-
-    return row is not None and row.kind == "primary" and spawn_owner_chat_id(row) == chat_id
-
-
 def owned_parent_ids(
     runtime_root: Path,
     current: SpawnRecord | None,
     *,
-    chat_id: str,
-    caller_spawn_id: str,
     snapshot: history_index.HistorySnapshot | None = None,
 ) -> tuple[str, ...]:
-    # A resumed primary must deliver background results owed by earlier generations.
-    if current is not None and current.kind != "primary":
-        return (caller_spawn_id,)
-    if not is_live_chat_primary(current, chat_id=chat_id):
+    """The parents whose children the session running ``current`` is owed.
+
+    Read from its own row, never ``MERIDIAN_CHAT_ID``: that names the conversation that
+    launched a child, and a child started outside any session has none.
+    """
+
+    if current is None:
         return ()
-    if snapshot is not None:
-        generations = snapshot.spawns(
-            owner_chat_id=chat_id,
-            kind="primary",
-            oldest_first=True,
-        )
-    else:
-        generations = history_index.HistoryIndex(runtime_root).spawns(
-            owner_chat_id=chat_id,
-            kind="primary",
-            oldest_first=True,
-        )
-    return tuple(dict.fromkeys((*(row.id for row in generations), caller_spawn_id)))
+    chat_id = spawn_owner_chat_id(current)
+    if current.kind != "primary" or chat_id is None:
+        return (current.id,)
+    # A resumed primary must deliver background results owed by earlier generations.
+    index = snapshot if snapshot is not None else history_index.HistoryIndex(runtime_root)
+    generations = index.spawns(owner_chat_id=chat_id, kind="primary", oldest_first=True)
+    return tuple(dict.fromkeys((*(row.id for row in generations), current.id)))
 
 
 def owed_launches(
@@ -65,4 +55,4 @@ def owed_launches(
     )
 
 
-__all__ = ["is_live_chat_primary", "is_owed_child", "owed_launches", "owned_parent_ids"]
+__all__ = ["is_owed_child", "owed_launches", "owned_parent_ids"]

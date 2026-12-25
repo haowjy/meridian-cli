@@ -29,7 +29,7 @@ _UNREADABLE = TerminalEventOutcome(
     status=SpawnStatus.FAILED, exit_code=1, error="resident_evidence_unreadable"
 )
 IDLE_NUDGE_ANSWER_SECONDS = 300.0  # how long a child gets to work after an expiry ask
-NATIVE_WAKE_SETTLE_SECONDS = 1.0  # how long a queued native wake gets to start its turn
+NATIVE_WAKE_SETTLE_SECONDS = 1.0  # how long a queued native wake or message gets to start its turn
 _TURN_CUT_OFF = "transport_closed_during_turn"
 _CLOSED_BY_CHILD = "closed_by_child"
 _REPLY_FAILED = "reply_failed"
@@ -101,6 +101,9 @@ class HoldState:
     woken: frozenset[str] = frozenset()  # owed launches a delivered ask or wake has named
     reply_replaces: bool = False  # a wake or an ask between turns: the answer is the report
     reply_closes: bool = False  # an expiry ask landed between turns: the next turn end closes
+    sending: int = 0  # messages being handed to the harness now
+    messaged: bool = False  # this launch got a message, which a harness may queue behind a turn
+    turn_due: float | None = None  # until then a message's turn may still start
 
 
 @dataclass(frozen=True)
@@ -141,13 +144,17 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
         state = replace(state, ask=AskPhase.SETTLED)
     state = replace(state, lease=_run_spacing(state.lease, facts))
     end = facts.end
+    if state.sending or (end is not None and state.messaged):
+        state = replace(state, turn_due=facts.now + NATIVE_WAKE_SETTLE_SECONDS)
+    elif state.turn_due is not None and facts.now >= state.turn_due:
+        state = replace(state, turn_due=None)
     disposition = facts.assessment.disposition
     if end is not None:
         state = replace(state, reply_replaces=False)
 
     if end is not None and not end.action.terminate:
         decision = ProfileDecision(action="clear", emit_turn_boundary=end.action.emit_turn_boundary)
-        return HoldStep(HoldState(), decision)
+        return HoldStep(_reset(state), decision)
     if end is not None and end.outcome.status != "succeeded":
         if (
             facts.candidate is not None
@@ -194,7 +201,9 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
             return _expiry(state, facts)
         return _wait(state, facts)
     if end is not None and state.reply_closes:
-        return _close(facts)
+        if state.turn_due is None:
+            return _close(facts)
+        state = replace(state, closing=True)
     if state.closing:
         if disposition == "unknown":
             if facts.expired and end is None:
@@ -202,12 +211,14 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
                 return HoldStep(HoldState(), decision)
             return _wait(state, facts, leave_awaiting=end is None)
         if not facts.active_turn:
+            if state.turn_due is not None:
+                return _wait(state, facts, leave_awaiting=end is None)
             return _close(facts)
     if facts.expired:
         return _expiry(state, facts)
     if end is not None:
         state = replace(state, rearmed=False)
-    if facts.active_turn:
+    if facts.active_turn or state.turn_due is not None:
         return _wait(state, facts, leave_awaiting=end is None)
     if disposition == "unknown":
         return _wait(state, facts, leave_awaiting=end is None)
@@ -263,13 +274,27 @@ def next_deadline(
 
 
 def next_wake(state: HoldState, grace_seconds: float, *, active_turn: bool) -> float | None:
-    """When the table next changes its answer with no event: both timers end in `decide`."""
+    """When the table next changes its answer with no event: every timer ends in `decide`."""
     due: list[float] = []
     if state.ask is AskPhase.SENT:
         due.append(_grace_ends(state, grace_seconds))
     if isinstance(state.lease, SpacedLease) and not active_turn:
         due.append(state.lease.not_before)
+    if state.turn_due is not None and not active_turn:
+        due.append(state.turn_due)
     return min(due, default=None)
+
+
+def message_started(state: HoldState, *, now: float) -> HoldState:
+    """A user message is on its way, so a turn may start that no event has shown yet."""
+    due = now + NATIVE_WAKE_SETTLE_SECONDS
+    return replace(state, sending=state.sending + 1, messaged=True, turn_due=due)
+
+
+def message_ended(state: HoldState, *, now: float) -> HoldState:
+    """The send ended, however it did; one that arrived starts its turn within the settle."""
+    due = now + NATIVE_WAKE_SETTLE_SECONDS
+    return replace(state, sending=max(0, state.sending - 1), turn_due=due)
 
 
 def after_signals(state: HoldState, *, done: bool, rearm: bool) -> tuple[HoldState, bool]:
@@ -451,7 +476,12 @@ def _after_rearm(state: HoldState, facts: HoldFacts) -> HoldState:
         lease = WindowLease()
     else:
         lease = SpacedLease(facts.now + COMPLETION_NUDGE_INTERVAL_SECONDS)
-    return HoldState(lease=lease, rearmed=True, stays=True, woken=state.woken)
+    return replace(_reset(state), lease=lease, rearmed=True, stays=True, woken=state.woken)
+
+
+def _reset(state: HoldState) -> HoldState:
+    """A fresh cycle, without forgetting a message the harness may still hold."""
+    return HoldState(sending=state.sending, messaged=state.messaged, turn_due=state.turn_due)
 
 
 def _descendant_blocked(assessment: WorkAssessment) -> bool:
@@ -637,6 +667,8 @@ __all__ = [
     "blocker_labels",
     "decide",
     "defers_close",
+    "message_ended",
+    "message_started",
     "next_deadline",
     "next_wake",
     "nudge_text",

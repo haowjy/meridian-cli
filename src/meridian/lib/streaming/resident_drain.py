@@ -52,6 +52,8 @@ from meridian.lib.streaming.hold_state import (
     blocker_labels,
     decide,
     defers_close,
+    message_ended,
+    message_started,
     next_deadline,
     next_wake,
     nudge_text,
@@ -216,6 +218,12 @@ class _HoldProfile:
         if work_in_turn:
             self._last_work_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         return work_in_turn and state.deadline_at is not None
+
+    def message_started(self) -> None:
+        self._state = message_started(self._state, now=self._clock())
+
+    def message_ended(self) -> None:
+        self._state = message_ended(self._state, now=self._clock())
 
     def consume_directives(
         self,
@@ -508,6 +516,15 @@ class ResidentDrainCoordinator(CompletionCoordinator):
         ):
             return "capture"
         return "keep"
+
+    def message_started(self) -> bool:
+        accepted = super().message_started()
+        if accepted:
+            self._hold.message_started()
+        return accepted
+
+    def message_ended(self) -> None:
+        self._hold.message_ended()
 
     async def stop(self) -> None:
         self._hold.clear()

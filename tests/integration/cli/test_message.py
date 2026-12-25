@@ -175,13 +175,16 @@ def running_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_launch
     ("failure", "kind"),
     [
         (DeliveryRefused("no"), "refused"),
-        (TransportDead("gone"), "not_running"),
+        (TransportDead("gone"), "no_route"),
         (RuntimeError("after the write"), "maybe_delivered"),
     ],
 )
 async def test_server_failure_kind_reaches_the_sender(
-    running_session: Path, failure: Exception, kind: str
+    running_session: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, kind: str
 ) -> None:
+    # A dead transport is waited out, since its runner is closing; this one never does.
+    monkeypatch.setattr(message_cli, "_ENDPOINT_DISCOVERY_TIMEOUT_SECONDS", 0)
+
     async def deliver(_text: str, _sender: object) -> DeliveryKind:
         raise failure
 
@@ -193,7 +196,8 @@ async def test_server_failure_kind_reaches_the_sender(
         await server.stop()
 
     assert isinstance(result, Failed)
-    assert (result.kind, result.text) == (kind, str(failure))
+    assert result.kind == kind
+    assert str(failure) in result.text
 
 
 @pytest.mark.asyncio

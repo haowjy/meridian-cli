@@ -9,7 +9,8 @@ doesn't prove it is done. The hold decides. Its state is one value, `HoldState` 
 returns. Why each row is where it is: [completion-and-entry-points.md](completion-and-entry-points.md).
 
 The diagram shows the states a reader needs. `HoldState` spreads them over `ask`, `answer`,
-`lease`, `rearmed`, `stays`, `closing`, `reply_replaces` and `reply_closes`.
+`lease`, `rearmed`, `stays`, `closing`, `reply_replaces`, `reply_closes`, `sending`, `messaged`
+and `turn_due`.
 
 ```mermaid
 stateDiagram-v2
@@ -17,6 +18,9 @@ stateDiagram-v2
   working --> candidate: turn ends with an outcome
   working --> failed: transport closed during the turn
   candidate --> published: native task source and a ready tree (after a short settle)
+  candidate --> settling: a message arrived in this launch
+  settling --> working: the message's turn starts
+  settling --> candidate: 1 s passes with no turn
   candidate --> asked: no task source: a confirmation ask is sent
   asked --> working: the child answers in a new turn
   candidate --> held: the child ran meridian spawn rearm
@@ -48,7 +52,7 @@ stateDiagram-v2
   both.
 - Change this diagram with `decide` in `hold_state.py`.
 
-**What a rewrite could drop.** This is the largest machine in Meridian: ten fields, and a
-decision table that fills most of a 636-line module. It exists because Meridian infers "finished" from a harness's turn ends,
+**What a rewrite could drop.** This is the largest machine in Meridian: thirteen fields, and a
+decision table that fills most of a 670-line module. It exists because Meridian infers "finished" from a harness's turn ends,
 renews, asks and timers. If the child said it was done (`meridian spawn done`) or a process
 owned its descendants, most rows would have nothing to decide.

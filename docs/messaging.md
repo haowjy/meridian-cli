@@ -123,8 +123,12 @@ The sender's own limits still apply. A session that may not start spawns can't w
 neither can a sandboxed one when the spawn runs with more access than that session may give. The
 error says which it was and prints only commands that session may run. If two messages race to
 wake the same finished spawn, one starts it, the other is delivered to the running spawn, and
-both print the wait command. If the spawn has already closed again, Meridian saves the second
-message instead of launching it again.
+both print the wait command.
+
+A spawn takes a few seconds to close after its last turn, and `spawn list` still shows it as
+`running` then. A message sent in that time waits for the spawn to finish and then wakes it, by the
+same rules, so you don't have to send it again. A message the spawn accepts before it closes keeps
+it open until that message has been answered.
 
 By default this happens only while the spawn's prompt cache is
 [still warm](notifications.md#how-long-a-cache-is-assumed-to-last): 5 minutes after it finished
@@ -259,7 +263,8 @@ line on stderr after 2 seconds (never on `--json` stdout); a `<machine>/<id>` se
 silently. If no socket answers, nothing is sent: Meridian fails with `no_route`, saves the
 unsent text the same way as above, and prints two commands — one to resend once the session
 is reachable, and one to end it and relaunch with `--continue` so it keeps its address
-(`--from` gives it a new ID):
+(`--from` gives it a new ID). A session whose socket answers but refuses messages, because its
+harness has stopped, gets the same 30 seconds to finish or recover, and then the same error:
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
@@ -314,7 +319,7 @@ command includes `--machine`.
 | `ambiguous` | The ID names more than one session, or a project has two clones |
 | `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
 | `not_running` | The session or chat has ended and was not woken, or is no longer reachable; use the saved message if one was written |
-| `no_route` | The session is running but its control socket stayed missing or refused connections for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
+| `no_route` | The session is running but its control socket stayed missing or refused connections, or the session took no more messages without finishing, for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
 | `refused` | The caller's role or project doesn't allow it |

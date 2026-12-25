@@ -532,6 +532,16 @@ class PiDrainCoordinator:
         self._latest_agent_attempt = None
         await self._coordinator.stop()
 
+    def message_started(self) -> bool:
+        # Between an idle Pi and its close there is only a 50 ms drain and a read, too short to
+        # see the message's turn start. Refused, the message is sent again or wakes the spawn.
+        if self._coordinator.state.phase in {"stabilizing", "validating"}:
+            return False
+        return self._coordinator.message_started()
+
+    def message_ended(self) -> None:
+        self._coordinator.message_ended()
+
     def set_policy(self, policy: DrainPolicy) -> None:
         self._profile.set_policy(policy)
 

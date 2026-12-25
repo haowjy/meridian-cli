@@ -198,6 +198,32 @@ async def _send_and_receive(
         await writer.wait_closed()
 
 
+async def _exchange(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, line: bytes, spawn_id: str
+) -> dict[str, object] | str:
+    """One try from the first written byte: the parsed answer, or why there is none.
+
+    Whatever goes wrong in it, the session may have the message, so a failure nobody listed
+    must not read as one that sent nothing.
+    """
+
+    try:
+        response_data = await _send_and_receive(reader, writer, line)
+        if not response_data:
+            return f"spawn {spawn_id} closed the connection without an answer"
+        parsed = json_object(json.loads(response_data.decode("utf-8")))
+        if parsed is None or not isinstance(parsed.get("ok"), bool):
+            return f"invalid response from spawn {spawn_id}"
+        return parsed
+    except TimeoutError:
+        return f"timed out waiting for response from spawn {spawn_id}"
+    except (ConnectionResetError, BrokenPipeError):
+        return f"connection to spawn {spawn_id} was reset"
+    except Exception as exc:
+        # Includes a reply over asyncio's 64 KiB line limit and one that isn't JSON.
+        return f"no usable answer from spawn {spawn_id} ({exc})"
+
+
 async def _send_to_session(
     session_id: str,
     text: str,
@@ -209,6 +235,10 @@ async def _send_to_session(
     on_wait: Callable[[str], None] | None = None,
 ) -> MessageResult:
     """Deliver through a session's control socket, or wake a finished spawn with the message.
+
+    A launch that has stopped taking messages keeps its row ``running`` until its runner has
+    closed. It refuses them as ``not_running`` or its socket is already gone, and either way
+    nothing was sent: the message waits for the launch to end, then wakes the spawn.
 
     Up to the first written byte a failure has the kind of its cause. After it, any
     outcome without a parsed answer is ``maybe_delivered``: the session may have the
@@ -251,15 +281,9 @@ async def _send_to_session(
     record = read_derived(runtime_root, spawn_id)
     if record is not None and receiver.chat_id is None:
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-    failure = ended(record)
-    if failure is not None:
-        if record is None or failure.retry is None or failure.retry.wake is None:
-            return failure
-        reason = held_reason(target, record, cache_expired=failure.retry.cache_expired)
-        if not wake and reason is not None:
-            return dataclasses.replace(failure, text=f"{failure.text} {reason}")
-    elif (
+    if (
         record is not None
+        and target.is_live(record)
         and not wake
         and (cold := _held_if_cold(target, record, receiver)) is not None
     ):
@@ -305,129 +329,127 @@ async def _send_to_session(
             receiver,
         )
 
-    wait_command = None
-    if failure is not None:
-        assert record is not None and failure.retry is not None
-        wait_command = wait_for_answer(target, record, failure.retry)
-        woken = await wake_finished(failure, target, record, framed)
-        if woken is not None:
-            return woken
-        # Another sender woke it. Only try the socket, even if that launch has already ended.
-        record = read_derived(runtime_root, spawn_id)
-        if (failure := ended(record)) is not None:
-            return failure
-    assert record is not None
-
-    discovery_started = time.monotonic()
-    discovery_deadline = discovery_started + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
+    started = time.monotonic()
     wait_notified = False
-    last_errno: int | None = None
+    wait_command: str | None = None
     while True:
+        if (failure := ended(record)) is not None:
+            if record is None or failure.retry is None or failure.retry.wake is None:
+                return failure
+            reason = held_reason(target, record, cache_expired=failure.retry.cache_expired)
+            if not wake and reason is not None:
+                return dataclasses.replace(failure, text=f"{failure.text} {reason}")
+            woken = await wake_finished(failure, target, record, framed)
+            if woken is not None:
+                return woken
+            # Another sender woke it, so the message goes to that launch.
+            wait_command = wait_for_answer(target, record, failure.retry)
+            record = read_derived(runtime_root, spawn_id)
+            continue
+        assert record is not None
+
+        refusal: str | None = None
+        connect_errno: int | None = None
         try:
             reader, writer = await asyncio.open_unix_connection(str(socket_path))
-            break
         except PermissionError:
             return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
         except OSError as exc:
             if exc.errno not in _CONNECT_RETRY_ERRNOS:
                 raise
-            last_errno = exc.errno
+            connect_errno = exc.errno
+            if sandbox is True and not _socket_dir_visible(socket_path.parent):
+                # The sandbox hides the socket directory itself; waiting would end in no_route.
+                return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
+        else:
+            answer = await _exchange(reader, writer, line, spawn_id)
+            if isinstance(answer, str):
+                return Failed(
+                    "maybe_delivered",
+                    f"{answer}; the message may have been delivered and was not resent",
+                    receiver,
+                )
+            if answer["ok"] is True:
+                # A server without ``delivery`` (an older build) does not say how far the
+                # message got, so claim only that it was posted.
+                note = answer.get("note")
+                notes = [note] if isinstance(note, str) else []
+                if wait_command is not None:
+                    notes.append(
+                        f"{spawn_id} had finished, and another message was waking it. "
+                        + wait_note(wait_command)
+                    )
+                return Delivered(
+                    delivery_kind(answer.get("delivery")),
+                    f"spawn {spawn_id}",
+                    "\n".join(notes) or None,
+                    receiver,
+                    wait_command=wait_command,
+                )
+            # A server without ``kind`` is an older build, which can't tell a refusal from a
+            # delivery that may have arrived; the only safe reading is the second.
+            error_value = answer.get("error")
+            refusal = error_value.strip() if isinstance(error_value, str) else ""
+            refusal = refusal or "unknown error"
+            kind = error_kind(answer.get("kind"), unknown="maybe_delivered")
+            if kind != "not_running":
+                return Failed(kind, refusal, receiver)
 
-        if sandbox is True and not _socket_dir_visible(socket_path.parent):
-            # The sandbox hides the socket directory itself; waiting would end in no_route.
-            return Failed("sandboxed", SANDBOX_BLOCKED_SENTENCE, receiver)
-        remaining = discovery_deadline - time.monotonic()
-        if remaining <= 0:
-            if record.kind == "primary":
-                cause = "It may run without a message channel or its socket was removed."
-                terminal = ", or paste it into its terminal"
-            else:
-                cause = "Its socket may have been removed, or the socket directory is blocked."
-                terminal = ""
-            state = "is missing" if last_errno == errno.ENOENT else "is not accepting connections"
-            no_route = (
-                f"spawn {spawn_id} is running, but its message socket ({socket_path}) {state}; "
-                f"nothing was sent. {cause} Resend when it's reachable, or end it and relaunch "
-                f"with --continue to keep its address (--from gives it a new ID){terminal}"
+        waited = time.monotonic() - started
+        if waited >= _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS:
+            return plan_retry(
+                Failed(
+                    "no_route",
+                    _no_route_text(
+                        record, socket_path, refusal=refusal, errno_=connect_errno, sandbox=sandbox
+                    ),
+                    receiver,
+                ),
+                target,
+                record,
             )
-            if sandbox is None:
-                no_route += f"; {SANDBOX_BLOCKED_SENTENCE}"
-            else:
-                no_route += "."
-            return plan_retry(Failed("no_route", no_route, receiver), target, record)
-        if (
-            on_wait is not None
-            and not wait_notified
-            and time.monotonic() - discovery_started >= _DISCOVERY_WAIT_NOTICE_SECONDS
-        ):
+        if on_wait is not None and not wait_notified and waited >= _DISCOVERY_WAIT_NOTICE_SECONDS:
             wait_notified = True
-            on_wait(
-                f"Waiting for {spawn_id}'s message socket "
-                f"(up to {int(_ENDPOINT_DISCOVERY_TIMEOUT_SECONDS)} s)..."
-            )
-        await asyncio.sleep(min(_ENDPOINT_DISCOVERY_POLL_SECONDS, remaining))
+            what = f"{spawn_id}'s message socket" if refusal is None else f"{spawn_id} to close"
+            on_wait(f"Waiting for {what} (up to {int(_ENDPOINT_DISCOVERY_TIMEOUT_SECONDS)} s)...")
+        await asyncio.sleep(
+            min(_ENDPOINT_DISCOVERY_POLL_SECONDS, _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS - waited)
+        )
         # A runner that died releases its launch lock, so the derived row ends the wait.
         record = read_derived(runtime_root, spawn_id)
         if record is not None and receiver.chat_id is None:
             receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-        if (result := ended(record)) is not None:
-            return result
-        assert record is not None
 
-    def may_have_arrived(why: str) -> Failed:
-        return Failed(
-            "maybe_delivered",
-            f"{why}; the message may have been delivered and was not resent",
-            receiver,
+
+def _no_route_text(
+    record: SpawnRecord,
+    socket_path: Path,
+    *,
+    refusal: str | None,
+    errno_: int | None,
+    sandbox: bool | None,
+) -> str:
+    """Why a running session could not be reached in the time a message waits for one."""
+
+    if refusal is not None:
+        return (
+            f"spawn {record.id} takes no more messages ({refusal}) but had not finished after "
+            f"{int(_ENDPOINT_DISCOVERY_TIMEOUT_SECONDS)} s; nothing was sent. "
+            "Resend once it has finished."
         )
-
-    # One try from the first written byte to a parsed answer: whatever goes wrong in it,
-    # the session may have the message, so a failure nobody listed must not read as `failed`.
-    try:
-        response_data = await _send_and_receive(reader, writer, line)
-        if not response_data:
-            return may_have_arrived(f"spawn {spawn_id} closed the connection without an answer")
-        parsed = json_object(json.loads(response_data.decode("utf-8")))
-        if parsed is None:
-            return may_have_arrived(f"invalid response from spawn {spawn_id}")
-        ok = parsed.get("ok")
-        if ok is True:
-            # A server without ``delivery`` (an older build) does not say how far the
-            # message got, so claim only that it was posted.
-            note = parsed.get("note")
-            notes = [note] if isinstance(note, str) else []
-            if wait_command is not None:
-                notes.append(
-                    f"{spawn_id} had finished, and another message was waking it. "
-                    + wait_note(wait_command)
-                )
-            return Delivered(
-                delivery_kind(parsed.get("delivery")),
-                f"spawn {spawn_id}",
-                "\n".join(notes) or None,
-                receiver,
-                wait_command=wait_command,
-            )
-        if ok is not False:
-            return may_have_arrived(f"invalid response from spawn {spawn_id}")
-        # A server without ``kind`` is an older build, which can't tell a refusal from a
-        # delivery that may have arrived; the only safe reading is the second.
-        error_value = parsed.get("error")
-        error_text = error_value.strip() if isinstance(error_value, str) else ""
-        kind = error_kind(parsed.get("kind"), unknown="maybe_delivered")
-    except TimeoutError:
-        return may_have_arrived(f"timed out waiting for response from spawn {spawn_id}")
-    except (ConnectionResetError, BrokenPipeError):
-        return may_have_arrived(f"connection to spawn {spawn_id} was reset")
-    except Exception as exc:
-        # Includes a reply over asyncio's 64 KiB line limit and one that isn't JSON.
-        return may_have_arrived(f"no usable answer from spawn {spawn_id} ({exc})")
-
-    failure = Failed(kind, error_text or "unknown error", receiver)
-    if kind == "not_running":
-        record = read_derived(runtime_root, spawn_id)
-        return ended(record) or plan_retry(failure, target, record)
-    return failure
+    if record.kind == "primary":
+        cause = "It may run without a message channel or its socket was removed."
+        terminal = ", or paste it into its terminal"
+    else:
+        cause = "Its socket may have been removed, or the socket directory is blocked."
+        terminal = ""
+    state = "is missing" if errno_ == errno.ENOENT else "is not accepting connections"
+    text = (
+        f"spawn {record.id} is running, but its message socket ({socket_path}) {state}; "
+        f"nothing was sent. {cause} Resend when it's reachable, or end it and relaunch "
+        f"with --continue to keep its address (--from gives it a new ID){terminal}"
+    )
+    return f"{text}; {SANDBOX_BLOCKED_SENTENCE}" if sandbox is None else f"{text}."
 
 
 def _delivered_or_failed(

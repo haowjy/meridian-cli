@@ -274,13 +274,10 @@ def _running_by_work(runtime_root: Path) -> dict[str, set[str]]:
 def _unread(runtime_root: Path, entry: SpawnListEntry) -> int:
     """Finished background children the primary has not been shown yet."""
 
-    chat_id = entry.primary.chat_id if entry.primary is not None else None
-    if not chat_id:
+    if entry.primary is None:
         return 0
     return len(
-        resolve_owed_finished_rows(
-            runtime_root=runtime_root, chat_id=chat_id, caller_spawn_id=entry.spawn_id
-        )
+        resolve_owed_finished_rows(runtime_root=runtime_root, caller_spawn_id=entry.spawn_id)
     )
 
 
