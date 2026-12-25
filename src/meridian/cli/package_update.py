@@ -11,7 +11,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from collections.abc import Generator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from typing import Literal
 
@@ -50,7 +50,7 @@ class _Move(BaseModel):
 
 
 class _Preview(BaseModel):
-    """What ``mars upgrade --diff --json`` says an upgrade would change.
+    """What a Mars ``--diff --json`` says an upgrade or a sync would change.
 
     ``kept`` is left out: a hand-edited file stays kept, so it would sync on every launch.
     """
@@ -109,14 +109,17 @@ def update_packages(project_root: Path) -> None:
         move for move in preview.dependencies_moved if not move.name.startswith(_USER_LEVEL_PREFIX)
     )
     if offers:
-        keeps_lock = _sync_keeps_lock(root.path)
-        if keeps_lock is None:
+        # "No" can keep the locked versions only when a sync would. `--frozen` fails when the sync
+        # would change the lock; without it `mars sync --diff` doesn't say which versions move.
+        sync = _check(root.path, "sync", "--diff", "--frozen")
+        if sync is None:
             return
-        if keeps_lock and _confirm(root.path, offers):
-            if _run(root.path, "upgrade") == "interrupted":
-                # Ctrl-C can stop Mars between writes; the sync removes what it half installed.
-                _run(root.path, "sync")
-            return
+        if sync.returncode == 0:
+            if _confirm(root.path, offers):
+                _run(root.path, "upgrade")
+                return
+            if not _Preview.model_validate_json(sync.stdout_text).changes_anything:
+                return
     _run(root.path, "sync")
 
 
@@ -124,30 +127,26 @@ def _say(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-def _run(
-    root: Path, subcommand: Literal["sync", "upgrade"]
-) -> Literal["finished", "failed", "interrupted"]:
+def _run(root: Path, subcommand: Literal["sync", "upgrade"]) -> None:
     """Run ``meridian mars sync`` or ``upgrade`` with Mars's own output."""
 
-    outcome = "failed"
     try:
         request = parse_mars_passthrough(
             ["--root", root.as_posix(), subcommand], executable=_executable()
         )
         result = execute_mars_passthrough(request, stdout=sys.stderr)
         if result.returncode == 0:
-            return "finished"
+            return
         failure = f"exit code {result.returncode}, see above"
     except KeyboardInterrupt:
         _say("")
-        outcome = failure = "interrupted"
+        failure = "interrupted"
     except SystemExit:
         # The passthrough printed why.
         failure = "see above"
     except (ValueError, OSError) as exc:
         failure = str(exc)
     _say(f"mars {subcommand} did not finish ({failure}). The launch goes on.")
-    return outcome
 
 
 def _executable() -> str:
@@ -175,18 +174,6 @@ def _preview_upgrade(root: Path) -> _Preview | None:
     except ValidationError:
         _say("Could not check for Mars package updates: Mars's answer was not readable.")
         return None
-
-
-def _sync_keeps_lock(root: Path) -> bool | None:
-    """Whether a sync would leave every locked version alone, or None when the check stopped.
-
-    Only then can "no" to an upgrade keep them. ``--frozen`` fails when the sync would change
-    the lock, such as after a constraint in ``mars.toml`` was edited; ``mars sync --diff`` itself
-    does not say which versions it would move.
-    """
-
-    result = _check(root, "sync", "--diff", "--frozen")
-    return None if result is None else result.returncode == 0
 
 
 def _check(root: Path, *mars_args: str) -> MarsPassthroughResult | None:
@@ -257,6 +244,7 @@ def _run_unattended(
         "SSH_ASKPASS_REQUIRE": "never",
     }
     with (
+        closing(gate),
         subprocess.Popen(
             cwd=cwd,
             stdin=subprocess.DEVNULL,
@@ -265,6 +253,7 @@ def _run_unattended(
             text=True,
             **gate.spawn_kwargs(command, unattended, cwd=cwd),
         ) as process,
+        # Closed before Popen waits for the child, because closing is what stops it.
         closing(gate),
     ):
         gate.adopt(process.pid)
@@ -285,7 +274,8 @@ def _confirm(root: Path, moves: tuple[_Move, ...]) -> bool:
         return True
     while True:
         # Keys pressed before the question are not an answer to it.
-        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        with suppress(OSError, termios.error):
+            termios.tcflush(sys.stdin, termios.TCIFLUSH)
         print("Upgrade before launching? [Y/n] ", end="", file=sys.stderr, flush=True)
         try:
             line = sys.stdin.readline()

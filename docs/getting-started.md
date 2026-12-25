@@ -99,18 +99,21 @@ Upgrade before launching? [Y/n]
 
 Enter upgrades: you see what `meridian mars upgrade` prints, and the session starts with the new
 agents and skills (one you continue keeps the agent prompt it started with). `n` keeps the locked
-versions, and the next launch asks again. With nothing newer there is no question, but a launch
-still runs `meridian mars sync` when there is something to install: a package someone added to
-`mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`. That
-sync comes before any question, so after such an edit you are asked about newer releases at the
-next launch. When nothing changed, the launch leaves nothing on screen.
+versions, and the next launch asks again.
+
+A launch also runs `meridian mars sync` when there is something else to install: a package someone
+added to `mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`.
+When that sync has to change `mars.lock`, as after an edit to `mars.toml` or `.mars-src/`, it runs
+without a question, and the next launch asks about newer releases. When nothing changed, the launch
+leaves nothing on screen.
 
 That check does not see a file deleted from a harness folder such as `.claude/`, a new entry in
 `targets`, or a change to `[settings.native_agents]`. Run `meridian mars sync` after one of those.
 
 Ctrl-C skips whichever step is running, and the launch goes on. It also goes on when a step fails,
-for example offline. If Ctrl-C stopped an upgrade that was already writing files, say yes at the next
-launch to finish it.
+for example offline. If Ctrl-C stopped an upgrade that was already writing files, that session can
+start with some of the new agents and skills. Run `meridian mars upgrade` to finish it. Otherwise
+the next launch runs a sync that clears the half-installed files, and the one after it asks again.
 
 Choose how far a launch goes with `primary.auto_update`, in a `meridian.toml` beside the project's
 `mars.toml`:

@@ -246,7 +246,7 @@ strict permission mode may refuse to read them.
 
 | Value | Before the harness starts |
 | --- | --- |
-| `upgrade` (default) | Check what `meridian mars upgrade` would change. If it would only move packages to newer versions, ask to run it, and run `meridian mars sync` if you say no. If a sync has something to install, run the sync without asking. If nothing would change, or the check can't finish, run nothing |
+| `upgrade` (default) | Check what `meridian mars upgrade` would change. If it would move a package to a newer version, ask to run it; after a no, run `meridian mars sync` only if that has something to install. If a sync has to change `mars.lock` first, or there are only other changes, run the sync without asking. If nothing would change, or the check can't finish, run nothing |
 | `sync` | Run `meridian mars sync` every time; never look for newer versions |
 | `off` | Neither |
 
