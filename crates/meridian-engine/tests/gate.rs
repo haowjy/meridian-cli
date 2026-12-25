@@ -646,6 +646,30 @@ fn gate_primary_survives_launcher_death_and_cleanup_waits_without_killing() {
     assert_eq!((killed, leftovers), (0, vec![]));
     wait_gone(primary);
     fs::remove_file(scene.path("exit")).unwrap();
+    #[cfg(windows)]
+    {
+        let (mut cli, stdio) = start_cli(AttemptSpec {
+            attempt_id: scene.id("a1b"),
+            record_path: scene.record("a1b"),
+            program: FAKE_CLI.into(),
+            args: vec!["ignore-stdin".into()],
+            cwd: None,
+            env: scene.cli_env(),
+            mode: LaunchMode::Primary,
+            stdin_piped: false,
+            stdout_piped: true,
+            stderr_piped: false,
+        })
+        .unwrap();
+        let mut stdout = BufReader::new(stdio.stdout.unwrap());
+        let pid = numbers(&mut stdout, "READY")[0];
+        assert!(matches!(cli.stop(), Err(EngineError::PrimaryNotStoppable)));
+        assert!(alive(pid), "stop() killed a primary on Windows");
+        scene.release_tools();
+        let _ = cli.end(None, LONG).unwrap();
+        wait_gone(pid);
+        fs::remove_file(scene.path("exit")).unwrap();
+    }
     scene.conversation_opens("a2");
 }
 
