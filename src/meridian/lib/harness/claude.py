@@ -43,7 +43,12 @@ from meridian.lib.harness.claude_boundary import (
     claude_boundary_journal_path,
     read_observations,
 )
-from meridian.lib.harness.claude_idle import detect_ttl, format_idle_prompt
+from meridian.lib.harness.claude_idle import (
+    CACHE_TTL_ENV,
+    CACHE_TTL_FIVE_MINUTES,
+    detect_ttl,
+    format_idle_prompt,
+)
 from meridian.lib.harness.claude_mcp import CLAUDE_MCP_ARGS, MERIDIAN_MCP_TOOL
 from meridian.lib.harness.claude_peer_socket import claude_primary_message_route
 from meridian.lib.harness.claude_runtime_resolver import resolve_claude_runtime
@@ -604,6 +609,13 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             ),
         )
 
+    def cache_env(self, *, interactive: bool, primary_mode: bool) -> dict[str, str]:
+        # A non-interactive launch can still have an effective mode of primary.
+        # It may wait more than five minutes for children, so keep its own TTL.
+        if interactive or primary_mode:
+            return {}
+        return {CACHE_TTL_ENV: CACHE_TTL_FIVE_MINUTES}
+
     def project_launch_env(
         self,
         *,
@@ -618,10 +630,7 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             overrides[FIRST_TURN_PATH_ENV] = str(
                 system_prompt_path.with_name(LAUNCH_FILE_NAMES.starting_prompt)
             )
-        if not spec.interactive and not primary_mode:
-            # A non-interactive launch can still have an effective mode of primary.
-            # It may wait more than five minutes for children, so keep its own TTL.
-            overrides["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "5m"
+        overrides.update(self.cache_env(interactive=spec.interactive, primary_mode=primary_mode))
         if spec.autocompact_pct is not None:
             overrides["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(spec.autocompact_pct)
         return overrides

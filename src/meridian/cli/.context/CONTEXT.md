@@ -128,7 +128,19 @@ the program in `[message] people` of the user's `config.toml`, read from no othe
 file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
 
-An ended session, a cold refusal, a session whose socket answers `not_running`, and
+A finished spawn the `wake` setting (or `--wake`) allows is woken instead of refused:
+`lib/message/wake.py` runs `spawn --continue … --bg` as a subprocess **as the spawn's recorded
+owner**: `_owner_env` swaps the sender's spawn and chat IDs for the owner's, so the same command
+that re-parents for a typed `--continue` leaves the parent as it was. A sender that became the
+parent would cancel the spawn by finishing. What bounds the sender (sandbox, may-spawn, depth)
+stays in the environment, so a wake grants nothing its sender couldn't start itself. Under the launch lock, `--continue` checks that
+the current launch is still the one the sender chose to wake (`_MERIDIAN_WAKE_LAUNCH`).
+A competing sender can deliver to the new launch's socket but never start a second launch.
+If the socket closes first, the sender saves the text. Nothing in
+`lib/message/` may use `asyncio.to_thread`: Codex's sandbox denies the socket write that wakes
+the loop, and the command hangs.
+
+An ended session that isn't woken, a cold refusal, a session whose socket answers `not_running`, and
 a running session whose socket stays missing or refusing for discovery (`no_route`)
 save the unsent text. For `no_route`, the commands are a resend (`message --prompt-file`)
 and `--continue` (after ending the session so it keeps its address); for a running row

@@ -55,9 +55,10 @@ def detect_ttl(
     native_store: Path | None,
     provider: str | None,
     env: Mapping[str, str],
+    launch_env: Mapping[str, str],
 ) -> CacheTtl | None:
 
-    _ = session_id, native_store, env
+    _ = session_id, native_store, env, launch_env
     return _PROVIDER_TTLS.get((provider or "").strip().lower())
 
 

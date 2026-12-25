@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 
 from meridian.lib.harness.claude_sessions import resolve_claude_native_session_file
@@ -14,9 +15,17 @@ def _positive_number(value: object) -> bool:
     return not isinstance(value, bool) and isinstance(value, int | float) and value > 0
 
 
+CACHE_TTL_ENV = "CLAUDE_CODE_PROMPT_CACHE_TTL"
+CACHE_TTL_FIVE_MINUTES = "5m"
+# Enough rows for any session that writes a cache; one that never does is not read to its start.
+_MAX_ROWS = 2000
+
+
 def _ttl_from_stream(handle: SeekableBinaryReader) -> int | None:
-    for payload in reverse_json_objects(handle):
-        if payload.get("type") != "assistant":
+    """The lifetime of the newest cache write; a turn that only read the cache names none."""
+
+    for payload in islice(reverse_json_objects(handle), _MAX_ROWS):
+        if payload.get("type") != "assistant" or payload.get("isSidechain") is True:
             continue
         message = json_object(payload.get("message"))
         usage = json_object(message.get("usage")) if message is not None else None
@@ -27,8 +36,23 @@ def _ttl_from_stream(handle: SeekableBinaryReader) -> int | None:
             return 3600
         if _positive_number(cache_creation.get("ephemeral_5m_input_tokens")):
             return 300
-        return None
     return None
+
+
+def _recorded_ttl(session_id: str, native_store: Path | None) -> int | None:
+    if native_store is None:
+        return None
+    try:
+        transcript = resolve_claude_native_session_file(
+            session_id=session_id,
+            native_store=native_store,
+        )
+        if transcript is None:
+            return None
+        with transcript.open("rb") as handle:
+            return _ttl_from_stream(handle)
+    except (NativeIdentityError, OSError):
+        return None
 
 
 def detect_ttl(
@@ -37,26 +61,16 @@ def detect_ttl(
     native_store: Path | None,
     provider: str | None,
     env: Mapping[str, str],
+    launch_env: Mapping[str, str],
 ) -> CacheTtl | None:
 
     _ = provider, env
-    if native_store is None:
-        return None
-    try:
-        transcript = resolve_claude_native_session_file(
-            session_id=session_id,
-            native_store=native_store,
-        )
-    except NativeIdentityError:
-        return None
-    if transcript is None:
-        return None
-    try:
-        with transcript.open("rb") as handle:
-            seconds = _ttl_from_stream(handle)
-            return CacheTtl(seconds, estimated=False) if seconds is not None else None
-    except OSError:
-        return None
+    # The transcript wins: the user's Claude settings or the account's usage can override
+    # what the launch asked for.
+    seconds = _recorded_ttl(session_id, native_store)
+    if seconds is None and launch_env.get(CACHE_TTL_ENV) == CACHE_TTL_FIVE_MINUTES:
+        seconds = 300
+    return CacheTtl(seconds, estimated=False, known=True) if seconds is not None else None
 
 
 def format_idle_prompt(prompt: IdlePromptContent) -> str:

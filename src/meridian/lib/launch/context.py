@@ -277,6 +277,8 @@ class LaunchContext:
     warnings: tuple[CompositionWarning, ...] = ()
     model_selection: ModelSelectionContext | None = None
     user_settings: tuple[UserSettings, ...] = ()
+    # The cache lifetime Meridian set for this launch, as the child's environment carries it.
+    cache_env: Mapping[str, str] = field(default_factory=dict[str, str])
 
     def enforcement_report(self) -> EnforcementReport:
 
@@ -2030,6 +2032,13 @@ def bind_launch_context(
         warnings=composition_warnings,
         model_selection=model_selection,
         user_settings=user_settings,
+        cache_env={
+            key: value
+            for key, value in harness.cache_env(
+                interactive=spec.interactive, primary_mode=prepared.spawn_access.primary
+            ).items()
+            if env.get(key) == value
+        },
     )
 
 

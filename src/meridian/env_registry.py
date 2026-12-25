@@ -170,6 +170,7 @@ _HARNESS_IDLE_VARS = tuple(
     for key, purpose in (
         ("ENABLED", "behavior toggle"),
         ("TTL_SECONDS", "cache TTL"),
+        ("WAKE", "rule for messages that would wake a session"),
         ("WARN_MINUTES", "cache warning lead, in minutes"),
         ("KEEPWARM", "keepwarm toggle"),
         ("KEEPWARM_PINGS", "keepwarm pings per stretch"),
@@ -270,6 +271,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_IDLE_STATE_REMINDER", "Idle state-reminder default."),
     _public_config("MERIDIAN_IDLE_COMPACT_MIN_TOKENS", "Minimum context size for idle compaction."),
     _public_config("MERIDIAN_IDLE_QUICK_TURN_PUSH_SECONDS", "Idle quick-turn push delay."),
+    _public_config(
+        "MERIDIAN_IDLE_WAKE", "Whether a message wakes a session: warm, always or never."
+    ),
     _public_config("MERIDIAN_IDLE_WARN_EMAIL", "Idle warning email toggle."),
     _public_config("MERIDIAN_IDLE_WARN_MINUTES", "Idle cache warning lead time."),
     _public_config(
@@ -399,6 +403,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "Reports the invoking Meridian version to mars-agents.",
     ),
     # Internal handles.
+    _internal_handle(
+        "_MERIDIAN_WAKE_LAUNCH", "The launch a message agreed to continue.", child=False
+    ),
     _internal_handle(
         "_MERIDIAN_LAUNCH_LOCK_FD", "Runner launch-lock handoff descriptor.", child=False
     ),

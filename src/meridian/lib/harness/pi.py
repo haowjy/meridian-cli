@@ -40,7 +40,7 @@ from meridian.lib.harness.legacy_native_stores import pi_session_evidence
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.pi_boundary import read_boundary
 from meridian.lib.harness.pi_identity import resolve_session_file, verify_identity
-from meridian.lib.harness.pi_idle import detect_ttl
+from meridian.lib.harness.pi_idle import CACHE_RETENTION_ENV, detect_ttl
 from meridian.lib.harness.pi_journal import project_pi_reopen_default
 from meridian.lib.harness.pi_lifecycle_events import (
     PI_PHASE_EVENT_TYPE,
@@ -567,13 +567,15 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             ),
         )
 
+    def cache_env(self, *, interactive: bool, primary_mode: bool) -> dict[str, str]:
+        _ = primary_mode
+        return {CACHE_RETENTION_ENV: "long"} if interactive else {}
+
     def env_defaults(self, *, run: SpawnParams, env: Mapping[str, str]) -> dict[str, str]:
-        defaults = {
+        return {
             "PI_CODING_AGENT_DIR": str(resolve_pi_agent_dir(env=env)),
+            **self.cache_env(interactive=run.interactive, primary_mode=False),
         }
-        if run.interactive:
-            defaults["PI_CACHE_RETENTION"] = "long"
-        return defaults
 
     def project_launch_env(
         self,

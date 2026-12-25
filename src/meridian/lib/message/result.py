@@ -53,6 +53,11 @@ class Delivered:
     """The receiver as the text output names it: ``spawn p1`` or ``@alice``."""
     note: str | None = None
     receiver: Receiver = field(default_factory=Receiver)
+    woken: bool = False
+    """This message started the finished spawn it was sent to."""
+    wait_command: str | None = None
+    """How to wait for the answer of a spawn that this message, or one sent at the same time,
+    woke."""
 
 
 @dataclass(frozen=True)
@@ -71,8 +76,8 @@ class Filed:
 @dataclass(frozen=True)
 class Recovery:
     saved_path: str | None
-    command: str
-    """The recommended command."""
+    command: str | None
+    """The recommended command; ``None`` when the sender may run none that uses the text."""
     wake_command: str | None = None
     alternative: str | None = None
     """The other way to use the text, when the recommended one may not be what the sender
@@ -145,13 +150,18 @@ def result_json(result: MessageResult) -> dict[str, object]:
         payload["delivery"] = result.delivery.value
         if result.note is not None:
             payload["note"] = result.note
+        if result.woken:
+            payload["woken"] = True
+        if result.wait_command is not None:
+            payload["wait_command"] = result.wait_command
     elif isinstance(result, Filed):
         payload["delivery"] = "inbox"
         payload["message"] = result.message
     else:
         error: dict[str, object] = {"kind": result.kind, "text": result.text}
         if result.recovery is not None:
-            error["command"] = result.recovery.command
+            if result.recovery.command is not None:
+                error["command"] = result.recovery.command
             if result.recovery.saved_path is not None:
                 error["saved_path"] = result.recovery.saved_path
             if result.recovery.wake_command is not None:
@@ -205,7 +215,10 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)
-        if result.recovery is not None:
+        if result.recovery is not None and result.recovery.command is None:
+            if result.recovery.saved_path is not None:
+                print(f"The text is saved in {result.recovery.saved_path}", file=sys.stderr)
+        elif result.recovery is not None:
             advice = (
                 "Use the saved text:"
                 if result.recovery.saved_path is not None

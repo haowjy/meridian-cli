@@ -63,7 +63,14 @@ from meridian.lib.message.result import (
     delivery_kind,
     error_kind,
 )
-from meridian.lib.ops.locate import locate_run
+from meridian.lib.message.wake import (
+    held_reason,
+    idle_policy,
+    wait_for_answer,
+    wait_note,
+    wake_finished,
+)
+from meridian.lib.ops.locate import RunTarget, locate_run
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
 from meridian.lib.state.caller import find_caller_row
@@ -88,19 +95,22 @@ _CONNECT_RETRY_ERRNOS = frozenset(
 )
 
 
-def _held_if_cold(runtime_root: Path, record: SpawnRecord, receiver: Receiver) -> Failed | None:
-    """``Failed("cold")`` when the session is idle past its cache's expiry, else ``None``.
+def _held_if_cold(target: RunTarget, record: SpawnRecord, receiver: Receiver) -> Failed | None:
+    """``Failed("cold")`` when the session is idle past its cache's expiry and the
+    ``wake`` setting holds it, else ``None``.
 
     The same ``idle`` ``spawn list --json`` shows; a session with no idle data is not cold,
     and neither is one in a turn right now (``spawn_idle`` reads that as no idle stretch).
     Runs before any byte is sent, so ``cold`` always means nothing was delivered.
     """
 
-    idle = row_idle(runtime_root, record)
+    idle = row_idle(target.runtime_root, record)
     if idle is None or idle.warm_until is None:
         return None
     now = datetime.now(UTC)
     if datetime.fromisoformat(idle.warm_until) > now:
+        return None
+    if idle_policy(target, record.harness).wake == "always":
         return None
     idle_for = _duration_text((now - datetime.fromisoformat(idle.since)).total_seconds())
     cost = record.total_usage.total_cost_usd
@@ -198,7 +208,7 @@ async def _send_to_session(
     wake: bool,
     on_wait: Callable[[str], None] | None = None,
 ) -> MessageResult:
-    """Deliver through a session's control socket.
+    """Deliver through a session's control socket, or wake a finished spawn with the message.
 
     Up to the first written byte a failure has the kind of its cause. After it, any
     outcome without a parsed answer is ``maybe_delivered``: the session may have the
@@ -232,18 +242,27 @@ async def _send_to_session(
             )
         else:
             reason = f"{name} already finished ({record.status})"
-        failure = Failed("not_running", f"{reason}; nothing was sent.", receiver)
-        return plan_retry(failure, target, record)
+        return plan_retry(
+            Failed("not_running", f"{reason}; nothing was sent.", receiver), target, record
+        )
 
     sandbox = inside_launcher_sandbox()
     socket_path = control_socket_path(runtime_root, spawn_id)
     record = read_derived(runtime_root, spawn_id)
     if record is not None and receiver.chat_id is None:
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-    if (failure := ended(record)) is not None:
-        return failure
-    assert record is not None
-    if not wake and (cold := _held_if_cold(runtime_root, record, receiver)) is not None:
+    failure = ended(record)
+    if failure is not None:
+        if record is None or failure.retry is None or failure.retry.wake is None:
+            return failure
+        reason = held_reason(target, record, cache_expired=failure.retry.cache_expired)
+        if not wake and reason is not None:
+            return dataclasses.replace(failure, text=f"{failure.text} {reason}")
+    elif (
+        record is not None
+        and not wake
+        and (cold := _held_if_cold(target, record, receiver)) is not None
+    ):
         return plan_retry(cold, target, record)
 
     remote = machine_call_caller()
@@ -285,6 +304,19 @@ async def _send_to_session(
             f"message is over the {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit",
             receiver,
         )
+
+    wait_command = None
+    if failure is not None:
+        assert record is not None and failure.retry is not None
+        wait_command = wait_for_answer(target, record, failure.retry)
+        woken = await wake_finished(failure, target, record, framed)
+        if woken is not None:
+            return woken
+        # Another sender woke it. Only try the socket, even if that launch has already ended.
+        record = read_derived(runtime_root, spawn_id)
+        if (failure := ended(record)) is not None:
+            return failure
+    assert record is not None
 
     discovery_started = time.monotonic()
     discovery_deadline = discovery_started + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
@@ -338,8 +370,8 @@ async def _send_to_session(
         record = read_derived(runtime_root, spawn_id)
         if record is not None and receiver.chat_id is None:
             receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-        if (failure := ended(record)) is not None:
-            return failure
+        if (result := ended(record)) is not None:
+            return result
         assert record is not None
 
     def may_have_arrived(why: str) -> Failed:
@@ -363,11 +395,18 @@ async def _send_to_session(
             # A server without ``delivery`` (an older build) does not say how far the
             # message got, so claim only that it was posted.
             note = parsed.get("note")
+            notes = [note] if isinstance(note, str) else []
+            if wait_command is not None:
+                notes.append(
+                    f"{spawn_id} had finished, and another message was waking it. "
+                    + wait_note(wait_command)
+                )
             return Delivered(
                 delivery_kind(parsed.get("delivery")),
                 f"spawn {spawn_id}",
-                note if isinstance(note, str) else None,
+                "\n".join(notes) or None,
                 receiver,
+                wait_command=wait_command,
             )
         if ok is not False:
             return may_have_arrived(f"invalid response from spawn {spawn_id}")
@@ -429,11 +468,14 @@ def _delivered_or_failed(
         return Filed(filed, receiver)
     if parsed["ok"] is True:
         note = parsed.get("note")
+        wait_command = parsed.get("wait_command")
         return Delivered(
             delivery_kind(parsed.get("delivery")),
             to,
             note if isinstance(note, str) else None,
             receiver,
+            woken=parsed.get("woken") is True,
+            wait_command=wait_command if isinstance(wait_command, str) else None,
         )
     error = json_object(parsed.get("error")) or {}
     text = error.get("text")
@@ -462,7 +504,7 @@ def _delivered_or_failed(
             project = plan.get("project")
             primary = kind == "no_route" and plan.get("primary") is True
             resume = session_id("resume", chat=primary)
-            wake = session_id("wake") if kind == "cold" else None
+            wake = session_id("wake") if kind != "no_route" else None
             # An older build sends no `moved_to`: its recovery is `--from` alone.
             moved_to = session_id("moved_to") if kind == "not_running" else None
             resend = session_id("resend") if kind == "no_route" else None
@@ -497,7 +539,7 @@ def _delivered_or_failed(
     )
 
 
-async def _send_to_machine(
+def _send_to_machine(
     machine: SavedMachine,
     address: str,
     flags: list[str],
@@ -509,11 +551,12 @@ async def _send_to_machine(
     """Deliver through ``machine run`` on a saved machine: that machine's own ``message`` does the
     delivery, so its result is read back, never re-derived here. *address* is the address as
     that machine takes it, a bare ID. The text goes on stdin, never in ``argv``:
-    one argument is limited to 128 KiB and a message may be 16 MiB."""
+    one argument is limited to 128 KiB and a message may be 16 MiB.
+
+    It blocks, as ``wake.py`` does: a worker thread can't wake asyncio in Codex's sandbox."""
 
     argv = ["message", address, "-", "--json", *flags]
-    result = await asyncio.to_thread(
-        call_machine,
+    result = call_machine(
         machine.ssh,
         MachineRequest(argv, caller),
         Buffered.for_seconds(MESSAGE_LIMIT_SECONDS, text=text),
@@ -605,7 +648,7 @@ async def send_message(
             flags = list(machine_options)
             if wake:
                 flags.append("--wake")
-            return await _send_to_machine(
+            return _send_to_machine(
                 parsed.machine,
                 parsed.id,
                 flags,

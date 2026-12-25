@@ -410,6 +410,9 @@ def _scaffold_template() -> str:
             f"# push_seconds = {defaults['idle.push_seconds']}",
             "# Minutes before cache expiry to warn.",
             f"# warn_minutes = {defaults['idle.warn_minutes']}",
+            "# When `meridian message` wakes a session whose turn is over: while its prompt "
+            "cache is warm, always, or never.",
+            f"# wake = {_toml_literal(defaults['idle.wake'])}",
             "# Start every primary whose harness can keep the cache warm. "
             "Off by default; works on Claude and agy.",
             f"# keepwarm = {_toml_literal(defaults['idle.keepwarm'])}",

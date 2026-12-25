@@ -365,7 +365,7 @@ STATE says what the session is doing:
 | `working` | A turn is running |
 | `waiting on you` | The harness is asking you something, such as a permission |
 | `idle 17m (warm)` | Idle for 17 minutes, its prompt cache still warm: a message is cheap |
-| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` |
+| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` or set [`wake = "always"`](messaging.md#choose-when-a-message-wakes-a-session) |
 | `idle` | Idle, with no turn timed yet |
 
 A session whose message socket can't be reached keeps its state and adds `, no route` (for
@@ -570,7 +570,8 @@ from another project.
 | `@last-failed` | The most recent `failed` spawn |
 | `@last-completed` | The most recent `succeeded` spawn |
 
-`meridian message` refuses them, because they name finished spawns.
+`meridian message` needs an address, not a selector. Use the spawn or chat ID to
+[message a finished spawn](messaging.md#the-spawn-has-finished).
 
 ## Work precedence
 

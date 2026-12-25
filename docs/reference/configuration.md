@@ -160,7 +160,7 @@ it overrides the file.
 | `environment.ignore_direnv` | bool | `false` | Undo inherited direnv changes before a harness launch; see [below](#ignoring-direnv-during-harness-launches) | `MERIDIAN_IGNORE_DIRENV` |
 | `experimental.skill_delivery` | `inline`\|`named` | `inline` | How a profile's loaded skills reach the prompt; see [below](#skill-delivery-experimental) | `MERIDIAN_EXPERIMENTAL_SKILL_DELIVERY` |
 | `notify.*` | | | Push and email backends | `MERIDIAN_NOTIFY_*` |
-| `idle.*`, `harness.<h>.idle.*` | | | Idle push, cache warning, keepwarm, state reminder | `MERIDIAN_IDLE_*`, `MERIDIAN_HARNESS_IDLE_<KEY>_<H>` |
+| `idle.*`, `harness.<h>.idle.*` | | | Idle push, cache warning, keepwarm, state reminder, and whether a message wakes a session (`wake`) | `MERIDIAN_IDLE_*`, `MERIDIAN_HARNESS_IDLE_<KEY>_<H>` |
 
 `notify.*`, `idle.*` and `harness.<h>.idle.*` have a table with defaults and variables in
 [Notifications](../notifications.md); this page does not repeat it.
