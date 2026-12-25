@@ -79,6 +79,27 @@ when the `[dependencies._provided-meridian]` row is missing, unparseable, points
 the Mars root the sync runs at, which is the config that sync reads). Every launch but a `--dry-run`
 checks, a spawn's read-only preview included, since a foreground spawn launches what the preview
 composed. A failed sync never stops the launch: it shows as the `mars_sync_failed` launch warning.
+A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), as
+`primary.auto_update` says in the config of the Mars root it changes, with Mars's output on stderr.
+In `upgrade` mode one `mars upgrade --diff --json` decides: an upgrade they agree to, a sync when
+only other changes show, nothing when none do or the preview fails. "No" must keep the locked
+versions, so it asks only about moves a sync would not make: it leaves out the user level's packages
+(`_user-*`, which follow that level's own lock), and when `mars sync --diff --frozen` fails, meaning
+the sync would change the lock, it syncs without asking and the next launch asks. When it passes,
+its report says whether a refusal still leaves something to sync. `mars sync --diff` leaves
+`dependencies_moved` empty, so it cannot say which versions a sync would move. A dry run does not
+compare the harness folders, so it misses a deleted `.claude/` file, an added target and a changed
+`[settings.native_agents]`; `sync` mode runs the sync every time and catches them. The step sits in
+the CLI, before `begin_continue`, because a question open inside the launch pipeline would hold the
+continue lock. A dry run holds `.mars/sync.lock`, so the check runs behind a `LaunchGate`, which
+stops it when Meridian dies. Both writes leave a current host row, so the check above then finds
+nothing to do and the two need no coordination. Ctrl-C during an upgrade runs nothing more, so if
+Mars was writing, that launch runs on part of the new release. Mars then refuses `--frozen` until a
+plain sync has recovered its journal (`.mars/pending-canonical.json`), so the next launch syncs and
+the one after asks again. That sync removes the half-installed new items but keeps an item Mars had
+already replaced, as "locally modified", until the next upgrade or `mars repair`. Mars exits 3 for
+any source failure (no network, a refused password, a deleted repository), so none of those prints
+anything; exit 2 (config or resolution) prints one line.
 A name Mars renamed on a
 collision stays its `agent_renamed` error. Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
