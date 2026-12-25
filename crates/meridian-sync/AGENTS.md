@@ -1,5 +1,10 @@
 # meridian-sync
 
+The wheel carries two programs: the sync daemon below, and `meridian-mcp`
+(`src/bin/meridian-mcp.rs`), the process that serves the `meridian` tool beside each agent. It is
+here only because a wheel of its own would need its own PyPI project. Its rules are in
+`src/meridian/lib/mcp/.context/CONTEXT.md`: it must never judge, change or retry a call.
+
 A Rust binary shipped as its own wheel, released at meridian-cli's version and pinned
 exactly by it. Design: the context-autosync design's "Packaging and release".
 

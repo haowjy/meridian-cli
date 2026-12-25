@@ -92,6 +92,11 @@ def _main_impl() -> None:
 
         run_stdio_command(sys.argv[3:])
         return
+    if sys.argv[1:3] == ["harness-mcp", "call"]:
+        from meridian.lib.mcp.helper import admit_call
+
+        # From here on this process is the admitted command.
+        sys.argv[1:] = admit_call(sys.argv[3:])
 
     hosted_exit = run_plugin_hosted_command(sys.argv[1:])
     if hosted_exit is not None:
