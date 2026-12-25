@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.11] - 2026-12-25
+
+### Changed
+- Bundled `mars-agents` updated from `0.52.2` to `0.53.0`: `meridian mars` now follows every covering `.gitignore` in a package's source tree with no built-in default skip lists, preserves all shipped files regardless of `.gitignore`, emits `.mars-provenance.json` on plugin builds (`0.52.3`), and no longer marks installed skills, hooks, or MCP servers locally modified when scripts create files covered by `.gitignore` (emitting a single actionable `.gitignore` suggestion when an unignored file appears).
+
 ## [0.43.10] - 2026-12-25
 
 ### Changed
