@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -298,10 +299,16 @@ async def test_send_inside_sandbox_polls_when_socket_dir_visible_and_fails_when_
     assert isinstance(result, Delivered)
 
     # Socket dir itself is hidden -> immediate sandboxed failure.
-    running_session.parent.rmdir()
-    started = time.monotonic()
-    hidden = await message_cli.send_message("p1", "hello")
-    elapsed = time.monotonic() - started
+    # Moved, not removed: on a long home (macOS) tests share it, and one may leave a socket there.
+    socket_dir = running_session.parent
+    hidden_dir = socket_dir.with_name(f"hidden-{uuid4().hex}")
+    socket_dir.rename(hidden_dir)
+    try:
+        started = time.monotonic()
+        hidden = await message_cli.send_message("p1", "hello")
+        elapsed = time.monotonic() - started
+    finally:
+        hidden_dir.rename(socket_dir)
 
     assert isinstance(hidden, Failed)
     assert hidden.kind == "sandboxed"

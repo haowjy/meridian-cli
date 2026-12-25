@@ -128,7 +128,8 @@ both print the wait command.
 A spawn takes a few seconds to close after its last turn, and `spawn list` still shows it as
 `running` then. A message sent in that time waits for the spawn to finish and then wakes it, by the
 same rules, so you don't have to send it again. A message the spawn accepts before it closes keeps
-it open until that message has been answered.
+it open until that message has been answered. The answer becomes the spawn's report, in place of
+its earlier reply, so `spawn wait` prints what the spawn said to you last.
 
 By default this happens only while the spawn's prompt cache is
 [still warm](notifications.md#how-long-a-cache-is-assumed-to-last): 5 minutes after it finished
@@ -197,7 +198,15 @@ meridian message p20417 --wake "Rebase and re-run the tests."
 ```
 
 The settings are those of the receiver's project, on the receiver's machine. A machine whose
-Meridian is older holds every message to a finished spawn.
+Meridian is older holds every message to a finished spawn, even with `--wake`. The error says so.
+Update Meridian there and send the message again, or run the printed `--continue` command:
+
+```console
+$ meridian message mini/p20417 --wake "Rebase and re-run the tests."
+Error: p20417 already finished (succeeded); nothing was sent. mini runs an older Meridian (0.43.14), where a message can't wake a finished spawn, even with `--wake`: update it there (`uv tool install --upgrade meridian-cli`) and send it again, or continue the spawn yourself.
+Use the saved text:
+  meridian spawn --continue mini/p20417 --prompt-file /home/you/.meridian/projects/example/unsent-messages/98b44f132d1d41ffb26268a84d790fc1.md
+```
 
 ### Use the saved text
 

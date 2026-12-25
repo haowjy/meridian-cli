@@ -8,7 +8,13 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from meridian.lib.core.delivery import DeliveryKind, MessageRoute, MessageSender, TransportDead
+from meridian.lib.core.delivery import (
+    DeliveryKind,
+    DeliveryRefused,
+    MessageRoute,
+    MessageSender,
+    TransportDead,
+)
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES, SpawnStatus
 from meridian.lib.core.event_hooks import run_event_hooks
 from meridian.lib.core.types import SpawnId
@@ -313,10 +319,14 @@ class SpawnManager:
             return await self.deliver(spawn_id, text, source="control_socket")
         if not coordinator.message_started():
             raise TransportDead(f"Spawn {spawn_id} is closing")
+        delivered = True
         try:
             return await self.deliver(spawn_id, text, source="control_socket")
+        except (DeliveryRefused, TransportDead):
+            delivered = False
+            raise
         finally:
-            coordinator.message_ended()
+            coordinator.message_ended(delivered=delivered)
 
     async def deliver(self, spawn_id: SpawnId, text: str, *, source: str) -> DeliveryKind:
         """Route one user message to the spawn's connection; failures raise ``DeliveryError``."""

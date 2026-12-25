@@ -48,6 +48,13 @@ def caller_max_depth(env: Mapping[str, str] | None = None) -> int | None:
     return None
 
 
+def bound_max_depth(configured: int) -> int:
+    """The ``max_depth`` in force here: *configured*, or a lower one this session is held to."""
+
+    ceiling = caller_max_depth()
+    return configured if ceiling is None else min(configured, ceiling)
+
+
 def max_depth_from_caller(value: str) -> str:
     """A calling machine's ``max_depth`` as this machine sets it (``env_registry``)."""
 
@@ -111,6 +118,7 @@ __all__ = [
     "CALLER_MAX_DEPTH_ENV",
     "DEPTH_ENV",
     "MERIDIAN_SPAWN_ID_ENV",
+    "bound_max_depth",
     "caller_max_depth",
     "child_meridian_depth",
     "current_meridian_depth",

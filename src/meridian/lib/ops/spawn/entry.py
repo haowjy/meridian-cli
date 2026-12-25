@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.caller_boundary import CallerBoundaryCheck
-from meridian.lib.core.depth import caller_max_depth, max_depth_reached
+from meridian.lib.core.depth import bound_max_depth, max_depth_reached
 from meridian.lib.ops.runtime import inspect_runtime_authority_for_read, runtime_context
 
 from .models import SpawnActionOutput
@@ -25,12 +25,10 @@ def check_child_launch(
         return check
     authority = inspect_runtime_authority_for_read(project_root)
     config = load_config(authority.project_root, authority=authority)
-    max_depth = config.max_depth
+    max_depth = bound_max_depth(config.max_depth)
     current_depth = runtime_context(ctx).depth
-    ceiling = caller_max_depth()
-    why = ""
-    if ceiling is not None and ceiling < max_depth:
-        max_depth, why = ceiling, f": this session's caller allows depth {ceiling}"
+    lowered = max_depth < config.max_depth
+    why = f": this session's caller allows depth {max_depth}" if lowered else ""
     if not max_depth_reached(current_depth, max_depth):
         return check
     return SpawnActionOutput(

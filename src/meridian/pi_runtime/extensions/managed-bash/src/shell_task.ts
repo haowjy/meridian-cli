@@ -6,6 +6,16 @@ const TERM_WAIT_MS = 500;
 const KILL_WAIT_MS = 1500;
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * What a failed group signal says. macOS answers EPERM, not ESRCH, for a group whose members have
+ * all exited but aren't reaped, so EPERM decides nothing: `ps` tells whether anything still runs.
+ */
+function groupMissing(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code !== "ESRCH" && code !== "EPERM") throw error;
+  return code === "ESRCH";
+}
+
 /** A fresh detached child establishes the only process group we ever signal. */
 export class ShellTask {
   readonly child: ChildProcess;
@@ -61,10 +71,7 @@ export class ShellTask {
     const pid = this.child.pid;
     if (pid == null || this.groupGone) return;
     try { process.kill(-pid, signal); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      this.retire();
-    }
+    catch (error) { if (groupMissing(error)) this.retire(); }
   }
 
   private async waitUntilGone(timeoutMs: number): Promise<boolean> {
@@ -89,10 +96,7 @@ export class ShellTask {
     const pid = this.child.pid;
     if (pid == null || this.groupGone) return false;
     try { process.kill(-pid, 0); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ESRCH") return this.retire();
-      throw error;
-    }
+    catch (error) { if (groupMissing(error)) return this.retire(); }
     // POSIX ps works on both supported platforms; never infer identity from a
     // persisted PID. This is only the group created by this live ShellTask.
     let stdout: string;

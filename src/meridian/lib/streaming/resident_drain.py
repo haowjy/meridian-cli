@@ -44,6 +44,7 @@ from meridian.lib.streaming.hold_state import (
     NATIVE_WAKE_SETTLE_SECONDS,
     HoldFacts,
     HoldState,
+    Reply,
     SendResult,
     TurnEnd,
     after_event,
@@ -198,7 +199,7 @@ class _HoldProfile:
         self._awaiting_done = False
         self._state = HoldState()
         self._wake: tuple[FinishedChild, ...] = ()
-        self._reply_replaces_report = False
+        self._ended_turn_only_checked = False
         self._rearm_request = RearmRequest()
         self._last_work_at: str | None = None
         self._hold_status: HoldStatus | None = None
@@ -222,8 +223,8 @@ class _HoldProfile:
     def message_started(self) -> None:
         self._state = message_started(self._state, now=self._clock())
 
-    def message_ended(self) -> None:
-        self._state = message_ended(self._state, now=self._clock())
+    def message_ended(self, *, delivered: bool = True) -> None:
+        self._state = message_ended(self._state, now=self._clock(), delivered=delivered)
 
     def consume_directives(
         self,
@@ -246,7 +247,9 @@ class _HoldProfile:
             end = TurnEnd(context.terminal_outcome, context.terminal_action)
         deadline_at = context.state.deadline_at
         # Read before `decide`: a publish resets the state, and the report follows the decision.
-        self._reply_replaces_report = end is not None and self._state.reply_replaces
+        self._ended_turn_only_checked = (
+            end is not None and self._state.reply is Reply.CHECK and not self._state.sending
+        )
         step = decide(
             self._state,
             HoldFacts(
@@ -362,9 +365,9 @@ class _HoldProfile:
         return _ACCEPTED_SIGNALS
 
     @property
-    def reply_replaces_report(self) -> bool:
-        """The turn that just ended answered a wake."""
-        return self._reply_replaces_report
+    def ended_turn_only_checked(self) -> bool:
+        """The turn that just ended answered Meridian's check and nothing else."""
+        return self._ended_turn_only_checked
 
     def _nudge_message(self, state: CompletionState) -> str:
         assert state.assessment is not None
@@ -508,14 +511,9 @@ class ResidentDrainCoordinator(CompletionCoordinator):
 
     def report_step(self, *, had_candidate: bool, turn_ended: bool, published: bool) -> ReportStep:
         # A candidate may go at a rearm, but its report stays until a later turn replaces it.
-        # Where the ask remains, a reply must not replace the report it was asked about,
-        # but a wake and an ask between turns both say the answer is the report.
-        del published
-        if turn_ended and (
-            self._hold.skips_ask or not had_candidate or self._hold.reply_replaces_report
-        ):
-            return "capture"
-        return "keep"
+        # The report is the child's last reply to anyone but Meridian's own check.
+        del had_candidate, published
+        return "capture" if turn_ended and not self._hold.ended_turn_only_checked else "keep"
 
     def message_started(self) -> bool:
         accepted = super().message_started()
@@ -523,8 +521,8 @@ class ResidentDrainCoordinator(CompletionCoordinator):
             self._hold.message_started()
         return accepted
 
-    def message_ended(self) -> None:
-        self._hold.message_ended()
+    def message_ended(self, *, delivered: bool = True) -> None:
+        self._hold.message_ended(delivered=delivered)
 
     async def stop(self) -> None:
         self._hold.clear()

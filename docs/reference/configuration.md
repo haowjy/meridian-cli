@@ -130,7 +130,7 @@ it overrides the file.
 
 | Key | Type | Default | Meaning | Variable |
 | --- | --- | --- | --- | --- |
-| `defaults.max_depth` | int | 3 | Deepest zero-based spawn nesting. Your session's value holds for every spawn below it; one of them can lower it but not raise it | `MERIDIAN_MAX_DEPTH` |
+| `defaults.max_depth` | int | 3 | Deepest zero-based spawn nesting. Your session's value holds for every spawn below it; one of them can lower it but not raise it. In a spawn held lower than its config says, `config show` adds the depth in force after the value (`held_to` in `--json`) | `MERIDIAN_MAX_DEPTH` |
 | `timeouts.kill_grace_minutes` | float | 0.033 | Grace before force-kill | `MERIDIAN_KILL_GRACE_MINUTES` |
 | `timeouts.guardrail_minutes` | float | 0.5 | Guardrail timeout | `MERIDIAN_GUARDRAIL_TIMEOUT_MINUTES` |
 | `timeouts.startup_minutes` | float | 5 | Backend boot, connection and session handshake | `MERIDIAN_STARTUP_TIMEOUT_MINUTES` |

@@ -179,6 +179,9 @@ def result_json(result: MessageResult) -> dict[str, object]:
                 "primary": result.retry.primary,
                 "cache_expired": result.retry.cache_expired,
                 "claimed": list(result.retry.claimed),
+                # Tells a sender on another machine that this build starts a finished spawn
+                # again with a message. An older build holds the message and sends no such key.
+                "wakes_finished": True,
             }
         payload["error"] = error
     return payload

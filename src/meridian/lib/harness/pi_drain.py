@@ -539,8 +539,8 @@ class PiDrainCoordinator:
             return False
         return self._coordinator.message_started()
 
-    def message_ended(self) -> None:
-        self._coordinator.message_ended()
+    def message_ended(self, *, delivered: bool = True) -> None:
+        self._coordinator.message_ended(delivered=delivered)
 
     def set_policy(self, policy: DrainPolicy) -> None:
         self._profile.set_policy(policy)

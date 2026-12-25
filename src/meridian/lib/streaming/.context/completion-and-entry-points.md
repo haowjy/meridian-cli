@@ -83,6 +83,10 @@ message costs that second, because no harness says whether it still holds one. O
 sender waits for the close and wakes the spawn. Pi's own drain is too short to settle, so it
 refuses from its micro-drain on.
 
+A message can also reach a child while it answers a confirmation ask: Codex steers it into that
+turn. The ask has already said the earlier reply is kept, so it also says that a message changes
+this and the last text should answer it.
+
 The drain waits for a send, including its place in the serialized action queue. A user
 message to a held child is neither work nor an ask; only the resulting turn's work renews
 the limit. Otherwise repeated messages could keep a wedged child alive indefinitely.
