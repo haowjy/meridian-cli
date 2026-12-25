@@ -8,6 +8,7 @@ owed the result.
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import time
 from dataclasses import replace
@@ -66,11 +67,10 @@ def _continue(retry: Retry, text: str) -> tuple[int, str, str]:
     thread wakes asyncio with, so ``asyncio.to_thread`` never returns there."""
 
     assert retry.resume is not None
-    project = (
-        ["-C", retry.project]
-        if retry.project is not None and retry.resume not in retry.claimed
-        else []
-    )
+    project = ["-C", retry.project] if retry.project is not None else []
+    env = starting_env()
+    if config := os.environ.get("MERIDIAN_CONFIG"):
+        env["MERIDIAN_CONFIG"] = str(Path(config).expanduser().absolute())
     # In a command another machine sent, the texts it carried are behind an inherited file.
     caller = machine_call_caller()
     carried = caller.carried_fd if caller is not None else None
@@ -82,7 +82,7 @@ def _continue(retry: Retry, text: str) -> tuple[int, str, str]:
         ),
         input=text.encode("utf-8"),
         capture_output=True,
-        env=starting_env(),
+        env=env,
         cwd=starting_cwd(),
         pass_fds=(carried,) if carried is not None else (),
         check=False,
@@ -164,11 +164,10 @@ async def wake_finished(
         if answer.get("spawn_id") is None and await _other_launch(target.runtime_root, row):
             return None
         return replace(failure, text=f"{failure.text} Waking it failed: {_why(answer)}.")
-    wait_command = answer.get("caller_wait_command")
-    if not isinstance(wait_command, str):
-        wait_command = command_for_reader(
-            f"meridian spawn wait {row.id}", project=target.project_root, ref=row.id
-        )
+    wait_command = command_for_reader(
+        f"meridian spawn wait {row.id}",
+        project=None if row.id in retry.claimed else target.project_root,
+    )
     note = (
         f"{row.id} had finished ({row.status}), so the message woke it in the background. "
         f"Wait for its answer:\n  {wait_command}"

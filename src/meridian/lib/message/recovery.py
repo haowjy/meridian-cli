@@ -22,7 +22,7 @@ from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.locking import lock_file
-from meridian.lib.state.caller import caller_identity, caller_project_root
+from meridian.lib.state.caller import caller_identity, caller_project_root, same_runtime_root
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.paths import (
     UNSENT_MESSAGES_DIRNAME,
@@ -252,7 +252,9 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
                 dict.fromkeys(
                     ref
                     for ref in (resume, wake, moved_to, resend)
-                    if ref is not None and claim_root(ref) is not None
+                    if ref is not None
+                    and (claim := claim_root(ref)) is not None
+                    and same_runtime_root(claim, target.runtime_root)
                 )
             ),
         ),
