@@ -570,7 +570,8 @@ from another project.
 | `@last-failed` | The most recent `failed` spawn |
 | `@last-completed` | The most recent `succeeded` spawn |
 
-`meridian message` refuses them, because they name finished spawns.
+`meridian message` needs an address, not a selector. Use the spawn or chat ID to
+[message a finished spawn](messaging.md#the-spawn-has-finished).
 
 ## Work precedence
 

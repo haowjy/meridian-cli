@@ -9,7 +9,7 @@ One section per Meridian release, newest first. Each topic under a release says 
 - **What changed.** `meridian message` to a spawn that finished while its prompt cache is still
   warm now starts it again in the background with your text, as `spawn --continue` does. Before,
   it failed with `not_running` and printed that command. Cancelled spawns and ended primary
-  sessions are still never started by a message.
+  sessions are never started automatically.
 - **What to do.** Nothing, unless you want the old behavior everywhere:
 
   ```toml

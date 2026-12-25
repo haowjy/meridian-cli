@@ -212,8 +212,9 @@ prompt cache lasts. Meridian takes the first of these it has:
 
 1. **The session's own record.** Claude's transcript says whether each cache write lasts five
    minutes or an hour.
-2. **What Meridian set at launch:** five minutes for a Claude subagent, and long retention
-   (an hour on `anthropic`) for an interactive Pi session.
+2. **What Meridian set at launch:** five minutes for a Claude subagent, and an hour for
+   an interactive Pi session on `anthropic` with long retention. On `openai`, Pi's long
+   retention gives only an estimate, so `ttl_seconds` takes precedence.
 3. **`ttl_seconds`,** which you set per harness.
 4. **An estimate for the model or provider,** for Pi, OpenCode and agy.
 5. **A default per harness:** 300 seconds for Claude, OpenCode and Pi, 1800 for Codex and agy.

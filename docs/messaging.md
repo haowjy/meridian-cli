@@ -105,11 +105,16 @@ p20417 had finished (succeeded), so the message woke it in the background. Wait 
   meridian spawn wait p20417
 ```
 
-This is `meridian spawn --continue p20417 --bg` with your text. A spawn that wakes another
-becomes its parent, so the result comes back to it, and finishing first cancels the woken
-spawn. It is refused where `--continue` is: to a session that may not spawn, from a sandboxed
-shell, or for a spawn above the sender. Two messages sent at once start the spawn once: the
-first wakes it and the second is delivered to it.
+This is `meridian spawn --continue p20417 --bg` with your message. In the same project, the
+session that wakes the spawn becomes its parent for this run. If you send from a spawn, wait
+for the answer before you finish: closing your spawn can cancel the one you woke. The previous
+parent still gets any result it was owed from the earlier run. Across projects or machines,
+there is no new parent: use the printed wait command to get the answer.
+
+The wake is refused where `--continue` is: to a session that may not spawn, from a sandboxed
+shell, or for a spawn above the sender. If two messages race to wake the same finished spawn,
+one starts it and the other tries to reach the running spawn. If it has already closed,
+Meridian saves the second message instead of launching it again.
 
 By default this happens only while the spawn's prompt cache is
 [still warm](notifications.md#how-long-a-cache-is-assumed-to-last): 5 minutes after it finished

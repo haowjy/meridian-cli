@@ -45,8 +45,9 @@ human or the session that launched you.
 
 **When it wakes a spawn.** A message to a spawn that finished minutes ago starts it again
 with your text, as `spawn --continue` does. The output says so and prints the
-`meridian spawn wait` command for its answer. That is paid work you now own: finishing
-before it does cancels it. To read what it already reported, use
+`meridian spawn wait` command for its answer. Wait before you finish: in the same project
+you become its parent and finishing first can cancel it. Across projects or machines, use
+the wait command to get its result. To read what it already reported, use
 `meridian spawn report show <id>` instead of a message.
 
 **When a send fails,** the error says why. With `--json`, `error.kind` says whether to
