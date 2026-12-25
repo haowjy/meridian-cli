@@ -6,7 +6,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, cast
 from uuid import uuid4
 
 import structlog
@@ -858,10 +858,25 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         return False
 
 
+def _only_unchecked_actions(payload: Mapping[str, object]) -> bool:
+    """Whether ``is_error`` marks a finished turn in which auto mode refused a call unchecked.
+
+    Claude then sets ``is_error`` on a turn whose ``result`` is the agent's own final text. A
+    turn that also failed names its failure in ``subtype`` or ``terminal_reason``.
+    """
+    if payload.get("subtype") != "success" or payload.get("terminal_reason") != "completed":
+        return False
+    denials = payload.get("permission_denials")
+    return isinstance(denials, list) and any(
+        isinstance(denial, dict) and "auto_mode_unchecked" in denial
+        for denial in cast("list[object]", denials)
+    )
+
+
 def _resolve_claude_terminal(event: RawHarnessEvent) -> TerminalEventOutcome | None:
     if event.event_type == MERIDIAN_CONNECTION_CLOSED_EVENT:
         return connection_closed_outcome(event)
-    if bool(event.payload.get("is_error")):
+    if event.payload.get("is_error") and not _only_unchecked_actions(event.payload):
         error = (
             stringify_terminal_error(event.payload.get("result"))
             or stringify_terminal_error(event.payload.get("error"))
