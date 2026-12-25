@@ -96,13 +96,24 @@ def _continue(retry: Retry, text: str, launch: LaunchPaths) -> tuple[int, str, s
     )
 
 
-def _answer(stdout: str, stderr: str) -> dict[str, object] | None:
+def _answer(stdout: str, stderr: str, spawn_id: str) -> dict[str, object] | None:
     """The command's JSON: its result on stdout, or a refusal as a line on stderr."""
 
-    if (result := loads_json_object(stdout)) is not None:
-        return result
-    refusals = (loads_json_object(line) for line in reversed(stderr.splitlines()))
-    return next((answer for answer in refusals if answer is not None and "error" in answer), None)
+    if stdout.strip():
+        result = loads_json_object(stdout)
+        if result is None or result.get("spawn_id", spawn_id) != spawn_id:
+            return None
+        if result.get("status") == "running" and result.get("spawn_id") == spawn_id:
+            return result
+        if result.get("status") in ("failed", "cancelled") or result.get("ok") is False:
+            return result
+        return None
+    # Structured logs can have an error field too. Only JsonSink.error is a refusal.
+    for line in reversed(stderr.splitlines()):
+        answer = loads_json_object(line)
+        if answer is not None and isinstance(answer.get("error"), str) and answer.get("exit_code"):
+            return answer
+    return None
 
 
 def _why(answer: dict[str, object]) -> str:
@@ -149,7 +160,7 @@ async def wake_finished(
         )
     except OSError as exc:
         return replace(failure, text=f"{failure.text} Waking it failed: {exc}.")
-    answer = _answer(stdout, stderr)
+    answer = _answer(stdout, stderr, row.id)
     if answer is None:
         detail = (stderr.strip().splitlines() or [f"exit status {status}"])[-1]
         return Failed(
