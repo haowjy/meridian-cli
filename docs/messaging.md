@@ -128,7 +128,8 @@ both print the wait command.
 A spawn takes a few seconds to close after its last turn, and `spawn list` still shows it as
 `running` then. A message sent in that time waits for the spawn to finish and then wakes it, by the
 same rules, so you don't have to send it again. A message the spawn accepts before it closes keeps
-it open until that message has been answered.
+it open until that message has been answered. The answer becomes the spawn's report, in place of
+its earlier reply, so `spawn wait` prints what the spawn said to you last.
 
 By default this happens only while the spawn's prompt cache is
 [still warm](notifications.md#how-long-a-cache-is-assumed-to-last): 5 minutes after it finished
