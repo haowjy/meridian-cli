@@ -18,7 +18,12 @@ from meridian.env_registry import env_toward_project
 from meridian.lib.config.loader import load_config
 from meridian.lib.core.caller_boundary import CallerBoundaryCheck, launcher_may_spawn
 from meridian.lib.core.delivery import DeliveryKind
-from meridian.lib.core.depth import DEPTH_ENV, current_meridian_depth, max_depth_reached
+from meridian.lib.core.depth import (
+    CALLER_MAX_DEPTH_ENV,
+    DEPTH_ENV,
+    current_meridian_depth,
+    max_depth_reached,
+)
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import build_permission_policy
@@ -120,7 +125,8 @@ def _owner_env(target: RunTarget, row: SpawnRecord) -> dict[str, str]:
     """The sender's environment with *row*'s owner in place of the sender.
 
     Only identity changes hands. What bounds the sender (its sandbox, whether it may spawn, its
-    depth) isn't project-scoped and stays.
+    depth) stays. Its `max_depth` can come from its own project's config, which the command
+    won't read, so it goes along as a value.
     """
 
     assert target.project_root is not None
@@ -143,6 +149,7 @@ def _owner_env(target: RunTarget, row: SpawnRecord) -> dict[str, str]:
     above = tuple(iter_ancestor_ids(row.id, parent_of))
     owner_depth = sum(id_ in rows and rows[id_].kind != "primary" for id_ in above)
     env[DEPTH_ENV] = str(max(current_meridian_depth(env), owner_depth))
+    env[CALLER_MAX_DEPTH_ENV] = max_depth_to_send()
     return env
 
 

@@ -76,13 +76,16 @@ class Filed:
 @dataclass(frozen=True)
 class Recovery:
     saved_path: str | None
-    command: str | None
-    """The recommended command; ``None`` when the sender may run none that uses the text."""
+    command: str
+    """The recommended command."""
     wake_command: str | None = None
     alternative: str | None = None
     """The other way to use the text, when the recommended one may not be what the sender
     wants: ``spawn --from`` after a ``/clear``, ``spawn --continue`` past the cache, or
     ``--continue`` after ``no_route``."""
+    sender_may_run: bool = True
+    """Whether the sender may run ``command``. If not, only ``--json`` carries it: scripts
+    expect the field beside ``saved_path``."""
 
 
 @dataclass(frozen=True)
@@ -160,8 +163,7 @@ def result_json(result: MessageResult) -> dict[str, object]:
     else:
         error: dict[str, object] = {"kind": result.kind, "text": result.text}
         if result.recovery is not None:
-            if result.recovery.command is not None:
-                error["command"] = result.recovery.command
+            error["command"] = result.recovery.command
             if result.recovery.saved_path is not None:
                 error["saved_path"] = result.recovery.saved_path
             if result.recovery.wake_command is not None:
@@ -218,7 +220,7 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)
-        if result.recovery is not None and result.recovery.command is None:
+        if result.recovery is not None and not result.recovery.sender_may_run:
             if result.recovery.saved_path is not None:
                 print(f"The text is saved in {result.recovery.saved_path}", file=sys.stderr)
         elif result.recovery is not None:

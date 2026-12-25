@@ -282,8 +282,8 @@ class SpawnActionOutput(BaseModel):
     harness_id: str | None = None
     warning: str | None = None
     caller_wait_command: str | None = None
-    """For a ``--bg`` spawn another machine asked for: the command that waits for it from
-    there. Nothing tells that machine when it finishes."""
+    """For a ``--bg`` spawn asked for from another machine or outside a session: the command
+    that waits for it from there. Nothing tells that caller when it finishes."""
     agent: str | None = None
     agent_path: str | None = None
     skills: tuple[str, ...] = ()
@@ -443,8 +443,7 @@ class SpawnActionOutput(BaseModel):
         return wire
 
     def _background_wait_fields(self, spawn_id: str) -> dict[str, object]:
-        """How to wait for a running ``--bg`` spawn: here, or for one another machine asked
-        for, from that machine."""
+        """How to wait for a running ``--bg`` spawn, as its caller can."""
 
         caller_command = self.caller_wait_command
         fields: dict[str, object] = {

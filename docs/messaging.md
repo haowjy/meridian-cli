@@ -313,8 +313,8 @@ message woke it at the same moment, yours has `wait_command` without `woken`:
 ```
 
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
-and `error.command` is the suggested command; it is absent when your session may run none
-of them. `error.wake_command`, on `cold` and on a finished spawn that `--wake` would start, sends
+and `error.command` is the suggested command. When your session may not start spawns, the text
+output leaves it out, and only a session that may start them can run it. `error.wake_command`, on `cold` and on a finished spawn that `--wake` would start, sends
 the text anyway. When there is another way to use the text, `error.alternative_command`
 holds it: the `spawn --from` command after a `/clear`, `spawn --continue` for a session
 finished past its cache window, and `--continue` after `no_route`. A command that requires retyping has no

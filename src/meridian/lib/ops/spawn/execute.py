@@ -14,6 +14,7 @@ from meridian.env_registry import env_for_child
 from meridian.lib.config.project_paths import resolve_project_config_paths
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.context_ref import context_ref_values
+from meridian.lib.core.depth import is_managed_meridian_session
 from meridian.lib.launch.cancellation import spawn_signal_scope
 from meridian.lib.launch.context import PreparedLaunchSurface
 from meridian.lib.launch.continue_launch import ContinueHold
@@ -436,10 +437,11 @@ def execute_spawn_background(
                 session_log_available=False,
             )
 
-        # No session here is the caller's: no completion notice reaches it.
+        # No session here is the caller's: no completion notice reaches it, and `spawn wait`
+        # needs the ID.
         caller_wait_command = (
             command_for_reader(f"meridian spawn wait {spawn_id_text}")
-            if is_machine_call()
+            if is_machine_call() or not is_managed_meridian_session()
             else None
         )
         # The detached worker outlives this invocation, so returning must not wait for it.

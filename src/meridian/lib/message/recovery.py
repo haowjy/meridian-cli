@@ -129,31 +129,30 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     def message(ref: str, *flags: str) -> str:
         return command(["meridian", "message", ref, *flags, *text], ref)
 
-    # Each stays ``None`` when this sender may not run it.
-    fresh = resume = None
-    if spawn_refusal() is None:
-        route = ["--from", retry.source] if retry.source else []
-        if machine is not None:
-            route += ["--task-dir", "."]
-        boundary = launcher_boundary()
-        if boundary is not None and boundary.is_floored:
-            # Without it the new spawn asks for more than this session may give.
-            route += ["--sandbox", boundary.sandbox]
-        fresh = command(["meridian", "spawn", *route, *prompt])
-        if retry.resume is not None:
-            launch = ["meridian"] if retry.primary else ["meridian", "spawn"]
-            resume = command([*launch, "--continue", retry.resume, *prompt], retry.resume)
+    may_spawn = spawn_refusal() is None
+    route = ["--from", retry.source] if retry.source else []
+    if machine is not None:
+        route += ["--task-dir", "."]
+    boundary = launcher_boundary()
+    if boundary is not None and boundary.is_floored:
+        # Without it the new spawn asks for more than this session may give.
+        route += ["--sandbox", boundary.sandbox]
+    fresh = command(["meridian", "spawn", *route, *prompt])
+    resume = None
+    if may_spawn and retry.resume is not None:
+        launch = ["meridian"] if retry.primary else ["meridian", "spawn"]
+        resume = command([*launch, "--continue", retry.resume, *prompt], retry.resume)
     if retry.resend is not None:
         return Recovery(saved, message(retry.resend), alternative=resume)
     if retry.moved_to is not None:
         # The running session the sender meant is in its new chat; `--from` starts another.
-        return Recovery(saved, message(retry.moved_to), alternative=fresh)
+        return Recovery(saved, message(retry.moved_to), alternative=fresh if may_spawn else None)
     wake = message(retry.wake, "--wake") if retry.wake is not None else None
     if resume is not None and not retry.cache_expired:
         return Recovery(saved, resume, wake)
-    if fresh is None:
+    if not may_spawn and wake is not None:
         return Recovery(saved, wake)
-    return Recovery(saved, fresh, wake, alternative=resume)
+    return Recovery(saved, fresh, wake, alternative=resume, sender_may_run=may_spawn)
 
 
 def _provider(source: ResolvedSessionReference, row: SpawnRecord) -> str | None:
