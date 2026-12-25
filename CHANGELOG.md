@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.19] - 2026-12-25
+
+### Changed
+- `meridian mars` commands and the package check at launch ask GitHub directly for the versions of public packages, one request per repository, instead of running `git ls-remote`. A check is about 0.1 s faster. Private repositories, SSH URLs, URLs with a token and other hosts still go through git.
+- Package downloads from GitHub follow your git config: a URL that `insteadOf` rewrites, or that git sends through `http.proxy`, is fetched with git. If you rewrite GitHub to SSH, the first download of a package is slower. See [GitHub times out, or your network needs a proxy](https://github.com/haowjy/mars-agents/blob/main/docs/troubleshooting.md#github-times-out-or-your-network-needs-a-proxy).
+
+### Fixed
+- A GitHub connection that never answers no longer hangs the lookup of a public package: Mars tries three times, then stops with an error.
+- A package set to `version = "main"` follows the branch `main`, not another branch whose name ends in `/main`, such as `changeset-release/main`. If your `mars.lock` holds the wrong commit, `meridian mars sync` keeps it; `meridian mars outdated` shows the move and `meridian mars upgrade` makes it.
+- Public GitHub packages download behind a company certificate that git trusts.
+- Mars uses the same proxy variables as git for GitHub: `HTTPS_PROXY` before `ALL_PROXY`, and never `HTTP_PROXY`.
+
 ## [0.43.18] - 2026-12-25
 
 ### Changed
