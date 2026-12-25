@@ -6,6 +6,36 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.17] - 2026-12-25
+
+### Upgrade notes
+- A message can now start a finished spawn, which is paid work. `[idle] wake = "never"` restores the old refusal. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#a-message-wakes-a-finished-spawn).
+- `ttl_seconds` no longer overrides the cache lifetime in a Claude transcript. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#harnessclaudeidle-ttl_seconds-no-longer-overrides-the-transcript).
+- `agy` assumes a 10-minute Gemini cache and defaults `warn_minutes` to `3`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#antigravitys-prompt-cache-is-assumed-to-last-10-minutes-not-60).
+
+### Added
+- `meridian message` to a spawn that just finished wakes it: the same spawn starts again in the background with your text, and the output has the command that waits for its answer. The spawn keeps its parent, so a sender that isn't the parent can finish without cancelling it. It happens while the spawn's prompt cache is still warm. `--json` adds `woken` and `wait_command`.
+- `[idle] wake` chooses when a message wakes a session: `"warm"` (default), `"always"` or `"never"`. `[harness.<harness>.idle] wake` sets it for one harness.
+
+### Changed
+- Agents in Claude, Codex and headless Antigravity use far less memory: the process that serves the `meridian` tool now takes about 1 MB on Linux instead of 53 to 66 MB each. Running sessions switch when they restart; nothing needs setting up.
+- Through the `meridian` tool, help, version checks and refusals now start Python and load the command catalog on every call. They took about 0.4 seconds each on one Linux machine, up from 0.1 seconds or less.
+- `meridian message --wake` also works on a finished or cancelled spawn, however old its cache.
+- How long a prompt cache counts as warm follows one rule for running and finished sessions. A lifetime recorded in Claude's transcript, or set by Meridian at launch, now wins over `ttl_seconds`.
+- Antigravity's prompt cache is assumed to last 10 minutes for Gemini models (was 60) and 5 for an unknown one (was 30). `agy` now defaults `warn_minutes` to `3` (instead of the global `10`), so the cache warning, state reminder and keepwarm still run out of the box; a user's own `[idle] warn_minutes` still wins unless `[harness.agy.idle] warn_minutes` is set.
+
+### Fixed
+- `meridian message` to a spawn that is closing now waits for it to finish and then wakes it, by the usual wake rules. It used to be refused with "is not active" or "already finished", though `spawn list` still showed the spawn as running.
+- A message Claude accepted just as its turn ended is now answered. The spawn could close before Claude started on it, and the message was lost.
+- When you message a Codex or OpenCode spawn as its turn ends, `spawn wait` and the spawn's report now give its answer. They gave the reply from before your message.
+- A sender that reaches a spawn's socket just as it closes now gets an answer, instead of "may have been delivered" for a message that was not.
+- `meridian message` to a finished spawn on a machine with an older Meridian now says that machine can't wake it, and how to update it.
+- `meridian message <machine>/<id>` from inside Codex's sandbox no longer hangs forever.
+- `meridian spawn wait` with no ID now works inside a spawn that was started from a plain shell, a script or CI. It failed with "requires MERIDIAN_CHAT_ID". At a plain terminal it is still refused, and now says to name the spawns.
+- `meridian spawn --bg` run at a plain terminal or from a script now prints a wait command with the spawn's ID. It gave `meridian spawn wait`, which is refused there.
+- `max_depth` from the session you start now holds for every spawn below it. `meridian config show` and `config get` add the limit in force when it is lower than the config says (`held_to` in `--json`).
+- On macOS, a command run by a Pi agent that had already exited when Meridian stopped it is no longer recorded as still running with "cleanup failed: kill EPERM".
+
 ## [0.43.16] - 2026-12-25
 
 ### Changed
