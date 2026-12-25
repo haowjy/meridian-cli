@@ -286,7 +286,9 @@ same transcript reader as interactive sessions.
   These files live in the `agy` process directory and its part of `watch/`, so the notice
   sweep's removal of both is their only cleanup. Messages and child results arrive through
   `PreInvocation`.
-- `harness-mcp agy` (`mcp_server.py`, `holds.py`): the shared tool in `lib/mcp/server.py`
+- `harness-mcp agy` (`mcp_server.py`, `holds.py`): a spawn's runner holds its row, so
+  `commands.py` gives it the Rust helper (`lib/mcp/helper.py`). An interactive session's server
+  stays Python because it holds the rows. The shared tool in `lib/mcp/server.py`
   checks the command before row lookup or subprocess creation. agy's default shell sandbox
   makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server
   alone adopts and holds rows; the hook only records delivery for an adopted row. The
@@ -372,9 +374,8 @@ same transcript reader as interactive sessions.
   and runtime root), and `_MERIDIAN_HARNESS=agy`; the result is
   `SidecarContext.env`, which `IdleService` and notice delivery read. Without
   `[harness.agy.idle] ttl_seconds`, `agy/idle.py::detect_ttl` estimates the cache TTL from
-  the latest `PLANNER_RESPONSE` model in the transcript (3600 s for Gemini, 300 s for
-  `claude-*`, 1800 s for other or unknown; all `estimated=True`), while `idle/deadline.py`
-  keeps 1800 s as the fallback when no idle state exists. `holds._run_loop`
+  the latest `PLANNER_RESPONSE` model in the transcript (600 s for Gemini, the
+  `HARNESS_CACHE_SECONDS` default for any other or unknown; all `estimated=True`). `holds._run_loop`
   runs each hold's coroutine on its own `new_event_loop()` and closes it without joining the
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving

@@ -381,6 +381,7 @@ async def test_codex_resident_finalization_preserves_artifact_report(
         await next_turn_boundary(subscriber)
         row = spawn_store.get_spawn(tmp_path, spawn_id)
         assert row is not None and row.status == "running"
+        await wait_until(lambda: bool(connection.fake_resident_backend.injected_messages))
         connection.emit(
             resident_event(
                 HarnessId.CODEX,
@@ -398,7 +399,6 @@ async def test_codex_resident_finalization_preserves_artifact_report(
             origin="runner",
         )
         harness.request_refresh()
-        await wait_until(lambda: bool(connection.fake_resident_backend.injected_messages))
         await harness.advance(resident_drain.ASK_GRACE_SECONDS + 0.001)
         outcome = await asyncio.wait_for(manager.wait_for_completion(spawn_id), 10)
         assert outcome is not None

@@ -215,8 +215,9 @@ variables that say which terminal a process runs in. `lib/safety/` holds the bud
 ## surfaces
 
 The ways other programs call Meridian besides the CLI. `server/` serves the public MCP API.
-`lib/mcp/` builds one server for all harnesses. The CLI catalog resolves the call and
-decides what the tool can run; the harness supplies its client's deadline and the
+`lib/mcp/` is the `meridian` tool agents call. A small Rust program (`meridian-mcp`) stays
+beside the agent and starts Python once per call; interactive agy is served from Python. The CLI
+catalog resolves the call and decides what the tool can run; the harness supplies its client's deadline and the
 call's working directory and environment. The call runs outside the shell sandbox. `lib/extensions/` is the extension registry and
 `plugin_api/` is the stable surface for outside plugins, kept free of state internals.
 `dashboard/` is `meridian dashboard`: a FastAPI server on 127.0.0.1 whose routes each call one
@@ -225,7 +226,7 @@ renders it. Its one transformation is rendering the models' Markdown fields (`Ma
 HTML with raw HTML off, because transcripts and reports are untrusted text.
 
 - Kind: package
-- Paths: `src/meridian/server`, `src/meridian/lib/mcp`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`, `src/meridian/dashboard`
+- Paths: `src/meridian/server`, `src/meridian/lib/mcp`, `crates/meridian-sync/src/bin/meridian-mcp.rs`, `src/meridian/lib/extensions`, `src/meridian/plugin_api`, `src/meridian/dashboard`
 
 ## runtime
 

@@ -8,7 +8,13 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from meridian.lib.core.delivery import DeliveryKind, MessageRoute, MessageSender, TransportDead
+from meridian.lib.core.delivery import (
+    DeliveryKind,
+    DeliveryRefused,
+    MessageRoute,
+    MessageSender,
+    TransportDead,
+)
 from meridian.lib.core.domain import TERMINAL_SPAWN_STATUSES, SpawnStatus
 from meridian.lib.core.event_hooks import run_event_hooks
 from meridian.lib.core.types import SpawnId
@@ -70,7 +76,7 @@ def _default_control_server_factory(
     manager: SpawnManager,
 ) -> ControlSocketServer:
     async def deliver(text: str, _sender: MessageSender | None) -> DeliveryKind:
-        delivery = await manager.deliver(spawn_id, text, source="control_socket")
+        delivery = await manager.deliver_message(spawn_id, text)
         await end_stretch_on_delivery(manager.runtime_root, str(spawn_id), delivery)
         return delivery
 
@@ -299,6 +305,28 @@ class SpawnManager:
         if completion_future is None:
             return None
         return await completion_future
+
+    async def deliver_message(self, spawn_id: SpawnId, text: str) -> DeliveryKind:
+        """Deliver a message from outside, so that the drain doesn't close over its turn.
+
+        Refused as ``TransportDead`` once the drain has decided the outcome: the harness would
+        still take it, and be stopped before it answered.
+        """
+
+        session = self._sessions.get(spawn_id)
+        coordinator = session.drain_plan.coordinator if session is not None else None
+        if coordinator is None:
+            return await self.deliver(spawn_id, text, source="control_socket")
+        if not coordinator.message_started():
+            raise TransportDead(f"Spawn {spawn_id} is closing")
+        delivered = True
+        try:
+            return await self.deliver(spawn_id, text, source="control_socket")
+        except (DeliveryRefused, TransportDead):
+            delivered = False
+            raise
+        finally:
+            coordinator.message_ended(delivered=delivered)
 
     async def deliver(self, spawn_id: SpawnId, text: str, *, source: str) -> DeliveryKind:
         """Route one user message to the spawn's connection; failures raise ``DeliveryError``."""

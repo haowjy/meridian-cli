@@ -34,6 +34,7 @@ from meridian.lib.core.caller_boundary import (
     sandbox_identity,
 )
 from meridian.lib.core.context_ref import ContextRef, render_context_refs
+from meridian.lib.core.depth import CALLER_MAX_DEPTH_ENV, bound_max_depth
 from meridian.lib.core.execution_policy import NativeConfig
 from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import (
@@ -277,6 +278,8 @@ class LaunchContext:
     warnings: tuple[CompositionWarning, ...] = ()
     model_selection: ModelSelectionContext | None = None
     user_settings: tuple[UserSettings, ...] = ()
+    # The cache lifetime Meridian set for this launch, as the child's environment carries it.
+    cache_env: Mapping[str, str] = field(default_factory=dict[str, str])
 
     def enforcement_report(self) -> EnforcementReport:
 
@@ -1852,6 +1855,10 @@ def bind_launch_context(
     # Not a policy override — from_env() does not read it back.
     child_context_env["_MERIDIAN_HARNESS"] = harness.id.value
     child_context_env["MERIDIAN_SESSION_ROLE"] = "primary" if is_primary_launch else "spawn"
+    if not is_primary_launch:
+        # A session's own config can't raise this later: it can write a project file or a
+        # `--config` one.
+        child_context_env[CALLER_MAX_DEPTH_ENV] = str(bound_max_depth(launch_config.max_depth))
     resolved_agent = (resolved_request.agent or "").strip()
     if resolved_agent:
         child_context_env["MERIDIAN_SESSION_AGENT"] = resolved_agent
@@ -2030,6 +2037,13 @@ def bind_launch_context(
         warnings=composition_warnings,
         model_selection=model_selection,
         user_settings=user_settings,
+        cache_env={
+            key: value
+            for key, value in harness.cache_env(
+                interactive=spec.interactive, primary_mode=prepared.spawn_access.primary
+            ).items()
+            if env.get(key) == value
+        },
     )
 
 

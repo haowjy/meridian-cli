@@ -29,7 +29,7 @@ _UNREADABLE = TerminalEventOutcome(
     status=SpawnStatus.FAILED, exit_code=1, error="resident_evidence_unreadable"
 )
 IDLE_NUDGE_ANSWER_SECONDS = 300.0  # how long a child gets to work after an expiry ask
-NATIVE_WAKE_SETTLE_SECONDS = 1.0  # how long a queued native wake gets to start its turn
+NATIVE_WAKE_SETTLE_SECONDS = 1.0  # how long a queued native wake or message gets to start its turn
 _TURN_CUT_OFF = "transport_closed_during_turn"
 _CLOSED_BY_CHILD = "closed_by_child"
 _REPLY_FAILED = "reply_failed"
@@ -50,6 +50,14 @@ class AskPhase(StrEnum):
 
 # The child has seen no ask, so a kept candidate is not yet confirmed.
 _NOTHING_ASKED = frozenset({AskPhase.UNASKED, AskPhase.REFUSED})
+
+
+class Reply(StrEnum):
+    """What the child's next turn end answers, which decides whether it is the report."""
+
+    WORK = "work"  # nothing was asked: a turn's own reply is the report
+    CHECK = "check"  # only the check at a turn end, which promises to keep the report
+    REQUEST = "request"  # a message, a wake or an expiry ask: the answer is the report
 
 
 class SendResult(StrEnum):
@@ -99,8 +107,11 @@ class HoldState:
     closing: bool = False  # `done` latched
     stays: bool = False  # a rearm stands: only an ask can end it, even where turn ends skip one
     woken: frozenset[str] = frozenset()  # owed launches a delivered ask or wake has named
-    reply_replaces: bool = False  # a wake or an ask between turns: the answer is the report
+    reply: Reply = Reply.WORK
     reply_closes: bool = False  # an expiry ask landed between turns: the next turn end closes
+    sending: int = 0  # messages being handed to the harness now
+    messaged: bool = False  # this launch got a message, which a harness may queue behind a turn
+    turn_due: float | None = None  # until then a message's turn may still start
 
 
 @dataclass(frozen=True)
@@ -141,13 +152,17 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
         state = replace(state, ask=AskPhase.SETTLED)
     state = replace(state, lease=_run_spacing(state.lease, facts))
     end = facts.end
+    if state.sending or (end is not None and state.messaged):
+        state = replace(state, turn_due=facts.now + NATIVE_WAKE_SETTLE_SECONDS)
+    elif state.turn_due is not None and facts.now >= state.turn_due:
+        state = replace(state, turn_due=None)
     disposition = facts.assessment.disposition
-    if end is not None:
-        state = replace(state, reply_replaces=False)
+    if end is not None and state.reply is not Reply.WORK and not state.sending:
+        state = replace(state, reply=Reply.WORK)
 
     if end is not None and not end.action.terminate:
         decision = ProfileDecision(action="clear", emit_turn_boundary=end.action.emit_turn_boundary)
-        return HoldStep(HoldState(), decision)
+        return HoldStep(_reset(state), decision)
     if end is not None and end.outcome.status != "succeeded":
         if (
             facts.candidate is not None
@@ -194,7 +209,9 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
             return _expiry(state, facts)
         return _wait(state, facts)
     if end is not None and state.reply_closes:
-        return _close(facts)
+        if state.turn_due is None:
+            return _close(facts)
+        state = replace(state, closing=True)
     if state.closing:
         if disposition == "unknown":
             if facts.expired and end is None:
@@ -202,12 +219,14 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
                 return HoldStep(HoldState(), decision)
             return _wait(state, facts, leave_awaiting=end is None)
         if not facts.active_turn:
+            if state.turn_due is not None:
+                return _wait(state, facts, leave_awaiting=end is None)
             return _close(facts)
     if facts.expired:
         return _expiry(state, facts)
     if end is not None:
         state = replace(state, rearmed=False)
-    if facts.active_turn:
+    if facts.active_turn or state.turn_due is not None:
         return _wait(state, facts, leave_awaiting=end is None)
     if disposition == "unknown":
         return _wait(state, facts, leave_awaiting=end is None)
@@ -219,7 +238,11 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
         and (state.ask is AskPhase.UNASKED or (state.ask is AskPhase.REFUSED and end is not None))
         and not _lease_quiet(state.lease, facts.assessment)
     ):
-        return _wait(replace(state, lease=None), facts, nudge=True)
+        # A harness that skips the ask reports every turn. A message still unanswered shares
+        # the turn with this check, so its answer stays the report.
+        checks = state.reply is Reply.WORK and not facts.skips_ask
+        asked = replace(state, lease=None, reply=Reply.CHECK if checks else state.reply)
+        return _wait(asked, facts, nudge=True)
     if disposition == "ready" and _settled(state, facts):
         if facts.wake_coming:
             decision = ProfileDecision(action="stabilize", emit_turn_boundary=end is not None)
@@ -263,13 +286,31 @@ def next_deadline(
 
 
 def next_wake(state: HoldState, grace_seconds: float, *, active_turn: bool) -> float | None:
-    """When the table next changes its answer with no event: both timers end in `decide`."""
+    """When the table next changes its answer with no event: every timer ends in `decide`."""
     due: list[float] = []
     if state.ask is AskPhase.SENT:
         due.append(_grace_ends(state, grace_seconds))
     if isinstance(state.lease, SpacedLease) and not active_turn:
         due.append(state.lease.not_before)
+    if state.turn_due is not None and not active_turn:
+        due.append(state.turn_due)
     return min(due, default=None)
+
+
+def message_started(state: HoldState, *, now: float) -> HoldState:
+    """A user message is on its way, so a turn may start that no event has shown yet."""
+    due = now + NATIVE_WAKE_SETTLE_SECONDS
+    return replace(state, sending=state.sending + 1, turn_due=due)
+
+
+def message_ended(state: HoldState, *, now: float, delivered: bool = True) -> HoldState:
+    """The send ended; one that may have arrived replaces a check and starts its settle."""
+    sending = max(0, state.sending - 1)
+    if delivered:
+        due = now + NATIVE_WAKE_SETTLE_SECONDS
+        return replace(state, sending=sending, messaged=True, turn_due=due, reply=Reply.REQUEST)
+    due = state.turn_due if sending or state.messaged else None
+    return replace(state, sending=sending, turn_due=due)
 
 
 def after_signals(state: HoldState, *, done: bool, rearm: bool) -> tuple[HoldState, bool]:
@@ -319,8 +360,10 @@ def after_send(
             ask=AskPhase.SENT,
             answer=AnswerWindow(retry_left=False),
             reply_closes=state.reply_closes or landed,
-            reply_replaces=state.reply_replaces or landed,
+            reply=Reply.REQUEST if landed else state.reply,
         )
+    if state.reply is Reply.CHECK:
+        state = replace(state, reply=Reply.WORK)
     if result is SendResult.DEAD and state.answer is not None:
         state = replace(state, answer=AnswerWindow(retry_left=False))
     if result is SendResult.REFUSED and (
@@ -369,7 +412,7 @@ def _expiry(state: HoldState, facts: HoldFacts) -> HoldStep:
         held = replace(
             state,
             answer=AnswerWindow(retry_left=state.answer is None),
-            reply_replaces=state.reply_replaces or bool(wake),
+            reply=Reply.REQUEST if wake else state.reply,
         )
         return HoldStep(held, decision, wake=wake)
     return _timeout(facts)
@@ -388,7 +431,7 @@ def _wake(state: HoldState, facts: HoldFacts) -> HoldStep | None:
     wake = _owed(state, facts)
     if not wake:
         return None
-    step = _wait(replace(state, reply_replaces=True), facts, nudge=True)
+    step = _wait(replace(state, reply=Reply.REQUEST), facts, nudge=True)
     return replace(step, wake=wake)
 
 
@@ -451,7 +494,12 @@ def _after_rearm(state: HoldState, facts: HoldFacts) -> HoldState:
         lease = WindowLease()
     else:
         lease = SpacedLease(facts.now + COMPLETION_NUDGE_INTERVAL_SECONDS)
-    return HoldState(lease=lease, rearmed=True, stays=True, woken=state.woken)
+    return replace(_reset(state), lease=lease, rearmed=True, stays=True, woken=state.woken)
+
+
+def _reset(state: HoldState) -> HoldState:
+    """A fresh cycle, without forgetting a message the harness may still hold."""
+    return HoldState(sending=state.sending, messaged=state.messaged, turn_due=state.turn_due)
 
 
 def _descendant_blocked(assessment: WorkAssessment) -> bool:
@@ -496,6 +544,13 @@ _NEXT_CHECK = (
     "idle limit."
 )
 _REARM_FORMS = f"{_REARM_COMMAND} {_NEXT_CHECK}"
+
+
+# A message can join the turn that answers the check, and that turn's last text is the report.
+_IF_MESSAGED = (
+    "If a message arrives before you end the turn, your last message becomes the report instead: "
+    "make it the answer to that message."
+)
 
 
 def _unread_line(wake: Sequence[FinishedChild]) -> str:
@@ -578,8 +633,8 @@ def _ask_body(
         details.append(f"Background tasks are still running: {'; '.join(tasks)}.")
     if awaiting:
         details.append("Background tasks finished, but their follow-up result is pending.")
-    replied = has_candidate and not skips_ask and not wake
-    if replied and not details:
+    kept = state.reply is Reply.CHECK
+    if kept and not details:
         # Asked only "are you finished?", some models close on a report that lists work they
         # never tried, so this has them check the report against the request.
         return (
@@ -590,16 +645,16 @@ def _ask_body(
             "closing. If your previous report gives a result or specific blocker for every item "
             "and no work is still in progress, run `meridian spawn done` and end the turn. Your "
             f"previous reply is kept as this spawn's report. {_NEXT_CHECK} Then finish with a "
-            "complete report."
+            f"complete report. {_IF_MESSAGED}"
         )
     if details:
         message = " ".join(details) + " "
     else:
         message = "Before this spawn closes, confirm whether you are actually finished. "
-    if replied:
+    if kept:
         message += (
             "Your previous reply is kept as this spawn's report. If it is the final report, "
-            "run `meridian spawn done` and end the turn. "
+            f"run `meridian spawn done` and end the turn. {_IF_MESSAGED} "
         )
     else:
         # Codex and OpenCode take this nudge into the running turn, a harness that skips
@@ -627,6 +682,7 @@ __all__ = [
     "HoldFacts",
     "HoldState",
     "HoldStep",
+    "Reply",
     "SendResult",
     "SpacedLease",
     "TurnEnd",
@@ -637,6 +693,8 @@ __all__ = [
     "blocker_labels",
     "decide",
     "defers_close",
+    "message_ended",
+    "message_started",
     "next_deadline",
     "next_wake",
     "nudge_text",

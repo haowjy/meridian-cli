@@ -1,6 +1,5 @@
 """Shared CLI-local parsing and validation helpers."""
 
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -22,10 +21,10 @@ def resolve_cli_project_root() -> Path:
 
 
 def resolve_cli_observer_context(*, observe: bool) -> "RuntimeContext":
-    """Return the allowed observer and ambient chat scope for this invocation.
+    """Return the calling session this invocation may observe for.
 
     Under a cross-project ``-C`` the caller's identity is already gone from the
-    environment (``main._directory_env_scope``), so no observer or chat comes back;
+    environment (``main._directory_env_scope``), so no observer comes back;
     a same-project ``-C`` keeps it and may observe.
     """
 
@@ -36,7 +35,6 @@ def resolve_cli_observer_context(*, observe: bool) -> "RuntimeContext":
     return RuntimeContext(
         spawn_id=caller.spawn_id if caller else None,
         runtime_root=caller.runtime_root if caller else None,
-        chat_id=os.environ.get("MERIDIAN_CHAT_ID", "").strip(),
     )
 
 

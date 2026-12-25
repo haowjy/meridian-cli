@@ -1,12 +1,11 @@
 """Actions outside the shared escape grants never pass the Meridian tool as actions."""
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
 
 from meridian.cli.startup.catalog import COMMAND_CATALOG
 from meridian.command_resolution import resolve_invocation
 from meridian.lib.harness.projections.permissions_claude import CLAUDE_USER_ALLOWS
-from meridian.lib.mcp.server import prepare_command
+from meridian.lib.mcp.tool import CommandRefused, prepare_command
 
 
 def test_tool_refuses_ungranted_catalog_actions() -> None:
@@ -16,7 +15,7 @@ def test_tool_refuses_ungranted_catalog_actions() -> None:
         args = list(descriptor.command_path) or ["--json"]
         try:
             prepare_command(args, tool_timeout_seconds=180)
-        except ToolError:
+        except CommandRefused:
             continue
         # A group with no default handler may implicitly show help.
         assert resolve_invocation(args).kind == "help", args
@@ -51,7 +50,7 @@ def test_tool_refuses_ungranted_catalog_actions() -> None:
 )
 def test_tool_authorizes_parser_shapes(args: list[str], kind: str | None) -> None:
     if kind is None:
-        with pytest.raises(ToolError):
+        with pytest.raises(CommandRefused):
             prepare_command(args, tool_timeout_seconds=180)
     else:
         assert prepare_command(args, tool_timeout_seconds=180) == ["--mode", "agent", *args]
@@ -121,5 +120,5 @@ def test_tool_allows_only_limited_command_forms(args: list[str], allowed: bool) 
             *(args or ["-h"]),
         ]
     else:
-        with pytest.raises(ToolError):
+        with pytest.raises(CommandRefused):
             prepare_command(args, tool_timeout_seconds=180)

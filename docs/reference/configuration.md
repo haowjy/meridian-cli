@@ -130,7 +130,7 @@ it overrides the file.
 
 | Key | Type | Default | Meaning | Variable |
 | --- | --- | --- | --- | --- |
-| `defaults.max_depth` | int | 3 | Deepest zero-based spawn nesting | `MERIDIAN_MAX_DEPTH` |
+| `defaults.max_depth` | int | 3 | Deepest zero-based spawn nesting. Your session's value holds for every spawn below it; one of them can lower it but not raise it. In a spawn held lower than its config says, `config show` adds the depth in force after the value (`held_to` in `--json`) | `MERIDIAN_MAX_DEPTH` |
 | `timeouts.kill_grace_minutes` | float | 0.033 | Grace before force-kill | `MERIDIAN_KILL_GRACE_MINUTES` |
 | `timeouts.guardrail_minutes` | float | 0.5 | Guardrail timeout | `MERIDIAN_GUARDRAIL_TIMEOUT_MINUTES` |
 | `timeouts.startup_minutes` | float | 5 | Backend boot, connection and session handshake | `MERIDIAN_STARTUP_TIMEOUT_MINUTES` |
@@ -160,7 +160,7 @@ it overrides the file.
 | `environment.ignore_direnv` | bool | `false` | Undo inherited direnv changes before a harness launch; see [below](#ignoring-direnv-during-harness-launches) | `MERIDIAN_IGNORE_DIRENV` |
 | `experimental.skill_delivery` | `inline`\|`named` | `inline` | How a profile's loaded skills reach the prompt; see [below](#skill-delivery-experimental) | `MERIDIAN_EXPERIMENTAL_SKILL_DELIVERY` |
 | `notify.*` | | | Push and email backends | `MERIDIAN_NOTIFY_*` |
-| `idle.*`, `harness.<h>.idle.*` | | | Idle push, cache warning, keepwarm, state reminder | `MERIDIAN_IDLE_*`, `MERIDIAN_HARNESS_IDLE_<KEY>_<H>` |
+| `idle.*`, `harness.<h>.idle.*` | | | Idle push, cache warning, keepwarm, state reminder, and whether a message wakes a session (`wake`) | `MERIDIAN_IDLE_*`, `MERIDIAN_HARNESS_IDLE_<KEY>_<H>` |
 
 `notify.*`, `idle.*` and `harness.<h>.idle.*` have a table with defaults and variables in
 [Notifications](../notifications.md); this page does not repeat it.

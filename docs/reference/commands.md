@@ -152,7 +152,7 @@ harness reports `idle` or nothing; otherwise it is `{"since", "warm_until", "ttl
 ISO-8601 UTC. The stretch opens when a user-loop turn ends and closes when the next one starts.
 Injected turns (wakes, task notifications, peer messages, keepwarm) don't close it, so `since`
 can be older than the latest model call and `warm_until` then understates the warm cache.
-`warm_until` is `since` plus the sensed TTL, or the harness default with `ttl_estimated: true`;
+`warm_until` is `since` plus [the cache lifetime](../notifications.md#how-long-a-cache-is-assumed-to-last); `ttl_estimated` is `true` when that is a setting or a guess;
 `session browse --plain --json` uses the same rule for `cache_deadline`. It is read from the same
 state as `idle status`, keyed by the row's own harness session. Whether a session is waiting on
 its user isn't recorded, so the row has no field for it.
@@ -247,7 +247,7 @@ Teaching: [Messaging](../messaging.md).
 
 | Command | Does |
 | --- | --- |
-| `meridian message ADDRESS "text"` | Send to a running session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). `--wake` delivers to a cold session; text `-` reads stdin. `--prompt-file PATH` sends the file's text instead of the text argument |
+| `meridian message ADDRESS "text"` | Send to a session (spawn or chat ID, `<machine>/<id>`), a person (`@name`) or the inbox (`inbox`, `<machine>/inbox`). A spawn that finished while its cache is still warm is woken in the background ([when](../messaging.md#choose-when-a-message-wakes-a-session)); `--wake` wakes it, or a cold session, regardless; text `-` reads stdin. `--prompt-file PATH` sends the file's text instead of the text argument |
 | `meridian message inbox "text"` | File a message in this machine's inbox and print its ID; `--reply-to`, `--via-program`, `--via-ref`, `--via-sender`, `--project-id` |
 | `meridian inbox list [--taken] [--all]` | Waiting messages, oldest first |
 | `meridian inbox read ID [--all]` | Print one message and the command that answers it; changes nothing |
@@ -266,8 +266,12 @@ Teaching: [Messaging](../messaging.md).
 
 ```json
 {"ok": true, "address": "c20391", "spawn_id": "p20417", "chat_id": "c20391", "delivery": "posted", "note": "..."}
+{"ok": true, "address": "p20417", "spawn_id": "p20417", "chat_id": "c20391", "delivery": "queued", "note": "...", "woken": true, "wait_command": "meridian spawn wait p20417"}
 {"ok": false, "address": "c20391", "spawn_id": "p20417", "error": {"kind": "not_running", "text": "..."}}
 ```
+
+`woken` appears only when this message woke a finished spawn. `wait_command` appears then, and
+when another message was waking the same spawn at that moment.
 
 `error.kind` is one of `usage`, `not_found`, `ambiguous`, `cold`, `not_running`, `no_route`,
 `too_large`, `sandboxed`, `refused`, `version`, `unreachable`, `auth`, `host_key`,

@@ -9,6 +9,13 @@ terminal is killed, and adapters cannot distinguish reload from resume. TTL
 lookup uses the launch-recorded native store, not the current directory, which
 may have changed.
 
+`deadline.py` is the one rule for how long a cache lasts, for running and finished sessions:
+what the session's record or its launch says (`CacheTtl.known`), then `ttl_seconds`, then the
+adapter's estimate, then `HARNESS_CACHE_SECONDS`. The adapter's `cache_env` sets the lifetime at
+launch and `detect_ttl` reads the saved copy (`cache_env` in `projection-manifest.json`) back; a
+finished session has no environment to read, and the asking process's is someone else's.
+Warnings never use the last step: `arm` stores no TTL when only the default is left.
+
 The sidecar runs inside the TUI: contain sensor failures and keep diagnostics away from its
 terminal. agy's runs in agy's user-wide Meridian MCP server (`harness/AGENTS.md`, `harness-mcp agy`): never
 write to stdout there, it is the MCP transport; log to stderr. A crash there takes every held

@@ -6,10 +6,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.formatting import relative_time, tabular
 from meridian.lib.core.util import FormatContext
-from meridian.lib.idle.deadline import cache_deadline
+from meridian.lib.idle.deadline import cache_deadline, cache_ttl, recorded_ttl
+from meridian.lib.idle.policy import resolve_policy
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.ops.session_reentry import (
     SessionReentryDecision,
@@ -103,22 +105,23 @@ class SessionListOutput(BaseModel):
         return output
 
 
-def _turn_metadata(
-    harness: str,
-    fallback: str,
-    live: bool,
-    idle: IdleState | None,
-) -> tuple[str, float | None]:
-    idle_at = idle.idle_since_ms / 1000 if idle and idle.idle_since_ms else None
-    last_turn = datetime.fromtimestamp(idle_at, UTC).isoformat() if live and idle_at else fallback
-    if not fallback:
-        return last_turn, None
-    if idle_at is None and live:
-        # No sensor data for a running session: staleness is unknown, not "since it started".
-        return last_turn, None
-    anchor = idle_at if idle_at is not None else datetime.fromisoformat(fallback).timestamp()
-    deadline = cache_deadline(harness, anchor, idle)
-    return last_turn, deadline[0] if deadline else None
+def _last_turn(fallback: str, live: bool, idle: IdleState | None) -> str:
+    if live and idle is not None and idle.idle_since_ms:
+        return datetime.fromtimestamp(idle.idle_since_ms / 1000, UTC).isoformat()
+    return fallback
+
+
+def _cools_at(
+    harness: str, fallback: str, live: bool, idle: IdleState | None, configured_ttl: int | None
+) -> float | None:
+    idle_since_ms = idle.idle_since_ms if idle is not None else None
+    # No sensor data for a running session: staleness is unknown, not "since it started".
+    if not fallback or (live and not idle_since_ms):
+        return None
+    anchor = idle_since_ms / 1000 if idle_since_ms else datetime.fromisoformat(fallback).timestamp()
+    ttl = recorded_ttl(idle) or cache_ttl(configured_ttl, None)
+    deadline = cache_deadline(harness, anchor, ttl)
+    return deadline[0] if deadline else None
 
 
 def _epoch(iso: str) -> float:
@@ -160,9 +163,7 @@ def _recent_by_last_turn(
         key = (record.harness, record.harness_session_id or "")
         if record.harness and record.harness_session_id and key not in idle_states:
             idle_states[key] = idle_store.read(*key)
-        last_turn, _ = _turn_metadata(
-            record.harness, record.stopped_at or record.started_at, True, idle_states.get(key)
-        )
+        last_turn = _last_turn(record.stopped_at or record.started_at, True, idle_states.get(key))
         keyed.append((_epoch(last_turn), _chat_number(record.chat_id), record))
     for record in stopped.records:
         keyed.append(
@@ -222,13 +223,17 @@ def session_list_sync(
     for key in identities - idle_states.keys():
         idle_states[key] = idle_store.read(*key)
 
+    config = load_config(roots.project_root)
+    configured_ttls = {
+        harness: resolve_policy(harness, config).ttl_seconds
+        for harness in {record.harness for record in visible_records if record.harness}
+    }
+
     rows: list[SessionListRow] = []
     for record in visible_records:
         live = record.chat_id in live_chat_ids
         idle = idle_states.get((record.harness, record.harness_session_id or ""))
         fallback = record.stopped_at or record.started_at
-        last_turn, cache_deadline = _turn_metadata(record.harness, fallback, live, idle)
-
         row_model = models.get((record.harness, record.harness_session_id or ""), record.model)
         rows.append(
             SessionListRow(
@@ -239,8 +244,10 @@ def session_list_sync(
                 created_at=record.created_at or record.started_at,
                 harness=record.harness or "",
                 mux_terminal=record.mux_terminal,
-                last_turn_at=last_turn,
-                cache_deadline=cache_deadline,
+                last_turn_at=_last_turn(fallback, live, idle),
+                cache_deadline=_cools_at(
+                    record.harness, fallback, live, idle, configured_ttls.get(record.harness)
+                ),
                 activity_at=record.stopped_at or record.started_at,
                 reentry=record_reentry(record, live=live),
                 start_from=decide_start_from(record),

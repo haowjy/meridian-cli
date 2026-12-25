@@ -176,10 +176,16 @@ class CacheTtl:
 
     seconds: int
     estimated: bool
+    # The session's own record or its launch says so, which no `ttl_seconds` overrides.
+    known: bool = False
 
 
 class DetectIdleTtl(Protocol):
-    """Resolve one harness session's prompt-cache lifetime and confidence."""
+    """Resolve one harness session's prompt-cache lifetime and confidence.
+
+    ``env`` is the running session's environment, empty for a finished one. ``launch_env``
+    is what Meridian set at launch (``cache_env``).
+    """
 
     def __call__(
         self,
@@ -188,6 +194,7 @@ class DetectIdleTtl(Protocol):
         native_store: Path | None,
         provider: str | None,
         env: Mapping[str, str],
+        launch_env: Mapping[str, str],
     ) -> CacheTtl | None: ...
 
 

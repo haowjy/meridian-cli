@@ -773,7 +773,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     ),
     _read_runtime(
         ("message",),
-        "Send a message to a running session or a person.",
+        "Send a message to a session or a person.",
         agent_route="tool",
         startup_error=StartupErrorShape.MESSAGE,
         needs_project=_message_needs_project,

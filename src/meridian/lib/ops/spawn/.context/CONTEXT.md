@@ -14,7 +14,9 @@ escape runs outside the native sandbox, so refusal precedes state writes.
 An observing wait pins a launch, not just a spawn ID, so a continue does not
 replace the result being waited on. No-argument wait includes the caller's
 transitive active descendants and owed direct background results, while excluding
-siblings and ancestors. Collection records exactly which launches were delivered;
+siblings and ancestors. What a caller owns is read from its own spawn row
+(`state/spawn_ownership.py`), never from `MERIDIAN_CHAT_ID`, which names the conversation that
+launched a child and is empty for one started from a script. Collection records exactly which launches were delivered;
 acknowledgement consumes those launches even if the spawn has since continued.
 
 Consumption is scoped to the caller: reading a result from a nested non-owner

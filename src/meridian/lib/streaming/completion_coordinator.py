@@ -111,6 +111,13 @@ class CompletionCoordinator:
             return "clear"
         return "capture" if turn_ended and not had_candidate else "keep"
 
+    def message_started(self) -> bool:
+        return not self._terminal_published
+
+    def message_ended(self, *, delivered: bool = True) -> None:
+        del delivered
+        return
+
     def note_activity_transition(self, transition: str | None) -> None:
         if transition == "turn_active":
             self._active_turn = True

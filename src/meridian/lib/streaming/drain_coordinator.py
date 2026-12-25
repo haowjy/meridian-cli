@@ -107,6 +107,15 @@ class DrainCoordinator(Protocol):
 
     def should_defer_close(self) -> bool: ...
 
+    def message_started(self) -> bool:
+        """A user message is about to be sent; ``False`` once the outcome is decided, when
+        nothing would answer it."""
+        ...
+
+    def message_ended(self, *, delivered: bool = True) -> None:
+        """That send ended; *delivered* is ``False`` only when nothing was written."""
+        ...
+
     def report_step(
         self, *, had_candidate: bool, turn_ended: bool, published: bool
     ) -> ReportStep: ...

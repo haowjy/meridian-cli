@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 from pydantic import ConfigDict, Field, create_model, field_validator
 from typing_extensions import TypeIs
@@ -12,6 +12,19 @@ from meridian.lib.config.schema import ValueKind, config_field
 from meridian.lib.utils.json_shapes import json_list
 
 DEFAULT_COMPACT_MIN_TOKENS = 100_000
+
+# Whether `meridian message` may start a session whose turn is over: while its cache is warm,
+# always, or never.
+WakePolicy = Literal["warm", "always", "never"]
+
+# How long each harness's prompt cache is assumed to last when nothing says better.
+HARNESS_CACHE_SECONDS: Mapping[str, int] = {
+    "claude": 300,
+    "codex": 1800,
+    "opencode": 300,
+    "pi": 300,
+    "agy": 300,
+}
 
 
 def _is_object_tuple(value: object) -> TypeIs[tuple[object, ...]]:
@@ -25,6 +38,7 @@ class HarnessIdleConfig(ConfigModel):
 
     enabled: bool = True
     ttl_seconds: Annotated[int | None, Field(gt=0)] = None
+    wake: WakePolicy = "warm"
     warn_minutes: Annotated[int, Field(ge=0)] = 10
     keepwarm: bool = False
     keepwarm_pings: int = 3
@@ -71,6 +85,7 @@ def harness_idle_model(
     value_kinds: dict[str, ValueKind] = {
         "enabled": "bool",
         "ttl_seconds": "int",
+        "wake": "str",
         "warn_minutes": "int",
         "keepwarm": "bool",
         "keepwarm_pings": "int",
@@ -225,7 +240,7 @@ else:
     ClaudeHarnessProfileConfig = harness_profile_model("claude", base=ClaudeHarnessProfileBase)
     CodexHarnessProfileConfig = harness_profile_model(
         "codex",
-        idle_defaults={"ttl_seconds": 1800},
+        idle_defaults={"ttl_seconds": HARNESS_CACHE_SECONDS["codex"]},
     )
     OpenCodeHarnessProfileConfig = harness_profile_model(
         "opencode",
@@ -235,6 +250,7 @@ else:
     AgyHarnessProfileConfig = harness_profile_model(
         "agy",
         base=AgyHarnessProfileBase,
+        idle_defaults={"warn_minutes": 3},
         idle_only=True,
     )
 

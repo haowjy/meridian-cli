@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from meridian.lib.config.harness_models import HARNESS_CACHE_SECONDS
 from meridian.lib.core.clock import Clock, RealClock
 from meridian.lib.harness.agy import turn_queue
 from meridian.lib.harness.agy.context import after_last_complete_turn, is_typed_step
@@ -62,9 +63,9 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 1.0
 
 
-_GEMINI_TTL_SECONDS = 3600
-_CLAUDE_TTL_SECONDS = 300
-_DEFAULT_TTL_SECONDS = 1800
+# Measured on 2026-12-25: every resume within 10 minutes hit, one of four did at 25.
+_GEMINI_TTL_SECONDS = 600
+_DEFAULT_TTL_SECONDS = HARNESS_CACHE_SECONDS["agy"]
 
 
 def _latest_model(transcript: Path) -> str | None:
@@ -84,8 +85,6 @@ def _ttl_for_model(model: str | None) -> CacheTtl:
     normalized = (model or "").strip().lower()
     if normalized.startswith("gemini-") or normalized == "gemini":
         return CacheTtl(_GEMINI_TTL_SECONDS, estimated=True)
-    if normalized.startswith("claude-") or normalized == "claude":
-        return CacheTtl(_CLAUDE_TTL_SECONDS, estimated=True)
     return CacheTtl(_DEFAULT_TTL_SECONDS, estimated=True)
 
 
@@ -95,8 +94,9 @@ def detect_ttl(
     native_store: Path | None,
     provider: str | None,
     env: Mapping[str, str],
+    launch_env: Mapping[str, str],
 ) -> CacheTtl:
-    _ = provider, env
+    _ = provider, env, launch_env
     if not is_safe_id(session_id):
         return CacheTtl(_DEFAULT_TTL_SECONDS, estimated=True)
     store = native_store if native_store is not None else _native_store()

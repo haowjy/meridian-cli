@@ -167,16 +167,17 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `push_seconds` | `60` | `MERIDIAN_IDLE_PUSH_SECONDS` | Delay of the push after a long wait |
 | `long_turn_seconds` | `120` | `MERIDIAN_IDLE_LONG_TURN_SECONDS` | Wait that counts as long; `0` uses `push_seconds` after every turn |
 | `quick_turn_push_seconds` | `600` | `MERIDIAN_IDLE_QUICK_TURN_PUSH_SECONDS` | Delay after a quick or unknown-length turn |
-| `warn_minutes` | `10` | `MERIDIAN_IDLE_WARN_MINUTES` | Minutes before expiry to warn; `1` or less sends no prompt |
+| `warn_minutes` | `10` (`3` for `agy`) | `MERIDIAN_IDLE_WARN_MINUTES` | Minutes before expiry to warn; `1` or less sends no prompt |
 | `warn_email` | `true` | `MERIDIAN_IDLE_WARN_EMAIL` | Let the warning reach email |
 | `late_fire_tolerance_seconds` | `120` | `MERIDIAN_IDLE_LATE_FIRE_TOLERANCE_SECONDS` | Skip a timer that fires this late |
+| `wake` | `"warm"` | `MERIDIAN_IDLE_WAKE` | Whether a message wakes a finished spawn or a cold session: `"warm"`, `"always"` or `"never"`. See [Choose when a message wakes a session](messaging.md#choose-when-a-message-wakes-a-session) |
 | `keepwarm` | `false` | `MERIDIAN_IDLE_KEEPWARM` | Start an interactive primary with keepwarm on |
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
 | `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction (Claude and agy) |
 | `compact_min_tokens` | `100000` | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
 
-Per harness, seven keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
-`agy`): `enabled`, `ttl_seconds`, `warn_minutes`, `keepwarm`, `keepwarm_pings`,
+Per harness, eight keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
+`agy`): `enabled`, `ttl_seconds`, `wake`, `warn_minutes`, `keepwarm`, `keepwarm_pings`,
 `state_reminder` and `compact_min_tokens`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
 `warn_email`, `late_fire_tolerance_seconds`) exist only globally, and a per-harness
 `config set` of one is refused as an unknown key. Their variables end in
@@ -193,15 +194,52 @@ keepwarm = true
 
 | Harness | Push and warning |
 | --- | --- |
-| Claude | Against the TTL sensed from the transcript (one hour or five minutes); all three notices |
-| Codex | Fixed 1800-second TTL |
+| Claude | Against the TTL the transcript records (one hour or five minutes); all three notices |
+| Codex | Against `ttl_seconds`, 1800 by default |
 | OpenCode | 2.x `openai`: estimated 30-minute TTL. Other providers, and 1.x: push only |
 | Pi | `anthropic`, `openai-codex`, `openai` (long retention). Other providers: push only. Meridian sets `PI_CACHE_RETENTION=long` for interactive primaries unless you do |
-| agy | Estimated from the transcript's latest model: 3600 s (Gemini), 300 s (`claude-*`), 1800 s (other/unknown); `[harness.agy.idle] ttl_seconds` overrides |
+| agy | Estimated from the transcript's latest model: 600 s (Gemini), 300 s (any other or unknown); `[harness.agy.idle] ttl_seconds` overrides. Defaults `warn_minutes` to `3` |
 
 The OpenAI estimates are per provider, assume GPT-5.6 or later, and need `ttl_seconds` set
 for an older model. To get the same notices in a Claude TUI Meridian didn't start:
 `CLAUDE_CODE_PLUGIN_DIRS="$(meridian idle mod-path)" claude`.
+
+### How long a cache is assumed to last
+
+The warning, the `COLD` mark in `meridian live`, and whether a message
+[wakes a session](messaging.md#choose-when-a-message-wakes-a-session) all depend on how long a
+prompt cache lasts. Meridian takes the first of these it has:
+
+1. **The session's own record.** Claude's transcript says whether each cache write lasts five
+   minutes or an hour.
+2. **What Meridian set at launch:** five minutes for a Claude subagent, and an hour for
+   an interactive Pi session on `anthropic` with long retention. On `openai`, Pi's long
+   retention gives only an estimate, so `ttl_seconds` takes precedence.
+3. **`ttl_seconds`,** which you set per harness.
+4. **An estimate for the model or provider,** for Pi, OpenCode and agy.
+5. **A default per harness:** 300 seconds for Claude, OpenCode, Pi and agy, 1800 for Codex.
+   It places no warning, only the push.
+
+The first two are known, so `ttl_seconds` can't override them: raising Claude's leaves a
+subagent at five minutes. Codex records no lifetime, so its 1800 is a setting you can move. A signed-in Codex
+session resumed 5 to 30 minutes later nearly always found its cache; after an hour, about two
+in five did. To treat it as warm for an hour, and accept more full-price turns:
+
+```toml
+[harness.codex.idle]
+ttl_seconds = 3600
+```
+
+A cache that lasts no longer than `warn_minutes` gets the push and nothing else: no warning, state
+reminder or keepwarm, because the warning would be due as the turn ends. `agy` defaults
+`warn_minutes` to `3` so its 10- and 5-minute estimates still warn and keep warm by default; if
+you set `[idle] warn_minutes` to `10` or higher globally, your value wins unless you also set it
+under `[harness.agy.idle]`:
+
+```toml
+[harness.agy.idle]
+warn_minutes = 3
+```
 
 ### Keepwarm and the state reminder
 
@@ -273,7 +311,7 @@ shorter than that, lower the yield or lengthen the cache:
 | Claude Code primary | 1 hour within subscription usage, otherwise 5 minutes | Add `"env": {"ENABLE_PROMPT_CACHING_1H": "1"}` to `~/.claude/settings.json` |
 | Spawned Claude agent, `mode: subagent` or no profile | 5 minutes, set at launch | Lower the wait yield below five minutes. A `settings.json` `env` entry for the TTL overrides Meridian's choice: remove or raise it |
 | Spawned Claude agent, `mode: primary` | The child environment's, or Claude's default | `meridian mars agents show <agent>` shows the mode; set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` in `[env]` or `--env` for one hour |
-| Codex, signed in | Kept across resumes | Nothing |
+| Codex, signed in | Usually 30 minutes or more; a miss re-reads everything | Lower the wait yield below 30 minutes |
 | Codex with an API key | The API model's policy | Configure caching in the API client |
 | OpenCode | Depends on the provider | Check the provider's cache policy |
 

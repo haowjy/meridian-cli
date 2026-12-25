@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from typing import Any
 
 import pytest
@@ -207,7 +208,8 @@ def test_claude_projection_defaults_sandboxed_network_to_deny() -> None:
     assert settings["sandbox"]["network"] == _STRICT_OFFLINE_NETWORK
     _, report = compile_claude_permissions(spec)
     network_line = next(item for item in report if item.element == "network: deny")
-    assert network_line.status == "partial"
+    # Only Linux gives the sandbox a private loopback its processes can share.
+    assert network_line.status == ("partial" if sys.platform.startswith("linux") else "native")
     assert _effective_network(spec) == "deny"
 
 

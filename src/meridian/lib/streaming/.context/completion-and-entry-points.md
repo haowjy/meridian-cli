@@ -75,6 +75,18 @@ active only at first output. An unknown delivery counts as sent because retrying
 could duplicate it. A refusal proves nothing was written and can be retried at the
 next expiry; transport death proves the backend is gone.
 
+Claude accepts a message during a turn, queues it, and starts its turn some 50 ms after the first
+one ends, when the hold would already have closed over it. So from the moment a message is handed
+to the harness, and again at each later turn end in that launch, the hold waits one settle for a
+turn to start before it asks, publishes or closes, even on `spawn done`. Every close after a
+message costs that second, because no harness says whether it still holds one. Once the outcome is decided, `message_started` refuses instead: the
+sender waits for the close and wakes the spawn. Pi's own drain is too short to settle, so it
+refuses from its micro-drain on.
+
+A message can also reach a child while it answers a confirmation ask: Codex steers it into that
+turn. The ask has already said the earlier reply is kept, so it also says that a message changes
+this and the last text should answer it.
+
 The drain waits for a send, including its place in the serialized action queue. A user
 message to a held child is neither work nor an ask; only the resulting turn's work renews
 the limit. Otherwise repeated messages could keep a wedged child alive indefinitely.

@@ -29,7 +29,6 @@ from meridian.lib.state.spawn_observations import (
 )
 from meridian.lib.state.spawn_observations import record as record_spawn_observation
 from meridian.lib.state.spawn_ownership import (
-    is_live_chat_primary,
     is_owed_child,
     owed_launches,
     owned_parent_ids,
@@ -183,7 +182,6 @@ def owed_consumed_ids(runtime_root: Path, parent_ids: Sequence[str]) -> frozense
 def discover_owed_scope(
     *,
     runtime_root: Path,
-    chat_id: str,
     caller_spawn_id: str,
     parent_ids: tuple[str, ...] | None = None,
     excluded: frozenset[str] = frozenset(),
@@ -205,8 +203,8 @@ def discover_owed_scope(
     """
 
     current = read_derived(runtime_root, caller_spawn_id)
-    if require_primary and not is_live_chat_primary(current, chat_id=chat_id):
-        raise ValueError("Spawn collection caller is not this chat's primary")
+    if require_primary and (current is None or current.kind != "primary"):
+        raise ValueError("Spawn collection caller is not a primary")
 
     with (
         nullcontext(snapshot)
@@ -214,13 +212,7 @@ def discover_owed_scope(
         else history_index.HistoryIndex(runtime_root).snapshot(deadline=deadline)
     ) as snap:
         if parent_ids is None:
-            parent_ids = owned_parent_ids(
-                runtime_root,
-                current,
-                chat_id=chat_id,
-                caller_spawn_id=caller_spawn_id,
-                snapshot=snap,
-            )
+            parent_ids = owned_parent_ids(runtime_root, current, snapshot=snap)
         owed = owed_launches(snap, parent_ids)
 
     consumed = owed_consumed_ids(runtime_root, parent_ids)
@@ -272,7 +264,6 @@ def read_owed_snapshot(
 def resolve_owed_finished_rows(
     *,
     runtime_root: Path,
-    chat_id: str,
     caller_spawn_id: str,
     parent_ids: tuple[str, ...] | None = None,
     excluded_refs: Collection[LaunchKey] = (),
@@ -282,7 +273,6 @@ def resolve_owed_finished_rows(
 
     scope = discover_owed_scope(
         runtime_root=runtime_root,
-        chat_id=chat_id,
         caller_spawn_id=caller_spawn_id,
         parent_ids=parent_ids,
         snapshot=snapshot,
@@ -304,9 +294,6 @@ def collect_owed_sync(
     """Block for the next owed delivery without consuming any result."""
 
     resolved_context = runtime_context(ctx)
-    chat_id = (resolved_context.chat_id or "").strip()
-    if not chat_id:
-        raise ValueError("Spawn collection requires MERIDIAN_CHAT_ID")
     current_spawn_id = str(resolved_context.spawn_id) if resolved_context.spawn_id else None
     if current_spawn_id is None:
         raise ValueError("Spawn collection requires MERIDIAN_SPAWN_ID")
@@ -321,7 +308,6 @@ def collect_owed_sync(
         try:
             scope = discover_owed_scope(
                 runtime_root=runtime_root,
-                chat_id=chat_id,
                 caller_spawn_id=current_spawn_id,
                 excluded=excluded,
                 require_primary=True,
@@ -477,7 +463,7 @@ def consume_result_if_shown(
 
 
 def _finished_owed_keys(
-    runtime_root: Path, context: RuntimeContext, caller_spawn_id: str, spawn_ids: Collection[str]
+    runtime_root: Path, caller_spawn_id: str, spawn_ids: Collection[str]
 ) -> tuple[str, ...]:
     """Ledger keys of the owed, unconsumed launches of ``spawn_ids`` that have finished.
 
@@ -486,15 +472,7 @@ def _finished_owed_keys(
 
     if not spawn_ids:
         return ()
-    chat_id = (context.chat_id or "").strip()
-    caller = read_derived(runtime_root, caller_spawn_id)
-    if not chat_id and caller is not None and caller.kind == "primary":
-        raise ValueError("Spawn acknowledgement requires MERIDIAN_CHAT_ID")
-    scope = discover_owed_scope(
-        runtime_root=runtime_root,
-        chat_id=chat_id,
-        caller_spawn_id=caller_spawn_id,
-    )
+    scope = discover_owed_scope(runtime_root=runtime_root, caller_spawn_id=caller_spawn_id)
     finished: list[str] = []
     for key in scope.candidates:
         if key.spawn_id not in spawn_ids:
@@ -532,7 +510,7 @@ def ack_owed_sync(
         spawn_id for spawn_id, ns in delivered_launches(runtime_root, parent_spawn_id).items() if ns
     }
     unrecorded = frozenset(acked) - recorded_ids
-    fallback = _finished_owed_keys(runtime_root, resolved_context, parent_spawn_id, unrecorded)
+    fallback = _finished_owed_keys(runtime_root, parent_spawn_id, unrecorded)
     recorded = record_spawn_observation(
         runtime_root=runtime_root,
         parent_spawn_id=parent_spawn_id,

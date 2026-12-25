@@ -1,7 +1,8 @@
 # Talk across sessions, people and machines
 
-`meridian message ADDRESS "text"` sends a message to a running session, a person, another
-machine or this machine's inbox. A receiving session sees the sending session's name
+`meridian message ADDRESS "text"` sends a message to a session, a person, another
+machine or this machine's inbox. A spawn that finished a few minutes ago is started again to
+read it. A receiving session sees the sending session's name
 and a reply command when one is available.
 
 ## Send a message and read the reply
@@ -69,7 +70,7 @@ The first line of the output says how far the message got. In `--json` it is `de
 | --- | --- | --- | --- |
 | `Message delivered to spawn p…` | `acknowledged` | The harness answered the request that carried the message | Codex, OpenCode, a spawned Pi |
 | `Message posted to spawn p… (no receipt)` | `posted` | The write finished and the harness confirms nothing | Claude, a Pi primary, a spawned agy |
-| `Message queued for spawn p…` | `queued` | Waiting for the session's next model call | An agy primary |
+| `Message queued for spawn p…` | `queued` | Waiting for the session's next model call | An agy primary, a [finished spawn the message woke](#the-spawn-has-finished) |
 
 A Pi primary runs in Pi's own terminal and takes messages through a Meridian extension,
 which gets no answer from Pi; a spawned Pi runs over Pi's RPC, which answers. An agy primary
@@ -92,39 +93,124 @@ Claude may hold or refuse messages from other sessions; if no reply comes, tell 
 Sending again doesn't help: a held message waits for the human either way. A send that
 fails prints only its error, with no note.
 
-### The session has ended
+### The spawn has finished
 
-If the spawn or chat has ended, nothing is sent. Meridian reports how it ended and
-prints a command that uses the message you already wrote:
+A message to a spawn that finished a short while ago wakes it. The same spawn starts again in
+the background, under the same ID and with its conversation, and your text is its next prompt:
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
-Error: p20417 already finished (succeeded); nothing was sent.
-Use the saved text:
-  meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+Message queued for spawn p20417
+p20417 had finished (succeeded), so the message woke it. To get its answer, wait for it before you finish:
+  meridian spawn wait p20417
 ```
 
-Run the printed command if you want to start work. It continues the same spawn
-when its native session is available. Otherwise it starts a new spawn with
-`--from`, which carries a reference to the previous work without resuming its
-conversation. Neither happens automatically, even when the spawn was cancelled.
+A message never changes who owns a spawn. The woken spawn keeps its parent, its place in the
+tree and its description, whoever sent the text:
 
-Continuing is cheap only while the session's prompt cache is warm: about 5 minutes after it
-finished for Claude, OpenCode and Pi, 30 for Codex and agy, or the TTL its idle sensor
-recorded. Past that window, `--continue` re-reads the whole conversation at full price, so
-`--from` comes first and `--continue` second:
+- **You are its parent.** You are owed the answer, as for any background spawn: it wakes you if
+  you end your turn first. Running `meridian spawn done` before it arrives cancels the spawn.
+- **You are not.** The answer isn't delivered to you, so run the printed wait command. You can also
+  finish without it: the spawn runs on. A parent that is still running gets the answer
+  too, and if the parent has already finished, the spawn still runs to its end. The exception is a
+  spawn further down your own tree, such as your child's child: your `spawn done` cancels it, as it
+  does everything below you.
+
+To take a spawn over instead, run `meridian spawn --continue p20417 --bg` yourself: the session
+that runs it becomes the parent.
+
+The sender's own limits still apply. A session that may not start spawns can't wake one, and
+neither can a sandboxed one when the spawn runs with more access than that session may give. The
+error says which it was and leaves out the commands it knows that session may not run. For a spawn
+on another machine, or one that can't be reached, it can still suggest one, which then refuses and
+says why. If two messages race to
+wake the same finished spawn, one starts it, the other is delivered to the running spawn, and
+both print the wait command.
+
+A spawn takes a few seconds to close after its last turn, and `spawn list` still shows it as
+`running` then. A message sent in that time waits for the spawn to finish and then wakes it, by the
+same rules, so you don't have to send it again. A message the spawn accepts before it closes keeps
+it open until that message has been answered. The answer becomes the spawn's report, in place of
+its earlier reply, so `spawn wait` prints what the spawn said to you last.
+
+By default this happens only while the spawn's prompt cache is
+[still warm](notifications.md#how-long-a-cache-is-assumed-to-last): 5 minutes after it finished
+for Claude, OpenCode, Pi and agy, and 30 for Codex, unless Meridian knows better. After
+that, continuing re-reads the whole conversation at full price, so nothing is sent and
+Meridian saves your text and prints the commands that use it, the cheaper one first:
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
-Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation.
+Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation. Add `--wake` to wake it anyway.
 Use the saved text:
   meridian spawn --from p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
 Or:
   meridian spawn --continue p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
+Or deliver anyway:
+  meridian message p20417 --wake --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
 ```
 
-The window is judged the way a running session is held as [cold](#a-cold-session-is-not-woken),
-counted from when the spawn finished.
+`--from` starts a new spawn with a reference to the earlier work. `--continue` resumes the
+conversation and makes you the spawn's parent. `--wake` resumes it too and leaves its parent alone.
+
+You get the same kind of error, with nothing started, when:
+
+- the spawn was **cancelled**. A message never restarts work someone stopped; `--wake` does.
+- **`wake = "never"`** is set for it. The error names the setting, and `--wake` overrides it once.
+- **your session may not start it**: it may not spawn, is at the depth limit, or is sandboxed more
+  tightly than the spawn. Ask the session that started yours.
+- it is a **primary session** that has ended. Even `--wake` doesn't start it; reopen it in a
+  terminal with `meridian --continue`.
+- its native session or checkout is gone. Only `--from` is offered.
+- waking it failed. The error adds the reason after `Waking it failed:`.
+
+### Choose when a message wakes a session
+
+`wake` decides what happens when a message would start a turn in a spawn that has finished, or
+in a running session that is idle with an expired cache:
+
+| `wake` | Finished, cache warm | Finished, cache expired | Running, idle, cache expired |
+| --- | --- | --- | --- |
+| `"warm"` (default) | Woken | Held | Held |
+| `"always"` | Woken | Woken | Delivered |
+| `"never"` | Held | Held | Held |
+
+Held means nothing is sent and your text is saved. A running session whose cache is warm, or
+that is in a turn, gets the message under every value.
+
+For example, to wake Codex spawns however long ago they finished, and never start any other
+harness's spawn by message:
+
+```toml
+# ~/.meridian/config.toml, or a project's meridian.toml
+[idle]
+wake = "never"
+
+[harness.codex.idle]
+wake = "always"
+```
+
+`meridian config set idle.wake never` writes the first of these to the project's `meridian.toml`. To keep `"warm"` and only change
+how long a cache counts as warm, set
+[`ttl_seconds`](notifications.md#how-long-a-cache-is-assumed-to-last). For one message,
+`--wake` acts as `"always"`, and also wakes a cancelled spawn:
+
+```bash
+meridian message p20417 --wake "Rebase and re-run the tests."
+```
+
+The settings are those of the receiver's project, on the receiver's machine. A machine whose
+Meridian is older holds every message to a finished spawn, even with `--wake`. The error says so.
+Update Meridian there and send the message again, or run the printed `--continue` command:
+
+```console
+$ meridian message mini/p20417 --wake "Rebase and re-run the tests."
+Error: p20417 already finished (succeeded); nothing was sent. mini runs an older Meridian (0.43.14), where a message can't wake a finished spawn, even with `--wake`: update it there (`uv tool install --upgrade meridian-cli`) and send it again, or continue the spawn yourself.
+Use the saved text:
+  meridian spawn --continue mini/p20417 --prompt-file /home/you/.meridian/projects/example/unsent-messages/98b44f132d1d41ffb26268a84d790fc1.md
+```
+
+### Use the saved text
 
 If you messaged another machine, run the printed command here. It names that machine in
 front of the ID (`meridian spawn --continue mini/p20417 ...`) for an ID issued since 0.28, which
@@ -161,12 +247,12 @@ The first reaches the session you meant. The second starts separate, paid work t
 the old chat as context. When the session is on another machine running an older Meridian, only
 the second command is printed.
 
-### A cold session is not woken
+### A cold session is held
 
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
 `spawn list --json` is in the past). Waking it re-reads the whole conversation at full
-price, so `meridian message` sends nothing and fails with kind `cold`, saying how long it
-has been idle, its model and what it has cost. It saves the text as above and
+price, so unless [`wake`](#choose-when-a-message-wakes-a-session) is `"always"`,
+`meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model and what it has cost. It saves the text as above and
 prints two commands. Run the first to start fresh from the old context, or the
 second to deliver to the running session despite the cost:
 
@@ -188,7 +274,8 @@ line on stderr after 2 seconds (never on `--json` stdout); a `<machine>/<id>` se
 silently. If no socket answers, nothing is sent: Meridian fails with `no_route`, saves the
 unsent text the same way as above, and prints two commands — one to resend once the session
 is reachable, and one to end it and relaunch with `--continue` so it keeps its address
-(`--from` gives it a new ID):
+(`--from` gives it a new ID). A session whose socket answers but refuses messages, because its
+harness has stopped, gets the same 30 seconds to finish or recover, and then the same error:
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
@@ -219,9 +306,19 @@ message a Claude primary holds still waits for its human. Once the first byte is
 every outcome without a parsed answer is `maybe_delivered`. An error raised before the
 command runs (an unknown option, a missing address) is kind `usage`.
 
+When the message woke a finished spawn, the object also has `"woken": true` and
+`wait_command`, the command that waits for the answer. `delivery` is `queued`. When another
+message woke it at the same moment, yours has `wait_command` without `woken`:
+
+```json
+{"ok": true, "address": "p20417", "machine": "jimyao-pop-os", "spawn_id": "p20417", "chat_id": "c20412", "delivery": "queued", "woken": true, "wait_command": "meridian spawn wait p20417", "note": "..."}
+```
+
 When Meridian saves an unsent message, `error.saved_path` gives its absolute path
-and `error.command` is the suggested command. A saved `cold` message also
-has `error.wake_command`. When there is another way to use the text, `error.alternative_command`
+and `error.command` is the suggested command. The text output leaves out commands
+it knows your session may not run, such as `meridian spawn` when it may not start spawns; the JSON keeps
+them. `error.wake_command`, on `cold` and on a finished spawn that `--wake` would start, sends
+the text anyway. When there is another way to use the text, `error.alternative_command`
 holds it: the `spawn --from` command after a `/clear`, `spawn --continue` for a session
 finished past its cache window, and `--continue` after `no_route`. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
@@ -233,8 +330,8 @@ command includes `--machine`.
 | `not_found` | No such session, chat, machine or inbox message |
 | `ambiguous` | The ID names more than one session, or a project has two clones |
 | `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
-| `not_running` | The session or chat has ended or is no longer reachable; use the saved message if one was written |
-| `no_route` | The session is running but its control socket stayed missing or refused connections for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
+| `not_running` | The session or chat has ended and was not woken, or is no longer reachable; use the saved message if one was written |
+| `no_route` | The session is running but its control socket stayed missing or refused connections, or the session took no more messages without finishing, for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |
 | `sandboxed` | A harness sandbox blocks the call |
 | `refused` | The caller's role or project doesn't allow it |

@@ -38,6 +38,7 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 # A client that connects and stays silent must not pin a handler, or hang stop().
 _REQUEST_READ_TIMEOUT_SECONDS = 10.0
 _STOP_WAIT_SECONDS = 5.0
+_ACCEPT_PASSES = 3
 # bind() creates the file before the kernel publishes the bound socket.
 _STALE_SOCKET_AGE_SECONDS = 120
 
@@ -276,9 +277,8 @@ class ControlSocketServer:
     async def stop(self) -> None:
 
         server, self._server = self._server, None
-        if server is not None:
-            server.close()
-        # Unlink first: a client that keeps its connection open can delay wait_closed.
+        # Unlink first, so that nobody else connects: a client that keeps its connection open
+        # can delay wait_closed.
         if IS_WINDOWS:
             self._port = None
             with suppress(OSError):
@@ -287,6 +287,12 @@ class ControlSocketServer:
             with suppress(OSError):
                 self._socket_path.unlink(missing_ok=True)
         if server is not None:
+            # The kernel has connected clients the loop hasn't accepted yet, and closing drops
+            # them with no answer, which a sender must read as maybe delivered. One pass polls
+            # the listener and the next accepts them all.
+            for _ in range(_ACCEPT_PASSES):
+                await asyncio.sleep(0)
+            server.close()
             with suppress(TimeoutError):
                 await asyncio.wait_for(server.wait_closed(), _STOP_WAIT_SECONDS)
 

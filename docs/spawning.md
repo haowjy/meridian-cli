@@ -13,7 +13,9 @@ meridian spawn wait p12                   # the spawn ID printed above
 `No active work scope is resolvable`; write the file anywhere and pass its path).
 `meridian spawn` detaches by default and prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
 agent inside a session can run `spawn wait` with no ID: it waits for every spawn that session
-started and prints each report as it ends. At your own terminal that form refuses. Read a
+started and prints each report as it ends. That includes a spawn you launched from a script or CI:
+inside it, the form waits for the spawn's own children. At your own terminal it refuses, since no
+session is asking, and tells you to name the spawns. Read a
 finished spawn again with `meridian spawn show p12`, and its whole conversation with
 `meridian session log p12`.
 
@@ -365,7 +367,7 @@ STATE says what the session is doing:
 | `working` | A turn is running |
 | `waiting on you` | The harness is asking you something, such as a permission |
 | `idle 17m (warm)` | Idle for 17 minutes, its prompt cache still warm: a message is cheap |
-| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` |
+| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` or set [`wake = "always"`](messaging.md#choose-when-a-message-wakes-a-session) |
 | `idle` | Idle, with no turn timed yet |
 
 A session whose message socket can't be reached keeps its state and adds `, no route` (for
@@ -570,7 +572,8 @@ from another project.
 | `@last-failed` | The most recent `failed` spawn |
 | `@last-completed` | The most recent `succeeded` spawn |
 
-`meridian message` refuses them, because they name finished spawns.
+`meridian message` needs an address, not a selector. Use the spawn or chat ID to
+[message a finished spawn](messaging.md#the-spawn-has-finished).
 
 ## Work precedence
 

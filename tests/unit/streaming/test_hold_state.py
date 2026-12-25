@@ -28,6 +28,7 @@ from meridian.lib.streaming.hold_state import (
     HeldLease,
     HoldFacts,
     HoldState,
+    Reply,
     SendResult,
     SpacedLease,
     TurnEnd,
@@ -37,6 +38,8 @@ from meridian.lib.streaming.hold_state import (
     after_signals,
     decide,
     defers_close,
+    message_ended,
+    message_started,
     next_deadline,
     next_wake,
     nudge_text,
@@ -78,6 +81,7 @@ SENT = HoldState(ask=AskPhase.SENT, asked_at=99.0)
 SETTLED = HoldState(ask=AskPhase.SETTLED, asked_at=90.0)
 REFUSED = HoldState(ask=AskPhase.REFUSED, asked_at=90.0, answer=AnswerWindow(retry_left=True))
 RESET = HoldState()
+CHECKED = HoldState(reply=Reply.CHECK)
 WAIT = ProfileDecision(action="wait")
 WAIT_END = ProfileDecision(action="wait", emit_turn_boundary=True)
 SETTLE = ProfileDecision(action="stabilize")
@@ -88,7 +92,7 @@ EXPIRY_ASK = ProfileDecision(action="wait", nudge=True, reset_deadline=True)
 PUBLISH = ProfileDecision(action="complete", outcome=GOOD)
 CLOSE = ProfileDecision(action="cleanup", outcome=GOOD, cleanup_reason="closed_by_child")
 REPLY_FAILED = ProfileDecision(action="cleanup", outcome=BAD, cleanup_reason="reply_failed")
-REPLIED = HoldState(ask=AskPhase.SETTLED, asked_at=90.0, reply_closes=True, reply_replaces=True)
+REPLIED = HoldState(ask=AskPhase.SETTLED, asked_at=90.0, reply_closes=True, reply=Reply.REQUEST)
 CUT_OFF = ProfileDecision(
     action="cleanup", outcome=CLOSED, cleanup_reason="transport_closed_during_turn"
 )
@@ -269,7 +273,7 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     ("D0", REPLIED, {"end": GOOD_END, "assessment": UNKNOWN}, CLOSE, RESET),
     # Work in the turn closes `answer`, not the pending close.
     ("D0", replace(REPLIED, answer=None), {"end": GOOD_END, "expired": True}, CLOSE, RESET),
-    ("E2", replace(REPLIED, reply_replaces=False), {"active_turn": True}, WAIT, None),
+    ("E2", replace(REPLIED, reply=Reply.WORK), {"active_turn": True}, WAIT, None),
     (
         "D1",
         HoldState(closing=True),
@@ -312,20 +316,20 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
         WAIT_END,
         RESET,
     ),
-    ("E4", RESET, {"end": GOOD_END}, ASK_END, None),
+    ("E4", RESET, {"end": GOOD_END}, ASK_END, CHECKED),
     # A refused expiry ask gets one more ask at a turn end, none between them.
-    ("E4", REFUSED, {"end": GOOD_END}, ASK_END, None),
+    ("E4", REFUSED, {"end": GOOD_END}, ASK_END, replace(REFUSED, reply=Reply.CHECK)),
     (
         "E4",
         HoldState(lease=HeldLease(frozenset({TASK}))),
         {"assessment": BLOCKED},
         ASK,
-        RESET,
+        CHECKED,
     ),
     # `decide` retires a lease at its time, so a past-due one cannot stay a wake.
     # Blockers cleared: the lease is over.
-    ("E4", HoldState(lease=HeldLease(frozenset({CHILD}))), {}, ASK, RESET),
-    ("E4", HoldState(lease=SpacedLease(100.0)), {}, ASK, RESET),
+    ("E4", HoldState(lease=HeldLease(frozenset({CHILD}))), {}, ASK, CHECKED),
+    ("E4", HoldState(lease=SpacedLease(100.0)), {}, ASK, CHECKED),
     ("E6", replace(SENT, lease=SpacedLease(100.0)), {}, WAIT, SENT),
     ("E5", REFUSED, {}, PUBLISH, None),
     # The grace ends at decide, so no timer goes past due.
@@ -376,7 +380,7 @@ ROWS: list[tuple[str, HoldState, dict[str, Any], ProfileDecision, HoldState | No
     # The turn end that answers a wake uses the fact up, whatever it decides.
     (
         "E5",
-        HoldState(ask=AskPhase.SETTLED, reply_replaces=True),
+        HoldState(ask=AskPhase.SETTLED, reply=Reply.REQUEST),
         {"end": GOOD_END},
         PUBLISH,
         HoldState(ask=AskPhase.SETTLED),
@@ -409,27 +413,27 @@ def test_row(
 # state before, facts, children named, state after. Only a ready tree with no turn running
 # wakes, because anything else still has a turn to come.
 WOKEN_FIRST = HoldState(woken=frozenset({"p2:1"}))
-ANSWERING_FIRST = HoldState(reply_replaces=True)
+ANSWERING_FIRST = HoldState(reply=Reply.REQUEST)
 WAKES_PARENT: list[tuple[HoldState, dict[str, Any], tuple[FinishedChild, ...], HoldState]] = [
     (
         HoldState(rearmed=True),
         {"unread": (FIRST,), "candidate": None},
         (FIRST,),
-        HoldState(rearmed=True, reply_replaces=True),
+        HoldState(rearmed=True, reply=Reply.REQUEST),
     ),
     # A rearm's quiet covers a turn end, not what the child has not read.
     (
         HoldState(lease=SpacedLease(200.0)),
         {"unread": (FIRST,)},
         (FIRST,),
-        HoldState(lease=SpacedLease(200.0), reply_replaces=True),
+        HoldState(lease=SpacedLease(200.0), reply=Reply.REQUEST),
     ),
     # Once each: a second child gets its own wake, naming only it.
     (
         WOKEN_FIRST,
         {"unread": (FIRST, SECOND)},
         (SECOND,),
-        HoldState(woken=frozenset({"p2:1"}), reply_replaces=True),
+        HoldState(woken=frozenset({"p2:1"}), reply=Reply.REQUEST),
     ),
 ]
 
@@ -448,7 +452,7 @@ def test_wake_parent(
 
 
 # The expiry ask names what no wake has, with blockers too, because a reply to it closes.
-NAMED = HoldState(answer=AnswerWindow(retry_left=True), reply_replaces=True)
+NAMED = HoldState(answer=AnswerWindow(retry_left=True), reply=Reply.REQUEST)
 ASKS_NAME: list[tuple[str, HoldState, dict[str, Any], tuple[FinishedChild, ...], HoldState]] = [
     ("E1", RESET, {"expired": True, "assessment": BLOCKED}, (SECOND,), NAMED),
     (
@@ -469,16 +473,16 @@ ASKS_NAME: list[tuple[str, HoldState, dict[str, Any], tuple[FinishedChild, ...],
         HoldState(
             ask=AskPhase.REFUSED,
             answer=SPENT,
-            reply_replaces=True,
+            reply=Reply.REQUEST,
         ),
     ),
     # A refused wake marked nothing, so the expiry ask names the child.
     (
         "E1",
-        HoldState(ask=AskPhase.REFUSED, asked_at=90.0, reply_replaces=True),
+        HoldState(ask=AskPhase.REFUSED, asked_at=90.0, reply=Reply.REQUEST),
         {"expired": True},
         (SECOND,),
-        HoldState(ask=AskPhase.REFUSED, asked_at=90.0, answer=OPEN, reply_replaces=True),
+        HoldState(ask=AskPhase.REFUSED, asked_at=90.0, answer=OPEN, reply=Reply.REQUEST),
     ),
     # Woken before: the ask has nothing new to name.
     (
@@ -536,7 +540,7 @@ NAMING_SENDS: list[tuple[HoldState, SendResult, HoldState]] = [
     (
         NAMED,
         SendResult.SENT,
-        HoldState(ask=AskPhase.SENT, answer=SPENT, woken=frozenset({"p3:1"}), reply_replaces=True),
+        HoldState(ask=AskPhase.SENT, answer=SPENT, woken=frozenset({"p3:1"}), reply=Reply.REQUEST),
     ),
     (NAMED, SendResult.REFUSED, replace(NAMED, ask=AskPhase.REFUSED)),
 ]
@@ -595,7 +599,7 @@ def test_send(kind: str, before: HoldState, result: SendResult, after: HoldState
 
 def test_only_an_expiry_ask_between_turns_closes_on_its_reply() -> None:
     landed = HoldState(
-        ask=AskPhase.SENT, asked_at=100.0, answer=SPENT, reply_closes=True, reply_replaces=True
+        ask=AskPhase.SENT, asked_at=100.0, answer=SPENT, reply_closes=True, reply=Reply.REQUEST
     )
     assert after_send(EXPIRY, SendResult.SENT, now=100.0, active_turn=False) == landed
     assert after_send(EXPIRY, SendResult.REFUSED, now=100.0, active_turn=False) == replace(
@@ -738,9 +742,9 @@ ASK_TEXT: list[
     # A mid-turn expiry keeps #886's nudge: the reply closes nothing there.
     (EXPIRY, (CHILD,), True, True, True, ("spawn done", "Finishing cancels"), ("spawn wait",)),
     # With nothing running, the turn-end ask has the child check its report against the request.
-    (RESET, (), True, False, False, ("against what you were asked", "is kept", "spawn done"), ()),
+    (CHECKED, (), True, False, False, ("against what you were asked", "is kept", "spawn done"), ()),
     # The turn-end ask keeps its report rule, and loses `spawn wait`.
-    (RESET, (CHILD,), True, False, False, ("is kept", "spawn done"), ("spawn wait",)),
+    (CHECKED, (CHILD,), True, False, False, ("is kept", "spawn done"), ("spawn wait",)),
 ]
 
 
@@ -807,3 +811,32 @@ def test_a_turn_with_no_text_keeps_the_report() -> None:
     facts.capture_completion_candidate()
 
     assert facts.completion_text == "first"
+
+
+def test_check_reply_clears_after_turn_end_and_failed_send() -> None:
+    # After a check turn ends without publishing (e.g. blocked), a later work turn is captured.
+    checked = replace(SETTLED, reply=Reply.CHECK)
+    step = decide(checked, facts(end=GOOD_END, assessment=BLOCKED))
+    assert step.state.reply is Reply.WORK
+
+    # A refused or dead check send never reached the child, so the next turn is ordinary work.
+    assert after_send(CHECKED, SendResult.REFUSED, now=100.0, active_turn=False).reply is Reply.WORK
+    assert after_send(CHECKED, SendResult.DEAD, now=100.0, active_turn=False).reply is Reply.WORK
+
+
+def test_refused_message_during_check_keeps_check_reply() -> None:
+    in_flight = message_started(CHECKED, now=100.0)
+    assert in_flight.sending == 1
+    assert in_flight.reply is Reply.CHECK
+
+    refused = message_ended(in_flight, now=100.1, delivered=False)
+    assert refused.sending == 0
+    assert refused.reply is Reply.CHECK
+    assert refused.messaged is False
+    assert refused.turn_due is None
+
+    delivered = message_ended(in_flight, now=100.1, delivered=True)
+    assert delivered.sending == 0
+    assert delivered.reply is Reply.REQUEST
+    assert delivered.messaged is True
+    assert delivered.turn_due is not None

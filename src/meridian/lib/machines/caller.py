@@ -498,11 +498,9 @@ def max_depth_to_send() -> str:
     set."""
 
     from meridian.lib.config.loader import load_launch_config
-    from meridian.lib.core.depth import caller_max_depth
+    from meridian.lib.core.depth import bound_max_depth
 
-    here = load_launch_config().max_depth
-    ceiling = caller_max_depth()
-    return str(here if ceiling is None else min(here, ceiling))
+    return str(bound_max_depth(load_launch_config().max_depth))
 
 
 def project_needed_text(what: str, *, instead: str | None = None) -> str:

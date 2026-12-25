@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from meridian.lib.core.domain import is_active_spawn_status
-from meridian.lib.idle.deadline import cache_deadline
+from meridian.lib.idle.deadline import cache_deadline, recorded_ttl
 from meridian.lib.idle.delivery import row_session
 from meridian.lib.ops.spawn.models import SpawnIdle
 from meridian.lib.state.idle_store import IdleStore
@@ -43,7 +43,7 @@ def spawn_idle(row: SpawnRecord, session_id: str | None, activity: str | None) -
         return None
     if state is None or not state.stretch_open or state.idle_since_ms is None:
         return None
-    deadline = cache_deadline(row.harness, state.idle_since_ms / 1000, state)
+    deadline = cache_deadline(row.harness, state.idle_since_ms / 1000, recorded_ttl(state))
     return SpawnIdle(
         since=iso_utc_ms(state.idle_since_ms),
         warm_until=iso_utc_ms(round(deadline[0] * 1000)) if deadline else None,

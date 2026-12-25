@@ -10,7 +10,11 @@ from meridian.lib.harness.plugin_hosted import resolve_shell_session
 @contextmanager
 def shell_session_scope() -> Generator[None]:
     env = os.environ
-    if env.get("MERIDIAN_CHAT_ID", "").strip() or env.get("MERIDIAN_SPAWN_ID", "").strip():
+    # A message's wake names the spawn's owner, or none; its shell is the sender's.
+    if any(
+        env.get(name, "").strip()
+        for name in ("MERIDIAN_CHAT_ID", "MERIDIAN_SPAWN_ID", "_MERIDIAN_WAKE_LAUNCH")
+    ):
         yield
         return
 

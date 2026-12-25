@@ -87,7 +87,8 @@ everywhere below. Steps 1 to 7 need the `meridian` command, so do them before st
 8. The command. `uv tool uninstall meridian-cli`, or `pipx uninstall meridian-cli` if
    pipx installed it (`uv tool list` and `pipx list` show which). After a plain `pip
    install`, `pip uninstall meridian-cli` leaves its dependencies installed, among them
-   mars-agents and meridian-sync, which provide the `mars` and `meridian-sync` commands;
+   mars-agents and meridian-sync, which provide the `mars`, `meridian-sync` and
+   `meridian-mcp` commands;
    ask me whether to uninstall those too.
 
 9. ~/.meridian, Meridian's state. Deleting it loses Meridian's records of every spawn and

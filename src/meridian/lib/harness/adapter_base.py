@@ -418,6 +418,15 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
     def blocked_child_env_vars(self) -> frozenset[str]:
         return frozenset()
 
+    def cache_env(self, *, interactive: bool, primary_mode: bool) -> dict[str, str]:
+        """The variables that set this launch's prompt-cache lifetime, if Meridian sets one.
+
+        The adapter applies them from here in ``env_defaults`` or ``project_launch_env``;
+        the launch saves the ones that reached the child, and ``detect_ttl`` reads them back.
+        """
+        _ = interactive, primary_mode
+        return {}
+
     def env_defaults(self, *, run: SpawnParams, env: Mapping[str, str]) -> dict[str, str]:
         """Optional process defaults; explicit inherited or launch values win."""
         _ = run, env

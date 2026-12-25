@@ -2,6 +2,61 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.43.17
+
+### A message wakes a finished spawn
+
+- **What changed.** `meridian message` to a spawn that finished while its prompt cache is still
+  warm now starts it again in the background with your text, as `spawn --continue` does. Before,
+  it failed with `not_running` and printed that command. Cancelled spawns and ended primary
+  sessions are never started automatically.
+- **What to do.** Nothing, unless you want the old behavior everywhere:
+
+  ```toml
+  # ~/.meridian/config.toml
+  [idle]
+  wake = "never"
+  ```
+
+- **Scripts.** The success object has `"woken": true` and a `wait_command`. A script that treated
+  `not_running` as "finished" should check `woken` too.
+- **`--wake`** now also wakes a finished or cancelled spawn, whatever the age of its cache.
+- **Ownership stays put.** The woken spawn keeps its parent. If you aren't the parent, you can finish
+  without cancelling it, and you get the answer by running the printed `meridian spawn wait`.
+  `spawn --continue` still makes the session that runs it the parent.
+
+See [Choose when a message wakes a session](messaging.md#choose-when-a-message-wakes-a-session).
+
+### `[harness.claude.idle] ttl_seconds` no longer overrides the transcript
+
+- **What changed.** When a Claude transcript records how long its cache lasts, or Meridian set the
+  lifetime at launch, that is used and `ttl_seconds` is not. The same holds for the long retention
+  Meridian sets on interactive Pi sessions using `anthropic`.
+- **What to do.** Remove the key if you set it to correct a wrong lifetime. To get an earlier
+  warning, raise `warn_minutes` instead.
+
+See [How long a cache is assumed to last](notifications.md#how-long-a-cache-is-assumed-to-last).
+
+### Antigravity's prompt cache is assumed to last 10 minutes, not 60
+
+- **What changed.** Meridian counts a Gemini conversation in `agy` as warm for 10 minutes after its
+  last turn (was 60), and one on an unknown model for 5 (was 30). A message to it after that is held
+  as cold. `agy` now defaults `warn_minutes` to `3` (instead of the global `10`), so the cache
+  warning, state reminder and keepwarm still run out of the box (7 minutes into a Gemini window,
+  2 minutes into a 5-minute one).
+- **What to do.** Nothing, unless you set `[idle] warn_minutes` globally to `10` or higher, which
+  still overrides `agy`'s default. To keep warnings on `agy` alongside a higher global setting:
+
+  ```toml
+  # ~/.meridian/config.toml
+  [harness.agy.idle]
+  warn_minutes = 3
+  ```
+
+  If you set `ttl_seconds` for `agy`, your value still applies.
+
+See [How long a cache is assumed to last](notifications.md#how-long-a-cache-is-assumed-to-last).
+
 ## 0.43.9
 
 ### Artifact serves started before the upgrade

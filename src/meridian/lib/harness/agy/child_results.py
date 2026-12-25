@@ -38,14 +38,12 @@ logger = logging.getLogger(__name__)
 
 def _ready(
     runtime_root: Path,
-    chat_id: str,
     spawn_id: str,
     *,
     deadline: float | None = None,
 ) -> tuple[OwedSpawnScope, tuple[SpawnRecord, ...]] | None:
     scope = discover_owed_scope(
         runtime_root=runtime_root,
-        chat_id=chat_id,
         caller_spawn_id=spawn_id,
         require_primary=True,
         deadline=deadline,
@@ -76,7 +74,7 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
     def update() -> bool:
         nonlocal signaled
         try:
-            ready = _ready(row.runtime_root, row.chat_id, row.spawn_id)
+            ready = _ready(row.runtime_root, row.spawn_id)
         except ValueError:
             return False
         if ready is None or busy_since(proc_dir, conversation) is not None:
@@ -133,7 +131,6 @@ def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
     runtime_root = Path(row["runtime_root"])
     ready = _ready(
         runtime_root,
-        row["chat_id"],
         row["spawn_id"],
         deadline=time.monotonic() + _HOOK_READ_SECONDS,
     )

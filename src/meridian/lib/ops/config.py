@@ -25,6 +25,7 @@ from meridian.lib.config.schema import (
     parse_cli_scalar,
 )
 from meridian.lib.config.workspace import WorkspaceFinding
+from meridian.lib.core.depth import bound_max_depth
 from meridian.lib.core.util import FormatContext, to_jsonable
 from meridian.lib.hooks.config import DEFAULT_SOURCE, load_hooks_config_report
 from meridian.lib.machines.caller import command_for_reader
@@ -89,6 +90,18 @@ class ConfigResolvedValue(BaseModel):
     value: object
     source: Literal["builtin", "file", "user-config", "env var"]
     env_var: str | None = None
+    # The lower value in force here, when the session that launched this one set a limit.
+    held_to: int | None = None
+
+    def format_text(self, ctx: FormatContext | None = None) -> str:
+        _ = ctx
+        source_note = self.source if self.env_var is None else f"{self.source} ({self.env_var})"
+        line = f"{self.key}: {_format_value_for_text(self.value)} [source: {source_note}]"
+        if self.held_to is not None:
+            line += (
+                f" (not in force: the session that launched this one holds it to {self.held_to})"
+            )
+        return line
 
 
 class ConfigShowOutput(BaseModel):
@@ -153,13 +166,7 @@ class ConfigShowOutput(BaseModel):
             lines.append(f"warning: mars_unavailable: {self.mars_error}")
         for finding in self.workspace_findings:
             lines.append(f"warning: {finding.code}: {finding.message}")
-        for item in self.values:
-            source_note = item.source
-            if item.env_var is not None:
-                source_note = f"{source_note} ({item.env_var})"
-            lines.append(
-                f"{item.key}: {_format_value_for_text(item.value)} [source: {source_note}]"
-            )
+        lines.extend(item.format_text() for item in self.values)
         return "\n".join(lines)
 
 
@@ -212,20 +219,6 @@ class ConfigGetInput(BaseModel):
 
     key: str
     project_root: str | None = None
-
-
-class ConfigGetOutput(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    key: str
-    value: object
-    source: Literal["builtin", "file", "user-config", "env var"]
-    env_var: str | None = None
-
-    def format_text(self, ctx: FormatContext | None = None) -> str:
-        _ = ctx
-        source_note = self.source if self.env_var is None else f"{self.source} ({self.env_var})"
-        return f"{self.key}: {_format_value_for_text(self.value)} [source: {source_note}]"
 
 
 class ConfigResetInput(BaseModel):
@@ -410,6 +403,9 @@ def _scaffold_template() -> str:
             f"# push_seconds = {defaults['idle.push_seconds']}",
             "# Minutes before cache expiry to warn.",
             f"# warn_minutes = {defaults['idle.warn_minutes']}",
+            "# When `meridian message` wakes a session whose turn is over: while its prompt "
+            "cache is warm, always, or never.",
+            f"# wake = {_toml_literal(defaults['idle.wake'])}",
             "# Start every primary whose harness can keep the cache warm. "
             "Off by default; works on Claude and agy.",
             f"# keepwarm = {_toml_literal(defaults['idle.keepwarm'])}",
@@ -600,24 +596,27 @@ def config_init_sync(payload: ConfigInitInput) -> ConfigInitOutput:
     return ensure_state_bootstrap_sync(Path(payload.project_root))
 
 
+def _resolved_value(surface: ConfigSurface, option: ConfigOptionDescriptor) -> ConfigResolvedValue:
+    source, env_var = _source_for_path(surface, option.field_path)
+    configured = surface.resolved_config.max_depth
+    in_force = bound_max_depth(configured)
+    limited = option.canonical_key == "defaults.max_depth" and in_force < configured
+    return ConfigResolvedValue(
+        key=option.canonical_key,
+        value=normalize_runtime_scalar(
+            _get_field_value(surface.resolved_config, option.field_path)
+        ),
+        source=source,
+        env_var=env_var,
+        held_to=in_force if limited else None,
+    )
+
+
 def config_show_sync(payload: ConfigShowInput) -> ConfigShowOutput:
     authority = _resolve_project_authority(payload.project_root)
     surface = build_config_surface(authority)
 
-    values: list[ConfigResolvedValue] = []
-    for option in OPTION_CATALOG.visible_options:
-        source, env_var = _source_for_path(surface, option.field_path)
-        values.append(
-            ConfigResolvedValue(
-                key=option.canonical_key,
-                value=normalize_runtime_scalar(
-                    _get_field_value(surface.resolved_config, option.field_path)
-                ),
-                source=source,
-                env_var=env_var,
-            )
-        )
-
+    values = [_resolved_value(surface, option) for option in OPTION_CATALOG.visible_options]
     values.extend(_dynamic_config_values(surface))
 
     from meridian.lib.ops.mars import mars_root_report
@@ -677,21 +676,11 @@ def config_set_sync(payload: ConfigSetInput) -> ConfigSetOutput:
     )
 
 
-def config_get_sync(payload: ConfigGetInput) -> ConfigGetOutput:
+def config_get_sync(payload: ConfigGetInput) -> ConfigResolvedValue:
     authority = _resolve_project_authority(payload.project_root)
     project_root = authority.project_root
     option = _resolve_option(payload.key)
-    surface = build_config_surface(project_root)
-    source, env_var = _source_for_path(surface, option.field_path)
-
-    return ConfigGetOutput(
-        key=option.canonical_key,
-        value=normalize_runtime_scalar(
-            _get_field_value(surface.resolved_config, option.field_path)
-        ),
-        source=source,
-        env_var=env_var,
-    )
+    return _resolved_value(build_config_surface(project_root), option)
 
 
 def config_reset_sync(payload: ConfigResetInput) -> ConfigResetOutput:

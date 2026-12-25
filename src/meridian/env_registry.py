@@ -170,6 +170,7 @@ _HARNESS_IDLE_VARS = tuple(
     for key, purpose in (
         ("ENABLED", "behavior toggle"),
         ("TTL_SECONDS", "cache TTL"),
+        ("WAKE", "rule for messages that would wake a session"),
         ("WARN_MINUTES", "cache warning lead, in minutes"),
         ("KEEPWARM", "keepwarm toggle"),
         ("KEEPWARM_PINGS", "keepwarm pings per stretch"),
@@ -270,6 +271,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_IDLE_STATE_REMINDER", "Idle state-reminder default."),
     _public_config("MERIDIAN_IDLE_COMPACT_MIN_TOKENS", "Minimum context size for idle compaction."),
     _public_config("MERIDIAN_IDLE_QUICK_TURN_PUSH_SECONDS", "Idle quick-turn push delay."),
+    _public_config(
+        "MERIDIAN_IDLE_WAKE", "Whether a message wakes a session: warm, always or never."
+    ),
     _public_config("MERIDIAN_IDLE_WARN_EMAIL", "Idle warning email toggle."),
     _public_config("MERIDIAN_IDLE_WARN_MINUTES", "Idle cache warning lead time."),
     _public_config(
@@ -400,6 +404,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     # Internal handles.
     _internal_handle(
+        "_MERIDIAN_WAKE_LAUNCH", "The launch a message agreed to continue.", child=False
+    ),
+    _internal_handle(
         "_MERIDIAN_LAUNCH_LOCK_FD", "Runner launch-lock handoff descriptor.", child=False
     ),
     _internal_handle("_MERIDIAN_GATE_FD", "Launch gate read descriptor.", child=False),
@@ -418,8 +425,8 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _internal_handle(
         "_MERIDIAN_CALLER_MAX_DEPTH",
-        "The `max_depth` of the session's caller on another machine, when it is lower than "
-        "this machine's; set by `machine run`.",
+        "The `max_depth` of the session that launched this one; set at each spawn's launch, and "
+        "by `machine run` for a caller on another machine.",
         caller_limit=CallerLimit(_max_depth_from_caller, send=_max_depth_to_send),
     ),
     _internal_handle("_MERIDIAN_PARENT_SPAWN_ID", "Parent spawn identifier.", project_scoped=True),
