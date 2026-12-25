@@ -223,8 +223,8 @@ class _HoldProfile:
     def message_started(self) -> None:
         self._state = message_started(self._state, now=self._clock())
 
-    def message_ended(self) -> None:
-        self._state = message_ended(self._state, now=self._clock())
+    def message_ended(self, *, delivered: bool = True) -> None:
+        self._state = message_ended(self._state, now=self._clock(), delivered=delivered)
 
     def consume_directives(
         self,
@@ -247,7 +247,9 @@ class _HoldProfile:
             end = TurnEnd(context.terminal_outcome, context.terminal_action)
         deadline_at = context.state.deadline_at
         # Read before `decide`: a publish resets the state, and the report follows the decision.
-        self._ended_turn_only_checked = end is not None and self._state.reply is Reply.CHECK
+        self._ended_turn_only_checked = (
+            end is not None and self._state.reply is Reply.CHECK and not self._state.sending
+        )
         step = decide(
             self._state,
             HoldFacts(
@@ -519,8 +521,8 @@ class ResidentDrainCoordinator(CompletionCoordinator):
             self._hold.message_started()
         return accepted
 
-    def message_ended(self) -> None:
-        self._hold.message_ended()
+    def message_ended(self, *, delivered: bool = True) -> None:
+        self._hold.message_ended(delivered=delivered)
 
     async def stop(self) -> None:
         self._hold.clear()

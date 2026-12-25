@@ -114,7 +114,8 @@ class CompletionCoordinator:
     def message_started(self) -> bool:
         return not self._terminal_published
 
-    def message_ended(self) -> None:
+    def message_ended(self, *, delivered: bool = True) -> None:
+        del delivered
         return
 
     def note_activity_transition(self, transition: str | None) -> None:

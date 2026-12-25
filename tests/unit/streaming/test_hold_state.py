@@ -38,6 +38,8 @@ from meridian.lib.streaming.hold_state import (
     after_signals,
     decide,
     defers_close,
+    message_ended,
+    message_started,
     next_deadline,
     next_wake,
     nudge_text,
@@ -809,3 +811,32 @@ def test_a_turn_with_no_text_keeps_the_report() -> None:
     facts.capture_completion_candidate()
 
     assert facts.completion_text == "first"
+
+
+def test_check_reply_clears_after_turn_end_and_failed_send() -> None:
+    # After a check turn ends without publishing (e.g. blocked), a later work turn is captured.
+    checked = replace(SETTLED, reply=Reply.CHECK)
+    step = decide(checked, facts(end=GOOD_END, assessment=BLOCKED))
+    assert step.state.reply is Reply.WORK
+
+    # A refused or dead check send never reached the child, so the next turn is ordinary work.
+    assert after_send(CHECKED, SendResult.REFUSED, now=100.0, active_turn=False).reply is Reply.WORK
+    assert after_send(CHECKED, SendResult.DEAD, now=100.0, active_turn=False).reply is Reply.WORK
+
+
+def test_refused_message_during_check_keeps_check_reply() -> None:
+    in_flight = message_started(CHECKED, now=100.0)
+    assert in_flight.sending == 1
+    assert in_flight.reply is Reply.CHECK
+
+    refused = message_ended(in_flight, now=100.1, delivered=False)
+    assert refused.sending == 0
+    assert refused.reply is Reply.CHECK
+    assert refused.messaged is False
+    assert refused.turn_due is None
+
+    delivered = message_ended(in_flight, now=100.1, delivered=True)
+    assert delivered.sending == 0
+    assert delivered.reply is Reply.REQUEST
+    assert delivered.messaged is True
+    assert delivered.turn_due is not None

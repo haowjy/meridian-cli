@@ -112,8 +112,8 @@ class DrainCoordinator(Protocol):
         nothing would answer it."""
         ...
 
-    def message_ended(self) -> None:
-        """That send ended, delivered or not."""
+    def message_ended(self, *, delivered: bool = True) -> None:
+        """That send ended; *delivered* is ``False`` only when nothing was written."""
         ...
 
     def report_step(

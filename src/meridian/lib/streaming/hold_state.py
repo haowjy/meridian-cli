@@ -157,7 +157,7 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
     elif state.turn_due is not None and facts.now >= state.turn_due:
         state = replace(state, turn_due=None)
     disposition = facts.assessment.disposition
-    if end is not None and state.reply is Reply.REQUEST and not state.sending:
+    if end is not None and state.reply is not Reply.WORK and not state.sending:
         state = replace(state, reply=Reply.WORK)
 
     if end is not None and not end.action.terminate:
@@ -300,15 +300,17 @@ def next_wake(state: HoldState, grace_seconds: float, *, active_turn: bool) -> f
 def message_started(state: HoldState, *, now: float) -> HoldState:
     """A user message is on its way, so a turn may start that no event has shown yet."""
     due = now + NATIVE_WAKE_SETTLE_SECONDS
-    return replace(
-        state, sending=state.sending + 1, messaged=True, turn_due=due, reply=Reply.REQUEST
-    )
+    return replace(state, sending=state.sending + 1, turn_due=due)
 
 
-def message_ended(state: HoldState, *, now: float) -> HoldState:
-    """The send ended, however it did; one that arrived starts its turn within the settle."""
-    due = now + NATIVE_WAKE_SETTLE_SECONDS
-    return replace(state, sending=max(0, state.sending - 1), turn_due=due)
+def message_ended(state: HoldState, *, now: float, delivered: bool = True) -> HoldState:
+    """The send ended; one that may have arrived replaces a check and starts its settle."""
+    sending = max(0, state.sending - 1)
+    if delivered:
+        due = now + NATIVE_WAKE_SETTLE_SECONDS
+        return replace(state, sending=sending, messaged=True, turn_due=due, reply=Reply.REQUEST)
+    due = state.turn_due if sending or state.messaged else None
+    return replace(state, sending=sending, turn_due=due)
 
 
 def after_signals(state: HoldState, *, done: bool, rearm: bool) -> tuple[HoldState, bool]:
@@ -360,6 +362,8 @@ def after_send(
             reply_closes=state.reply_closes or landed,
             reply=Reply.REQUEST if landed else state.reply,
         )
+    if state.reply is Reply.CHECK:
+        state = replace(state, reply=Reply.WORK)
     if result is SendResult.DEAD and state.answer is not None:
         state = replace(state, answer=AnswerWindow(retry_left=False))
     if result is SendResult.REFUSED and (
