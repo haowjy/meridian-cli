@@ -2,7 +2,7 @@
 
 The tool runs allowed Meridian commands outside the harness's sandbox, so this is a security
 boundary. One process per agent stays for the whole session; it is Rust to keep that process
-under 1 MB, where Python took 53 to 66 MB.
+small: idle, about 1 MB on Linux and 1.7 MB on macOS, where Python took 53 to 72 MB.
 
 | Step | Process | Does |
 |---|---|---|
