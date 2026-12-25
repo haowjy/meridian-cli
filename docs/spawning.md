@@ -624,7 +624,9 @@ rearms and does more work, what it writes next is added below the report, after 
 `cancelled` or `timed_out`. Older builds wrote `queued` and `finalizing`; they are not
 filters. A `failed` or `timed_out` spawn that ran an agent prints a line pointing at
 `meridian spawn subagents AGENT` for when the model or harness is the cause (quota, outage,
-sign-in).
+sign-in). When the account ran out of quota or credit, the failure also says so, with the command
+that continues the spawn once the account works again:
+[Out of quota or credit](troubleshooting.md#out-of-quota-or-credit).
 
 A primary launch exits with the status Meridian recorded: the harness's exit code, `0`
 for a clean quit, `128+N` when a signal N killed the harness. A signal that cancels Meridian

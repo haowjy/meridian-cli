@@ -18,6 +18,7 @@ from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.permission_journal import PermissionJournal
 from meridian.lib.state.spawn_report import DurableReportEvidence, classify_durable_report_text
+from meridian.lib.state.usage_limit import write_usage_limit
 
 
 class FinalizeReportKind(StrEnum):
@@ -102,6 +103,8 @@ def enrich_finalize(
     if fold is not None:
         fold.fold_stderr_log(launch.stderr_log)
 
+    if failure_reason is not None and facts.usage_limit is not None:
+        write_usage_limit(launch, facts.usage_limit)
     if facts.incomplete:
         structlog.get_logger(__name__).warning("facts_incomplete", spawn_id=str(launch.spawn_id))
     usage = facts.usage

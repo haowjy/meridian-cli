@@ -20,6 +20,7 @@ from meridian.lib.ops.mars import MarsModelRow, MarsRoute
 from meridian.lib.platform import get_home_path
 from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
+from meridian.lib.state.usage_limit import UsageLimit
 
 
 def task_dir_line(task_cwd: str | None, work_id: str | None) -> str:
@@ -315,6 +316,7 @@ class SpawnActionOutput(BaseModel):
     permission_report: EnforcementReport = ()
     exit_code: int | None = None
     duration_secs: float | None = None
+    usage_limit: UsageLimit | None = None
     background: bool = False
     forked_from: str | None = None
     session_log_available: bool | None = None
@@ -354,6 +356,8 @@ class SpawnActionOutput(BaseModel):
             wire["report"] = self.report
         if self.error is not None:
             wire["error"] = self.error
+        if self.spawn_id is not None:
+            wire.update(_usage_limit_wire(self.spawn_id, self.usage_limit))
         if (pointer := failure_pointer(self.agent, self.status)) is not None:
             wire["failure_pointer"] = pointer
         if self.status == "failed" and self.spawn_id is None:
@@ -490,6 +494,7 @@ class SpawnActionOutput(BaseModel):
         lines = [f"{self.spawn_id} {self.status}{duration_suffix}"]
         if self.error:
             lines.append(f"Error: {self.error}")
+        lines.extend(usage_limit_lines(self.spawn_id, self.usage_limit))
         pointer = failure_pointer(self.agent, self.status)
         if pointer is not None:
             lines.append(pointer)
@@ -571,6 +576,8 @@ class SpawnActionOutput(BaseModel):
                 lines.append(goal_contract_preview)
         if self.error:
             lines.append(f"Error: {self.error}")
+        if self.spawn_id is not None:
+            lines.extend(usage_limit_lines(self.spawn_id, self.usage_limit))
         if (pointer := failure_pointer(self.agent, self.status)) is not None:
             lines.append(pointer)
         if self.cli_command:
@@ -1054,6 +1061,28 @@ def failure_pointer(agent: str | None, status: str) -> str | None:
     )
 
 
+def _continue_command(spawn_id: str) -> str:
+    return command_for_reader(f'meridian spawn --continue {spawn_id} -p "continue"')
+
+
+def usage_limit_lines(spawn_id: str, limit: UsageLimit | None) -> list[str]:
+    if limit is None:
+        return []
+    return [
+        f"Usage limit: {limit.message}",
+        f"To continue this spawn: {_continue_command(spawn_id)}",
+    ]
+
+
+def _usage_limit_wire(spawn_id: str, limit: UsageLimit | None) -> dict[str, object]:
+    if limit is None:
+        return {}
+    return {
+        "usage_limit": limit.model_dump(mode="json", exclude_none=True),
+        "continue_command": _continue_command(spawn_id),
+    }
+
+
 class SpawnDetailOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -1083,6 +1112,7 @@ class SpawnDetailOutput(BaseModel):
     duration_secs: float | None
     exit_code: int | None
     failure_reason: str | None
+    usage_limit: UsageLimit | None = None
     input_tokens: int | None
     output_tokens: int | None
     cache_read_input_tokens: int | None = None
@@ -1128,6 +1158,7 @@ class SpawnDetailOutput(BaseModel):
         if self.failure_reason is not None:
             label = "Warning" if self.status == "succeeded" else "Failure"
             lines.append(f"{label}: {self.failure_reason}")
+        lines.extend(usage_limit_lines(self.spawn_id, self.usage_limit))
         pointer = self.failure_pointer()
         if pointer is not None:
             lines.append(pointer)
@@ -1234,6 +1265,7 @@ class SpawnDetailOutput(BaseModel):
             wire["exit_code"] = self.exit_code
         if self.failure_reason is not None:
             wire["failure_reason"] = self.failure_reason
+        wire.update(_usage_limit_wire(self.spawn_id, self.usage_limit))
         pointer = self.failure_pointer()
         if pointer is not None:
             wire["failure_pointer"] = pointer
@@ -1417,6 +1449,8 @@ class SpawnDetailOutput(BaseModel):
             ("Goal", self.goal),
             ("Desc", desc_value),
             (failure_label or "Failure", failure_value),
+            ("Usage limit", self.usage_limit.message if self.usage_limit else None),
+            ("To continue", _continue_command(self.spawn_id) if self.usage_limit else None),
             ("Input tokens", None if self.input_tokens is None else str(self.input_tokens)),
             ("Output tokens", None if self.output_tokens is None else str(self.output_tokens)),
             (
@@ -1908,8 +1942,13 @@ class SpawnWaitMultiOutput(BaseModel):
             section = run.report_section()
             if section is not None:
                 report_sections.append(section)
+        limits = [
+            "\n".join([run.spawn_id, *usage_limit_lines(run.spawn_id, run.usage_limit)])
+            for run in spawns
+            if run.usage_limit is not None
+        ]
         pointers = dict.fromkeys(p for run in spawns if (p := run.failure_pointer()) is not None)
-        return "\n\n".join([table, *pointers, *report_sections])
+        return "\n\n".join([table, *limits, *pointers, *report_sections])
 
     def _format_checkpoint_text(self) -> str:
         if self.checkpoint_elapsed_secs is None:

@@ -3,10 +3,16 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from meridian.lib.core.domain import TokenUsage
-from meridian.lib.harness.common import coerce_optional_float, coerce_optional_int
+from meridian.lib.harness.common import (
+    coerce_optional_float,
+    coerce_optional_int,
+    moment_after,
+    moment_after_duration,
+)
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.opencode_report import extract_opencode_session_id
 from meridian.lib.harness.opencode_snapshot import (
@@ -16,6 +22,8 @@ from meridian.lib.harness.opencode_snapshot import (
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.state.native_identity import NativeKey
 from meridian.lib.state.permission_journal import PermissionDenial
+from meridian.lib.state.usage_limit import LimitKind, UsageLimit
+from meridian.lib.utils.json_shapes import json_object
 
 from .base import AttemptFold, HarnessExtractor
 
@@ -42,8 +50,21 @@ class OpenCodeHarnessExtractor(HarnessExtractor[ResolvedLaunchSpec]):
             return None
 
 
+_LIMIT_ERRORS: dict[str, LimitKind] = {
+    "provider.quota": "quota",
+    "provider.free-limit": "quota",
+    "provider.go-limit": "quota",
+    "provider.budget-limit": "quota",
+    "provider.model-budget-limit": "quota",
+    "provider.chatgpt-limit": "quota",
+    "provider.chatgpt-workspace-limit": "quota",
+    "provider.rate-limit": "rate_limit",
+}
+
+
 class OpenCodeFold(AttemptFold):
     message_id: str | None = None
+    provider: str | None = None
     tool_names: dict[str, str]
     tool_inputs: dict[str, Mapping[str, object]]
     denied_calls: set[str]
@@ -53,6 +74,10 @@ class OpenCodeFold(AttemptFold):
         self.tool_names = {}
         self.tool_inputs = {}
         self.denied_calls = set()
+
+    def bind_launch(self, spec: ResolvedLaunchSpec, *, env: Mapping[str, str], cwd: Path) -> None:
+        provider, slash, _ = (spec.model or "").partition("/")
+        self.provider = provider if slash else None
 
     def session_id(self, event: RawHarnessEvent) -> str | None:
         session_id = super().session_id(event)
@@ -66,6 +91,10 @@ class OpenCodeFold(AttemptFold):
     def fold_event(self, kind: str, payload: Mapping[str, object]) -> None:
         facts = self.facts
         self._fold_permission_denial(kind, payload)
+        if kind == "session.execution.failed":
+            facts.usage_limit = self._usage_limit(json_object(payload.get("error")) or {})
+        elif kind == "session.execution.succeeded":
+            facts.usage_limit = None
         if kind in {"session.idle", "message.updated"}:
             usage = _try_parse_opencode_usage(payload)
             if usage is not None:
@@ -120,6 +149,25 @@ class OpenCodeFold(AttemptFold):
             if isinstance(text, str) and text.strip():
                 prior = facts.final_text if self.text_source == "opencode_v1_parts" else None
                 self.set_text((prior or "") + text.strip(), "opencode_v1_parts")
+
+    def _usage_limit(self, error: Mapping[str, object]) -> UsageLimit | None:
+        error_type = error.get("type")
+        kind = _LIMIT_ERRORS.get(error_type) if isinstance(error_type, str) else None
+        if kind is None:
+            return None
+        if kind == "quota" and error.get("status") == 402:
+            return UsageLimit(reported_by="OpenCode", kind="credit", account=self.provider)
+        retry_ms = coerce_optional_int(error.get("retryAfterMs"))
+        return UsageLimit(
+            reported_by="OpenCode",
+            kind=kind,
+            account=self.provider,
+            resets_at=moment_after(retry_ms / 1000)
+            if retry_ms
+            else moment_after_duration(
+                str(error.get("message") or "").lower().partition("resets in ")[2]
+            ),
+        )
 
     def _fold_permission_denial(self, kind: str, payload: Mapping[str, object]) -> None:
         """Capture native V1/V2 permission failures that reach the event stream."""

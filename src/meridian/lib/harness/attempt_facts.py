@@ -7,6 +7,7 @@ from typing import Literal
 
 from meridian.lib.core.domain import TokenUsage
 from meridian.lib.state.permission_journal import PermissionDenial
+from meridian.lib.state.usage_limit import UsageLimit
 
 type ReportStep = Literal["capture", "add", "skip_reply", "clear", "keep"]
 
@@ -34,6 +35,8 @@ class AttemptFacts:
     native_turn_ids: tuple[str, ...] = ()
     usage: TokenUsage | None = None
     failure: HarnessFailure | None = None
+    usage_limit: UsageLimit | None = None
+    """The limit behind the last model error; a later turn that works clears it."""
     incomplete: bool = False
     text_capped: bool = False
     completion_text_capped: bool = False

@@ -988,7 +988,7 @@ async def execute_with_streaming(
                 # The row's launch is the one this runner owns; a resumed launch's usage
                 # is counted from where the previous launch ended.
                 fold = process_ports.extractor.create_fold(spawn_row.prior_usage.harness_cumulative)
-                fold.bind_launch(spec)
+                fold.bind_launch(spec, env=child_env, cwd=child_cwd)
                 facts = fold.facts
                 runner_phase[0] = "starting_attempt"
                 _record_lifecycle("attempt_started", attempt=1)

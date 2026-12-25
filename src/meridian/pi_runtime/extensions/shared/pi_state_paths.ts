@@ -73,13 +73,22 @@ export function resolveLaunchArchivePath(spawnId: string, n: number): string {
 }
 
 /**
- * Mirrors ``LaunchPaths.report``: the one place the extension names a per-launch file.
+ * Mirrors ``LaunchPaths``: the one place the extension names a per-launch file.
  * Takes the parsed spawn state so the launch it names is the one resolved: a v4 row's
  * launch lives in ``launches/<n>/``, a v3 row's (``launch`` absent) in the spawn directory.
  */
-export function resolveReportPath(row: SpawnStateFile): string {
+function resolveLaunchFile(row: SpawnStateFile, name: string): string {
   const launchDir = row.launch === undefined ? [] : ["launches", String(row.launch.n)];
-  return path.join(resolveSpawnsDir(), row.id, ...launchDir, "report.md");
+  return path.join(resolveSpawnsDir(), row.id, ...launchDir, name);
+}
+
+export function resolveReportPath(row: SpawnStateFile): string {
+  return resolveLaunchFile(row, "report.md");
+}
+
+/** Mirrors ``LaunchPaths.usage_limit``: written only when an account limit failed the launch. */
+export function resolveUsageLimitPath(row: SpawnStateFile): string {
+  return resolveLaunchFile(row, "usage-limit.json");
 }
 
 export function resolveClearedLaunchesPath(spawnId = currentSpawnIdFromEnv()): string {

@@ -131,7 +131,11 @@ async def streaming_serve(
         native_key = None
         extractor = get_process_ports(harness_id).extractor
         fold = extractor.create_fold()
-        fold.bind_launch(launch_ctx.binding.spec)
+        fold.bind_launch(
+            launch_ctx.binding.spec,
+            env=connection_config.child_env,
+            cwd=launch_ctx.binding.child_cwd,
+        )
         facts = fold.facts
 
         print(f"Started spawn {spawn_id} (harness={prepared.resolved_harness})")
