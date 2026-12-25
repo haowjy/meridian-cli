@@ -14,7 +14,7 @@ use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, FILETIME, HANDLE,
-    HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK,
@@ -262,7 +262,8 @@ fn no_stream() -> io::Result<OwnedHandle> {
 fn own_stream(stream: usize) -> io::Result<OwnedHandle> {
     let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
     let handle = [stdin.as_handle(), stdout.as_handle(), stderr.as_handle()][stream];
-    if handle.as_raw_handle().is_null() {
+    let raw = handle.as_raw_handle();
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return no_stream();
     }
     handle.try_clone_to_owned()
