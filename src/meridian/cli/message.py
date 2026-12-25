@@ -1,4 +1,4 @@
-"""``meridian message``: send a message to a running session or a person.
+"""``meridian message``: send a message to a session or a person.
 
 ``lib/message/send.py`` sends and returns a result; ``run_message`` prints it.
 """
@@ -24,7 +24,7 @@ from meridian.lib.message.send import send_message
 from meridian.lib.state.caller import caller_spawn_id
 
 MESSAGE_ADDRESS_HELP: Final = (
-    "Required. Where the message goes: a session's spawn ID or chat ID (that chat's running "
+    "Required. Where the message goes: a session's spawn ID or chat ID (that chat's "
     "session), `<machine>/<id>` for a session on a saved machine (`meridian machine list`), "
     "`@person` for a person, or `inbox` to leave it in this machine's inbox for a session to "
     "take (`<machine>/inbox` for a saved machine's). A new ID works from any directory; "
@@ -33,9 +33,11 @@ MESSAGE_ADDRESS_HELP: Final = (
     "`--machine <name> -C <path on that machine>`, after the address."
 )
 MESSAGE_WAKE_HELP: Final = (
-    "Deliver to a session whose prompt cache has gone cold. Without it, a message to a session "
-    "that is idle past its cache's expiry is held and fails with kind `cold`: waking it "
-    "re-reads the whole conversation. Use the printed command to wake it with the saved text. "
+    "Wake the session whatever its prompt cache: deliver to one that is idle past its cache's "
+    "expiry, or continue a finished spawn in the background, even a cancelled one. Waking a cold "
+    "session re-reads the whole conversation. Without it the `[idle] wake` setting decides: by "
+    "default a finished spawn is woken only while its cache is warm, and an idle cold session is "
+    "held (kind `cold`). A finished primary is never woken. "
     "Best effort: a session that reports no idle state is "
     "never held. Not valid with an `@` address or with `inbox`."
 )
@@ -159,7 +161,7 @@ def cmd_message(
         str | None, Parameter(name="--via-sender", help=MESSAGE_VIA_SENDER_HELP)
     ] = None,
 ) -> None:
-    """Send a message to a running session or a person, or file it in the machine's inbox."""
+    """Send a message to a session or a person, or file it in the machine's inbox."""
 
     run_message(
         ref,

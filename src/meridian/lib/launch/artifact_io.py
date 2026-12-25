@@ -219,12 +219,14 @@ def write_projection_artifacts(
         launch_context=launch_context,
         reference_routing=reference_routing,
     )
-    manifest_payload = {
+    manifest_payload: dict[str, object] = {
         "harness": launch_context.harness.id.value,
         "surface": surface,
         "channels": channels.to_dict(),
         "permission_report": [line.to_wire() for line in launch_context.enforcement_report()],
     }
+    if launch_context.cache_env:
+        manifest_payload["cache_env"] = dict(launch_context.cache_env)
     atomic_write_text(
         launch.projection_manifest,
         json.dumps(manifest_payload, indent=2) + "\n",

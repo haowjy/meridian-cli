@@ -94,7 +94,9 @@ def test_agy_idle_checkpoint_leaves_typed_prompt_to_its_turn_end(
 
 def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
     def detect(session_id: str) -> CacheTtl:
-        return detect_ttl(session_id=session_id, native_store=tmp_path, provider=None, env={})
+        return detect_ttl(
+            session_id=session_id, native_store=tmp_path, provider=None, env={}, launch_env={}
+        )
 
     assert detect("missing") == CacheTtl(1800, estimated=True)
 

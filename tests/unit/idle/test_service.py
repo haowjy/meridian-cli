@@ -4,7 +4,7 @@ import pytest
 
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.harness.idle_types import BackgroundTask, CacheTtl
-from meridian.lib.idle.service import effective, resolve_policy
+from meridian.lib.idle.policy import effective, resolve_policy
 from tests.support.idle import Sender, service
 
 
@@ -224,32 +224,27 @@ def test_held_push_stays_owed_until_the_turn_the_work_wakes() -> None:
     assert (woken.push_at, woken.warn_at) == (3_060_000, 3_000_000 + 50 * 60_000)
 
 
-def test_arm_resolves_explicit_configured_then_detected_ttl() -> None:
-    detected: list[str] = []
-
+def test_arm_resolves_explicit_then_known_then_configured_then_estimated_ttl() -> None:
     def detect_ttl(**kwargs: object) -> CacheTtl:
-        detected.append(str(kwargs["session_id"]))
-        return CacheTtl(300, estimated=False)
+        return CacheTtl(300, estimated=False, known=kwargs["session_id"] == "known")
 
-    idle, _, store, _ = service(detect_ttl=detect_ttl)
-    idle.arm(harness="example", session="explicit", ttl_seconds=600)
-    idle.arm(harness="example", session="detected")
-
-    configured, _, configured_store, _ = service(
+    idle, _, store, _ = service(
         config=MeridianConfig.model_validate(
             {"harness": {"codex": {"idle": {"ttl_seconds": 900}}}}
         ),
         detect_ttl=detect_ttl,
     )
-    configured.arm(harness="codex", session="configured")
 
-    assert detected == ["detected"]
-    assert store.read("example", "explicit").ttl_seconds == 600  # type: ignore[union-attr]
-    assert store.read("example", "detected").ttl_seconds == 300  # type: ignore[union-attr]
-    assert configured_store.read("codex", "configured").ttl_seconds == 900  # type: ignore[union-attr]
-    assert store.read("example", "explicit").ttl_estimated is True  # type: ignore[union-attr]
-    assert store.read("example", "detected").ttl_estimated is False  # type: ignore[union-attr]
-    assert configured_store.read("codex", "configured").ttl_estimated is True  # type: ignore[union-attr]
+    def armed(harness: str, session: str, ttl_seconds: int | None = None) -> tuple[object, bool]:
+        idle.arm(harness=harness, session=session, ttl_seconds=ttl_seconds)
+        state = store.read(harness, session)
+        assert state is not None
+        return state.ttl_seconds, state.ttl_estimated
+
+    assert armed("codex", "explicit", 600) == (600, True)
+    assert armed("codex", "known") == (300, False)
+    assert armed("codex", "configured") == (900, True)
+    assert armed("example", "detected") == (300, False)
 
 
 def test_return_then_long_turn_uses_the_short_push_delay() -> None:

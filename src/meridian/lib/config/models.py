@@ -13,6 +13,7 @@ from meridian.lib.config.harness_models import (
     DEFAULT_COMPACT_MIN_TOKENS,
     HarnessConfig,
     HarnessProfileConfig,
+    WakePolicy,
 )
 from meridian.lib.config.model_base import (
     ConfigModel,
@@ -208,6 +209,15 @@ class IdleConfig(ConfigModel):
         ),
         Field(ge=0),
     ] = 120
+    wake: Annotated[
+        WakePolicy,
+        config_field(
+            "idle.wake",
+            value_kind="str",
+            file_aliases=(file_alias("idle", "wake"),),
+            env_vars=("MERIDIAN_IDLE_WAKE",),
+        ),
+    ] = "warm"
     keepwarm: Annotated[
         bool,
         config_field(

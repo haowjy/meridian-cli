@@ -2,6 +2,38 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.43.12
+
+### A message wakes a finished spawn
+
+- **What changed.** `meridian message` to a spawn that finished while its prompt cache is still
+  warm now starts it again in the background with your text, as `spawn --continue` does. Before,
+  it failed with `not_running` and printed that command. Cancelled spawns and ended primary
+  sessions are still never started by a message.
+- **What to do.** Nothing, unless you want the old behavior everywhere:
+
+  ```toml
+  # ~/.meridian/config.toml
+  [idle]
+  wake = "never"
+  ```
+
+- **Scripts.** The success object has `"woken": true` and a `wait_command`. A script that treated
+  `not_running` as "finished" should check `woken` too.
+- **`--wake`** now also wakes a finished or cancelled spawn, whatever the age of its cache.
+
+See [Choose when a message wakes a session](messaging.md#choose-when-a-message-wakes-a-session).
+
+### `[harness.claude.idle] ttl_seconds` no longer overrides the transcript
+
+- **What changed.** When a Claude transcript records how long its cache lasts, or Meridian set the
+  lifetime at launch, that is used and `ttl_seconds` is not. The same holds for the long retention
+  Meridian sets on interactive Pi sessions using `anthropic`.
+- **What to do.** Remove the key if you set it to correct a wrong lifetime. To get an earlier
+  warning, raise `warn_minutes` instead.
+
+See [How long a cache is assumed to last](notifications.md#how-long-a-cache-is-assumed-to-last).
+
 ## 0.43.9
 
 ### Artifact serves started before the upgrade

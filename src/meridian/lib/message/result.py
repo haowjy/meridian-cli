@@ -53,6 +53,8 @@ class Delivered:
     """The receiver as the text output names it: ``spawn p1`` or ``@alice``."""
     note: str | None = None
     receiver: Receiver = field(default_factory=Receiver)
+    wait_command: str | None = None
+    """Set when the message woke a finished spawn: how to wait for its answer."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,9 @@ def result_json(result: MessageResult) -> dict[str, object]:
         payload["delivery"] = result.delivery.value
         if result.note is not None:
             payload["note"] = result.note
+        if result.wait_command is not None:
+            payload["woken"] = True
+            payload["wait_command"] = result.wait_command
     elif isinstance(result, Filed):
         payload["delivery"] = "inbox"
         payload["message"] = result.message

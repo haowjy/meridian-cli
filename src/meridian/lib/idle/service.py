@@ -6,16 +6,13 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Annotated, Literal, Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
-
-from meridian.lib.config.harness_models import HarnessIdleConfig
-from meridian.lib.config.loader import OPTION_CATALOG, load_config
-from meridian.lib.config.models import IdleConfig, MeridianConfig, NotifyConfig
-from meridian.lib.config.schema import ConfigOptionDescriptor, parse_env_scalar
+from meridian.lib.config.loader import load_config
+from meridian.lib.config.models import MeridianConfig, NotifyConfig
 from meridian.lib.harness.idle_types import (
     BackgroundTask,
+    CacheTtl,
     DetectIdleTtl,
     FormatIdlePrompt,
     IdleEvent,
@@ -23,6 +20,7 @@ from meridian.lib.harness.idle_types import (
     PinnedIdleSession,
 )
 from meridian.lib.idle import keepwarm as keepwarm_policy
+from meridian.lib.idle.deadline import cache_ttl, launch_cache_env
 from meridian.lib.idle.excerpts import trim_turn_excerpts
 from meridian.lib.idle.guards import DecisionKind, GuardFacts, decide
 from meridian.lib.idle.keepwarm import (
@@ -36,6 +34,7 @@ from meridian.lib.idle.messages import (
     needs_permission_notice,
     stage_notice,
 )
+from meridian.lib.idle.policy import IdlePolicyConfig, resolve_policy
 from meridian.lib.idle.timeline import Schedule, push_delay, schedule
 from meridian.lib.idle.wake import expected_wake
 from meridian.lib.notify import RouteReport
@@ -54,6 +53,7 @@ from meridian.lib.state.idle_store import (
 )
 from meridian.lib.state.paths import resolve_project_runtime_root_or_none
 from meridian.lib.state.session_store import chat_record
+from meridian.lib.state.spawn_store import read_launch_paths
 from meridian.lib.state.user_paths import get_user_home
 from meridian.plugin_api.types import HookEventName, Notification
 
@@ -87,23 +87,19 @@ def _recorded_native_store(
     return native_store if native_store.is_absolute() else None
 
 
-class IdlePolicyConfig(BaseModel):
-    """Fully resolved idle policy for one harness operation."""
-
-    model_config = ConfigDict(frozen=True, strict=True)
-
-    enabled: bool
-    push_seconds: int
-    long_turn_seconds: int
-    quick_turn_push_seconds: int
-    warn_minutes: int
-    warn_email: bool
-    late_fire_tolerance_seconds: int
-    ttl_seconds: int | None
-    keepwarm: bool
-    keepwarm_pings: int
-    state_reminder: bool
-    compact_min_tokens: int
+def _launch_cache_env(project_root: Path, env: Mapping[str, str]) -> Mapping[str, str]:
+    spawn_id = env.get("MERIDIAN_SPAWN_ID", "").strip()
+    if not spawn_id:
+        return {}
+    try:
+        runtime_root = resolve_project_runtime_root_or_none(project_root)
+        return (
+            launch_cache_env(read_launch_paths(runtime_root, spawn_id))
+            if runtime_root is not None
+            else {}
+        )
+    except (OSError, ValueError):
+        return {}
 
 
 @dataclass(frozen=True)
@@ -184,108 +180,6 @@ class FireResult:
 
 def _default_now_ms() -> int:
     return int(time.time() * 1000)
-
-
-def _idle_policy_options() -> dict[str, ConfigOptionDescriptor]:
-    options: dict[str, ConfigOptionDescriptor] = {}
-    for option in OPTION_CATALOG.options:
-        path = option.field_path
-        if path[:1] == ("idle",):
-            options[path[-1]] = option
-        elif len(path) == 4 and path[0] == "harness" and path[2] == "idle":
-            options.setdefault(path[-1], option)
-    return options
-
-
-_IDLE_POLICY_OPTIONS = _idle_policy_options()
-
-
-def _env_value(
-    env: Mapping[str, str],
-    option: ConfigOptionDescriptor | None,
-) -> object | None:
-    if option is None or option.primary_env_var is None:
-        return None
-    raw = env.get(option.primary_env_var)
-    if raw is None:
-        return None
-    value = parse_env_scalar(
-        value_kind=option.value_kind,
-        raw_value=raw,
-        env_name=option.primary_env_var,
-    )
-    # An env value meets the constraints a file value does: those of the option's own field
-    # (the empty string only keeps ``Annotated`` valid for a field with none).
-    owner = IdleConfig if option.field_path[0] == "idle" else HarnessIdleConfig
-    field = owner.model_fields[option.field_path[-1]]
-    try:
-        checked: object = TypeAdapter[object](
-            Annotated[(field.annotation, *field.metadata, "")]
-        ).validate_python(value)
-        return checked
-    except ValidationError as error:
-        raise ValueError(
-            f"Invalid environment override '{option.primary_env_var}': {error.errors()[0]['msg']}."
-        ) from error
-
-
-def effective(
-    field: str,
-    harness: str,
-    config: MeridianConfig,
-    env: Mapping[str, str] | None = None,
-) -> object:
-
-    policy_option = _IDLE_POLICY_OPTIONS.get(field)
-    if policy_option is None:
-        raise ValueError(f"Unknown idle config field: {field!r}")
-    values = os.environ if env is None else env
-    normalized_harness = harness.strip().lower()
-    profile = config.harness_profile(normalized_harness)
-    specific_option = OPTION_CATALOG.option_for_field_path(
-        ("harness", normalized_harness, "idle", field)
-    )
-    global_option = OPTION_CATALOG.option_for_field_path(("idle", field))
-
-    value = _env_value(values, specific_option)
-    if value is not None:
-        return value
-    value = _env_value(values, global_option)
-    if value is not None:
-        return value
-
-    if (
-        specific_option is not None
-        and profile is not None
-        and field in profile.idle.model_fields_set
-    ):
-        return getattr(profile.idle, field)
-    if global_option is not None:
-        return getattr(config.idle, field)
-    if specific_option is not None and profile is not None:
-        return getattr(profile.idle, field)
-    # A harness with no idle profile has no setting of its own: the field's default applies.
-    return HarnessIdleConfig.model_fields[field].default
-
-
-def resolve_policy(
-    harness: str,
-    config: MeridianConfig,
-    env: Mapping[str, str] | None = None,
-) -> IdlePolicyConfig:
-
-    values = {field: effective(field, harness, config, env) for field in _IDLE_POLICY_OPTIONS}
-    policy = IdlePolicyConfig.model_validate(values)
-    if policy.keepwarm_pings > 0:
-        return policy
-    # Zero or fewer pings means keepwarm off. The reply keeps a usable count so that a
-    # session's `/keepwarm on`, and any mod that reads the count alone, still behave.
-    return policy.model_copy(
-        update={
-            "keepwarm": False,
-            "keepwarm_pings": IdleConfig.model_fields["keepwarm_pings"].default,
-        }
-    )
 
 
 def _result_for_state(
@@ -379,20 +273,24 @@ class IdleService:
         if not config_result.enabled:
             return ArmResult(None, None, reason=config_result.reason)
         policy = config_result.policy
-        resolved_ttl = ttl_seconds if ttl_seconds is not None else policy.ttl_seconds
-        ttl_estimated = True  # Configured/default TTLs have no provider guarantee.
-        if resolved_ttl is None and self._detect_ttl is not None:
-            detected = self._detect_ttl(
-                session_id=session,
-                native_store=_recorded_native_store(self.project_root, self.env, harness),
-                provider=provider,
-                env=self.env,
-            )
-            if detected is not None:
-                resolved_ttl = detected.seconds
-                ttl_estimated = detected.estimated
-        if resolved_ttl is not None and resolved_ttl <= 0:
+        if ttl_seconds is not None and ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be greater than zero")
+        if ttl_seconds is not None:
+            ttl = CacheTtl(ttl_seconds, estimated=True)
+        else:
+            detected = None
+            if self._detect_ttl is not None:
+                detected = self._detect_ttl(
+                    session_id=session,
+                    native_store=_recorded_native_store(self.project_root, self.env, harness),
+                    provider=provider,
+                    env=self.env,
+                    launch_env=_launch_cache_env(self.project_root, self.env),
+                )
+            # No harness default here: a warning needs a lifetime someone vouched for.
+            ttl = cache_ttl(policy.ttl_seconds, detected)
+        resolved_ttl = ttl.seconds if ttl is not None else None
+        ttl_estimated = ttl.estimated if ttl is not None else True
         if input_count is not None and input_count < 0:
             raise ValueError("input_count must be zero or greater")
         if self._notify_config().include_messages:
@@ -930,6 +828,4 @@ __all__ = [
     "NotifySender",
     "ReturnResult",
     "close_on_launch",
-    "effective",
-    "resolve_policy",
 ]

@@ -43,18 +43,26 @@ the sender can take a reply, the exact command to answer with: use that command 
 given. Without one, nothing you send reaches the sender from here: answer through the
 human or the session that launched you.
 
+**When it wakes a spawn.** A message to a spawn that finished minutes ago starts it again
+with your text, as `spawn --continue` does. The output says so and prints the
+`meridian spawn wait` command for its answer. That is paid work you now own: finishing
+before it does cancels it. To read what it already reported, use
+`meridian spawn report show <id>` instead of a message.
+
 **When a send fails,** the error says why. With `--json`, `error.kind` says whether to
 send again: only `maybe_delivered` may have arrived, and every other kind means nothing
 was sent. When the session isn't running (`not_running`) or is cold (`cold`), Meridian
 saves your text and prints the commands that use it. Cases the error alone doesn't tell
 you how to handle:
-- `not_running`, finished: the spawn ended, often because it reported. The printed
+- `not_running`, finished: the spawn ended, often because it reported, and was not woken:
+  its cache expired, it was cancelled, it was a primary, or the text after `Waking it
+  failed:` says why. The printed
   command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
   starts a new one with its context. Once the session's prompt cache has expired,
   `--from` is printed first and `--continue` under "Or:", because continuing re-reads
   the whole conversation. If you wanted an answer, read its report first
   (`meridian spawn report show <id>`). Run the command only when that work is yours to
-  start. `--wake` doesn't help: it never reaches a finished session.
+  start. `--wake` resumes it whatever its cache, even a cancelled one, at that cost.
 - `not_running` after `/clear`: the session continues in a new chat, and the error names
   it ("moved to c…"). The first printed command sends your saved text to that chat; the
   `--from` command under "Or:" starts a separate session.

@@ -11,18 +11,18 @@ from uuid import uuid4
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.refs import project_is_named
-from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.idle.deadline import cache_deadline
-from meridian.lib.idle.delivery import row_session
+from meridian.lib.core.types import HarnessId
+from meridian.lib.harness.registry import get_default_harness_registry, get_process_ports
+from meridian.lib.idle.deadline import cache_deadline, cache_ttl, launch_cache_env
 from meridian.lib.machines.caller import command_for_reader, is_machine_call
 from meridian.lib.message.result import Failed, Recovery, Retry
+from meridian.lib.message.wake import idle_policy
 from meridian.lib.ops.locate import RunTarget
-from meridian.lib.ops.reference import resolve_session_reference
+from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.locking import lock_file
 from meridian.lib.state.caller import caller_identity, caller_project_root
-from meridian.lib.state.idle_store import IdleStore
 from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.paths import (
     UNSENT_MESSAGES_DIRNAME,
@@ -40,33 +40,35 @@ from meridian.lib.state.timestamps import iso_timestamp_to_epoch
 from meridian.lib.state.user_paths import get_user_home, project_lifetime_lock_path
 
 
-def _can_continue(target: RunTarget, row: SpawnRecord) -> bool:
+def _continuable(target: RunTarget, row: SpawnRecord) -> ResolvedSessionReference | None:
+    """The session ``--continue`` would resume, when it can."""
+
     project = target.project_root
     if project is None or not project.is_dir():
-        return False
+        return None
     try:
         source = resolve_session_reference(project, row.id, runtime_root=target.runtime_root)
         if target.chat_id is not None and target.chat_id != source.source_chat_id:
-            return False
+            return None
         session_id = source.authoritative_harness_session_id
         store = source.source_native_store
         if session_id is None or store is None:
-            return False
+            return None
         if source.source_execution_cwd and not Path(source.source_execution_cwd).is_dir():
-            return False
+            return None
         if source.source_chat_id and chat_owner_spawn(
             target.runtime_root, source.source_chat_id
         ) not in (None, row.id):
-            return False
+            return None
         reader = get_default_harness_registry().find_reader(source.harness)
         if reader is None:
-            return False
+            return None
         candidate = reader.resolve_native_session_file(
             session_id=session_id, native_store=Path(store)
         )
-        return candidate is not None and candidate.is_file()
+        return source if candidate is not None and candidate.is_file() else None
     except (ValueError, OSError):
-        return False
+        return None
 
 
 def _write_unsent(directory: Path, text: str, prompt_path: Path | None) -> Path:
@@ -152,22 +154,37 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     return Recovery(saved, fresh, wake)
 
 
-def _cache_expired(runtime_root: Path, row: SpawnRecord) -> bool:
-    """Whether a finished row's prompt cache has cooled since ``finished_at``.
+def _provider(source: ResolvedSessionReference, row: SpawnRecord) -> str | None:
+    """The provider in ``provider/model``, as OpenCode and Pi name their models."""
 
-    The rule that holds a running session as ``cold``: ``cache_deadline`` with the TTL its
-    idle sensor recorded, and a harness with no deadline never expires.
+    snapshot = source.source_launch_policy_snapshot
+    model = (snapshot.model_selection_harness_model_id if snapshot else None) or row.model
+    provider, slash, _ = (model or "").partition("/")
+    return provider if slash else None
+
+
+def _cache_expired(target: RunTarget, row: SpawnRecord, source: ResolvedSessionReference) -> bool:
+    """Whether a finished row's prompt cache has cooled since it finished.
+
+    A row with no known end counts as cooled: nothing says the cache is still there.
     """
 
+    session_id = source.authoritative_harness_session_id
     finished = iso_timestamp_to_epoch(row.terminal.finished_at if row.terminal else None)
-    if finished is None or not row.harness:
-        return False
-    session_id, _ = row_session(runtime_root, row)
-    try:
-        state = IdleStore().read(row.harness, session_id) if session_id else None
-    except ValueError:  # a session id the store refuses as a filename
-        state = None
-    deadline = cache_deadline(row.harness, finished, state)
+    if finished is None or not row.harness or session_id is None:
+        return True
+    detect_ttl = get_process_ports(HarnessId(row.harness)).detect_ttl
+    detected = None
+    if detect_ttl is not None:
+        detected = detect_ttl(
+            session_id=session_id,
+            native_store=Path(source.source_native_store) if source.source_native_store else None,
+            provider=_provider(source, row),
+            env={},
+            launch_env=launch_cache_env(LaunchPaths.for_row(target.runtime_root, row)),
+        )
+    ttl = cache_ttl(idle_policy(target, row.harness).ttl_seconds, detected)
+    deadline = cache_deadline(row.harness, finished, ttl)
     return deadline is not None and deadline[0] <= time.time()
 
 
@@ -187,24 +204,19 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
         project = resolve_project_authority().project_root
     primary = no_route and row is not None and row.kind == "primary"
     resend = (target.chat_id or row.id) if no_route and row is not None else None
+    source_session = None
+    if row is not None and not (cold or no_route) and not is_active_spawn_status(row.status):
+        source_session = _continuable(target, row)
     # A row that still says running refuses `--continue` until its runner exits.
     # For `no_route`, the advice tells the sender to end it first.
     if no_route and row is not None:
         resume: str | None = (target.chat_id or row.id) if primary else row.id
-    elif (
-        row is not None
-        and not cold
-        and not is_active_spawn_status(row.status)
-        and _can_continue(target, row)
-    ):
-        resume = row.id
     else:
-        resume = None
+        resume = row.id if row is not None and source_session is not None else None
     cache_expired = (
-        not no_route
-        and resume is not None
-        and row is not None
-        and _cache_expired(target.runtime_root, row)
+        row is not None
+        and source_session is not None
+        and _cache_expired(target, row, source_session)
     )
     if cache_expired:
         failure = replace(
