@@ -124,7 +124,9 @@ jobs:
           version: "0.13.9"
 
       - name: Smoke-test the wheel
-        run: uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-sync version
+        run: |
+          uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-sync version
+          uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-mcp version
 
       - name: Upload wheel
         uses: actions/upload-artifact@v7
@@ -215,12 +217,14 @@ jobs:
           uv run --isolated --no-project --find-links dist-sync --with dist/*.whl meridian --version
           uv run --isolated --no-project --find-links dist-sync --with dist/*.whl meridian doctor
           uv run --isolated --no-project --find-links dist-sync --with dist/*.whl meridian-sync version
+          uv run --isolated --no-project --find-links dist-sync --with dist/*.whl meridian-mcp version
 
       - name: Validate sdist artifact
         run: |
           uv run --isolated --no-project --find-links dist-sync --with dist/*.tar.gz meridian --version
           uv run --isolated --no-project --find-links dist-sync --with dist/*.tar.gz meridian doctor
           uv run --isolated --no-project --find-links dist-sync --with dist/*.tar.gz meridian-sync version
+          uv run --isolated --no-project --find-links dist-sync --with dist/*.tar.gz meridian-mcp version
 
       - name: Upload distributions
         uses: actions/upload-artifact@v7

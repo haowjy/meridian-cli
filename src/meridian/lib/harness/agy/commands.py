@@ -16,11 +16,32 @@ _HOOK_USAGE = f"usage: meridian harness-hook agy <{'|'.join(HOOK_EVENTS)}> --agy
 
 def run_command(argv: Sequence[str]) -> int:
     if argv[0] == "harness-mcp":
-        from meridian.lib.harness.agy.mcp_server import run_server
+        import os
 
-        run_server()
+        from meridian.lib.harness.agy.state import RUNNER_ENV
+
+        if os.environ.get(RUNNER_ENV):
+            _serve_runner_tool()
+        else:
+            from meridian.lib.harness.agy.mcp_server import run_server
+
+            run_server()
         return 0
     return _run_hook(list(argv[2:]))
+
+
+def _serve_runner_tool() -> None:
+    """A spawn's runner holds its row, so its tool needs no server state."""
+
+    from pathlib import Path
+
+    from meridian.lib.harness.agy.state import TOOL_TIMEOUT_SECONDS
+    from meridian.lib.mcp.helper import serve_launched_tool
+
+    cwd = Path.cwd()
+    # A project still carrying the legacy plugin starts its copy in .agy, not the workspace.
+    fallback = cwd.parent if cwd.name == ".agy" else cwd
+    serve_launched_tool(tool_timeout_seconds=TOOL_TIMEOUT_SECONDS, fallback_cwd=fallback)
 
 
 def _run_hook(args: list[str]) -> int:

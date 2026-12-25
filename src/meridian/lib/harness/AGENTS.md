@@ -286,7 +286,9 @@ same transcript reader as interactive sessions.
   These files live in the `agy` process directory and its part of `watch/`, so the notice
   sweep's removal of both is their only cleanup. Messages and child results arrive through
   `PreInvocation`.
-- `harness-mcp agy` (`mcp_server.py`, `holds.py`): the shared tool in `lib/mcp/server.py`
+- `harness-mcp agy` (`mcp_server.py`, `holds.py`): a spawn's runner holds its row, so
+  `commands.py` gives it the Rust helper (`lib/mcp/helper.py`). An interactive session's server
+  stays Python because it holds the rows. The shared tool in `lib/mcp/server.py`
   checks the command before row lookup or subprocess creation. agy's default shell sandbox
   makes `~/.meridian` read-only or hidden, so catalog reads need this route too. The server
   alone adopts and holds rows; the hook only records delivery for an adopted row. The

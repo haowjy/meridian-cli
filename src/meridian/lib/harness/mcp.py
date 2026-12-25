@@ -1,11 +1,11 @@
 """Select the client deadline for a stand-alone Meridian stdio server."""
 
 from collections.abc import Sequence
+from pathlib import Path
 
 
 def run_stdio_command(args: Sequence[str]) -> None:
-    from meridian.lib.core.caller_boundary import launcher_may_spawn
-    from meridian.lib.mcp.server import build_server, serve_stdio
+    from meridian.lib.mcp.helper import serve_launched_tool
 
     match list(args):
         case [] | ["codex"]:
@@ -19,9 +19,4 @@ def run_stdio_command(args: Sequence[str]) -> None:
         case _:
             raise SystemExit("Usage: meridian harness-mcp stdio [codex|claude]")
 
-    serve_stdio(
-        build_server(
-            tool_timeout_seconds=timeout,
-            may_spawn=launcher_may_spawn(),
-        )
-    )
+    serve_launched_tool(tool_timeout_seconds=timeout, fallback_cwd=Path.cwd())
