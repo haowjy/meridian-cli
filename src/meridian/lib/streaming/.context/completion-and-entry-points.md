@@ -63,7 +63,8 @@ in one read, the later file timestamp wins (a tie favors `rearm`); `done` waits 
 Wake a parent for unread child results, not merely for a blocker clearing: a child can finish
 while the parent is in a turn and never appear as a blocker. Wake only on a ready tree and
 name each owed launch once. A `done` takes precedence over a wake. A wake requests new work,
-so its answer replaces the report; an answer with no text leaves it. Every expiry ask also names unwoken owed results: its
+so its answer replaces the report, or adds to one a check promised to keep; an answer with no
+text leaves it. Every expiry ask also names unwoken owed results: its
 reply may close over remaining blockers before a later wake is possible. Mark results woken
 only after the ask or wake is delivered, so a refusal cannot hide them. A failed send
 re-evaluates at once, so a refusal must not repeat there: the hold sends nothing more until a
@@ -82,6 +83,11 @@ turn to start before it asks, publishes or closes, even on `spawn done`. Every c
 message costs that second, because no harness says whether it still holds one. Once the outcome is decided, `message_started` refuses instead: the
 sender waits for the close and wakes the spawn. Pi's own drain is too short to settle, so it
 refuses from its micro-drain on.
+
+A confirmation ask says the report is kept, and also asks a child with work left to rearm and
+do it. The child may then write only an addendum that points at "the preceding report", so
+replies after a delivered confirmation are added below the report, never put in its place. This
+holds whether the rearm is read during the turn or at its end.
 
 A message can also reach a child while it answers a confirmation ask: Codex steers it into that
 turn. The ask has already said the earlier reply is kept, so it also says that a message changes

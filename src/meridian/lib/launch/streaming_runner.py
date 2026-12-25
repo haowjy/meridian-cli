@@ -153,9 +153,9 @@ class _AttemptEventObserver:
                     self.budget_breach_holder[0] = breach
                     self.budget_signal.set()
 
-    def capture_completion_candidate(self) -> None:
+    def capture_completion_candidate(self, *, add: bool = False) -> None:
         if self.fold is not None:
-            self.fold.capture_completion_candidate()
+            self.fold.capture_completion_candidate(add=add)
 
     def clear_completion_candidate(self) -> None:
         if self.fold is not None:

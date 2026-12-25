@@ -102,8 +102,8 @@ class AttemptFold:
         self.facts.set_text(text)
         self.text_source = source
 
-    def capture_completion_candidate(self) -> None:
-        self.facts.capture_completion_candidate()
+    def capture_completion_candidate(self, *, add: bool = False) -> None:
+        self.facts.capture_completion_candidate(add=add)
 
     def clear_completion_candidate(self) -> None:
         self.facts.clear_completion_candidate()

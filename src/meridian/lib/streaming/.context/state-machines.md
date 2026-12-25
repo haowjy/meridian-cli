@@ -9,7 +9,7 @@ doesn't prove it is done. The hold decides. Its state is one value, `HoldState` 
 returns. Why each row is where it is: [completion-and-entry-points.md](completion-and-entry-points.md).
 
 The diagram shows the states a reader needs. `HoldState` spreads them over `ask`, `answer`,
-`lease`, `rearmed`, `stays`, `closing`, `reply`, `reply_closes`, `sending`, `messaged`
+`lease`, `rearmed`, `stays`, `closing`, `reply`, `report_kept`, `reply_closes`, `sending`, `messaged`
 and `turn_due`.
 
 ```mermaid
@@ -41,10 +41,13 @@ stateDiagram-v2
   a Meridian nudge, a heartbeat or a user message doesn't. Otherwise a chatty idle child could
   keep itself alive forever.
 - **A running turn outdates the candidate.** Later evidence must never publish an old reply.
-- **The report is the child's last reply to anyone but Meridian's check.** `reply` says what the
-  next turn end answers: `work`, `check` (a confirmation ask alone) or `request` (a message, a
-  wake or an expiry ask). Only a `check` turn keeps the earlier report. A message changes `check`
-  to `request`, because Codex and OpenCode take it into the turn that is answering the ask.
+- **A report the check promised to keep is never replaced by Meridian's own asks.** `reply` says
+  what the next turn end answers: `work`, `check` (a confirmation ask alone) or `request` (a
+  message, a wake or an expiry ask). A `check` turn's reply is not reported, unless the child
+  rearmed in it. Once a check is delivered, `report_kept` makes every later reply an addition below
+  the report. Without it, the last reply is the report. A message clears `report_kept` and changes
+  `check` to `request`: its answer is the report, and Codex and OpenCode take it into the turn that
+  is answering the ask.
 - Codex delivers `spawn done` and `spawn rearm` through the Meridian MCP tool. Claude
   delivers them through Bash; the same completion transitions apply to either route.
 - **A parent is woken** for unread child results on a ready tree, naming each owed launch
@@ -56,7 +59,7 @@ stateDiagram-v2
   both.
 - Change this diagram with `decide` in `hold_state.py`.
 
-**What a rewrite could drop.** This is the largest machine in Meridian: thirteen fields, and a
+**What a rewrite could drop.** This is the largest machine in Meridian: fourteen fields, and a
 decision table that fills most of a 670-line module. It exists because Meridian infers "finished" from a harness's turn ends,
 renews, asks and timers. If the child said it was done (`meridian spawn done`) or a process
 owned its descendants, most rows would have nothing to decide.

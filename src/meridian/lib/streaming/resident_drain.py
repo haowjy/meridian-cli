@@ -199,7 +199,7 @@ class _HoldProfile:
         self._awaiting_done = False
         self._state = HoldState()
         self._wake: tuple[FinishedChild, ...] = ()
-        self._ended_turn_only_checked = False
+        self._turn_report: ReportStep = "keep"
         self._rearm_request = RearmRequest()
         self._last_work_at: str | None = None
         self._hold_status: HoldStatus | None = None
@@ -246,10 +246,18 @@ class _HoldProfile:
         if context.terminal_action is not None and context.terminal_outcome is not None:
             end = TurnEnd(context.terminal_outcome, context.terminal_action)
         deadline_at = context.state.deadline_at
-        # Read before `decide`: a publish resets the state, and the report follows the decision.
-        self._ended_turn_only_checked = (
-            end is not None and self._state.reply is Reply.CHECK and not self._state.sending
-        )
+        if end is not None:
+            # Read before `decide`: a publish resets the state, and the report follows the
+            # decision. A rearm makes the turn work, whether it is read now or was mid-turn.
+            only_checked = (
+                self._state.reply is Reply.CHECK
+                and not self._state.sending
+                and not context.directives.rearm
+            )
+            if only_checked:
+                self._turn_report = "keep"
+            else:
+                self._turn_report = "add" if self._state.report_kept else "capture"
         step = decide(
             self._state,
             HoldFacts(
@@ -365,9 +373,9 @@ class _HoldProfile:
         return _ACCEPTED_SIGNALS
 
     @property
-    def ended_turn_only_checked(self) -> bool:
-        """The turn that just ended answered Meridian's check and nothing else."""
-        return self._ended_turn_only_checked
+    def turn_report(self) -> ReportStep:
+        """What the last turn's reply does to the report."""
+        return self._turn_report
 
     def _nudge_message(self, state: CompletionState) -> str:
         assert state.assessment is not None
@@ -511,9 +519,9 @@ class ResidentDrainCoordinator(CompletionCoordinator):
 
     def report_step(self, *, had_candidate: bool, turn_ended: bool, published: bool) -> ReportStep:
         # A candidate may go at a rearm, but its report stays until a later turn replaces it.
-        # The report is the child's last reply to anyone but Meridian's own check.
+        # The answer to Meridian's own check is not reported; what follows a check adds to it.
         del had_candidate, published
-        return "capture" if turn_ended and not self._hold.ended_turn_only_checked else "keep"
+        return self._hold.turn_report if turn_ended else "keep"
 
     def message_started(self) -> bool:
         accepted = super().message_started()

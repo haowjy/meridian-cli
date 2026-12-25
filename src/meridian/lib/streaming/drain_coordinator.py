@@ -20,7 +20,7 @@ if TYPE_CHECKING:
 
 
 # What a terminal event does to the retained report text.
-ReportStep = Literal["capture", "clear", "keep"]
+ReportStep = Literal["capture", "add", "clear", "keep"]
 type DrainStep = RawHarnessEvent | Literal["aux", "timeout", "eof"]
 
 

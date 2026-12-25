@@ -40,7 +40,7 @@ from meridian.lib.streaming.control_socket import (
     ControlSocketServer,
     control_socket_path,
 )
-from meridian.lib.streaming.drain_coordinator import DrainPlan
+from meridian.lib.streaming.drain_coordinator import DrainPlan, ReportStep
 from meridian.lib.streaming.drain_plan_factory import build_drain_plan
 from meridian.lib.streaming.drain_policy import TURN_BOUNDARY_EVENT_TYPE
 from meridian.lib.streaming.spawn_dispatch import dispatch_start
@@ -242,8 +242,7 @@ class SpawnManager:
         drain_loop = SpawnDrainLoop(
             sessions=self._sessions,
             run_event_hooks=self._run_event_hooks,
-            capture_report_candidate=self._capture_report_candidate,
-            clear_report_candidate=self._clear_report_candidate,
+            update_report=self._update_report,
             publish_terminal=self._publish_terminal,
             fan_out_event=self._fan_out_event,
             fan_out_turn_boundary=self._fan_out_turn_boundary,
@@ -637,17 +636,18 @@ class SpawnManager:
         """Run inline hooks; callers own fan-out and delivery policy."""
         run_event_hooks(tuple(self._event_hooks.get(spawn_id, ())), event)
 
-    def _capture_report_candidate(self, spawn_id: SpawnId) -> None:
+    def _update_report(self, spawn_id: SpawnId, step: ReportStep) -> None:
+        if step == "keep":
+            return
         for hook in self._event_hooks.get(spawn_id, ()):
+            if step == "clear":
+                clear = getattr(hook, "clear_completion_candidate", None)
+                if callable(clear):
+                    clear()
+                continue
             capture = getattr(hook, "capture_completion_candidate", None)
             if callable(capture):
-                capture()
-
-    def _clear_report_candidate(self, spawn_id: SpawnId) -> None:
-        for hook in self._event_hooks.get(spawn_id, ()):
-            clear = getattr(hook, "clear_completion_candidate", None)
-            if callable(clear):
-                clear()
+                capture(add=step == "add")
 
     async def shutdown(
         self,
