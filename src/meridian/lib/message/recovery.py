@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
+from meridian.lib.core.caller_boundary import launcher_boundary
 from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.refs import project_is_named
@@ -16,7 +17,7 @@ from meridian.lib.harness.registry import get_default_harness_registry, get_proc
 from meridian.lib.idle.deadline import cache_deadline, cache_ttl, launch_cache_env
 from meridian.lib.machines.caller import command_for_reader, is_machine_call
 from meridian.lib.message.result import Failed, Recovery, Retry
-from meridian.lib.message.wake import idle_policy
+from meridian.lib.message.wake import continue_refusal, idle_policy, spawn_refusal
 from meridian.lib.ops.locate import RunTarget
 from meridian.lib.ops.reference import ResolvedSessionReference, resolve_session_reference
 from meridian.lib.ops.runtime import resolve_project_authority
@@ -124,34 +125,35 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     prompt = prompt_file or ["--prompt", "<message>"]
     text = prompt_file or ["<message>"]
     saved = str(path) if path is not None else None
-    if retry.resend is not None:
-        resend = command(["meridian", "message", retry.resend, *text], retry.resend)
-        alternative = None
+
+    def message(ref: str, *flags: str) -> str:
+        return command(["meridian", "message", ref, *flags, *text], ref)
+
+    # Each stays ``None`` when this sender may not run it.
+    fresh = resume = None
+    if spawn_refusal() is None:
+        route = ["--from", retry.source] if retry.source else []
+        if machine is not None:
+            route += ["--task-dir", "."]
+        boundary = launcher_boundary()
+        if boundary is not None and boundary.is_floored:
+            # Without it the new spawn asks for more than this session may give.
+            route += ["--sandbox", boundary.sandbox]
+        fresh = command(["meridian", "spawn", *route, *prompt])
         if retry.resume is not None:
-            continue_cmd = (
-                ["meridian", "--continue", retry.resume, *prompt]
-                if retry.primary
-                else ["meridian", "spawn", "--continue", retry.resume, *prompt]
-            )
-            alternative = command(continue_cmd, retry.resume)
-        return Recovery(saved, resend, alternative=alternative)
-    route = ["--from", retry.source] if retry.source else []
-    if machine is not None:
-        route += ["--task-dir", "."]
-    fresh = command(["meridian", "spawn", *route, *prompt])
-    if retry.resume:
-        resume = command(["meridian", "spawn", "--continue", retry.resume, *prompt], retry.resume)
-        if retry.cache_expired:
-            return Recovery(saved, fresh, alternative=resume)
-        return Recovery(saved, resume)
+            launch = ["meridian"] if retry.primary else ["meridian", "spawn"]
+            resume = command([*launch, "--continue", retry.resume, *prompt], retry.resume)
+    if retry.resend is not None:
+        return Recovery(saved, message(retry.resend), alternative=resume)
     if retry.moved_to is not None:
         # The running session the sender meant is in its new chat; `--from` starts another.
-        message = command(["meridian", "message", retry.moved_to, *text], retry.moved_to)
-        return Recovery(saved, message, alternative=fresh)
-    wake = None
-    if retry.wake is not None:
-        wake = command(["meridian", "message", retry.wake, "--wake", *text], retry.wake)
-    return Recovery(saved, fresh, wake)
+        return Recovery(saved, message(retry.moved_to), alternative=fresh)
+    wake = message(retry.wake, "--wake") if retry.wake is not None else None
+    if resume is not None and not retry.cache_expired:
+        return Recovery(saved, resume, wake)
+    if fresh is None:
+        return Recovery(saved, wake)
+    return Recovery(saved, fresh, wake, alternative=resume)
 
 
 def _provider(source: ResolvedSessionReference, row: SpawnRecord) -> str | None:
@@ -218,13 +220,29 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
         and source_session is not None
         and _cache_expired(target, row, source_session)
     )
+    # A primary is a person's session: only they reopen it.
+    wakes = source_session is not None and row is not None and row.kind != "primary"
+    refusal = (
+        continue_refusal(source_session.source_launch_policy_snapshot)
+        if source_session is not None
+        else None
+    )
+    if refusal is not None:
+        resume, wakes, cache_expired = None, False, False
+        failure = replace(
+            failure,
+            text=f"{failure.text} It can't be woken from here: {refusal}. Ask the session that "
+            "started this one.",
+        )
     if cache_expired:
         failure = replace(
             failure,
             text=f"{failure.text} Its prompt cache has expired: `--continue` re-reads the whole "
             "conversation.",
         )
-    wake = (target.chat_id or row.id) if cold and row is not None else None
+    wake = None
+    if row is not None and (cold or wakes):
+        wake = (target.chat_id or row.id) if cold else row.id
     # Still running, but no longer in the chat the sender named: it ran `/clear`.
     moved_to = (
         row.current_chat_id

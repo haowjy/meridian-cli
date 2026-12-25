@@ -23,7 +23,7 @@ HARNESS_CACHE_SECONDS: Mapping[str, int] = {
     "codex": 1800,
     "opencode": 300,
     "pi": 300,
-    "agy": 1800,
+    "agy": 300,
 }
 
 

@@ -98,7 +98,7 @@ def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
             session_id=session_id, native_store=tmp_path, provider=None, env={}, launch_env={}
         )
 
-    assert detect("missing") == CacheTtl(1800, estimated=True)
+    assert detect("missing") == CacheTtl(300, estimated=True)
 
     transcript = transcript_path(tmp_path, "conv-1")
     transcript.parent.mkdir(parents=True)
@@ -108,19 +108,19 @@ def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
             handle.write(json.dumps(step) + "\n")
 
     append({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium"})
-    assert detect("conv-1") == CacheTtl(3600, estimated=True)
+    assert detect("conv-1") == CacheTtl(600, estimated=True)
 
     append({"type": "CHECKPOINT", "content": "summary"})
-    assert detect("conv-1") == CacheTtl(3600, estimated=True)
+    assert detect("conv-1") == CacheTtl(600, estimated=True)
 
     append({"type": "PLANNER_RESPONSE", "model": "claude-opus-5-5-medium"})
     assert detect("conv-1") == CacheTtl(300, estimated=True)
 
     append({"type": "PLANNER_RESPONSE", "model": "gpt-oss-120b-medium"})
-    assert detect("conv-1") == CacheTtl(1800, estimated=True)
+    assert detect("conv-1") == CacheTtl(300, estimated=True)
 
     append({"type": "PLANNER_RESPONSE"})
-    assert detect("conv-1") == CacheTtl(1800, estimated=True)
+    assert detect("conv-1") == CacheTtl(300, estimated=True)
 
 
 def _injected(text: str, *, source: str = "SYSTEM_SDK") -> dict[str, object]:

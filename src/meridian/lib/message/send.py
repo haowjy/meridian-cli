@@ -63,7 +63,13 @@ from meridian.lib.message.result import (
     delivery_kind,
     error_kind,
 )
-from meridian.lib.message.wake import idle_policy, may_wake, wake_finished
+from meridian.lib.message.wake import (
+    held_reason,
+    idle_policy,
+    wait_for_answer,
+    wait_note,
+    wake_finished,
+)
 from meridian.lib.ops.locate import RunTarget, locate_run
 from meridian.lib.ops.runtime import resolve_project_authority, resolve_runtime_root_for_read
 from meridian.lib.ops.spawn.idle import row_idle
@@ -247,8 +253,11 @@ async def _send_to_session(
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
     failure = ended(record)
     if failure is not None:
-        if record is None or not may_wake(failure, target, record, forced=wake):
+        if record is None or failure.retry is None or failure.retry.wake is None:
             return failure
+        reason = held_reason(target, record, cache_expired=failure.retry.cache_expired)
+        if not wake and reason is not None:
+            return dataclasses.replace(failure, text=f"{failure.text} {reason}")
     elif (
         record is not None
         and not wake
@@ -296,8 +305,10 @@ async def _send_to_session(
             receiver,
         )
 
+    wait_command = None
     if failure is not None:
-        assert record is not None
+        assert record is not None and failure.retry is not None
+        wait_command = wait_for_answer(target, record, failure.retry)
         woken = await wake_finished(failure, target, record, framed)
         if woken is not None:
             return woken
@@ -384,11 +395,18 @@ async def _send_to_session(
             # A server without ``delivery`` (an older build) does not say how far the
             # message got, so claim only that it was posted.
             note = parsed.get("note")
+            notes = [note] if isinstance(note, str) else []
+            if wait_command is not None:
+                notes.append(
+                    f"{spawn_id} had finished, and another message was waking it. "
+                    + wait_note(wait_command)
+                )
             return Delivered(
                 delivery_kind(parsed.get("delivery")),
                 f"spawn {spawn_id}",
-                note if isinstance(note, str) else None,
+                "\n".join(notes) or None,
                 receiver,
+                wait_command=wait_command,
             )
         if ok is not False:
             return may_have_arrived(f"invalid response from spawn {spawn_id}")
@@ -456,6 +474,7 @@ def _delivered_or_failed(
             to,
             note if isinstance(note, str) else None,
             receiver,
+            woken=parsed.get("woken") is True,
             wait_command=wait_command if isinstance(wait_command, str) else None,
         )
     error = json_object(parsed.get("error")) or {}
@@ -485,7 +504,7 @@ def _delivered_or_failed(
             project = plan.get("project")
             primary = kind == "no_route" and plan.get("primary") is True
             resume = session_id("resume", chat=primary)
-            wake = session_id("wake") if kind == "cold" else None
+            wake = session_id("wake") if kind != "no_route" else None
             # An older build sends no `moved_to`: its recovery is `--from` alone.
             moved_to = session_id("moved_to") if kind == "not_running" else None
             resend = session_id("resend") if kind == "no_route" else None

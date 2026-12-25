@@ -63,8 +63,8 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 1.0
 
 
-_GEMINI_TTL_SECONDS = 3600
-_CLAUDE_TTL_SECONDS = 300
+# Measured on 2026-12-25: every resume within 10 minutes hit, one of four did at 25.
+_GEMINI_TTL_SECONDS = 600
 _DEFAULT_TTL_SECONDS = HARNESS_CACHE_SECONDS["agy"]
 
 
@@ -85,8 +85,6 @@ def _ttl_for_model(model: str | None) -> CacheTtl:
     normalized = (model or "").strip().lower()
     if normalized.startswith("gemini-") or normalized == "gemini":
         return CacheTtl(_GEMINI_TTL_SECONDS, estimated=True)
-    if normalized.startswith("claude-") or normalized == "claude":
-        return CacheTtl(_CLAUDE_TTL_SECONDS, estimated=True)
     return CacheTtl(_DEFAULT_TTL_SECONDS, estimated=True)
 
 
