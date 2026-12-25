@@ -58,16 +58,23 @@ def _local(moment: datetime) -> str:
     return moment.astimezone().strftime("%Y-%m-%d %H:%M %Z")
 
 
+class _UsageLimitFile(BaseModel):
+    v: Literal[1]
+    limit: UsageLimit
+
+
 def write_usage_limit(launch: LaunchPaths, limit: UsageLimit) -> None:
     atomic_write_text(
         launch.usage_limit,
-        limit.model_dump_json(exclude_none=True) + "\n",
+        _UsageLimitFile(v=1, limit=limit).model_dump_json(exclude_none=True) + "\n",
         permissions=PRIVATE_FILE_MODE,
     )
 
 
 def read_usage_limit(launch: LaunchPaths) -> UsageLimit | None:
     try:
-        return UsageLimit.model_validate_json(launch.usage_limit.read_text(encoding="utf-8"))
+        return _UsageLimitFile.model_validate_json(
+            launch.usage_limit.read_text(encoding="utf-8")
+        ).limit
     except (OSError, ValueError):
         return None

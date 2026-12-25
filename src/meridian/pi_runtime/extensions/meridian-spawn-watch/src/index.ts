@@ -639,8 +639,9 @@ export class SpawnWatchRuntime {
 // line, never the notice.
 async function readUsageLimitMessage(file: string): Promise<string | undefined> {
   try {
-    const value = JSON.parse(await readFile(file, "utf8")) as { message?: unknown } | null;
-    return typeof value?.message === "string" ? value.message : undefined;
+    const value = JSON.parse(await readFile(file, "utf8")) as
+      { v?: unknown; limit?: { message?: unknown } } | null;
+    return value?.v === 1 && typeof value.limit?.message === "string" ? value.limit.message : undefined;
   } catch { return undefined; }
 }
 
