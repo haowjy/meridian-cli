@@ -6,6 +6,21 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.20] - 2026-12-25
+
+### Upgrade notes
+- No migration is needed. Older releases ignore the new account-limit file and still show the failure. See [Failed spawns can name an account limit](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#failed-spawns-can-name-an-account-limit).
+
+### Added
+- When a spawn fails because its account ran out of quota or credit, the failure now says so: which account, when the CLI says it resets, and the command that continues the same spawn. It shows in `spawn wait`, `show`, `status`, a `--no-bg` spawn's own output and the notice sent to the parent; JSON carries it as `usage_limit` and `continue_command`. A short-term rate limit is named apart from used-up quota when the CLI identifies it. Meridian only reports it: it doesn't switch accounts, retry, or hold back a later launch.
+
+### Fixed
+- A Claude spawn that finished with a full report is no longer recorded `failed` because auto mode could not check one of its calls. The refused calls still show in `meridian spawn show`.
+- A Codex or OpenCode spawn that does more work after its closing check keeps its full report. What it writes afterwards is added below the report instead of replacing it.
+- A Codex or OpenCode spawn that runs `meridian spawn rearm` and then goes idle keeps the report it writes when Meridian asks again. That report was thrown away, and the parent got an older one or a progress note.
+- A Codex or OpenCode spawn that writes its report and runs `meridian spawn rearm` in its first turn keeps that report. A short closing note no longer replaces it.
+- A late message receipt can no longer let a later progress note replace a Codex or OpenCode spawn's report.
+
 ## [0.43.19] - 2026-12-25
 
 ### Changed
