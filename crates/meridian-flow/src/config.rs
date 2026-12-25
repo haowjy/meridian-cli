@@ -279,8 +279,7 @@ pub async fn detect_clis() -> Vec<DetectedCli> {
             harness: "codex",
             binary: codex_bin,
             version: Some(version),
-            // Codex 0.179 runs any MCP tool annotated `readOnlyHint` (from the user's own
-            // `~/.codex/config.toml` servers) without an elicitation the driver could decline.
+            // Codex has no setting that leaves out the user's global `AGENTS.md`.
             verified_isolation: false,
         });
     }

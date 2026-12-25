@@ -2,18 +2,16 @@ mod machine;
 pub mod wire;
 
 pub use machine::{Ignored, Machine};
-pub use wire::is_mcp_server_allowed;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use crate::{Capabilities, Connection, Recipe};
 
 pub const NAME: &str = "codex";
 
-/// Stdio MCP server definition injected via `-c mcp_servers.<name>.*` flags.
+/// Stdio MCP server the thread is given on top of the user's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexMcpServer {
     pub name: String,
@@ -27,7 +25,8 @@ pub struct CodexLaunchRequest {
     pub program: OsString,
     pub cwd: PathBuf,
     pub log_dir: Option<PathBuf>,
-    pub mcp_servers: Vec<CodexMcpServer>,
+    /// Overrides the user's `config.toml` with [`LOCKDOWN_CONFIG`]. Set
+    /// [`CodexSessionConfig::lockdown`] too: each half closes what the other can't reach.
     pub lockdown: bool,
     pub env: BTreeMap<String, OsString>,
     pub env_remove: Vec<String>,
@@ -39,7 +38,6 @@ impl Default for CodexLaunchRequest {
             program: OsString::from("codex"),
             cwd: PathBuf::new(),
             log_dir: None,
-            mcp_servers: Vec::new(),
             lockdown: false,
             env: BTreeMap::new(),
             env_remove: Vec::new(),
@@ -55,7 +53,12 @@ pub struct CodexSessionConfig {
     pub effort: Option<String>,
     pub base_instructions: Option<String>,
     pub resume_thread_id: Option<String>,
-    pub allowed_mcp_servers: Vec<String>,
+    /// Servers whose tool calls are accepted; a call to any other is declined.
+    pub mcp_servers: Vec<CodexMcpServer>,
+    /// Holds the thread read-only with no local environment, sends approvals here (where they
+    /// are declined), and switches off every MCP server outside `mcp_servers`.
+    /// Off, the thread runs with the user's own Codex settings.
+    pub lockdown: bool,
     pub client_name: String,
     pub client_version: String,
 }
@@ -68,7 +71,8 @@ impl Default for CodexSessionConfig {
             effort: None,
             base_instructions: None,
             resume_thread_id: None,
-            allowed_mcp_servers: Vec::new(),
+            mcp_servers: Vec::new(),
+            lockdown: false,
             client_name: "meridian-harness".into(),
             client_version: env!("CARGO_PKG_VERSION").into(),
         }
@@ -89,8 +93,39 @@ pub fn describe() -> Capabilities {
     }
 }
 
-/// Plans a `codex app-server --stdio` launch with optional MCP server overrides
-/// and read-only / no-shell lockdown flags.
+/// Settings that override the user's `config.toml` under lockdown.
+const LOCKDOWN_CONFIG: &[&str] = &[
+    // Approvals reach the client instead of Codex's own reviewer.
+    "sandbox_mode=\"read-only\"",
+    "approval_policy=\"on-request\"",
+    "approvals_reviewer=\"user\"",
+    // Built-in tools. `web_search` is the setting; `tools.web_search=false` leaves it on, and
+    // the apps carry a second search tool.
+    "features.shell_tool=false",
+    "features.unified_exec=false",
+    "features.view_image=false",
+    "features.image_generation=false",
+    "features.goals=false",
+    "features.sleep_tool=false",
+    "features.tool_suggest=false",
+    "agents.max_depth=0",
+    "tools.update_plan.enabled=false",
+    "tools.experimental_request_user_input.enabled=false",
+    "web_search=\"disabled\"",
+    // The user's extensions: a trusted hook can approve a request before the client sees it.
+    "features.plugins=false",
+    "features.apps=false",
+    "features.hooks=false",
+    "notify=[]",
+    // The user's instructions. The permissions block lists their approved command prefixes.
+    "features.memories=false",
+    "skills.include_instructions=false",
+    "include_permissions_instructions=false",
+    "developer_instructions=\"\"",
+    "project_doc_max_bytes=0",
+];
+
+/// Plans a `codex app-server --stdio` launch, with the lockdown flags when asked for.
 pub fn plan_launch(req: &CodexLaunchRequest) -> Recipe {
     let mut argv = vec![
         if req.program.is_empty() {
@@ -107,30 +142,8 @@ pub fn plan_launch(req: &CodexLaunchRequest) -> Recipe {
         argv.push(log_dir.as_os_str().to_os_string());
     }
 
-    for server in &req.mcp_servers {
-        let key = toml_key(&server.name);
-        argv.push(OsString::from("-c"));
-        argv.push(OsString::from(format!(
-            "mcp_servers.{key}.command={}",
-            toml_string(&server.command)
-        )));
-        argv.push(OsString::from("-c"));
-        argv.push(OsString::from(format!(
-            "mcp_servers.{key}.args={}",
-            toml_string_array(&server.args)
-        )));
-    }
-
     if req.lockdown {
-        for flag in [
-            "sandbox_mode=\"read-only\"",
-            "approval_policy=\"on-request\"",
-            "features.shell_tool=false",
-            "features.unified_exec=false",
-            "tools.web_search=false",
-            "features.plugins=false",
-            "features.apps=false",
-        ] {
+        for flag in LOCKDOWN_CONFIG {
             argv.push(OsString::from("-c"));
             argv.push(OsString::from(flag));
         }
@@ -145,50 +158,4 @@ pub fn plan_launch(req: &CodexLaunchRequest) -> Recipe {
         connection: Connection::Stdio,
         cache_ttl_secs: None,
     }
-}
-
-fn toml_key(key: &str) -> String {
-    if !key.is_empty()
-        && key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        key.to_owned()
-    } else {
-        toml_string(key)
-    }
-}
-
-fn toml_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\u{7F}' => {
-                let _ = write!(out, "\\u{:04X}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn toml_string_array(items: &[String]) -> String {
-    let mut out = String::from("[");
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&toml_string(item));
-    }
-    out.push(']');
-    out
 }

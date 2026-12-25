@@ -16,8 +16,7 @@ come from `specs/intent.qnt` at the repo root.
   compatibility with Claude < 2.1.267; `system_prompt_file` emits `--append-system-prompt-file`).
   `acp::plan_launch` never emits
   `--dangerously-skip-permissions` and never edits user global settings. `codex::plan_launch`
-  invokes `codex app-server --stdio` with TOML-quoted `-c mcp_servers.*`
-  overrides and read-only / no-shell lockdown flags when requested.
+  invokes `codex app-server --stdio`, with the `LOCKDOWN_CONFIG` overrides when requested.
 - **The machine** (`StdioMachine::step`): `(state, input) -> (state, outputs)`, no I/O, no
   clock. Inputs are the holder's log records, the daemon's intents and `Restarted`.
   Outputs are harness events, holder actions and intent state changes. An intent only
@@ -139,25 +138,40 @@ for `codex app-server --stdio`:
   responses, notifications, and server-to-client requests by the presence of `id`, `method`,
   `result`, and `error`. Server request IDs start at `0` and are preserved verbatim.
 - **Handshake & system prompt:** lazily boots on the first `Intent::SendTurn` (`initialize` -> `initialized`
-  -> `thread/resume` when `resume_thread_id` is set, falling back automatically to
+  -> `config/read` under lockdown -> `thread/resume` when `resume_thread_id` is set, falling back automatically to
   `thread/start` on error -> `turn/start`). Both `thread/start` and `thread/resume` include
   `baseInstructions` when `CodexSessionConfig::base_instructions` is non-empty. Notifications
   outside an active turn are dropped so `thread/resume` history replay never leaks into a new turn.
-- **Lockdown & approvals:** `codex::plan_launch` with `lockdown: true` passes
-  `-c sandbox_mode="read-only"`, `-c approval_policy="on-request"`,
-  `-c features.shell_tool=false`, `-c features.unified_exec=false`,
-  `-c tools.web_search=false`, `-c features.plugins=false`, and `-c features.apps=false`
-  (without it the ChatGPT connectors in `codex_apps` — Gmail, Drive, GitHub — run with no
-  approval). In-band, `mcpServer/elicitation/request` accepts only servers listed in
-  `allowed_mcp_servers` and declines all others; `*/requestApproval` (`fileChange`,
-  `commandExecution`, etc.) always replies `{"decision":"decline"}`; any other server
-  request receives JSON-RPC `-32601`.
-- **Not isolated:** Codex 0.179 calls an MCP tool annotated `readOnlyHint` with no
-  elicitation, so a read-only tool on a server in the user's own `~/.codex/config.toml`
-  runs unasked, and the user's `~/.codex/AGENTS.md` is still injected. Flow advertises
-  Codex with `verifiedIsolation: false`. Passing Flow's tools as `dynamicTools` on a
-  `thread/start` with `isolatedDynamicTools: true` would strip inherited MCP servers and
-  could earn the badge; that is not built.
+- **Lockdown** leaves a conversation the MCP servers its caller gives it and nothing else. It is
+  off unless the caller sets `lockdown` on both `CodexLaunchRequest` and `CodexSessionConfig`;
+  without it a thread runs with the user's own Codex settings. Each half closes what the other
+  can't:
+  - *Launch* (`LOCKDOWN_CONFIG`): turns off the built-in tools, web search, apps, plugins, hooks,
+    memories and the skills list, and pins `approvals_reviewer="user"`. A user's `auto_review`
+    otherwise approves a write outside the workspace without the client hearing of it.
+  - *Thread* (`thread/start` and `thread/resume`): repeats sandbox, policy and reviewer, since a
+    resumed thread keeps the values it was saved with, and sets `enabled: false` on every other MCP
+    server that `config/read` lists. A failed `config/read` fails the turn.
+  - *Turn*: `environments: []`. Codex then has nowhere to run a command or apply a patch, which
+    also covers `allow` rules in the user's `rules/`: those run without asking, and no setting
+    turns them off. `apply_patch` stays in the tool list and always fails.
+- **MCP servers go in the thread's `config.mcp_servers`, never in `-c` flags.** A table there
+  replaces every `-c mcp_servers.*` flag, so mixing the two drops the caller's server. Codex still
+  merges it with `config.toml`: a user's own server of the same name with a `url` makes
+  `thread/start` fail ("url is not supported for stdio").
+- **Approvals:** `mcpServer/elicitation/request` accepts only servers in `mcp_servers`;
+  `*/requestApproval` always gets `{"decision":"decline"}`; any other server request gets
+  JSON-RPC `-32601`.
+- **Known leak: the global `AGENTS.md`.** Codex 0.180 always sends `$CODEX_HOME/AGENTS.md` (or
+  `AGENTS.override.md`) to the model and has no setting to leave it out
+  ([openai/codex#63339](https://github.com/openai/codex/issues/63339),
+  [#55157](https://github.com/openai/codex/issues/55157)). The caller's
+  system prompt can ask the model to ignore it, which mostly stops it steering replies but not the
+  text being sent. `developer_instructions` can't: a resumed thread doesn't take new ones. Don't close it with a substitute `CODEX_HOME`: Codex saves that
+  path in its index, so the user's own Codex can't resume the conversation once the folder is
+  gone. Keeping the index separate avoids that, but ties the user's sign-in to Codex's private
+  file layout and needs symlinks, which Windows restricts. `isolatedDynamicTools: true` should drop the
+  file too, but its schema allows it only on ephemeral threads, which can't be resumed.
 - **Thread filter:** one app-server connection reports every thread it loaded, including
   subagent threads the model starts with `collaboration.spawn_agent`. Notifications whose
   `threadId` is not this session's thread are dropped, and `turn/completed` must name the

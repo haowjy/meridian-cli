@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use meridian_harness::codex::{
-    self, CodexLaunchRequest, CodexMcpServer, CodexSessionConfig, Machine, is_mcp_server_allowed,
+    self, CodexLaunchRequest, CodexMcpServer, CodexSessionConfig, Machine,
 };
 use meridian_harness::{
     Connection, Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, IntentRef,
@@ -55,6 +55,14 @@ fn step_machine(
     }
 }
 
+fn flow_server() -> CodexMcpServer {
+    CodexMcpServer {
+        name: "flow".into(),
+        command: "/usr/bin/meridian-flow".into(),
+        args: vec!["mcp-proxy".into()],
+    }
+}
+
 fn stdout(msg: Value) -> Input {
     Input::Log(LogRecord::Stdout(msg.to_string()))
 }
@@ -84,7 +92,8 @@ fn replays_codex_0_179_0_golden_transcript_end_to_end() {
         effort: None,
         base_instructions: None,
         resume_thread_id: None,
-        allowed_mcp_servers: vec!["flow".into()],
+        mcp_servers: vec![flow_server()],
+        lockdown: false,
         client_name: "meridian-probe-p5283".into(),
         client_version: "0.1.0".into(),
     });
@@ -274,13 +283,8 @@ fn replays_codex_0_179_0_golden_transcript_end_to_end() {
 
 #[test]
 fn elicitation_allows_only_configured_servers_and_approvals_always_decline() {
-    assert!(is_mcp_server_allowed("flow", &["flow".into()]));
-    assert!(!is_mcp_server_allowed("codex_apps", &["flow".into()]));
-    assert!(!is_mcp_server_allowed("", &["flow".into()]));
-    assert!(!is_mcp_server_allowed("flow", &[]));
-
     let mut machine = Machine::new(CodexSessionConfig {
-        allowed_mcp_servers: vec!["flow".into()],
+        mcp_servers: vec![flow_server()],
         ..Default::default()
     });
     let mut written = Vec::new();
@@ -427,7 +431,8 @@ fn thread_resume_error_falls_back_to_thread_start_and_drops_history_outside_turn
         effort: Some("low".into()),
         base_instructions: None,
         resume_thread_id: Some("stale-thread".into()),
-        allowed_mcp_servers: vec!["flow".into()],
+        mcp_servers: vec![flow_server()],
+        lockdown: false,
         client_name: "meridian-flow".into(),
         client_version: "0.1.0".into(),
     });
@@ -697,22 +702,11 @@ fn reasoning_deltas_and_failed_turn_and_overlapping_turn_and_exit_work() {
 }
 
 #[test]
-fn plan_launch_emits_toml_quoted_mcp_and_lockdown_flags() {
+fn plan_launch_emits_lockdown_flags() {
     let req = CodexLaunchRequest {
         program: OsString::from("/usr/local/bin/codex"),
         cwd: PathBuf::from("/tmp/ws"),
         log_dir: Some(PathBuf::from("/tmp/codex-logs")),
-        mcp_servers: vec![CodexMcpServer {
-            name: "flow".into(),
-            command: r#"C:\Program Files\meridian-flow.exe"#.into(),
-            args: vec![
-                "mcp-proxy".into(),
-                "--thread".into(),
-                "thr_1".into(),
-                "--socket".into(),
-                r#"/tmp/a "quoted" path.sock"#.into(),
-            ],
-        }],
         lockdown: true,
         env: BTreeMap::new(),
         env_remove: Vec::new(),
@@ -738,18 +732,14 @@ fn plan_launch_emits_toml_quoted_mcp_and_lockdown_flags() {
         ]
     );
     assert!(!args.contains(&"--strict-config".to_owned()));
-    assert!(args.contains(
-        &r#"mcp_servers.flow.command="C:\\Program Files\\meridian-flow.exe""#.to_owned()
-    ));
-    assert!(args.contains(
-        &r#"mcp_servers.flow.args=["mcp-proxy", "--thread", "thr_1", "--socket", "/tmp/a \"quoted\" path.sock"]"#.to_owned()
-    ));
     for expected in [
         "sandbox_mode=\"read-only\"",
         "approval_policy=\"on-request\"",
         "features.shell_tool=false",
         "features.unified_exec=false",
-        "tools.web_search=false",
+        "approvals_reviewer=\"user\"",
+        "web_search=\"disabled\"",
+        "features.hooks=false",
         "features.plugins=false",
         "features.apps=false",
     ] {
