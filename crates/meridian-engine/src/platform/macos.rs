@@ -75,12 +75,31 @@ pub fn name(pid: u32) -> String {
 /// `None` for any without the entry: for Apple's own programs, `/bin/zsh` among them, the kernel
 /// leaves the environment out and reports success.
 pub fn environment_has(pid: u32, entry: &[u8]) -> Option<bool> {
-    let arguments = sysctl(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32]);
-    // The path, the arguments and the environment, each ending in NUL.
-    match arguments {
-        Ok(all) if all.split(|byte| *byte == 0).any(|it| it == entry) => Some(true),
-        _ => None,
+    let all = sysctl(&mut [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32]).ok()?;
+    let env = procargs2_env(&all)?;
+    env.split(|byte| *byte == 0)
+        .take_while(|it| !it.is_empty())
+        .any(|it| it == entry)
+        .then_some(true)
+}
+
+/// Skip `argc`, the executable path, NUL padding, and `argc` arguments in a `KERN_PROCARGS2`
+/// buffer so command-line arguments aren't mistaken for environment variables.
+fn procargs2_env(buffer: &[u8]) -> Option<&[u8]> {
+    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
+    if argc < 0 {
+        return None;
     }
+    let mut rest = &buffer[4..];
+    let nul = rest.iter().position(|&byte| byte == 0)?;
+    rest = &rest[nul..];
+    let first_arg = rest.iter().position(|&byte| byte != 0)?;
+    rest = &rest[first_arg..];
+    for _ in 0..argc {
+        let nul = rest.iter().position(|&byte| byte == 0)?;
+        rest = &rest[nul + 1..];
+    }
+    Some(rest)
 }
 
 fn sysctl(name: &mut [i32]) -> io::Result<Vec<u8>> {
