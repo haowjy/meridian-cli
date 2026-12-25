@@ -119,7 +119,7 @@ fn read_shim(shim: &Path, search: Option<&OsStr>) -> Result<ResolvedCommand, Str
             flags.insert(0, flag);
             start = rest.trim_end();
         }
-        let runs_node = ["\"%_prog%\"", "node.exe\"", "node"]
+        let runs_node = ["\"%_prog%\"", "\"%node%\"", "node.exe\"", "node"]
             .iter()
             .any(|node| start.ends_with(node));
         let runs_itself = start.trim_start_matches('@').is_empty() && flags.is_empty();
