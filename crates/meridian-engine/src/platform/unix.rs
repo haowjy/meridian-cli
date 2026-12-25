@@ -5,24 +5,24 @@ mod os;
 #[path = "macos.rs"]
 mod os;
 
-use super::{KILL_WAIT, PAUSE_AFTER_PUBLISH, PAUSE_BEFORE_PUBLISH, pause_file, poll};
-use crate::record::{self, AttemptFile, AttemptRecord, temporary_beside};
+use super::{KILL_WAIT, at, poll, publish};
+use crate::record::AttemptRecord;
 use crate::{
     ATTEMPT_VARIABLE, AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError,
     ExitOutcome, LaunchMode, Leftover,
 };
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{File, OpenOptions, TryLockError};
+use std::ffi::{CString, OsStr};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Command, Stdio};
 use std::ptr::null;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often ending a CLI looks for new tools, which reads every process on the machine.
+const LOOK_INTERVAL: Duration = Duration::from_millis(150);
 
 /// A process's number means it only together with when it started.
 #[derive(Debug, Clone, Copy)]
@@ -47,41 +47,15 @@ struct Child {
     argv: Vec<CString>,
     envp: Vec<CString>,
     cwd: Option<CString>,
-    record: CString,
-    temporary: CString,
-    /// The record up to the PID, with room for the rest.
-    json: Vec<u8>,
     contained: bool,
-    /// Each file to wait on, and the one that says the child waits.
-    pause_before: Option<[CString; 2]>,
-    pause_after: Option<[CString; 2]>,
 }
 
 fn c_string(text: impl AsRef<OsStr>) -> io::Result<CString> {
     Ok(CString::new(text.as_ref().as_bytes())?)
 }
 
-fn pause(variable: &str) -> io::Result<Option<[CString; 2]>> {
-    pause_file(variable)
-        .map(|file| {
-            let mut reached = file.clone();
-            reached.push(".reached");
-            Ok([c_string(file)?, c_string(reached)?])
-        })
-        .transpose()
-}
-
 impl Child {
     fn new(spec: &AttemptSpec) -> io::Result<Self> {
-        let record = std::path::absolute(&spec.record_path)?;
-        let mut json = format!(
-            r#"{{"started":{{"attempt_id":{},"mode":{},"birth":"{}"#,
-            serde_json::to_string(&spec.attempt_id)?,
-            serde_json::to_string(&spec.mode)?,
-            os::birth_prefix()?,
-        )
-        .into_bytes();
-        json.reserve(64);
         let mut argv = vec![c_string(&spec.program)?];
         for arg in &spec.args {
             argv.push(c_string(arg)?);
@@ -97,30 +71,21 @@ impl Child {
             argv,
             envp: entries.collect::<io::Result<_>>()?,
             cwd: spec.cwd.as_ref().map(c_string).transpose()?,
-            temporary: c_string(temporary_beside(&record))?,
-            record: c_string(record)?,
-            json,
             contained: spec.mode == LaunchMode::Contained,
-            pause_before: pause(PAUSE_BEFORE_PUBLISH)?,
-            pause_after: pause(PAUSE_AFTER_PUBLISH)?,
         })
     }
 }
 
 /// What the child was doing when it failed, by its place in this list.
-const STEPS: [&str; 4] = [
-    "prepare the CLI's process",
-    "publish the CLI's record",
-    CLAIMED,
-    "execute the CLI",
-];
-const CLAIMED: &str = "claimed";
+const STEPS: [&str; 2] = ["prepare the CLI's process", "execute the CLI"];
+
+/// The byte that lets the child become the CLI. Without it, it never does.
+const GO: u8 = b'G';
 
 pub fn launch(
     spec: &AttemptSpec,
 ) -> Result<(AttemptRecord, Process, [Option<File>; 3]), EngineError> {
-    let at = |step| move |source| EngineError::Start { step, source };
-    let mut child = Child::new(spec).map_err(at(STEPS[0]))?;
+    let child = Child::new(spec).map_err(at(STEPS[0]))?;
     let pointers = |strings: &[CString]| -> Vec<*const libc::c_char> {
         strings
             .iter()
@@ -152,62 +117,61 @@ pub fn launch(
             theirs[stream] = Some(null.into());
         }
     }
-    let descriptors = theirs
-        .each_ref()
-        .map(|it| it.as_ref().map(|fd| fd.as_raw_fd()));
+    // Closed without the byte, by this program or by its death, it ends the child.
+    let (go_reader, mut go) = io::pipe()?;
     // Closed by the CLI's exec; whatever the child writes before says why there won't be one.
     let (mut status, status_writer) = io::pipe()?;
+    let [stdin, stdout, stderr] = theirs
+        .each_ref()
+        .map(|it| it.as_ref().map(|fd| fd.as_raw_fd()));
+    let (go_fd, status_fd) = (go_reader.as_raw_fd(), status_writer.as_raw_fd());
+    let descriptors = [stdin, stdout, stderr, Some(go_fd), Some(status_fd)];
 
     // SAFETY: the child only runs `become_cli`, which keeps to async-signal-safe calls and never
     // returns. Everything it points into was built above and lives in its copy of the memory.
     let pid = unsafe {
         let pid = check(libc::fork())?;
         if pid == 0 {
-            become_cli(
-                &mut child,
-                &argv,
-                &envp,
-                descriptors,
-                status_writer.as_raw_fd(),
-            );
+            become_cli(&child, &argv, &envp, descriptors, status_fd);
         }
-        pid
+        pid as u32
     };
-    drop((status_writer, theirs));
-    let mut failure = Vec::new();
-    let started = status
-        .read_to_end(&mut failure)
-        .map_err(EngineError::from)
-        .and_then(|_| match failure.as_slice() {
-            // It may also have been killed before it got as far as its record.
-            [] => match record::read(&spec.record_path) {
-                Ok(AttemptFile::Started(record)) if record.pid == pid as u32 => Ok(record),
-                Ok(_) => Err(EngineError::AttemptClaimed),
-                Err(error) => Err(at(STEPS[1])(error)),
-            },
-            [step, errno @ ..] => match STEPS[usize::from(*step)] {
-                CLAIMED => Err(EngineError::AttemptClaimed),
-                step => {
-                    let errno = errno.try_into().map_or(0, i32::from_ne_bytes);
-                    Err(at(step)(io::Error::from_raw_os_error(errno)))
-                }
-            },
-        });
-    let process = started.and_then(|record| {
-        let started = started_this_boot(&record.birth)?;
+    drop((go_reader, status_writer, theirs));
+    let started = (|| {
+        let Some(process) = os::running(pid)? else {
+            read_failure(&mut status)?;
+            return Err(at(STEPS[0])(io::ErrorKind::BrokenPipe.into()));
+        };
+        let birth = format!("{}{}", os::birth_prefix()?, process.started);
+        let record = publish(spec, pid, birth)?;
+        let sent = go.write_all(&[GO]);
+        read_failure(&mut status)?;
+        sent.map_err(at(STEPS[1]))?;
         let process = Process {
-            pid: record.pid,
-            started: started.ok_or(io::Error::from(io::ErrorKind::InvalidData))?,
+            pid,
+            started: process.started,
             contained: child.contained,
         };
         Ok((record, process, ours))
-    });
-    if process.is_err() {
+    })();
+    if started.is_err() {
         // SAFETY: it is this process's own child and wasn't collected, so the number is still its.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-        collect(pid as u32);
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        collect(pid);
     }
-    process
+    started
+}
+
+/// Wait until the child is the CLI or has ended, and report the failure it wrote, if any.
+fn read_failure(status: &mut io::PipeReader) -> Result<(), EngineError> {
+    let mut failure = Vec::new();
+    status.read_to_end(&mut failure)?;
+    let [step, errno @ ..] = failure.as_slice() else {
+        return Ok(());
+    };
+    let errno = errno.try_into().map_or(0, i32::from_ne_bytes);
+    let error = io::Error::from_raw_os_error(errno);
+    Err(at(STEPS[usize::from(*step)])(error))
 }
 
 /// The child's whole life before the CLI's.
@@ -215,17 +179,16 @@ pub fn launch(
 /// # Safety
 /// Only for the child of a fork, where nothing here may allocate, lock or panic.
 unsafe fn become_cli(
-    child: &mut Child,
+    child: &Child,
     argv: &[*const libc::c_char],
     envp: &[*const libc::c_char],
-    stdio: [Option<RawFd>; 3],
-    status: RawFd,
+    descriptors: [Option<RawFd>; 5],
+    mut status: RawFd,
 ) -> ! {
     // SAFETY: as this function's.
     unsafe {
-        let mut status = status;
         let mut step = 0;
-        let Err(error) = try_become_cli(child, argv, envp, stdio, &mut status, &mut step);
+        let Err(error) = try_become_cli(child, argv, envp, descriptors, &mut status, &mut step);
         let mut message = [step; 5];
         message[1..].copy_from_slice(&error.raw_os_error().unwrap_or(0).to_ne_bytes());
         libc::write(status, message.as_ptr().cast(), message.len());
@@ -233,17 +196,20 @@ unsafe fn become_cli(
     }
 }
 
+/// `descriptors` become 0 to 4: the CLI's three streams, the go pipe and the status pipe.
+///
 /// # Safety
 /// As [`become_cli`].
 unsafe fn try_become_cli(
-    child: &mut Child,
+    child: &Child,
     argv: &[*const libc::c_char],
     envp: &[*const libc::c_char],
-    stdio: [Option<RawFd>; 3],
+    descriptors: [Option<RawFd>; 5],
     status: &mut RawFd,
     step: &mut u8,
 ) -> io::Result<Infallible> {
-    const STATUS: RawFd = 3;
+    const GO_PIPE: RawFd = 3;
+    const STATUS: RawFd = 4;
     // SAFETY: as this function's; every pointer is to a NUL-terminated string or array in `child`.
     unsafe {
         // An ignored signal stays ignored across exec, and the caller may ignore some of them.
@@ -254,23 +220,25 @@ unsafe fn try_become_cli(
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
 
-        // First out of the way of 0 to 3, where the caller's own may be.
-        let mut moved = [None; 3];
-        for (to, from) in moved.iter_mut().zip(stdio) {
+        // First out of the way of 0 to 4, where the caller's own may be.
+        let mut moved = [None; 5];
+        for (to, from) in moved.iter_mut().zip(descriptors) {
             if let Some(from) = from {
                 *to = Some(check(libc::fcntl(from, libc::F_DUPFD_CLOEXEC, 10))?);
             }
         }
-        *status = check(libc::fcntl(*status, libc::F_DUPFD_CLOEXEC, 10))?;
-        for (stream, from) in (0..).zip(moved) {
+        *status = moved[STATUS as usize].unwrap_or(*status);
+        for (to, from) in (0..).zip(moved) {
             if let Some(from) = from {
-                check(libc::dup2(from, stream))?;
+                check(libc::dup2(from, to))?;
             }
         }
-        check(libc::dup2(*status, STATUS))?;
         *status = STATUS;
-        check(libc::fcntl(STATUS, libc::F_SETFD, libc::FD_CLOEXEC))?;
-        // Now, not at exec: a child that never gets there would hold its dead parent's lock.
+        for fd in [GO_PIPE, STATUS] {
+            check(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC))?;
+        }
+        // Now, not at exec. While this child is held it would keep its dead parent's lock, and the
+        // writing end of a go pipe, its own or another launch's, which then never reads as closed.
         os::close_from(STATUS + 1);
 
         if child.contained {
@@ -281,62 +249,13 @@ unsafe fn try_become_cli(
         }
 
         *step = 1;
-        wait_while_paused(&child.pause_before);
-        let (started, pid) = (os::own_start()?, libc::getpid());
-        write!(child.json, r#"{started}","pid":{pid}}}}}"#)?;
-        let linked = write_new(&child.temporary, &child.json)
-            .and_then(|()| check(libc::link(child.temporary.as_ptr(), child.record.as_ptr())));
-        libc::unlink(child.temporary.as_ptr());
-        if let Err(error) = linked {
-            if error.raw_os_error() == Some(libc::EEXIST) {
-                *step = 2;
-            }
-            return Err(error);
+        let mut byte = 0u8;
+        let length = libc::read(GO_PIPE, (&raw mut byte).cast(), 1);
+        if check(length as i32)? != 1 || byte != GO {
+            libc::_exit(126);
         }
-
-        *step = 3;
-        wait_while_paused(&child.pause_after);
         libc::execve(child.program.as_ptr(), argv.as_ptr(), envp.as_ptr());
         Err(io::Error::last_os_error())
-    }
-}
-
-/// Async-signal-safe.
-fn write_new(path: &CStr, bytes: &[u8]) -> io::Result<()> {
-    let flags = libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY | libc::O_CLOEXEC;
-    // SAFETY: `path` is NUL-terminated, and the kernel reads only the bytes it is given.
-    unsafe {
-        let fd = check(libc::open(path.as_ptr(), flags, 0o666))?;
-        let written = libc::write(fd, bytes.as_ptr().cast(), bytes.len());
-        let result = if written < 0 {
-            Err(io::Error::last_os_error())
-        } else if written as usize != bytes.len() {
-            Err(io::Error::from_raw_os_error(libc::ENOSPC))
-        } else {
-            check(libc::fsync(fd)).map(drop)
-        };
-        let closed = check(libc::close(fd)).map(drop);
-        result.and(closed)
-    }
-}
-
-/// Async-signal-safe.
-fn wait_while_paused(pause: &Option<[CString; 2]>) {
-    let Some([file, reached]) = pause else { return };
-    let mut text = [0u8; 16];
-    let mut rest = &mut text[..];
-    // SAFETY: `getpid` can't fail; `access` and `nanosleep` only read what they are given.
-    unsafe {
-        let _ = writeln!(rest, "{}", libc::getpid());
-        let unused = rest.len();
-        let _ = write_new(reached, &text[..text.len() - unused]);
-        let interval = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 5_000_000,
-        };
-        while libc::access(file.as_ptr(), libc::F_OK) == 0 {
-            libc::nanosleep(&interval, std::ptr::null_mut());
-        }
     }
 }
 
@@ -377,8 +296,9 @@ impl Process {
         }))
     }
 
-    pub fn stop(&self) -> io::Result<()> {
-        os::signal(self.pid, self.started, libc::SIGINT).map(drop)
+    pub fn stop(&self) -> Result<(), EngineError> {
+        os::signal(self.pid, self.started, libc::SIGINT)?;
+        Ok(())
     }
 
     /// `None` when it still runs.
@@ -388,15 +308,18 @@ impl Process {
             tree.grow()?;
         }
         drop(stdin);
+        let mut looked = Instant::now();
         let mut exit = poll(grace, || {
             let exit = self.exited()?;
-            // Every time: once the CLI has exited, nothing leads to a tool it started meanwhile.
-            if self.contained {
+            // Once the CLI has exited, nothing leads to a tool it started meanwhile.
+            if self.contained && looked.elapsed() >= LOOK_INTERVAL {
                 tree.grow()?;
+                looked = Instant::now();
             }
             Ok(exit)
         })?;
         if self.contained {
+            // This looks once more before it kills anything.
             tree.kill()?;
             exit = poll(KILL_WAIT, || self.exited())?;
         }
@@ -510,17 +433,13 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
     };
     let contained = record.mode == LaunchMode::Contained;
     let mut tree = Tree::new(record.pid, started);
-    let mut cli_was_alive = false;
-    let gone = poll(timeout, || {
-        if os::running(record.pid)?.is_none_or(|it| it.started != started) {
-            return Ok(Some(()));
-        }
-        cli_was_alive = true;
-        if contained {
-            tree.kill()?;
-        }
-        Ok(None)
-    })?;
+    let cli_runs =
+        || Ok::<_, io::Error>(os::running(record.pid)?.is_some_and(|it| it.started == started));
+    let cli_was_alive = cli_runs()?;
+    if cli_was_alive && contained {
+        tree.kill()?;
+    }
+    let gone = poll(timeout, || Ok((!cli_runs()?).then_some(())))?;
     if gone.is_none() {
         return Ok(CleanupOutcome::Blocked(BlockedProcess {
             pid: record.pid,
@@ -556,53 +475,4 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
         leftovers,
         leftovers_may_be_incomplete,
     })
-}
-
-// --- Locks and daemons ---
-
-pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
-    OpenOptions::new().append(true).create(create).open(path)
-}
-
-pub fn try_lock(file: &File) -> io::Result<bool> {
-    match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
-pub fn detach(
-    image: &Path,
-    args: &[OsString],
-    env: &[(OsString, OsString)],
-    log: Option<&Path>,
-) -> io::Result<()> {
-    if os::start_service(image, args, env, log) {
-        return Ok(());
-    }
-    let mut command = Command::new(image);
-    command
-        .args(args)
-        .env_clear()
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(match log {
-            Some(log) => Stdio::from(open_shared(log, true)?),
-            None => Stdio::null(),
-        });
-    // SAFETY: only async-signal-safe calls. The first child leaves at once, and the second goes on
-    // to exec; its failure still reaches `spawn` through the pipe both inherited.
-    unsafe {
-        command.pre_exec(|| {
-            check(libc::setsid())?;
-            if check(libc::fork())? > 0 {
-                libc::_exit(0);
-            }
-            Ok(())
-        });
-    }
-    command.spawn()?.wait().map(drop)
 }

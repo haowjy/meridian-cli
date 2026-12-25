@@ -1,7 +1,5 @@
 use super::RunningProcess;
-use std::ffi::OsString;
 use std::io;
-use std::path::Path;
 use std::ptr::null_mut;
 
 /// From `<sys/proc_info.h>`; the libc crate doesn't have it.
@@ -12,7 +10,7 @@ pub fn birth_prefix() -> io::Result<String> {
     Ok(String::new())
 }
 
-/// Async-signal-safe. An error means that no such process runs, or that it is another user's.
+/// An error means that no such process runs, or that it is another user's.
 fn info(pid: i32) -> io::Result<libc::proc_bsdinfo> {
     // SAFETY: the kernel writes at most the size it is given into `info`, which is plain data.
     unsafe {
@@ -28,12 +26,6 @@ fn info(pid: i32) -> io::Result<libc::proc_bsdinfo> {
 
 fn start(info: &libc::proc_bsdinfo) -> u64 {
     info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
-}
-
-/// When this process was born. Async-signal-safe.
-pub fn own_start() -> io::Result<u64> {
-    // SAFETY: `getpid` can't fail.
-    Ok(start(&info(unsafe { libc::getpid() })?))
 }
 
 /// `None` when no process of this user with that number runs. A zombie runs nothing, and the
@@ -147,14 +139,4 @@ pub fn signal(pid: u32, started: u64, signal: i32) -> io::Result<bool> {
 /// Async-signal-safe.
 pub fn close_from(first: i32) {
     super::close_each_from(first);
-}
-
-/// macOS has no service manager a daemon should be handed to.
-pub fn start_service(
-    _: &Path,
-    _: &[OsString],
-    _: &[(OsString, OsString)],
-    _: Option<&Path>,
-) -> bool {
-    false
 }

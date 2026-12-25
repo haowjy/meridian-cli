@@ -1,5 +1,5 @@
-//! What differs between the systems. Each side offers `launch`, `cleanup`, `Process`,
-//! `open_shared`, `try_lock` and `detach`; nothing outside this module asks which system it is on.
+//! What differs between the systems. Each side offers `launch`, `cleanup` and `Process`;
+//! nothing outside this module asks which system it is on.
 
 #[cfg(unix)]
 mod unix;
@@ -11,8 +11,11 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
-use std::ffi::OsString;
-use std::io;
+use crate::record::{AttemptFile, AttemptRecord, PublishResult, publish_once};
+use crate::{AttemptSpec, EngineError};
+use std::fs::File;
+use std::io::{self, Write};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// How long something killed gets to disappear.
@@ -33,14 +36,42 @@ fn poll<T>(
     }
 }
 
-/// Where the gate holds a launch still: while the file this variable names exists. Debug builds only.
-fn pause_file(variable: &str) -> Option<OsString> {
-    if cfg!(debug_assertions) {
-        std::env::var_os(variable)
-    } else {
-        None
-    }
+fn at(step: &'static str) -> impl FnOnce(io::Error) -> EngineError {
+    move |source| EngineError::Start { step, source }
 }
 
-const PAUSE_BEFORE_PUBLISH: &str = "MERIDIAN_ENGINE_PAUSE_BEFORE_PUBLISH";
-const PAUSE_AFTER_PUBLISH: &str = "MERIDIAN_ENGINE_PAUSE_AFTER_PUBLISH";
+/// Record a process that exists but is held before the CLI's own code. The caller lets it go only
+/// if this succeeds, and the process ends without running anything if the caller dies first.
+fn publish(spec: &AttemptSpec, pid: u32, birth: String) -> Result<AttemptRecord, EngineError> {
+    wait_while_paused("MERIDIAN_ENGINE_PAUSE_BEFORE_PUBLISH", pid)?;
+    let record = AttemptRecord {
+        attempt_id: spec.attempt_id.clone(),
+        mode: spec.mode,
+        pid,
+        birth,
+    };
+    let published = publish_once(&spec.record_path, &AttemptFile::Started(record.clone()))
+        .map_err(at("publish the CLI's record"))?;
+    if let PublishResult::Lost(_) = published {
+        return Err(EngineError::AttemptClaimed);
+    }
+    wait_while_paused("MERIDIAN_ENGINE_PAUSE_AFTER_PUBLISH", pid)?;
+    Ok(record)
+}
+
+/// Where the gate holds a launch still: while the file this variable names exists. Debug builds only.
+fn wait_while_paused(variable: &str, pid: u32) -> io::Result<()> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let Some(file) = std::env::var_os(variable).map(PathBuf::from) else {
+        return Ok(());
+    };
+    let mut reached = file.clone().into_os_string();
+    reached.push(".reached");
+    writeln!(File::create(reached)?, "{pid}")?;
+    while file.exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}

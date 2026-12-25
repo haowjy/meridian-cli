@@ -4,12 +4,14 @@
 //! Run with: `cargo test --locked --test live_clis -- --ignored --nocapture`
 
 use meridian_engine::{
-    AttemptSpec, CleanupOutcome, LaunchMode, cleanup_attempt, resolve_executable, start_cli,
+    AttemptSpec, CleanupOutcome, CliStdio, LaunchMode, RunningCli, cleanup_attempt,
+    resolve_executable, start_cli,
 };
 use std::ffi::OsString;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const OS: &str = std::env::consts::OS;
@@ -125,7 +127,7 @@ fn live_version_resolve_and_contain_all_installed_clis() {
             println!("[LIVE {OS}] {label}: not installed, skipped");
             continue;
         };
-        let resolved = resolve_executable(&found).unwrap_or_else(|e| {
+        let resolved = resolve_executable(&found, None).unwrap_or_else(|e| {
             panic!("{label} ({}) failed to resolve: {e}", found.display());
         });
         println!(
@@ -136,7 +138,7 @@ fn live_version_resolve_and_contain_all_installed_clis() {
         );
         let attempt_id = format!("live-ver-{label}");
         let record_path = dir.path().join(format!("{attempt_id}.json"));
-        let mut cli = start_cli(AttemptSpec {
+        let (mut cli, stdio) = start_cli(AttemptSpec {
             attempt_id: attempt_id.clone(),
             record_path: record_path.clone(),
             program: found,
@@ -150,10 +152,10 @@ fn live_version_resolve_and_contain_all_installed_clis() {
         })
         .unwrap();
         let mut out = String::new();
-        if let Some(mut stdout) = cli.take_stdout() {
+        if let Some(mut stdout) = stdio.stdout {
             let _ = stdout.read_to_string(&mut out);
         }
-        let exit = cli.end(Duration::from_secs(10)).unwrap();
+        let exit = cli.end(None, Duration::from_secs(10)).unwrap();
         assert_eq!(exit.code, Some(0), "{label} --version failed: {exit:?}");
         let cleanup = cleanup_attempt(&attempt_id, &record_path, Duration::from_secs(5)).unwrap();
         assert!(
@@ -176,6 +178,70 @@ fn live_version_resolve_and_contain_all_installed_clis() {
     assert!(tested > 0, "no real CLIs found on PATH");
 }
 
+/// Read a stream to its end on a thread of its own, so that the CLI never blocks on a full pipe.
+fn drain(stream: Option<File>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(mut stream) = stream {
+            let _ = stream.read_to_string(&mut text);
+        }
+        text
+    })
+}
+
+/// Start a CLI whose prompt makes it run a long command, and wait for that command's PID.
+fn start_long_command(
+    attempt_id: &str,
+    dir: &Path,
+    program: &Path,
+    args: Vec<OsString>,
+    pid_file: &Path,
+) -> (RunningCli, u32) {
+    let (mut cli, stdio) = start_cli(AttemptSpec {
+        attempt_id: attempt_id.to_owned(),
+        record_path: dir.join("attempt.json"),
+        program: program.to_owned(),
+        args,
+        cwd: Some(dir.to_owned()),
+        env: current_env(),
+        mode: LaunchMode::Contained,
+        stdin_piped: true,
+        stdout_piped: true,
+        stderr_piped: true,
+    })
+    .unwrap();
+    let CliStdio {
+        stdin,
+        stdout,
+        stderr,
+    } = stdio;
+    let (stdout, stderr) = (drain(stdout), drain(stderr));
+    // `claude -p` and `codex exec` read their stdin to its end first.
+    drop(stdin);
+    let Some(tool_pid) = wait_for_pid_file(pid_file, Duration::from_secs(45)) else {
+        let _ = cli.end(None, Duration::from_secs(2));
+        let (stdout, stderr) = (stdout.join().unwrap(), stderr.join().unwrap());
+        panic!("{attempt_id}: no tool PID file.\nstdout: {stdout}\nstderr: {stderr}");
+    };
+    assert!(pid_alive(tool_pid), "{attempt_id}: tool already dead");
+    (cli, tool_pid)
+}
+
+/// A command that writes its PID and then runs for a minute, in quotes every shell here reads alike:
+/// Bash, zsh and PowerShell. Node takes forward slashes on Windows, where a shell may eat the others.
+fn long_command(pid_file: &Path) -> String {
+    let pid_file = pid_file.display().to_string();
+    let pid_file = if cfg!(windows) {
+        pid_file.replace('\\', "/")
+    } else {
+        pid_file
+    };
+    format!(
+        "node -e \"require('fs').writeFileSync(process.argv[1], String(process.pid)); \
+         setTimeout(()=>{{}}, 60000)\" \"{pid_file}\""
+    )
+}
+
 fn run_long_command_scenarios(
     label: &str,
     program: PathBuf,
@@ -186,53 +252,11 @@ fn run_long_command_scenarios(
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_end.pid");
         let attempt_id = format!("live-{label}-end");
-        let record_path = dir.path().join("attempt.json");
-        let mut cli = start_cli(AttemptSpec {
-            attempt_id: attempt_id.clone(),
-            record_path: record_path.clone(),
-            program: program.clone(),
-            args: make_args(&pid_file),
-            cwd: Some(dir.path().to_path_buf()),
-            env: current_env(),
-            mode: LaunchMode::Contained,
-            stdin_piped: true,
-            stdout_piped: true,
-            stderr_piped: true,
-        })
-        .unwrap();
+        let args = make_args(&pid_file);
+        let (mut cli, tool_pid) =
+            start_long_command(&attempt_id, dir.path(), &program, args, &pid_file);
         let cli_pid = cli.record().pid;
-        // Drain stdout/stderr on background threads so the CLI never blocks on pipe buffers.
-        let mut out_rx = cli.take_stdout();
-        let mut err_rx = cli.take_stderr();
-        let t_out = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(ref mut f) = out_rx {
-                let _ = f.read_to_string(&mut s);
-            }
-            s
-        });
-        let t_err = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(ref mut f) = err_rx {
-                let _ = f.read_to_string(&mut s);
-            }
-            s
-        });
-        // Close stdin immediately for non-interactive -p / exec CLIs.
-        drop(cli.take_stdin());
-
-        let tool_pid = wait_for_pid_file(&pid_file, Duration::from_secs(45));
-        if tool_pid.is_none() {
-            let _ = cli.end(Duration::from_secs(2));
-            let o = t_out.join().unwrap_or_default();
-            let e = t_err.join().unwrap_or_default();
-            panic!(
-                "[LIVE {OS}] {label} Scenario A: tool PID file never appeared.\nstdout: {o}\nstderr: {e}"
-            );
-        }
-        let tool_pid = tool_pid.unwrap();
-        assert!(pid_alive(tool_pid), "{label} tool {tool_pid} already dead");
-        let exit = cli.end(Duration::from_secs(2)).unwrap();
+        let exit = cli.end(None, Duration::from_secs(2)).unwrap();
         let cli_gone = wait_pid_gone(cli_pid, Duration::from_secs(5));
         let tool_gone = wait_pid_gone(tool_pid, Duration::from_secs(5));
         println!(
@@ -245,6 +269,56 @@ fn run_long_command_scenarios(
         assert!(tool_gone, "{label} tool {tool_pid} survived end()");
     }
 
+    // Scenario B (Windows): kill the program that holds the job -> the job takes CLI and tool along.
+    #[cfg(windows)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("tool_owner.pid");
+        let attempt_id = format!("live-{label}-owner");
+        let record_path = dir.path().join("attempt.json");
+        let mut owner = std::process::Command::new(env!("CARGO_BIN_EXE_fake_cli"))
+            .arg("run-owner")
+            .arg(&record_path)
+            .arg(&attempt_id)
+            .arg(&program)
+            .args(make_args(&pid_file))
+            .current_dir(dir.path())
+            .spawn()
+            .unwrap();
+        let tool_pid = wait_for_pid_file(&pid_file, Duration::from_secs(45));
+        let record = meridian_engine::read_attempt(&record_path);
+        let running = tool_pid.is_some_and(pid_alive);
+        owner.kill().unwrap();
+        owner.wait().unwrap();
+        let tool_pid = tool_pid.expect("Scenario B: tool PID file never appeared");
+        assert!(running, "{label} tool {tool_pid} already dead");
+        let Ok(meridian_engine::AttemptFile::Started(record)) = record else {
+            panic!("Scenario B: no record of the CLI: {record:?}");
+        };
+        let cli_gone = wait_pid_gone(record.pid, Duration::from_secs(5));
+        let tool_gone = wait_pid_gone(tool_pid, Duration::from_secs(5));
+        let outcome = cleanup_attempt(&attempt_id, &record_path, Duration::from_secs(5)).unwrap();
+        println!(
+            "[LIVE {OS}] {label} Scenario B (kill the job's owner): cli_pid={} gone={cli_gone}, tool_pid={tool_pid} gone={tool_gone}, cleanup={outcome:?}",
+            record.pid
+        );
+        if !tool_gone {
+            hard_kill(tool_pid);
+        }
+        assert!(cli_gone, "{label} CLI survived its job's owner");
+        assert!(
+            tool_gone,
+            "{label} tool {tool_pid} survived its job's owner"
+        );
+        assert!(matches!(
+            outcome,
+            CleanupOutcome::Clean {
+                cli_was_alive: false,
+                ..
+            }
+        ));
+    }
+
     // Scenario B (Unix): Hard-kill CLI alone while long tool runs -> tool keeps running,
     // cleanup_attempt returns Clean and lists tool via MERIDIAN_ATTEMPT_ID without killing it.
     #[cfg(unix)]
@@ -253,40 +327,10 @@ fn run_long_command_scenarios(
         let pid_file = dir.path().join("tool_kill.pid");
         let attempt_id = format!("live-{label}-hardkill");
         let record_path = dir.path().join("attempt.json");
-        let mut cli = start_cli(AttemptSpec {
-            attempt_id: attempt_id.clone(),
-            record_path: record_path.clone(),
-            program,
-            args: make_args(&pid_file),
-            cwd: Some(dir.path().to_path_buf()),
-            env: current_env(),
-            mode: LaunchMode::Contained,
-            stdin_piped: true,
-            stdout_piped: true,
-            stderr_piped: true,
-        })
-        .unwrap();
+        let args = make_args(&pid_file);
+        let (cli, tool_pid) =
+            start_long_command(&attempt_id, dir.path(), &program, args, &pid_file);
         let cli_pid = cli.record().pid;
-        let mut out_rx = cli.take_stdout();
-        let mut err_rx = cli.take_stderr();
-        let _t_out = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(ref mut f) = out_rx {
-                let _ = f.read_to_string(&mut s);
-            }
-            s
-        });
-        let _t_err = std::thread::spawn(move || {
-            let mut s = String::new();
-            if let Some(ref mut f) = err_rx {
-                let _ = f.read_to_string(&mut s);
-            }
-            s
-        });
-        drop(cli.take_stdin());
-
-        let tool_pid = wait_for_pid_file(&pid_file, Duration::from_secs(45))
-            .expect("Scenario B: tool PID file never appeared");
         // Hard-kill ONLY the CLI process itself and reap it directly (without running end(),
         // which would kill its descendants). Forget `cli` so Drop doesn't waitpid/kill again.
         hard_kill(cli_pid);
@@ -330,7 +374,7 @@ fn run_long_command_scenarios(
                     if cfg!(target_os = "linux") {
                         assert!(
                             found,
-                            "on Linux, MERIDIAN_ATTEMPT_ID must find the surviving python3 tool {tool_pid}; leftovers={leftovers:?}"
+                            "on Linux, MERIDIAN_ATTEMPT_ID must find the surviving tool {tool_pid}; leftovers={leftovers:?}"
                         );
                     } else if cfg!(target_os = "macos") {
                         assert!(
@@ -359,8 +403,8 @@ fn live_claude_long_command_end_and_hard_kill() {
     };
     run_long_command_scenarios("claude", program, |pid_file| {
         let prompt = format!(
-            "Run this exact command using Bash right now and do not explain: python3 -c \"import os,time; open(r'{}','w').write(str(os.getpid())); time.sleep(60)\"",
-            pid_file.display()
+            "Run this exact command using Bash right now and do not explain: {}",
+            long_command(pid_file)
         );
         vec![
             "-p".into(),
@@ -388,8 +432,8 @@ fn live_codex_long_command_end_and_hard_kill() {
     };
     run_long_command_scenarios("codex", program, |pid_file| {
         let prompt = format!(
-            "Run this exact shell command right now: python3 -c \"import os,time; open(r'{}','w').write(str(os.getpid())); time.sleep(60)\"",
-            pid_file.display()
+            "Run this exact shell command right now: {}",
+            long_command(pid_file)
         );
         vec![
             "exec".into(),
@@ -400,4 +444,62 @@ fn live_codex_long_command_end_and_hard_kill() {
             prompt.into(),
         ]
     });
+}
+
+#[test]
+#[ignore = "live: runs a real OpenCode server (zero tokens)"]
+fn live_opencode_serve_stdio() {
+    let names: &[&str] = if cfg!(windows) {
+        &["opencode.exe", "opencode.cmd"]
+    } else {
+        &["opencode"]
+    };
+    let Some(program) = find_on_path(names) else {
+        println!("[LIVE {OS}] opencode not installed, skipping");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let record_path = dir.path().join("attempt.json");
+    let mut env = current_env();
+    env.retain(|(name, _)| name != "OPENCODE_SERVER_PASSWORD");
+    env.push(("OPENCODE_SERVER_PASSWORD".into(), "test-pw".into()));
+    let (mut cli, mut stdio) = start_cli(AttemptSpec {
+        attempt_id: "live-opencode-serve".into(),
+        record_path: record_path.clone(),
+        program,
+        args: ["serve", "--stdio", "--port", "0"].map(Into::into).to_vec(),
+        cwd: Some(dir.path().to_path_buf()),
+        env,
+        mode: LaunchMode::Contained,
+        stdin_piped: true,
+        stdout_piped: true,
+        stderr_piped: true,
+    })
+    .unwrap();
+    let stderr = drain(stdio.stderr.take());
+    // The thread keeps reading after the line, so that the server can go on writing.
+    let (found, line) = std::sync::mpsc::channel();
+    let stdout = BufReader::new(stdio.stdout.take().unwrap());
+    let reader = std::thread::spawn(move || {
+        for line in stdout.lines().map_while(Result::ok) {
+            if line.contains("\"url\"") {
+                let _ = found.send(line);
+            }
+        }
+    });
+    let line = line.recv_timeout(Duration::from_secs(30));
+    let start = Instant::now();
+    let exit = cli.end(stdio.stdin.take(), Duration::from_secs(5)).unwrap();
+    let took = start.elapsed();
+    reader.join().unwrap();
+    let stderr = stderr.join().unwrap();
+    println!("[LIVE {OS}] opencode serve: {line:?}, then {exit:?} in {took:?}");
+    assert!(line.is_ok(), "no line with a url; stderr: {stderr}");
+    assert_eq!((exit.code, exit.signal), (Some(0), None), "{stderr}");
+    let cleanup =
+        cleanup_attempt("live-opencode-serve", &record_path, Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(cleanup, CleanupOutcome::Clean { .. }),
+        "{cleanup:?}"
+    );
 }

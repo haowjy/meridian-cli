@@ -1,26 +1,21 @@
-use super::{KILL_WAIT, PAUSE_AFTER_PUBLISH, PAUSE_BEFORE_PUBLISH, pause_file, poll};
-use crate::record::{AttemptFile, AttemptRecord, PublishResult, publish_once};
+use super::{KILL_WAIT, at, poll, publish};
+use crate::record::AttemptRecord;
 use crate::{
     AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError, ExitOutcome, LaunchMode,
 };
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_LOCK_VIOLATION, FILETIME, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HANDLE_FLAG_INHERIT,
+    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, SYNCHRONIZE,
-};
-use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -28,9 +23,9 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
-    CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
-    GetExitCodeProcess, GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+    GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_CREATION_FLAGS,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
@@ -181,7 +176,7 @@ struct Creation<'a> {
     /// The only handles the process inherits. All different: Windows refuses one listed twice.
     stdio: [OwnedHandle; 3],
     /// The job the process is in from the moment it exists.
-    job: Option<&'a Job>,
+    job: &'a Job,
     flags: PROCESS_CREATION_FLAGS,
 }
 
@@ -192,7 +187,7 @@ impl Creation<'_> {
         let env = environment_block(self.env)?;
         let cwd = self.cwd.map(wide).transpose()?;
         let stdio = self.stdio.each_ref().map(|it| it.as_raw_handle());
-        let job = self.job.map(|job| job.0.as_raw_handle());
+        let job = self.job.0.as_raw_handle();
         // SAFETY: every pointer handed over (the attribute buffer, the handle values, the strings)
         // outlives `CreateProcessW` and the attribute list. The returned handles are new.
         unsafe {
@@ -218,10 +213,8 @@ impl Creation<'_> {
             let result = (|| {
                 let handles = PROC_THREAD_ATTRIBUTE_HANDLE_LIST;
                 set(handles, stdio.as_ptr().cast(), size_of_val(&stdio))?;
-                if let Some(job) = &job {
-                    let jobs = PROC_THREAD_ATTRIBUTE_JOB_LIST;
-                    set(jobs, (job as *const HANDLE).cast(), size_of::<HANDLE>())?;
-                }
+                let jobs = PROC_THREAD_ATTRIBUTE_JOB_LIST;
+                set(jobs, (&raw const job).cast(), size_of_val(&job))?;
                 let mut startup: STARTUPINFOEXW = std::mem::zeroed();
                 startup.StartupInfo.cb = size_of_val(&startup) as u32;
                 startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -269,23 +262,9 @@ fn own_stream(stream: usize) -> io::Result<OwnedHandle> {
     handle.try_clone_to_owned()
 }
 
-fn wait_while_paused(variable: &str, pid: u32) -> io::Result<()> {
-    let Some(file) = pause_file(variable).map(PathBuf::from) else {
-        return Ok(());
-    };
-    let mut reached = file.clone().into_os_string();
-    reached.push(".reached");
-    writeln!(File::create(reached)?, "{pid}")?;
-    while file.exists() {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    Ok(())
-}
-
 pub fn launch(
     spec: &AttemptSpec,
 ) -> Result<(AttemptRecord, Process, [Option<File>; 3]), EngineError> {
-    let at = |step| move |source| EngineError::Start { step, source };
     let mut ours = [None, None, None];
     let piped = [spec.stdin_piped, spec.stdout_piped, spec.stderr_piped];
     let mut stream = |stream: usize| -> io::Result<OwnedHandle> {
@@ -318,25 +297,13 @@ pub fn launch(
         env: &spec.env,
         cwd: spec.cwd.as_deref(),
         stdio,
-        job: Some(&job),
+        job: &job,
         flags: CREATE_SUSPENDED | no_window,
     }
     .create()
     .map_err(at("create the CLI's process"))?;
 
-    wait_while_paused(PAUSE_BEFORE_PUBLISH, created.pid)?;
-    let record = AttemptRecord {
-        attempt_id: spec.attempt_id.clone(),
-        mode: spec.mode,
-        pid: created.pid,
-        birth: birth(&created.process)?,
-    };
-    let published = publish_once(&spec.record_path, &AttemptFile::Started(record.clone()))
-        .map_err(at("publish the CLI's record"))?;
-    if let PublishResult::Lost(_) = published {
-        return Err(EngineError::AttemptClaimed);
-    }
-    wait_while_paused(PAUSE_AFTER_PUBLISH, created.pid)?;
+    let record = publish(spec, created.pid, birth(&created.process)?)?;
     // SAFETY: the thread's handle is open.
     if unsafe { ResumeThread(created.thread.as_raw_handle()) } == u32::MAX {
         return Err(at("run the CLI")(io::Error::last_os_error()));
@@ -419,11 +386,9 @@ impl Process {
         }))
     }
 
-    pub fn stop(&self) -> io::Result<()> {
-        match &self.job {
-            Some(job) => job.terminate(),
-            None => terminate(&self.process),
-        }
+    pub fn stop(&self) -> Result<(), EngineError> {
+        let job = self.job.as_ref().ok_or(EngineError::PrimaryNotStoppable)?;
+        Ok(job.terminate()?)
     }
 
     /// `None` when it still runs.
@@ -491,65 +456,4 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
         // Only a primary's tools can outlive it, and nothing here looks for them.
         leftovers_may_be_incomplete: !contained,
     })
-}
-
-// --- Locks and daemons ---
-
-pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(create)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .open(path)
-}
-
-/// Locks one byte far past any content, because Windows keeps others from reading a locked range.
-pub fn try_lock(file: &File) -> io::Result<bool> {
-    const OFFSET: u64 = u64::MAX - 2;
-    let mut overlapped = OVERLAPPED {
-        Internal: 0,
-        InternalHigh: 0,
-        Anonymous: OVERLAPPED_0 {
-            Anonymous: OVERLAPPED_0_0 {
-                Offset: OFFSET as u32,
-                OffsetHigh: (OFFSET >> 32) as u32,
-            },
-        },
-        hEvent: null_mut(),
-    };
-    let flags = LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY;
-    // SAFETY: the handle is open for synchronous I/O, so `overlapped` isn't used after the call.
-    let locked =
-        check(unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &mut overlapped) });
-    match locked {
-        Ok(()) => Ok(true),
-        Err(error) if is(&error, ERROR_LOCK_VIOLATION) => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-/// Without asking to leave the caller's job: a worker may be inside one that nothing may leave,
-/// which isn't a spawn's and doesn't end with it.
-pub fn detach(
-    image: &Path,
-    args: &[OsString],
-    env: &[(OsString, OsString)],
-    log: Option<&Path>,
-) -> io::Result<()> {
-    let log = match log {
-        Some(log) => open_shared(log, true)?.into(),
-        None => no_stream()?,
-    };
-    Creation {
-        program: image,
-        args,
-        env,
-        cwd: None,
-        stdio: [no_stream()?, no_stream()?, log],
-        job: None,
-        flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-    }
-    .create()
-    .map(drop)
 }

@@ -8,14 +8,20 @@ use it too. Nothing uses it yet. Design: "Starting and cleaning up a CLI" in the
 - **An attempt's file is permanent.** `record.rs` links one file into place, a CLI's record or a
   cleanup's claim. Never replace, delete or write to it: a child held up for an hour still has to
   find it.
-- **Between fork and exec** (`become_cli` in `platform/unix.rs`, and what `linux.rs` and `macos.rs`
-  mark async-signal-safe) nothing may allocate, lock or panic. Build it before the fork, in `Child`.
+- **The program that starts a CLI writes its record**, on every system, while the new process is held:
+  suspended on Windows, waiting for one byte on a pipe on Unix. Only that byte lets the child exec.
+  The pipe closing without it, which a claim or the program's death does, ends the child.
+- **Between fork and exec** (`become_cli` in `platform/unix.rs`, and what else is marked
+  async-signal-safe) nothing may allocate, lock or panic. Build it before the fork, in `Child`.
 - **The child closes every descriptor itself**, right after the fork. Close-on-exec is too late: a
-  child held before its exec would keep its dead worker's lock.
+  held child would keep its dead worker's lock, and the writing end of its own go pipe or of another
+  launch's, whose child would then wait forever.
 - **A PID is only used with its start time**, and is checked again just before each signal.
 - **Tools aren't in the CLI's process group.** Claude and Codex give each a session of its own, so
   they are found by parentage while the CLI lives, and by `MERIDIAN_ATTEMPT_ID` after. The second
   kind is listed and never killed.
+- **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
+  build. So a grace wait looks every 150 ms, and cleanup only while it kills.
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - On Windows the job does all of this, and only its last handle must stay in the program that owns it.
 

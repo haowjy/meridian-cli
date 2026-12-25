@@ -8,6 +8,7 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - crates/meridian/**
       - crates/meridian-engine/**
       - .github/workflows/rust-engine-step1.yml
   workflow_dispatch:

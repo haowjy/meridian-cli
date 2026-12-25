@@ -13,16 +13,15 @@ pub struct ResolvedCommand {
     pub args: Vec<OsString>,
 }
 
-/// Find the program that really runs when `program` is started; a bare name is looked up on this
-/// process's `PATH`. A program that is neither npm's `codex` nor a `.cmd` or `.bat` shim is itself.
-pub fn resolve_executable(program: &Path) -> Result<ResolvedCommand, EngineError> {
-    resolve(program, std::env::var_os("PATH").as_deref())
-}
-
-pub(crate) fn resolve(
+/// Find the program that really runs when `program` is started. A bare name is looked up on `path`,
+/// or on this process's `PATH` without one. A program that is neither npm's `codex` nor a `.cmd` or
+/// `.bat` shim is itself.
+pub fn resolve_executable(
     program: &Path,
-    search: Option<&OsStr>,
+    path: Option<&OsStr>,
 ) -> Result<ResolvedCommand, EngineError> {
+    let own = std::env::var_os("PATH");
+    let search = path.or(own.as_deref());
     find(program, search)
         .ok_or_else(|| "it isn't an executable file".to_owned())
         .and_then(|found| {

@@ -8,11 +8,10 @@ mod platform;
 mod record;
 mod resolve;
 
-pub use record::{
-    AttemptFile, AttemptRecord, ClaimRecord, PublishResult, publish_once, read as read_attempt,
-};
+pub use record::{AttemptFile, AttemptRecord, read as read_attempt};
 pub use resolve::{ResolvedCommand, resolve_executable};
 
+use record::{ClaimRecord, PublishResult, publish_once};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -41,7 +40,7 @@ pub struct AttemptSpec {
     /// Never used before, and never again.
     pub attempt_id: String,
     pub record_path: PathBuf,
-    /// Resolved as [`resolve_executable`] does, a bare name on `env`'s `PATH`.
+    /// Resolved as [`resolve_executable`] does, on `env`'s `PATH` if it has one.
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: Option<PathBuf>,
@@ -71,6 +70,8 @@ pub enum EngineError {
     StillRunning {
         pid: u32,
     },
+    /// Windows can only end a CLI, never interrupt it, and a primary is its person's to end.
+    PrimaryNotStoppable,
     /// The file at the record's path belongs to another attempt.
     WrongAttempt {
         found: String,
@@ -91,6 +92,9 @@ impl fmt::Display for EngineError {
             }
             Self::Start { step, source } => write!(f, "couldn't {step}: {source}"),
             Self::StillRunning { pid } => write!(f, "process {pid} is still running"),
+            Self::PrimaryNotStoppable => {
+                write!(f, "a person's session can't be stopped on Windows")
+            }
             Self::WrongAttempt { found } => write!(f, "the record is attempt {found}'s"),
             Self::Io(error) => error.fmt(f),
         }
@@ -119,14 +123,22 @@ pub struct ExitOutcome {
 pub struct RunningCli {
     record: AttemptRecord,
     process: platform::Process,
-    stdio: [Option<File>; 3],
     ended: Option<ExitOutcome>,
 }
 
+/// This program's ends of the streams that are piped.
+#[derive(Debug)]
+pub struct CliStdio {
+    /// The CLI sees its stdin close when this is dropped. Hand it to [`RunningCli::end`].
+    pub stdin: Option<File>,
+    pub stdout: Option<File>,
+    pub stderr: Option<File>,
+}
+
 /// Start the CLI. When this returns, its record is published and its own code runs.
-pub fn start_cli(mut spec: AttemptSpec) -> Result<RunningCli, EngineError> {
+pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), EngineError> {
     let path = env_value(&spec.env, "PATH");
-    let command = resolve::resolve(&spec.program, path.as_deref())?;
+    let command = resolve_executable(&spec.program, path.as_deref())?;
     spec.program = command.program;
     spec.args.splice(0..0, command.args);
     // A CLI started from inside another attempt would otherwise carry both markers.
@@ -134,13 +146,18 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<RunningCli, EngineError> {
         .retain(|(name, _)| !same_variable(name, ATTEMPT_VARIABLE));
     spec.env
         .push((ATTEMPT_VARIABLE.into(), spec.attempt_id.clone().into()));
-    let (record, process, stdio) = platform::launch(&spec)?;
-    Ok(RunningCli {
+    let (record, process, [stdin, stdout, stderr]) = platform::launch(&spec)?;
+    let cli = RunningCli {
         record,
         process,
-        stdio,
         ended: None,
-    })
+    };
+    let stdio = CliStdio {
+        stdin,
+        stdout,
+        stderr,
+    };
+    Ok((cli, stdio))
 }
 
 impl RunningCli {
@@ -148,35 +165,26 @@ impl RunningCli {
         &self.record
     }
 
-    /// The CLI sees its stdin close when this is dropped, so [`end`](Self::end) can't close it.
-    pub fn take_stdin(&mut self) -> Option<File> {
-        self.stdio[0].take()
-    }
-
-    pub fn take_stdout(&mut self) -> Option<File> {
-        self.stdio[1].take()
-    }
-
-    pub fn take_stderr(&mut self) -> Option<File> {
-        self.stdio[2].take()
-    }
-
     /// Stop the turn of a CLI that has no message for it: an interrupt on Unix, which it may
-    /// survive, and its end on Windows.
+    /// survive, and its end on Windows. On Windows a primary is left alone instead, and this is
+    /// [`EngineError::PrimaryNotStoppable`].
     pub fn stop(&self) -> Result<(), EngineError> {
         if self.ended.is_some() {
             return Ok(());
         }
-        Ok(self.process.stop()?)
+        self.process.stop()
     }
 
-    /// Close stdin, give the CLI `grace` to exit, then kill it and the tools it left. Something must
+    /// Close `stdin`, give the CLI `grace` to exit, then kill it and the tools it left. Something must
     /// keep reading its output meanwhile, or it may block on that. A primary is only waited for.
-    pub fn end(&mut self, grace: Duration) -> Result<ExitOutcome, EngineError> {
+    pub fn end(
+        &mut self,
+        stdin: Option<File>,
+        grace: Duration,
+    ) -> Result<ExitOutcome, EngineError> {
         if let Some(outcome) = &self.ended {
             return Ok(outcome.clone());
         }
-        let stdin = self.stdio[0].take();
         let outcome = self.process.end(stdin, grace)?;
         let outcome = outcome.ok_or(EngineError::StillRunning {
             pid: self.record.pid,
@@ -197,7 +205,7 @@ impl RunningCli {
 impl Drop for RunningCli {
     fn drop(&mut self) {
         if self.record.mode == LaunchMode::Contained {
-            let _ = self.end(Duration::ZERO);
+            let _ = self.end(None, Duration::ZERO);
         }
     }
 }
@@ -273,46 +281,6 @@ pub fn cleanup_attempt(
         AttemptFile::Claimed(_) => Ok(CleanupOutcome::ClaimedNeverRan),
         AttemptFile::Started(record) => Ok(platform::cleanup(&record, wait_timeout)?),
     }
-}
-
-/// An exclusive lock on a file, held as long as this program lives. No child ever holds it.
-#[derive(Debug)]
-pub struct WorkerLock {
-    _file: File,
-}
-
-impl WorkerLock {
-    /// Create the file if needed and lock it. `None` when another program holds it.
-    pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
-        let file = platform::open_shared(path, true)?;
-        Ok(platform::try_lock(&file)?.then_some(Self { _file: file }))
-    }
-
-    /// Whether nobody holds the lock. It takes the lock for an instant to find out.
-    pub fn is_free(path: &Path) -> io::Result<bool> {
-        match platform::open_shared(path, false) {
-            Ok(file) => platform::try_lock(&file),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error),
-        }
-    }
-}
-
-/// Start a daemon outside the tree of whoever starts it, with this environment (on Linux, a
-/// transient systemd user service also inherits the user service manager's environment).
-/// Never call it from inside a contained CLI on Windows: the daemon would die with that CLI's job.
-pub fn detach_daemon(
-    image: &Path,
-    args: &[OsString],
-    env: &[(OsString, OsString)],
-    stderr_log: Option<&Path>,
-) -> Result<(), EngineError> {
-    let image = std::path::absolute(image)?;
-    let log = stderr_log.map(std::path::absolute).transpose()?;
-    platform::detach(&image, args, env, log.as_deref()).map_err(|source| EngineError::Start {
-        step: "start the daemon",
-        source,
-    })
 }
 
 fn same_variable(name: &OsStr, wanted: &str) -> bool {

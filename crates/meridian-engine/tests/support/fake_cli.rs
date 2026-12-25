@@ -1,11 +1,9 @@
 //! Every process the gate starts, one mode each, so that the gate needs no shell and is the same on
 //! every system. Each ends by itself within `LIFETIME`, so a failed gate leaves nothing behind.
 
-use meridian_engine::{
-    AttemptSpec, LaunchMode, WorkerLock, cleanup_attempt, detach_daemon, start_cli,
-};
+use meridian_engine::{AttemptSpec, EngineError, LaunchMode, cleanup_attempt, start_cli};
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit, id};
@@ -54,6 +52,12 @@ fn main() {
                 live_until(&path(1));
             }
         }
+        "run-two-launches" => two_launches(&args),
+        "run-owner" => {
+            let spec = spec(&path(1), &text(2), path(3), &args[4..]);
+            let _cli = start_cli(spec).expect("start the CLI");
+            std::thread::sleep(4 * LIFETIME);
+        }
         "run-worker" => worker(&path(1), &path(2), &text(3), &text(4), &args[5..]),
         "run-cleanup" => {
             say("CLEANING");
@@ -61,8 +65,6 @@ fn main() {
             let outcome = cleanup_attempt(&text(2), &path(1), timeout);
             say(&format!("CLEANED {outcome:?}"));
         }
-        "daemon" => daemon(&path(1), &text(2)),
-        "daemon-worker" => daemon_worker(&path(1)),
         mode => panic!("unknown mode {mode}"),
     }
 }
@@ -144,85 +146,83 @@ fn lead(command: &mut Command, args: &[OsString]) {
     }
 }
 
-/// Holds the lock and starts this program as a CLI, whose environment is every variable of the
-/// worker's named `CLI_<name>`. Passes on the CLI's first line, then waits to be killed.
+/// The CLI's environment is this program's own, where a variable named `CLI_<name>` is `<name>`.
+fn spec(record: &Path, attempt: &str, program: PathBuf, args: &[OsString]) -> AttemptSpec {
+    let env = std::env::vars_os().map(|(name, value)| {
+        let passed_on = name.to_str().and_then(|it| it.strip_prefix("CLI_"));
+        (passed_on.map_or(name.clone(), OsString::from), value)
+    });
+    AttemptSpec {
+        attempt_id: attempt.to_owned(),
+        record_path: record.to_owned(),
+        program,
+        args: args.to_vec(),
+        cwd: None,
+        env: env.collect(),
+        mode: LaunchMode::Contained,
+        stdin_piped: false,
+        stdout_piped: false,
+        stderr_piped: false,
+    }
+}
+
+/// Holds the lock and starts this program as a CLI. Passes on the CLI's first line, then waits to be
+/// killed.
 fn worker(lock: &Path, record: &Path, attempt: &str, mode: &str, args: &[OsString]) {
     // The child reuses the lowest descriptors, so a lock on one of those would be let go by luck.
     let image = std::env::current_exe().expect("this program");
     let _low = [(); 8].map(|()| File::open(&image).expect("open a file"));
-    let _lock = WorkerLock::try_acquire(lock)
-        .expect("open the lock")
-        .expect("the lock is taken");
+    let lock = File::create(lock).expect("open the lock");
+    lock.try_lock().expect("take the lock");
     say("LOCKED");
+    let mut spec = spec(record, attempt, image, args);
     let contained = mode == "contained";
-    let env = std::env::vars_os().filter_map(|(name, value)| {
-        let name = name.to_str()?;
-        let kept = ["PATH", "SystemRoot"].contains(&name).then_some(name);
-        Some((kept.or(name.strip_prefix("CLI_"))?.into(), value))
-    });
-    let cli = start_cli(AttemptSpec {
-        attempt_id: attempt.to_owned(),
-        record_path: record.to_owned(),
-        program: image,
-        args: args.to_vec(),
-        cwd: None,
-        env: env.collect(),
-        mode: if contained {
-            LaunchMode::Contained
-        } else {
-            LaunchMode::Primary
-        },
-        stdin_piped: contained,
-        stdout_piped: contained,
-        stderr_piped: false,
-    });
-    let mut cli = cli.unwrap_or_else(|error| {
-        say(&format!("FAILED {error:?}"));
-        exit(3)
-    });
-    if let Some(stdout) = cli.take_stdout() {
-        let mut line = String::new();
-        let _ = BufReader::new(stdout).read_line(&mut line);
-        say(line.trim_end());
+    if !contained {
+        spec.mode = LaunchMode::Primary;
     }
+    (spec.stdin_piped, spec.stdout_piped) = (contained, contained);
+    launch(spec);
     std::thread::sleep(LIFETIME);
 }
 
-/// Whole or not there, for a reader that waits for it.
-fn announce(directory: &Path, name: &str) {
-    let temporary = directory.join(format!("{name}.tmp"));
-    let mut text = format!("{}\n", id());
-    text += &fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-    fs::write(&temporary, text).expect("write the announcement");
-    fs::rename(&temporary, directory.join(name)).expect("publish the announcement");
+/// Start the CLI and pass on its first line. It runs on until this program ends.
+fn launch(spec: AttemptSpec) {
+    match start_cli(spec) {
+        Ok((cli, mut stdio)) => {
+            if let Some(stdout) = stdio.stdout.take() {
+                let mut line = String::new();
+                let _ = BufReader::new(stdout).read_line(&mut line);
+                say(line.trim_end());
+            }
+            std::mem::forget((cli, stdio.stdin));
+        }
+        Err(EngineError::AttemptClaimed) => say("CLAIMED"),
+        Err(error) => panic!("couldn't start the CLI: {error:?}"),
+    }
 }
 
-fn daemon(directory: &Path, number: &str) {
-    if number == "1" {
-        let mut worker = this_program();
-        worker.arg("daemon-worker").arg(directory);
-        start_tool(&mut worker);
-    }
-    announce(directory, &format!("daemon{number}"));
-    live_until(&directory.join(format!("end-daemon{number}")));
-    // As if killed: no handler, no destructor.
-    #[cfg(unix)]
-    // SAFETY: the signal goes to this process alone.
-    unsafe {
-        libc::kill(libc::getpid(), libc::SIGKILL);
-    }
-    exit(1);
-}
-
-fn daemon_worker(directory: &Path) {
-    announce(directory, "worker");
-    live_until(&directory.join("start-daemon2"));
+/// Two threads each start a CLI at the same time. The first is held before its record is published
+/// while `<pause file 1>` exists, and then the second is started, held by `<pause file 2>` likewise.
+/// Arguments: both pause files, both records, both attempts, and the CLI's own.
+fn two_launches(args: &[OsString]) {
     let image = std::env::current_exe().expect("this program");
-    let args = ["daemon".into(), directory.into(), "2".into()];
-    let log = directory.join("daemon2.log");
-    let env: Vec<_> = std::env::vars_os().collect();
-    if directory.exists() {
-        detach_daemon(&image, &args, &env, Some(&log)).expect("start a daemon");
+    let mut launches = Vec::new();
+    for launch_number in [1, 2] {
+        let pause = Path::new(&args[launch_number]);
+        let attempt = args[launch_number + 4].to_str().expect("UTF-8");
+        let record = Path::new(&args[launch_number + 2]);
+        let mut spec = spec(record, attempt, image.clone(), &args[7..]);
+        (spec.stdin_piped, spec.stdout_piped) = (true, true);
+        // SAFETY: only Rust's own `std::env`, which locks, is used beside this.
+        unsafe { std::env::set_var("MERIDIAN_ENGINE_PAUSE_BEFORE_PUBLISH", pause) };
+        launches.push(std::thread::spawn(|| launch(spec)));
+        let reached = pause.with_added_extension("reached");
+        while pause.exists() && !reached.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
-    live_until(&directory.join("end-worker"));
+    for launch in launches {
+        launch.join().expect("a launch");
+    }
+    std::thread::sleep(LIFETIME);
 }

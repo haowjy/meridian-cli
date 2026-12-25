@@ -33,13 +33,13 @@ pub struct ClaimRecord {
 }
 
 #[derive(Debug)]
-pub enum PublishResult {
+pub(crate) enum PublishResult {
     Published,
     /// Another file was there first; this is what it says.
     Lost(AttemptFile),
 }
 
-pub fn publish_once(path: &Path, file: &AttemptFile) -> io::Result<PublishResult> {
+pub(crate) fn publish_once(path: &Path, file: &AttemptFile) -> io::Result<PublishResult> {
     let temporary = temporary_beside(path);
     let written = File::create_new(&temporary).and_then(|mut handle| {
         handle.write_all(&serde_json::to_vec(file)?)?;
@@ -63,7 +63,7 @@ pub fn read(path: &Path) -> io::Result<AttemptFile> {
 
 /// A name no process has used: one killed after linking leaves its temporary file as a second name
 /// for the record, so writing to that name again would change the record.
-pub(crate) fn temporary_beside(path: &Path) -> PathBuf {
+fn temporary_beside(path: &Path) -> PathBuf {
     static COUNT: AtomicU32 = AtomicU32::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

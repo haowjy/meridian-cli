@@ -5,9 +5,8 @@
 //! `[GATE <system>]` lines say what happened; run with `--nocapture` to see them.
 
 use meridian_engine::{
-    AttemptFile, AttemptSpec, BlockReason, CleanupOutcome, EngineError, LaunchMode, Leftover,
-    RunningCli, WorkerLock, cleanup_attempt, detach_daemon, read_attempt, resolve_executable,
-    start_cli,
+    AttemptFile, AttemptSpec, BlockReason, CleanupOutcome, CliStdio, EngineError, LaunchMode,
+    Leftover, RunningCli, cleanup_attempt, read_attempt, resolve_executable, start_cli,
 };
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -68,6 +67,23 @@ fn wait_gone(pid: u32) {
     });
 }
 
+/// Whether a child can be held still by a signal, as a system that is slow to run it would.
+const CAN_FREEZE: bool = cfg!(unix);
+
+#[cfg(unix)]
+fn freeze(pid: u32, frozen: bool) {
+    let signal = if frozen { libc::SIGSTOP } else { libc::SIGCONT };
+    // SAFETY: the signal goes to a child of the gate's own workers.
+    assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0);
+}
+
+#[cfg(windows)]
+fn freeze(_: u32, _: bool) {}
+
+fn lock_is_free(path: &Path) -> bool {
+    File::open(path).expect("the lock").try_lock().is_ok()
+}
+
 /// The numbers after `word` in the next line, which must start with it.
 fn numbers(reader: &mut impl BufRead, word: &str) -> Vec<u32> {
     let mut line = String::new();
@@ -83,7 +99,9 @@ struct Scene(tempfile::TempDir);
 
 impl Drop for Scene {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.path("pause"));
+        for pause in ["pause", "pause2"] {
+            let _ = fs::remove_file(self.path(pause));
+        }
         self.release_tools();
     }
 }
@@ -138,7 +156,7 @@ impl Scene {
     }
 
     fn start(&self, attempt: &str, mode: &[&str]) -> Result<Cli, EngineError> {
-        let mut cli = start_cli(AttemptSpec {
+        let (cli, mut stdio) = start_cli(AttemptSpec {
             attempt_id: self.id(attempt),
             record_path: self.record(attempt),
             program: FAKE_CLI.into(),
@@ -150,10 +168,15 @@ impl Scene {
             stdout_piped: true,
             stderr_piped: false,
         })?;
-        let mut stdout = BufReader::new(cli.take_stdout().expect("piped stdout"));
+        let mut stdout = BufReader::new(stdio.stdout.take().expect("piped stdout"));
         let pids = numbers(&mut stdout, "READY");
         assert_eq!(pids[0], cli.record().pid);
-        Ok(Cli { cli, stdout, pids })
+        Ok(Cli {
+            cli,
+            stdio,
+            stdout,
+            pids,
+        })
     }
 
     fn worker(&self, attempt: &str, launch: &str, mode: &[&str], pause: Option<&str>) -> Worker {
@@ -164,13 +187,7 @@ impl Scene {
             .arg(self.record(attempt))
             .args([&self.id(attempt), launch])
             .args(self.cli_args(mode));
-        for (name, value) in self.cli_env() {
-            if name.to_str().is_some_and(|it| it.starts_with("FAKE_CLI_")) {
-                let mut passed_on = OsString::from("CLI_");
-                passed_on.push(name);
-                command.env(passed_on, value);
-            }
-        }
+        self.pass_on_cli_env(&mut command);
         if let Some(pause) = pause {
             File::create(self.path("pause")).expect("the pause file");
             command.env(pause, self.path("pause"));
@@ -180,21 +197,53 @@ impl Scene {
         worker
     }
 
-    /// Start a CLI held still at `pause`, then kill its worker. Returns the held process.
-    fn paused_with_dead_worker(&self, attempt: &str, launch: &str, pause: &str) -> u32 {
-        let mut worker = self.worker(attempt, launch, &["ignore-stdin"], Some(pause));
-        let reached = self.path("pause.reached");
-        let pid = wait_for("the child to pause", || {
+    /// Not under the names themselves, or the worker would take itself for a CLI.
+    fn pass_on_cli_env(&self, command: &mut Command) {
+        for (name, value) in self.cli_env() {
+            if name.to_str().is_some_and(|it| it.starts_with("FAKE_CLI_")) {
+                let mut passed_on = OsString::from("CLI_");
+                passed_on.push(name);
+                command.env(passed_on, value);
+            }
+        }
+    }
+
+    /// The process whose launch is held by this pause file.
+    fn paused(&self, pause: &str) -> u32 {
+        let reached = self.path(&format!("{pause}.reached"));
+        let pid = wait_for("the launch to pause", || {
             let text = fs::read_to_string(&reached).ok()?;
             text.strip_suffix('\n')?.parse().ok()
         });
         assert!(alive(pid));
-        assert!(!WorkerLock::is_free(&self.path("lock")).unwrap());
+        pid
+    }
+
+    /// Start a CLI held still at `pause`, then kill its worker. Returns the held process, which is
+    /// frozen if it was to be and otherwise finds out by itself.
+    fn paused_with_dead_worker(
+        &self,
+        attempt: &str,
+        launch: &str,
+        pause: &str,
+        frozen: bool,
+    ) -> u32 {
+        let mut worker = self.worker(attempt, launch, &["ignore-stdin"], Some(pause));
+        let pid = self.paused("pause");
+        assert!(!lock_is_free(&self.path("lock")));
+        if frozen {
+            // By now it waits for its worker's word.
+            std::thread::sleep(SHORT);
+            freeze(pid, true);
+        }
         worker.kill();
-        assert!(
-            WorkerLock::is_free(&self.path("lock")).unwrap(),
-            "a paused child holds its dead worker's lock"
-        );
+        if frozen {
+            assert!(
+                lock_is_free(&self.path("lock")),
+                "a held child holds its dead worker's lock"
+            );
+            assert!(alive(pid));
+        }
         pid
     }
 
@@ -205,7 +254,10 @@ impl Scene {
     /// Nothing of the old attempt may be in the way of the next one, or run beside it.
     fn conversation_opens(&self, attempt: &str) {
         let mut next = self.start(attempt, &["normal"]).expect("the next attempt");
-        let outcome = next.cli.end(LONG).expect("end the next attempt");
+        let outcome = next
+            .cli
+            .end(next.stdio.stdin.take(), LONG)
+            .expect("end the next attempt");
         assert_eq!((outcome.code, outcome.signal), (Some(0), None));
         assert_eq!(self.lines("concurrent"), [""; 0]);
     }
@@ -213,6 +265,7 @@ impl Scene {
 
 struct Cli {
     cli: RunningCli,
+    stdio: CliStdio,
     stdout: BufReader<File>,
     pids: Vec<u32>,
 }
@@ -261,21 +314,29 @@ fn clean(outcome: CleanupOutcome) -> (bool, usize, Vec<Leftover>, bool) {
     }
 }
 
+/// Each kind of launch, with a child that runs on when its worker dies and with one that is held up.
+fn held_launches() -> impl Iterator<Item = (&'static str, bool)> {
+    let frozen = [false, true].into_iter().filter(|it| CAN_FREEZE || !it);
+    frozen.flat_map(|frozen| ["contained", "primary"].map(|launch| (launch, frozen)))
+}
+
 #[test]
-fn gate_pause_before_publish_worker_killed_claim_wins() {
-    for launch in ["contained", "primary"] {
+fn gate_worker_killed_before_publish_claim_wins() {
+    for (launch, frozen) in held_launches() {
         let scene = Scene::new();
-        let child = scene.paused_with_dead_worker("a1", launch, PAUSE_BEFORE);
+        let child = scene.paused_with_dead_worker("a1", launch, PAUSE_BEFORE, frozen);
         let first = scene.cleanup("a1", LONG);
         let second = scene.cleanup("a1", LONG);
         assert_eq!(first, CleanupOutcome::ClaimedNeverRan);
         assert_eq!(second, CleanupOutcome::ClaimedNeverRan);
-        // The old child is still held, and the conversation opens already.
+        // An old child may still be held, and the conversation opens already.
         scene.conversation_opens("a2");
-        fs::remove_file(scene.path("pause")).unwrap();
+        if frozen {
+            freeze(child, false);
+        }
         wait_gone(child);
         let started = scene.lines("started");
-        report!("{launch}, killed before the record: claimed, then released; ran {started:?}");
+        report!("{launch}, frozen={frozen}, killed before the record: claimed; ran {started:?}");
         assert!(started.iter().all(|line| line.starts_with("a2.")));
         // The claim stays: the attempt can't be started later either.
         let refused = scene.start("a1", &["normal"]).err();
@@ -285,20 +346,91 @@ fn gate_pause_before_publish_worker_killed_claim_wins() {
 }
 
 #[test]
-fn gate_pause_after_publish_before_exec_worker_killed() {
+fn gate_worker_killed_after_publish_before_go() {
+    for (launch, frozen) in held_launches() {
+        // A primary is never killed, so a frozen one would only be waited for.
+        if launch == "primary" && frozen {
+            continue;
+        }
+        let scene = Scene::new();
+        let child = scene.paused_with_dead_worker("a1", launch, PAUSE_AFTER, frozen);
+        let record = read_attempt(&scene.record("a1")).unwrap();
+        assert!(matches!(record, AttemptFile::Started(record) if record.pid == child));
+        let (was_alive, killed, leftovers, _) = clean(scene.cleanup("a1", LONG));
+        assert!(leftovers.is_empty());
+        if frozen {
+            assert_eq!((was_alive, killed), (true, 1));
+        }
+        wait_gone(child);
+        let started = scene.lines("started");
+        report!(
+            "{launch}, frozen={frozen}, killed after the record: was alive={was_alive}, killed \
+             {killed}; ran {started:?}"
+        );
+        assert!(started.is_empty());
+        scene.conversation_opens("a2");
+    }
+}
+
+/// A child that inherited the writing end of another launch's go pipe would keep that launch's child
+/// waiting after their worker is dead.
+#[test]
+fn gate_two_launches_at_once_in_one_worker() {
+    let start = |scene: &Scene| {
+        let mut command = Command::new(FAKE_CLI);
+        command
+            .arg("run-two-launches")
+            .args([scene.path("pause"), scene.path("pause2")])
+            .args([scene.record("a1"), scene.record("b1")])
+            .args([scene.id("a1"), scene.id("b1")])
+            .args(scene.cli_args(&["ignore-stdin"]));
+        scene.pass_on_cli_env(&mut command);
+        Worker::spawn(&mut command)
+    };
+
+    // The first is held and claimed while the second runs.
     let scene = Scene::new();
-    let child = scene.paused_with_dead_worker("a1", "contained", PAUSE_AFTER);
-    let record = read_attempt(&scene.record("a1")).unwrap();
-    assert!(matches!(record, AttemptFile::Started(record) if record.pid == child));
-    let (was_alive, killed, leftovers, _) = clean(scene.cleanup("a1", LONG));
-    assert!(leftovers.is_empty());
-    assert!(!alive(child));
+    File::create(scene.path("pause")).unwrap();
+    let mut worker = start(&scene);
+    let claimed = scene.paused("pause");
+    let running = numbers(&mut worker.stdout, "READY")[0];
+    assert_eq!(scene.cleanup("a1", LONG), CleanupOutcome::ClaimedNeverRan);
     fs::remove_file(scene.path("pause")).unwrap();
-    std::thread::sleep(SHORT);
+    assert_eq!(numbers(&mut worker.stdout, "CLAIMED"), [0; 0]);
+    wait_gone(claimed);
+    assert!(alive(running));
+    worker.kill();
+    let _ = clean(scene.cleanup("b1", LONG));
     let started = scene.lines("started");
-    report!("killed after the record: was alive={was_alive}, killed {killed}; ran {started:?}");
-    assert!(started.is_empty());
-    scene.conversation_opens("a2");
+    report!("two at once, first claimed: ran {started:?}");
+    assert_eq!(started, [format!("{} {running}", scene.id("b1"))]);
+
+    // Both are held when their worker dies. Each goes although the other is still there.
+    for frozen in [0, 1] {
+        let scene = Scene::new();
+        for pause in ["pause", "pause2"] {
+            File::create(scene.path(pause)).unwrap();
+        }
+        let mut worker = start(&scene);
+        let children = [scene.paused("pause"), scene.paused("pause2")];
+        std::thread::sleep(SHORT);
+        freeze(children[frozen], true);
+        worker.kill();
+        wait_gone(children[1 - frozen]);
+        if CAN_FREEZE {
+            assert!(alive(children[frozen]));
+            freeze(children[frozen], false);
+        }
+        wait_gone(children[frozen]);
+        assert_eq!(scene.lines("started"), [""; 0]);
+        report!("two at once, both held, one frozen: each ended with its worker, none ran");
+        for attempt in ["a1", "b1"] {
+            assert_eq!(
+                scene.cleanup(attempt, LONG),
+                CleanupOutcome::ClaimedNeverRan
+            );
+        }
+    }
 }
 
 #[test]
@@ -359,24 +491,35 @@ fn gate_ending_a_cli_ends_its_tools() {
     // It exits by itself when its stdin closes.
     let scene = Scene::new();
     let mut quiet = scene.start("a1", &["normal"]).unwrap();
-    let mut stdin = quiet.cli.take_stdin().unwrap();
+    let mut stdin = quiet.stdio.stdin.take().unwrap();
     stdin.write_all(b"hello\n").unwrap();
     let mut echo = String::new();
     quiet.stdout.read_line(&mut echo).unwrap();
     assert_eq!(echo.trim_end(), "hello");
     assert_eq!(quiet.cli.try_wait().unwrap(), None);
-    drop(stdin);
-    let outcome = quiet.cli.end(LONG).unwrap();
+    let outcome = quiet.cli.end(Some(stdin), LONG).unwrap();
     assert_eq!((outcome.code, outcome.signal), (Some(0), None));
     assert_eq!(quiet.cli.try_wait().unwrap(), Some(outcome));
     wait_gone(quiet.pids[0]);
+
+    // The cost of looking for tools: ending a CLI that has exited does it twice, and little else.
+    #[cfg(unix)]
+    {
+        let scene = Scene::new();
+        let mut exited = scene.start("a1", &["normal"]).unwrap();
+        drop(exited.stdio.stdin.take());
+        wait_for("the CLI to exit", || exited.cli.try_wait().unwrap());
+        let start = Instant::now();
+        exited.cli.end(None, Duration::ZERO).unwrap();
+        report!("one look at every process took {:?}", start.elapsed() / 2);
+    }
 
     // It doesn't, and it has a tool, in a session of its own on Unix.
     for mode in ["spawn-child", "spawn-cleared-child"] {
         let scene = Scene::new();
         let mut busy = scene.start("a1", &[mode]).unwrap();
         let start = Instant::now();
-        let outcome = busy.cli.end(SHORT).unwrap();
+        let outcome = busy.cli.end(busy.stdio.stdin.take(), SHORT).unwrap();
         report!(
             "{mode}: outlasted its grace: {outcome:?} in {:?}",
             start.elapsed()
@@ -396,7 +539,8 @@ fn gate_ending_a_cli_ends_its_tools() {
     ] {
         let scene = Scene::new();
         let mut late = scene.start("a1", mode).unwrap();
-        let outcome = late.cli.end(Duration::from_secs(1)).unwrap();
+        let stdin = late.stdio.stdin.take();
+        let outcome = late.cli.end(stdin, Duration::from_secs(1)).unwrap();
         let tool = numbers(&mut late.stdout, "LATE")[0];
         let left = alive(tool).then(|| clean(scene.cleanup("a1", LONG)).2);
         report!("{mode:?}: {outcome:?}, tool still listed: {left:?}");
@@ -422,7 +566,7 @@ fn gate_stop_signals_the_cli() {
     let outcome = wait_for("the CLI to stop", || cli.cli.try_wait().unwrap());
     report!("stopped: {outcome:?}");
     assert_eq!(cfg!(unix), outcome.signal == Some(2));
-    cli.cli.end(LONG).unwrap();
+    cli.cli.end(None, LONG).unwrap();
 }
 
 /// A tool outlives a CLI that was already gone: listed where its environment can be read, never
@@ -535,11 +679,11 @@ fn gate_arguments_environment_and_failures_reach_the_cli() {
     // Inherited from an outer attempt: it must be replaced.
     spec.env
         .push(("MERIDIAN_ATTEMPT_ID".into(), "outer".into()));
-    let mut cli = start_cli(spec.clone()).unwrap();
-    let stdout = BufReader::new(cli.take_stdout().unwrap());
+    let (mut cli, stdio) = start_cli(spec.clone()).unwrap();
+    let stdout = BufReader::new(stdio.stdout.unwrap());
     let printed: Vec<String> = stdout.lines().map(Result::unwrap).collect();
     assert_eq!(printed, args.map(|arg| format!("{arg:?}")));
-    assert_eq!(cli.end(LONG).unwrap().code, Some(0));
+    assert_eq!(cli.end(None, LONG).unwrap().code, Some(0));
     assert!(scene.lines("started")[0].starts_with("a \"1\" "));
 
     // It is recorded and then can't run: nothing is left, and cleanup agrees.
@@ -632,7 +776,7 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
     let launchers = [&script, &shim];
 
     for launcher in launchers {
-        let refused = resolve_executable(launcher).expect_err("no native program");
+        let refused = resolve_executable(launcher, None).expect_err("no native program");
         report!("refused: {refused}");
         assert!(matches!(refused, EngineError::UnresolvableLauncher { .. }));
     }
@@ -648,23 +792,23 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
     ] {
         put(&native, "");
         for launcher in launchers {
-            let command = resolve_executable(launcher).unwrap();
+            let command = resolve_executable(launcher, None).unwrap();
             assert_eq!((command.program, command.args), (native.clone(), vec![]));
         }
     }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&script, root.join("codex")).unwrap();
-        let command = resolve_executable(&root.join("codex")).unwrap();
+        let command = resolve_executable(&root.join("codex"), None).unwrap();
         assert!(command.program.ends_with(&binary));
         // A wrapper stays itself: it becomes the program it runs.
         let wrapper = root.join("wrapper");
         put(&wrapper, "#!/bin/sh\nexec true \"$@\"\n");
-        assert_eq!(resolve_executable(&wrapper).unwrap().program, wrapper);
+        assert_eq!(resolve_executable(&wrapper, None).unwrap().program, wrapper);
     }
-    let native = resolve_executable(Path::new(FAKE_CLI)).unwrap();
+    let native = resolve_executable(Path::new(FAKE_CLI), None).unwrap();
     assert_eq!((native.program, native.args), (FAKE_CLI.into(), vec![]));
-    assert!(resolve_executable(&root.join("absent")).is_err());
+    assert!(resolve_executable(&root.join("absent"), None).is_err());
 
     let tool = modules.join("tool").join("cli.js");
     put(&tool, "");
@@ -691,7 +835,7 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
         (NATIVE_SHIM.to_owned(), &native_tool, vec![]),
     ] {
         put(&shim, &text.replace("SCRIPT", r"tool\cli.js"));
-        let command = resolve_executable(&shim).unwrap();
+        let command = resolve_executable(&shim, None).unwrap();
         assert_eq!((&command.program, command.args), (program, args));
     }
     for unknown in [
@@ -705,44 +849,7 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
         "@node \"%~dp0\\node_modules\\tool\\cli.js\" %*\r\n\"%~dp0\\node_modules\\tool\\tool.exe\" %*\r\n",
     ] {
         put(&shim, unknown);
-        let refused = resolve_executable(&shim).expect_err("an unknown shim");
+        let refused = resolve_executable(&shim, None).expect_err("an unknown shim");
         assert!(matches!(refused, EngineError::UnresolvableLauncher { .. }));
     }
-}
-
-#[test]
-fn gate_worker_outlives_daemon_and_starts_daemon() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = |name: &str| directory.path().join(name);
-    let announced = |name: &str| {
-        let text = wait_for(name, || fs::read_to_string(path(name)).ok());
-        let (pid, cgroup) = text.split_once('\n').unwrap();
-        (pid.parse::<u32>().unwrap(), cgroup.trim().to_owned())
-    };
-    let args = ["daemon".into(), directory.path().into(), "1".into()];
-    let env: Vec<_> = ["PATH", "SystemRoot"]
-        .iter()
-        .filter_map(|name| Some((name.into(), std::env::var_os(name)?)))
-        .collect();
-    detach_daemon(Path::new(FAKE_CLI), &args, &env, Some(&path("daemon1.log"))).unwrap();
-    let (first, unit) = announced("daemon1");
-    let (worker, _) = announced("worker");
-    File::create(path("end-daemon1")).unwrap();
-    wait_gone(first);
-    std::thread::sleep(SHORT);
-    report!(
-        "daemon killed: worker alive={}, daemon was in {unit:?}",
-        alive(worker)
-    );
-    assert!(alive(worker), "the worker died with its daemon");
-    File::create(path("start-daemon2")).unwrap();
-    let (second, unit) = announced("daemon2");
-    report!("the worker started a new daemon, in {unit:?}");
-    File::create(path("end-worker")).unwrap();
-    wait_gone(worker);
-    std::thread::sleep(SHORT);
-    assert!(alive(second), "the new daemon died with the worker");
-    File::create(path("end-daemon2")).unwrap();
-    wait_gone(second);
-    assert!(path("daemon2.log").exists());
 }
