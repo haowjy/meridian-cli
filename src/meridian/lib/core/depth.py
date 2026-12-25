@@ -40,7 +40,7 @@ def depth_from_caller(value: str) -> str:
 
 
 def caller_max_depth(env: Mapping[str, str] | None = None) -> int | None:
-    """The ``max_depth`` a caller on another machine set for this session, if any."""
+    """The ``max_depth`` the session that launched this one was held to, if any."""
 
     raw = (os.environ if env is None else env).get(CALLER_MAX_DEPTH_ENV, "").strip()
     with suppress(ValueError):

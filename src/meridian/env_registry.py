@@ -425,8 +425,8 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     _internal_handle(
         "_MERIDIAN_CALLER_MAX_DEPTH",
-        "The `max_depth` of the session's caller on another machine, when it is lower than "
-        "this machine's; set by `machine run`.",
+        "The `max_depth` of the session that launched this one; set at each spawn's launch, and "
+        "by `machine run` for a caller on another machine.",
         caller_limit=CallerLimit(_max_depth_from_caller, send=_max_depth_to_send),
     ),
     _internal_handle("_MERIDIAN_PARENT_SPAWN_ID", "Parent spawn identifier.", project_scoped=True),

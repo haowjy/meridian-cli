@@ -34,6 +34,7 @@ from meridian.lib.core.caller_boundary import (
     sandbox_identity,
 )
 from meridian.lib.core.context_ref import ContextRef, render_context_refs
+from meridian.lib.core.depth import CALLER_MAX_DEPTH_ENV, caller_max_depth
 from meridian.lib.core.execution_policy import NativeConfig
 from meridian.lib.core.overrides import RuntimeOverrides
 from meridian.lib.core.permission_policy import (
@@ -1854,6 +1855,13 @@ def bind_launch_context(
     # Not a policy override — from_env() does not read it back.
     child_context_env["_MERIDIAN_HARNESS"] = harness.id.value
     child_context_env["MERIDIAN_SESSION_ROLE"] = "primary" if is_primary_launch else "spawn"
+    if not is_primary_launch:
+        # A session's own config can't raise this later: it can write a project file or a
+        # `--config` one.
+        ceiling = caller_max_depth()
+        child_context_env[CALLER_MAX_DEPTH_ENV] = str(
+            launch_config.max_depth if ceiling is None else min(launch_config.max_depth, ceiling)
+        )
     resolved_agent = (resolved_request.agent or "").strip()
     if resolved_agent:
         child_context_env["MERIDIAN_SESSION_AGENT"] = resolved_agent
