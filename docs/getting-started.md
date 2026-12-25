@@ -94,7 +94,7 @@ When you launch a session in a project and a package has a newer release that it
 $ meridian -a tech-lead
 Mars package updates in /home/me/my-project:
   meridian-base v0.35.10 → v0.35.11
-Upgrade before launching? [Y/n]
+Upgrade before launching? [y/n]: [default: y]
 ```
 
 Enter upgrades: you see what `meridian mars upgrade` prints, and the session starts with the new
