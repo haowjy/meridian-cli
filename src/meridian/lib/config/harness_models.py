@@ -250,6 +250,7 @@ else:
     AgyHarnessProfileConfig = harness_profile_model(
         "agy",
         base=AgyHarnessProfileBase,
+        idle_defaults={"warn_minutes": 3},
         idle_only=True,
     )
 

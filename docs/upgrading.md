@@ -41,14 +41,16 @@ See [How long a cache is assumed to last](notifications.md#how-long-a-cache-is-a
 
 - **What changed.** Meridian counts a Gemini conversation in `agy` as warm for 10 minutes after its
   last turn (was 60), and one on an unknown model for 5 (was 30). A message to it after that is held
-  as cold. The default warning comes 10 minutes before expiry, which no longer fits, so `agy` now gets
-  the idle push but no cache warning, state reminder or keepwarm, even with `keepwarm = true`.
-- **What to do.** To get those back, warn later:
+  as cold. `agy` now defaults `warn_minutes` to `3` (instead of the global `10`), so the cache
+  warning, state reminder and keepwarm still run out of the box (7 minutes into a Gemini window,
+  2 minutes into a 5-minute one).
+- **What to do.** Nothing, unless you set `[idle] warn_minutes` globally to `10` or higher, which
+  still overrides `agy`'s default. To keep warnings on `agy` alongside a higher global setting:
 
   ```toml
   # ~/.meridian/config.toml
   [harness.agy.idle]
-  warn_minutes = 4
+  warn_minutes = 3
   ```
 
   If you set `ttl_seconds` for `agy`, your value still applies.

@@ -641,14 +641,16 @@ so Meridian reads the latest model from the conversation's transcript at each tu
 estimates 10 minutes (`600` s) for Gemini models and 5 minutes (`300` s) for Claude and any
 other or unknown model. A mid-session model switch takes effect on the next turn.
 
-The default `warn_minutes = 10` leaves no room for a warning in either window, so out of the box
-agy gets the push notice only: no cache warning, state reminder or keepwarm. Lower `warn_minutes`
-to get them, or set `ttl_seconds` if you know your model's cache lasts longer:
+`agy` defaults `warn_minutes` to `3` instead of the global `10`, so both windows get the cache
+warning, state reminder and keepwarm out of the box (7 minutes into a 10-minute Gemini window,
+2 minutes into a 5-minute one). Setting `[idle] warn_minutes` globally overrides it; set
+`[harness.agy.idle] warn_minutes` to override just `agy`, or set `ttl_seconds` if your model's
+cache lasts longer:
 
 ```toml
 [harness.agy.idle]
 enabled = true        # false turns off the push and the warning
-warn_minutes = 3      # below the cache's lifetime, or there is no warning; warn this long before it ends (overrides [idle] warn_minutes)
+warn_minutes = 3      # default for agy (3, not 10); below the cache's lifetime or there is no warning
 state_reminder = true # at the warning, ask the model to update its work item and offer compaction
 keepwarm = false      # true: keep the cache warm with Meridian messages after the warning
 keepwarm_pings = 3    # at most this many per stretch (the reminder takes the first)

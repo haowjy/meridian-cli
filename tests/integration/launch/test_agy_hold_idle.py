@@ -364,8 +364,6 @@ async def test_child_result_wake_after_acted_warning_starts_new_cycle(
     from meridian.lib.harness.agy.state import child_stamp_path, request_path, write_private_json
     from meridian.lib.idle.service import IdleService
 
-    # A lifetime with room for the default warning, which agy's own estimate leaves none for.
-    monkeypatch.setenv("MERIDIAN_HARNESS_IDLE_TTL_SECONDS_AGY", "3600")
     write_private_json(
         request_path(session.proc, CONVERSATION),
         {

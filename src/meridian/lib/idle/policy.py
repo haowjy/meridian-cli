@@ -108,10 +108,12 @@ def effective(
         and field in profile.idle.model_fields_set
     ):
         return getattr(profile.idle, field)
-    if global_option is not None:
+    if global_option is not None and field in config.idle.model_fields_set:
         return getattr(config.idle, field)
     if specific_option is not None and profile is not None:
         return getattr(profile.idle, field)
+    if global_option is not None:
+        return getattr(config.idle, field)
     # A harness with no idle profile has no setting of its own: the field's default applies.
     return HarnessIdleConfig.model_fields[field].default
 

@@ -26,7 +26,13 @@ def test_agy_leaves_config_ttl_unset_for_detection_unless_overridden() -> None:
 
     assert ttl({}) is None
     assert ttl({"harness": {"agy": {"idle": {"ttl_seconds": 400}}}}) == 400
-    assert resolve_policy("agy", MeridianConfig.model_validate({}), {}).warn_minutes == 10
+    assert resolve_policy("agy", MeridianConfig.model_validate({}), {}).warn_minutes == 3
+    assert (
+        resolve_policy(
+            "agy", MeridianConfig.model_validate({"idle": {"warn_minutes": 7}}), {}
+        ).warn_minutes
+        == 7
+    )
 
 
 def test_env_values_meet_the_constraints_file_values_do() -> None:
@@ -42,7 +48,7 @@ def test_env_values_meet_the_constraints_file_values_do() -> None:
 
 
 def test_a_warning_that_acts_answers_the_push_for_the_rest_of_the_stretch() -> None:
-    config = MeridianConfig.model_validate({"harness": {"agy": {"idle": {"ttl_seconds": 1200}}}})
+    config = MeridianConfig.model_validate({"harness": {"agy": {"idle": {"ttl_seconds": 600}}}})
     idle, clock, store, sender = service(config=config)
     clock.value = 1_000_000
     armed = idle.arm(
