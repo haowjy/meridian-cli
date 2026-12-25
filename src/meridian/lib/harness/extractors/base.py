@@ -22,6 +22,8 @@ from meridian.lib.state.native_identity import NativeKey
 if TYPE_CHECKING:
     from pydantic import JsonValue
 
+    from meridian.lib.harness.attempt_facts import ReportStep
+
 ExtractorSpecT = TypeVar("ExtractorSpecT", bound=ResolvedLaunchSpec, covariant=True)
 
 
@@ -55,8 +57,8 @@ class AttemptFold:
     def bind_scope(self, session_id: str | None) -> None:
         self.scope_session_id = session_id
 
-    def bind_launch(self, spec: ResolvedLaunchSpec) -> None:
-        """Tell the fold what the launch asked for, for harnesses that can confirm it."""
+    def bind_launch(self, spec: ResolvedLaunchSpec, *, env: Mapping[str, str], cwd: Path) -> None:
+        """Tell the fold what the launch asked for and the child's environment and directory."""
 
     def accepts(self, kind: str, event: RawHarnessEvent) -> bool:
         return True
@@ -102,11 +104,8 @@ class AttemptFold:
         self.facts.set_text(text)
         self.text_source = source
 
-    def capture_completion_candidate(self) -> None:
-        self.facts.capture_completion_candidate()
-
-    def clear_completion_candidate(self) -> None:
-        self.facts.clear_completion_candidate()
+    def update_report(self, step: ReportStep) -> None:
+        self.facts.update_report(step)
 
     def fold_stdout(self, path: Path, harness_id: str) -> None:
         """Captured black-box JSONL uses exactly the live fold and isolation boundary."""

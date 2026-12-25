@@ -1,7 +1,77 @@
+import json
 import logging
+import re
+from collections.abc import Mapping
 from typing import cast
 
+from meridian.lib.harness.common import moment_after, moment_after_duration
 from meridian.lib.harness.pi_lifecycle_events import PI_PHASE_EVENT_TYPE
+from meridian.lib.state.usage_limit import UsageLimit
+from meridian.lib.utils.json_shapes import json_object
+
+# Pi passes each provider's error on as text, so the provider's own wording decides.
+_CREDIT = re.compile(
+    r"(?:you have run out of credits|(?:your )?credit balance is too low|insufficient balance)",
+    re.IGNORECASE,
+)
+_QUOTA = re.compile(
+    r"(?:GoUsageLimitError|FreeUsageLimitError|usage_limit_reached|insufficient_quota"
+    r"|quota exceeded|subscription_sharing_\w*usage_limit_exceeded"
+    r"|Subscription Sharing usage limit|usage limit reached|you've hit your ChatGPT usage limit)\b",
+    re.IGNORECASE,
+)
+_RATE_LIMIT = re.compile(r"(?:rate[ _-]?limit|too many requests)\b", re.IGNORECASE)
+_PROVIDER_BUSY = re.compile(r"\b(?:at|over) capacity\b|overloaded", re.IGNORECASE)
+_TRY_AGAIN_MINUTES = re.compile(r"try again in ~(\d{1,9}) min", re.IGNORECASE)
+_HTTP_ERROR = re.compile(r"^(?:[\w.-]+ API error \((\d{3})\):\s*|(\d{3})\s+)", re.IGNORECASE)
+
+
+def _provider_error(text: str) -> tuple[str | None, str, str]:
+    envelope = _HTTP_ERROR.match(text)
+    status = (envelope[1] or envelope[2]) if envelope else None
+    body = text[envelope.end() :].lstrip() if envelope else text
+    if status and body.startswith(status + " "):
+        body = body[len(status) :].lstrip()
+    try:
+        decoded: object = json.loads(body)
+    except ValueError:
+        return status, "", body
+    if isinstance(decoded, str):
+        return status, "", decoded
+    obj = json_object(decoded) or {}
+    error = json_object(obj.get("error")) or obj
+    return (
+        status,
+        str(error.get("code") or error.get("type") or ""),
+        str(error.get("message") or ""),
+    )
+
+
+def pi_usage_limit(message: Mapping[str, object]) -> UsageLimit | None:
+    """The limit an assistant message that ended in an error names."""
+    error = message.get("errorMessage")
+    if message.get("stopReason") != "error" or not isinstance(error, str):
+        return None
+    provider = message.get("provider")
+    account = provider if isinstance(provider, str) else None
+    status, code, text = _provider_error(error.strip())
+    if status not in {None, "402", "403", "429"}:
+        return None
+    if _QUOTA.fullmatch(code) or _QUOTA.match(text):
+        minutes = _TRY_AGAIN_MINUTES.search(text)
+        return UsageLimit(
+            reported_by="Pi",
+            kind="quota",
+            account=account,
+            resets_at=moment_after(int(minutes[1]) * 60)
+            if minutes
+            else moment_after_duration(text.lower().partition("resets in ")[2]),
+        )
+    if status == "402" or _CREDIT.match(text):
+        return UsageLimit(reported_by="Pi", kind="credit", account=account)
+    if (status == "429" or _RATE_LIMIT.match(text)) and not _PROVIDER_BUSY.search(f"{code} {text}"):
+        return UsageLimit(reported_by="Pi", kind="rate_limit", account=account)
+    return None
 
 
 def _pi_failure_output_verbose() -> bool:

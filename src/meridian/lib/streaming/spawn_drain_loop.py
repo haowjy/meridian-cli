@@ -27,6 +27,7 @@ from meridian.lib.streaming.drain_wait import (
 from meridian.lib.streaming.spawn_session import DrainOutcome, SpawnSession
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import HarnessConnection
     from meridian.lib.harness.semantics import NormalizedHarnessEvent, TerminalEventOutcome
     from meridian.lib.observability.debug_tracer import DebugTracer
@@ -39,11 +40,11 @@ PublishTerminal = Callable[
 FanOutEvent = Callable[[SpawnId, "NormalizedHarnessEvent"], None]
 FanOutTurnBoundary = Callable[[SpawnId, "TerminalEventOutcome"], Awaitable[None]]
 RunEventHooks = Callable[[SpawnId, RawHarnessEvent], None]
-UpdateReportCandidate = Callable[[SpawnId], None]
+type UpdateReport = Callable[[SpawnId, ReportStep], None]
 
 
-def _ignore_report_candidate(spawn_id: SpawnId) -> None:
-    del spawn_id
+def _ignore_report(spawn_id: SpawnId, step: ReportStep) -> None:
+    del spawn_id, step
 
 
 class SpawnDrainLoop:
@@ -54,16 +55,14 @@ class SpawnDrainLoop:
         *,
         sessions: dict[SpawnId, SpawnSession],
         run_event_hooks: RunEventHooks,
-        capture_report_candidate: UpdateReportCandidate | None = None,
-        clear_report_candidate: UpdateReportCandidate | None = None,
+        update_report: UpdateReport | None = None,
         publish_terminal: PublishTerminal,
         fan_out_event: FanOutEvent,
         fan_out_turn_boundary: FanOutTurnBoundary,
     ) -> None:
         self._sessions = sessions
         self._run_event_hooks = run_event_hooks
-        self._capture_report_candidate = capture_report_candidate or _ignore_report_candidate
-        self._clear_report_candidate = clear_report_candidate or _ignore_report_candidate
+        self._update_report = update_report or _ignore_report
         self._publish_terminal = publish_terminal
         self._fan_out_event = fan_out_event
         self._fan_out_turn_boundary = fan_out_turn_boundary
@@ -210,10 +209,7 @@ class SpawnDrainLoop:
                             turn_ended=action.terminate and event_outcome.status == "succeeded",
                             published=terminal_decision.recorded_outcome is not None,
                         )
-                        if step == "capture":
-                            self._capture_report_candidate(spawn_id)
-                        elif step == "clear":
-                            self._clear_report_candidate(spawn_id)
+                        self._update_report(spawn_id, step)
                     if terminal_decision.recorded_outcome is not None:
                         recorded_terminal_outcome = terminal_decision.recorded_outcome
                         break

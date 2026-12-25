@@ -24,12 +24,11 @@ the spawn row: older readers quarantine rows with unknown fields but ignore extr
 Finalization prefers a child-written `report.md`, then a recorded execution failure
 (`facts.failure`), then captured completion text, then later assistant text.
  A native-task hold captures each successful turn so the report follows the
-work, even if a brief wake replaces a fuller report. A hold without a native source keeps
-the earlier report through a turn that answered only an ordinary confirmation, so “Done.” does
-not replace it. Any other turn's reply is the report, including a confirmation turn that a
-message joined and the answer to a [wake or an expiry ask](completion-and-entry-points.md).
-`HoldState.reply` decides both this and what the confirmation promises about the report. Rearm retains the previous text until a
-new candidate replaces it. Pi drops the text with its candidate.
+work, even if a brief wake replaces a fuller report. A hold without a native source adds each
+reply below the report, with two exceptions in `HoldState.reply`: the answer to a confirmation
+alone is left out, so “Done.” never joins the report, and the answer to a message replaces it.
+What each [ask](completion-and-entry-points.md) promises about the report follows the same rule.
+Rearm retains the previous text. Pi drops the text with its candidate.
 
 Terminal outcome precedence is drain success, then an authoritative stop, then the
 remaining drain outcome. Publication precedes best-effort teardown, so slow or failed cleanup cannot

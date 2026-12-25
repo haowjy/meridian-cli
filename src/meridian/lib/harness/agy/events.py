@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from meridian.lib.core.domain import SpawnStatus, TokenUsage
-from meridian.lib.harness.common import coerce_optional_int
+from meridian.lib.harness.common import coerce_optional_int, moment_after_duration
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.extractors.base import AttemptFold, HarnessExtractor
 from meridian.lib.harness.semantics import (
@@ -18,6 +20,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.state.usage_limit import UsageLimit
 from meridian.lib.utils.json_shapes import json_list, json_object
 
 if TYPE_CHECKING:
@@ -96,6 +99,10 @@ def _auto_mode_fallback_reason(stderr: str) -> str | None:
     return None
 
 
+# agy's words for a used-up plan ("Individual quota reached", "third-party quota reached").
+_QUOTA_REACHED = re.compile(r"\b(?:individual|third-party) quota reached\b", re.IGNORECASE)
+
+
 @dataclass
 class AgyFold(AttemptFold):
     generic_usage = False
@@ -104,7 +111,7 @@ class AgyFold(AttemptFold):
     _parts: list[str] = field(default_factory=list[str])
     _approval: str = "default"
 
-    def bind_launch(self, spec: ResolvedLaunchSpec) -> None:
+    def bind_launch(self, spec: ResolvedLaunchSpec, *, env: Mapping[str, str], cwd: Path) -> None:
         self._approval = spec.permission_policy.approval
 
     def fold_stderr(self, text: str) -> None:
@@ -134,6 +141,16 @@ class AgyFold(AttemptFold):
                     self._parts.append(delta)
         elif kind == "result":
             result = json_object(payload.get("result")) or {}
+            error = str(result.get("error") or "") if result.get("status") != "SUCCESS" else ""
+            self.facts.usage_limit = (
+                UsageLimit(
+                    reported_by="Antigravity",
+                    kind="quota",
+                    resets_at=moment_after_duration(error.lower().partition("resets in ")[2]),
+                )
+                if _QUOTA_REACHED.search(error)
+                else None
+            )
             text = "".join(self._parts) or result.get("response")
             if isinstance(text, str):
                 self.set_text(text, "agy_result")

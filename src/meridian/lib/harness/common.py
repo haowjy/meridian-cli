@@ -1,8 +1,42 @@
 import json
 import math
+import re
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from meridian.lib.harness.adapter import StreamEvent
+
+_DURATION_PART = re.compile(
+    r"(\d{1,9})\s*(d(?:ays?)?|h(?:ours?|rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)"
+    r"(?![a-z])[,\s]*",
+    re.IGNORECASE,
+)
+_UNIT_SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def utc_timestamp(value: object) -> datetime | None:
+    with suppress(ValueError, OverflowError, OSError):
+        stamp = coerce_optional_int(value)
+        if stamp is not None:
+            return datetime.fromtimestamp(stamp, UTC)
+    return None
+
+
+def moment_after(seconds: float) -> datetime | None:
+    with suppress(ValueError, OverflowError):
+        return datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=seconds)
+    return None
+
+
+def moment_after_duration(duration: str) -> datetime | None:
+    """Read a duration at the start of a string, such as "4h 13m"."""
+    seconds = 0
+    end = 0
+    while part := _DURATION_PART.match(duration, end):
+        seconds += int(part[1]) * _UNIT_SECONDS[part[2][0].lower()]
+        end = part.end()
+    return moment_after(seconds) if end else None
 
 
 def _payload_text(payload: dict[str, object], key: str, *, default: str = "?") -> str:

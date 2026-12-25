@@ -30,6 +30,7 @@ from meridian.lib.state.spawn.model import (
     FOREGROUND_LAUNCH_MODE,
     LaunchMode,
 )
+from meridian.lib.state.usage_limit import read_usage_limit
 
 from ..runtime import OperationRuntime, resolve_runtime_root, runtime_context
 from .execute_bg import (
@@ -631,6 +632,7 @@ def execute_spawn_blocking(
             report=report_body,
             exit_code=exit_code,
             duration_secs=done_secs,
+            usage_limit=read_usage_limit(launch) if status == "failed" else None,
             authority_root=execution_contract.control_root.as_posix(),
             task_cwd=request.task_cwd or initial_execution_cwd,
             reference_anchor=request.reference_anchor or initial_execution_cwd,

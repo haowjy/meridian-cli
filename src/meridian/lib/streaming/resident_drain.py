@@ -38,7 +38,6 @@ from meridian.lib.streaming.descendant_evidence import (
     DescendantRefreshOwner,
     ReconciledDescendantEvidence,
 )
-from meridian.lib.streaming.drain_coordinator import ReportStep
 from meridian.lib.streaming.hold_state import (
     BACKEND_DEAD_OUTCOME,
     NATIVE_WAKE_SETTLE_SECONDS,
@@ -65,6 +64,7 @@ from meridian.lib.streaming.rearm_window import RearmWindow
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import RawHarnessEvent
     from meridian.lib.harness.connections.resident_backend import ResidentBackendControl
 
@@ -199,7 +199,7 @@ class _HoldProfile:
         self._awaiting_done = False
         self._state = HoldState()
         self._wake: tuple[FinishedChild, ...] = ()
-        self._ended_turn_only_checked = False
+        self._turn_report: ReportStep = "keep"
         self._rearm_request = RearmRequest()
         self._last_work_at: str | None = None
         self._hold_status: HoldStatus | None = None
@@ -246,10 +246,10 @@ class _HoldProfile:
         if context.terminal_action is not None and context.terminal_outcome is not None:
             end = TurnEnd(context.terminal_outcome, context.terminal_action)
         deadline_at = context.state.deadline_at
-        # Read before `decide`: a publish resets the state, and the report follows the decision.
-        self._ended_turn_only_checked = (
-            end is not None and self._state.reply is Reply.CHECK and not self._state.sending
-        )
+        if end is not None:
+            # Read before `decide`: a publish resets the state, and the report follows the
+            # decision.
+            self._turn_report = self._report_step(rearm=context.directives.rearm)
         step = decide(
             self._state,
             HoldFacts(
@@ -284,6 +284,16 @@ class _HoldProfile:
         self._note_hold(context, step.decision)
         return step.decision
 
+    def _report_step(self, *, rearm: bool) -> ReportStep:
+        """What the turn that just ended does to the report."""
+        reply = self._state.reply
+        if self.skips_ask or reply is Reply.MESSAGE:
+            return "capture"
+        # A rearm makes the turn work. With a message on its way, this may be its answer.
+        if reply is Reply.CHECK and not rearm and not self._state.sending:
+            return "skip_reply"
+        return "add"
+
     def deadline_for(self, decision: ProfileDecision, now: float) -> float | None:
         return next_deadline(
             self._state, decision.action, now=now, window_ends=self._window.deadline_for(now)
@@ -299,7 +309,7 @@ class _HoldProfile:
 
     def should_defer_close(self, state: CompletionState) -> bool:
         # Asked only once the stream has closed.
-        return defers_close(self._state, state, dead=self._backend_dead())
+        return defers_close(state, dead=self._backend_dead())
 
     def next_nudge_at(self, state: CompletionState, assessment: WorkAssessment) -> float | None:
         del assessment
@@ -365,9 +375,9 @@ class _HoldProfile:
         return _ACCEPTED_SIGNALS
 
     @property
-    def ended_turn_only_checked(self) -> bool:
-        """The turn that just ended answered Meridian's check and nothing else."""
-        return self._ended_turn_only_checked
+    def turn_report(self) -> ReportStep:
+        """What the last turn's reply does to the report."""
+        return self._turn_report
 
     def _nudge_message(self, state: CompletionState) -> str:
         assert state.assessment is not None
@@ -511,9 +521,8 @@ class ResidentDrainCoordinator(CompletionCoordinator):
 
     def report_step(self, *, had_candidate: bool, turn_ended: bool, published: bool) -> ReportStep:
         # A candidate may go at a rearm, but its report stays until a later turn replaces it.
-        # The report is the child's last reply to anyone but Meridian's own check.
         del had_candidate, published
-        return "capture" if turn_ended and not self._hold.ended_turn_only_checked else "keep"
+        return self._hold.turn_report if turn_ended else "keep"
 
     def message_started(self) -> bool:
         accepted = super().message_started()

@@ -58,6 +58,7 @@ ControlServerFactory = Callable[[SpawnId, Path, "SpawnManager"], ControlSocketSe
 
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import (
         ConnectionConfig,
         HarnessConnection,
@@ -242,8 +243,7 @@ class SpawnManager:
         drain_loop = SpawnDrainLoop(
             sessions=self._sessions,
             run_event_hooks=self._run_event_hooks,
-            capture_report_candidate=self._capture_report_candidate,
-            clear_report_candidate=self._clear_report_candidate,
+            update_report=self._update_report,
             publish_terminal=self._publish_terminal,
             fan_out_event=self._fan_out_event,
             fan_out_turn_boundary=self._fan_out_turn_boundary,
@@ -637,17 +637,13 @@ class SpawnManager:
         """Run inline hooks; callers own fan-out and delivery policy."""
         run_event_hooks(tuple(self._event_hooks.get(spawn_id, ())), event)
 
-    def _capture_report_candidate(self, spawn_id: SpawnId) -> None:
+    def _update_report(self, spawn_id: SpawnId, step: ReportStep) -> None:
+        if step == "keep":
+            return
         for hook in self._event_hooks.get(spawn_id, ()):
-            capture = getattr(hook, "capture_completion_candidate", None)
-            if callable(capture):
-                capture()
-
-    def _clear_report_candidate(self, spawn_id: SpawnId) -> None:
-        for hook in self._event_hooks.get(spawn_id, ()):
-            clear = getattr(hook, "clear_completion_candidate", None)
-            if callable(clear):
-                clear()
+            update = getattr(hook, "update_report", None)
+            if callable(update):
+                update(step)
 
     async def shutdown(
         self,

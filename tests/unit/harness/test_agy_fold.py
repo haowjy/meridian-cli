@@ -18,7 +18,7 @@ def _auto_spec() -> ResolvedLaunchSpec:
 
 def test_agy_auto_init_request_review_emits_no_warning() -> None:
     fold = AGY_EXTRACTOR.create_fold()
-    fold.bind_launch(_auto_spec())
+    fold.bind_launch(_auto_spec(), env={}, cwd=Path("/"))
     fold(
         RawHarnessEvent(
             harness_id="agy",
@@ -70,7 +70,7 @@ def test_agy_auto_stderr_fallback_emits_warning(
     stderr_log.write_text(stderr_line, encoding="utf-8")
 
     fold = AGY_EXTRACTOR.create_fold()
-    fold.bind_launch(_auto_spec())
+    fold.bind_launch(_auto_spec(), env={}, cwd=Path("/"))
     fold.fold_stderr_log(stderr_log)
 
     assert fold.facts.warnings == [
@@ -87,7 +87,7 @@ def test_agy_auto_stderr_fallback_ignored_when_not_auto(tmp_path: Path) -> None:
     )
 
     fold = AGY_EXTRACTOR.create_fold()
-    fold.bind_launch(ResolvedLaunchSpec(harness=HarnessId.AGY))
+    fold.bind_launch(ResolvedLaunchSpec(harness=HarnessId.AGY), env={}, cwd=Path("/"))
     fold.fold_stderr_log(stderr_log)
 
     assert fold.facts.warnings == []

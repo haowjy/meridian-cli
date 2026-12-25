@@ -53,11 +53,12 @@ _NOTHING_ASKED = frozenset({AskPhase.UNASKED, AskPhase.REFUSED})
 
 
 class Reply(StrEnum):
-    """What the child's next turn end answers, which decides whether it is the report."""
+    """What the child's next turn end answers, which decides what it does to the report."""
 
-    WORK = "work"  # nothing was asked: a turn's own reply is the report
-    CHECK = "check"  # only the check at a turn end, which promises to keep the report
-    REQUEST = "request"  # a message, a wake or an expiry ask: the answer is the report
+    WORK = "work"  # its own work, a wake or an expiry ask: added to the report
+    CHECK = "check"  # only the check that it is finished: left out
+    MESSAGE = "message"  # a user message: replaces the report
+    AMBIGUOUS = "ambiguous"  # a turn ended while sends were pending: add, never replace
 
 
 class SendResult(StrEnum):
@@ -103,9 +104,8 @@ class HoldState:
     asked_at: float | None = None  # when the last send attempt ended
     answer: AnswerWindow | None = None
     lease: Lease | None = None
-    rearmed: bool = False  # the next good turn end is the next candidate
+    rearmed: bool = False  # a rearm stands: only an ask can end it
     closing: bool = False  # `done` latched
-    stays: bool = False  # a rearm stands: only an ask can end it, even where turn ends skip one
     woken: frozenset[str] = frozenset()  # owed launches a delivered ask or wake has named
     reply: Reply = Reply.WORK
     reply_closes: bool = False  # an expiry ask landed between turns: the next turn end closes
@@ -157,8 +157,10 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
     elif state.turn_due is not None and facts.now >= state.turn_due:
         state = replace(state, turn_due=None)
     disposition = facts.assessment.disposition
-    if end is not None and state.reply is not Reply.WORK and not state.sending:
-        state = replace(state, reply=Reply.WORK)
+    if end is not None:
+        reply = Reply.AMBIGUOUS if state.sending else Reply.WORK
+        if state.reply is not reply:
+            state = replace(state, reply=reply)
 
     if end is not None and not end.action.terminate:
         decision = ProfileDecision(action="clear", emit_turn_boundary=end.action.emit_turn_boundary)
@@ -205,7 +207,7 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
         wake = _wake(state, facts)
         if wake is not None:
             return wake
-        if _rearm_ran_out(state, facts):
+        if disposition != "unknown" and not facts.active_turn and _may_ask(state, facts):
             return _expiry(state, facts)
         return _wait(state, facts)
     if end is not None and state.reply_closes:
@@ -224,8 +226,6 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
             return _close(facts)
     if facts.expired:
         return _expiry(state, facts)
-    if end is not None:
-        state = replace(state, rearmed=False)
     if facts.active_turn or state.turn_due is not None:
         return _wait(state, facts, leave_awaiting=end is None)
     if disposition == "unknown":
@@ -233,11 +233,11 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
     wake = _wake(state, facts)
     if wake is not None:
         return wake
-    if (
-        (state.stays or not facts.skips_ask)
-        and (state.ask is AskPhase.UNASKED or (state.ask is AskPhase.REFUSED and end is not None))
-        and not _lease_quiet(state.lease, facts.assessment)
-    ):
+    if (state.rearmed or not facts.skips_ask) and _may_ask(state, facts):
+        if state.rearmed and not facts.skips_ask:
+            # The child said work remains, so ask where it stands, not whether it is finished:
+            # the answer to that is reported.
+            return _expiry(state, facts)
         # A harness that skips the ask reports every turn. A message still unanswered shares
         # the turn with this check, so its answer stays the report.
         checks = state.reply is Reply.WORK and not facts.skips_ask
@@ -263,14 +263,11 @@ def outcome_at_close(
     return BACKEND_DEAD_OUTCOME if dead and not intentional_stop else _STREAM_CLOSED
 
 
-def defers_close(hold: HoldState, state: CompletionState, *, dead: bool) -> bool:
+def defers_close(state: CompletionState, *, dead: bool) -> bool:
     """Keep waiting on a closed stream? A dead backend will not speak again."""
-    if dead:
-        return False
-    if hold.rearmed:
-        return True
     return (
-        state.candidate is not None
+        not dead
+        and state.candidate is not None
         and state.assessment is not None
         and _descendant_blocked(state.assessment)
     )
@@ -304,13 +301,18 @@ def message_started(state: HoldState, *, now: float) -> HoldState:
 
 
 def message_ended(state: HoldState, *, now: float, delivered: bool = True) -> HoldState:
-    """The send ended; one that may have arrived replaces a check and starts its settle."""
+    """A delivery settles the hold, but cannot claim a reply if it crossed a turn end."""
     sending = max(0, state.sending - 1)
+    reply = state.reply
+    if reply is Reply.AMBIGUOUS:
+        reply = Reply.AMBIGUOUS if sending else Reply.WORK
+    elif delivered:
+        reply = Reply.MESSAGE
     if delivered:
         due = now + NATIVE_WAKE_SETTLE_SECONDS
-        return replace(state, sending=sending, messaged=True, turn_due=due, reply=Reply.REQUEST)
+        return replace(state, sending=sending, messaged=True, turn_due=due, reply=reply)
     due = state.turn_due if sending or state.messaged else None
-    return replace(state, sending=sending, turn_due=due)
+    return replace(state, sending=sending, turn_due=due, reply=reply)
 
 
 def after_signals(state: HoldState, *, done: bool, rearm: bool) -> tuple[HoldState, bool]:
@@ -360,7 +362,7 @@ def after_send(
             ask=AskPhase.SENT,
             answer=AnswerWindow(retry_left=False),
             reply_closes=state.reply_closes or landed,
-            reply=Reply.REQUEST if landed else state.reply,
+            reply=_reported(state.reply) if landed else state.reply,
         )
     if state.reply is Reply.CHECK:
         state = replace(state, reply=Reply.WORK)
@@ -412,7 +414,7 @@ def _expiry(state: HoldState, facts: HoldFacts) -> HoldStep:
         held = replace(
             state,
             answer=AnswerWindow(retry_left=state.answer is None),
-            reply=Reply.REQUEST if wake else state.reply,
+            reply=_reported(state.reply) if wake else state.reply,
         )
         return HoldStep(held, decision, wake=wake)
     return _timeout(facts)
@@ -431,8 +433,13 @@ def _wake(state: HoldState, facts: HoldFacts) -> HoldStep | None:
     wake = _owed(state, facts)
     if not wake:
         return None
-    step = _wait(replace(state, reply=Reply.REQUEST), facts, nudge=True)
+    step = _wait(replace(state, reply=_reported(state.reply)), facts, nudge=True)
     return replace(step, wake=wake)
+
+
+def _reported(reply: Reply) -> Reply:
+    """An ask that wants its answer reported: only the check's skip gives way."""
+    return Reply.WORK if reply is Reply.CHECK else reply
 
 
 def _owed(state: HoldState, facts: HoldFacts) -> tuple[FinishedChild, ...]:
@@ -442,7 +449,7 @@ def _owed(state: HoldState, facts: HoldFacts) -> tuple[FinishedChild, ...]:
 def _settled(state: HoldState, facts: HoldFacts) -> bool:
     # A refused expiry ask: a ready tree may still publish, once nothing is left unnamed.
     return (
-        (facts.skips_ask and not state.stays and state.ask is AskPhase.UNASKED)
+        (facts.skips_ask and not state.rearmed and state.ask is AskPhase.UNASKED)
         or state.ask is AskPhase.SETTLED
         or (state.ask is AskPhase.REFUSED and not _owed(state, facts))
     )
@@ -474,15 +481,11 @@ def _run_spacing(lease: Lease | None, facts: HoldFacts) -> Lease | None:
     return HeldLease(blockers) if blockers else None
 
 
-def _rearm_ran_out(state: HoldState, facts: HoldFacts) -> bool:
-    """With no candidate nothing else can close, so this ask takes the expiry kind."""
-    return (
-        state.rearmed
-        and state.ask is AskPhase.UNASKED
-        and not facts.active_turn
-        and facts.assessment.disposition != "unknown"
-        and not _lease_quiet(state.lease, facts.assessment)
-    )
+def _may_ask(state: HoldState, facts: HoldFacts) -> bool:
+    """Nothing asked since the last reset, or a refusal with a turn end since; no lease holds."""
+    unasked = state.ask is AskPhase.UNASKED
+    retry = state.ask is AskPhase.REFUSED and facts.end is not None
+    return (unasked or retry) and not _lease_quiet(state.lease, facts.assessment)
 
 
 def _after_rearm(state: HoldState, facts: HoldFacts) -> HoldState:
@@ -494,12 +497,17 @@ def _after_rearm(state: HoldState, facts: HoldFacts) -> HoldState:
         lease = WindowLease()
     else:
         lease = SpacedLease(facts.now + COMPLETION_NUDGE_INTERVAL_SECONDS)
-    return replace(_reset(state), lease=lease, rearmed=True, stays=True, woken=state.woken)
+    return replace(_reset(state), lease=lease, rearmed=True, woken=state.woken)
 
 
 def _reset(state: HoldState) -> HoldState:
-    """A fresh cycle, without forgetting a message the harness may still hold."""
-    return HoldState(sending=state.sending, messaged=state.messaged, turn_due=state.turn_due)
+    """A fresh cycle, without forgetting a message the harness may still hold or its answer."""
+    return HoldState(
+        sending=state.sending,
+        messaged=state.messaged,
+        turn_due=state.turn_due,
+        reply=_reported(state.reply),
+    )
 
 
 def _descendant_blocked(assessment: WorkAssessment) -> bool:
@@ -553,6 +561,9 @@ _IF_MESSAGED = (
 )
 
 
+_ONLY_NEW = "only what is new or changed: Meridian adds it below the report already kept."
+
+
 def _unread_line(wake: Sequence[FinishedChild]) -> str:
     finished = "; ".join(
         f"{child.spawn_id} ({child.status}), report at {child.report}" for child in wake
@@ -563,7 +574,9 @@ def _unread_line(wake: Sequence[FinishedChild]) -> str:
     )
 
 
-def _the_ask(blockers: Sequence[DiagnosticBlocker], wake: Sequence[FinishedChild]) -> str:
+def _the_ask(
+    blockers: Sequence[DiagnosticBlocker], wake: Sequence[FinishedChild], *, adds: bool
+) -> str:
     """The expiry ask between turns: what is owed, what runs, what closing stops, the answers."""
     descendants, tasks, awaiting = _running_lines(blockers)
     parts = ["This spawn has gone idle."]
@@ -580,8 +593,9 @@ def _the_ask(blockers: Sequence[DiagnosticBlocker], wake: Sequence[FinishedChild
             parts.append(f"Closing {' and '.join(stops)}.")
     else:
         parts.append("Nothing Meridian can see is running.")
+    becomes = "is added below the report already kept" if adds else "is this spawn's report"
     parts.append(
-        "Report where things stand and finish: your reply is this spawn's report, and it "
+        f"Report where things stand and finish: your reply {becomes}, and it "
         f"closes the spawn. Or, to stay, run {_REARM_FORMS}"
     )
     return " ".join(parts)
@@ -618,8 +632,11 @@ def _ask_body(
     skips_ask: bool,
     active_turn: bool,
 ) -> str:
+    # A message's answer replaces the report, and a harness that skips the ask reports every turn.
+    # A rearm leaves no candidate, but the text of the turns before it is still the report.
+    adds = (has_candidate or state.rearmed) and not skips_ask and state.reply is not Reply.MESSAGE
     if state.answer is not None and not active_turn:
-        return _the_ask(blockers, wake)
+        return _the_ask(blockers, wake, adds=adds)
     descendants, tasks, awaiting = _running_lines(blockers)
     details: list[str] = []
     if wake:
@@ -644,8 +661,8 @@ def _ask_body(
             "If you are still waiting on background work or a child spawn, rearm instead of "
             "closing. If your previous report gives a result or specific blocker for every item "
             "and no work is still in progress, run `meridian spawn done` and end the turn. Your "
-            f"previous reply is kept as this spawn's report. {_NEXT_CHECK} Then finish with a "
-            f"complete report. {_IF_MESSAGED}"
+            f"previous reply is kept as this spawn's report. {_NEXT_CHECK} After a rearm, "
+            f"finish with {_ONLY_NEW} {_IF_MESSAGED}"
         )
     if details:
         message = " ".join(details) + " "
@@ -656,19 +673,23 @@ def _ask_body(
             "Your previous reply is kept as this spawn's report. If it is the final report, "
             f"run `meridian spawn done` and end the turn. {_IF_MESSAGED} "
         )
+    elif adds:
+        message += (
+            "If you are finished, run `meridian spawn done`, then make your last message "
+            f"{_ONLY_NEW} "
+        )
     else:
-        # Codex and OpenCode take this nudge into the running turn, a harness that skips
-        # the ask reports every turn, and a wake's answer is new work, so the child's
-        # answer becomes the report: a "Done." here would replace it.
+        # The child's answer becomes the report: a "Done." here would replace it.
         if not has_candidate and not skips_ask:
             message += "No report is kept for this spawn yet. "
         message += (
             "If you are finished, run `meridian spawn done`, then make your last message "
             "the complete report. "
         )
+    finish = _ONLY_NEW if kept or adds else "a complete report."
     return message + (
         "If more work remains, including waiting on background tasks or spawns, run "
-        f"{_REARM_FORMS} Then finish with a complete report."
+        f"{_REARM_FORMS} Then finish with {finish}"
     )
 
 

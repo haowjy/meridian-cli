@@ -13,6 +13,7 @@ from meridian.lib.state.permission_journal import PermissionJournal
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_signals import read_rearms
 from meridian.lib.state.spawn_status import read_derived
+from meridian.lib.state.usage_limit import read_usage_limit
 
 from .models import DeniedRequestOutput, RearmOutput, SpawnDetailOutput
 
@@ -252,6 +253,7 @@ def detail_from_row(
 
     terminal = row.terminal
     usage = row.total_usage
+    usage_limit = read_usage_limit(launch) if launch and row.status == "failed" else None
     return SpawnDetailOutput(
         boundary_summary=run_boundary_summary(row),
         chat_id=row.entry_chat_id,
@@ -273,6 +275,7 @@ def detail_from_row(
         duration_secs=usage.duration_secs,
         exit_code=terminal.exit_code if terminal is not None else None,
         failure_reason=terminal.error if terminal is not None else None,
+        usage_limit=usage_limit,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cache_read_input_tokens=usage.cache_read_input_tokens,

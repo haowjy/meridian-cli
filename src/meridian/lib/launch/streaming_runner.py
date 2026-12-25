@@ -105,6 +105,7 @@ from meridian.lib.state.spawn_status import read_cancel_intent
 from meridian.lib.streaming.spawn_manager import DrainOutcome, SpawnManager
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import RawHarnessEvent
     from meridian.lib.spawn.lifecycle import SpawnLifecycleService
     from meridian.lib.state.spawn.model import CancelIntent
@@ -153,13 +154,9 @@ class _AttemptEventObserver:
                     self.budget_breach_holder[0] = breach
                     self.budget_signal.set()
 
-    def capture_completion_candidate(self) -> None:
+    def update_report(self, step: ReportStep) -> None:
         if self.fold is not None:
-            self.fold.capture_completion_candidate()
-
-    def clear_completion_candidate(self) -> None:
-        if self.fold is not None:
-            self.fold.clear_completion_candidate()
+            self.fold.update_report(step)
 
 
 class StartupPhaseTimeout(TimeoutError):
@@ -991,7 +988,7 @@ async def execute_with_streaming(
                 # The row's launch is the one this runner owns; a resumed launch's usage
                 # is counted from where the previous launch ended.
                 fold = process_ports.extractor.create_fold(spawn_row.prior_usage.harness_cumulative)
-                fold.bind_launch(spec)
+                fold.bind_launch(spec, env=child_env, cwd=child_cwd)
                 facts = fold.facts
                 runner_phase[0] = "starting_attempt"
                 _record_lifecycle("attempt_started", attempt=1)
