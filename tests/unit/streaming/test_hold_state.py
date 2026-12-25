@@ -826,7 +826,7 @@ def test_check_reply_clears_after_turn_end_and_failed_send() -> None:
     assert after_send(CHECKED, SendResult.DEAD, now=100.0, active_turn=False).reply is Reply.WORK
 
 
-def test_refused_message_during_check_keeps_check_reply() -> None:
+def test_message_during_check_only_replaces_if_delivered_before_end() -> None:
     in_flight = message_started(CHECKED, now=100.0)
     assert in_flight.sending == 1
     assert in_flight.reply is Reply.CHECK
@@ -842,3 +842,15 @@ def test_refused_message_during_check_keeps_check_reply() -> None:
     assert delivered.reply is Reply.MESSAGE
     assert delivered.messaged is True
     assert delivered.turn_due is not None
+    ended = decide(in_flight, facts(end=GOOD_END, now=100.05)).state
+    late = message_ended(ended, now=100.1, delivered=True)
+    assert late.reply is Reply.WORK
+    assert late.messaged is True
+
+    # A later refusal must not leave the answered message attached to the next turn.
+    second = message_started(delivered, now=100.2)
+    answered = decide(second, facts(end=GOOD_END, now=100.3)).state
+    refused = message_ended(answered, now=100.4, delivered=False)
+    wake = decide(refused, facts(now=102.0, unread=(FIRST,)))
+    assert wake.wake == (FIRST,)
+    assert wake.state.reply is Reply.WORK

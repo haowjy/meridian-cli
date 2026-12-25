@@ -58,6 +58,7 @@ class Reply(StrEnum):
     WORK = "work"  # its own work, a wake or an expiry ask: added to the report
     CHECK = "check"  # only the check that it is finished: left out
     MESSAGE = "message"  # a user message: replaces the report
+    AMBIGUOUS = "ambiguous"  # a turn ended while sends were pending: add, never replace
 
 
 class SendResult(StrEnum):
@@ -156,8 +157,10 @@ def decide(state: HoldState, facts: HoldFacts) -> HoldStep:
     elif state.turn_due is not None and facts.now >= state.turn_due:
         state = replace(state, turn_due=None)
     disposition = facts.assessment.disposition
-    if end is not None and state.reply is not Reply.WORK and not state.sending:
-        state = replace(state, reply=Reply.WORK)
+    if end is not None:
+        reply = Reply.AMBIGUOUS if state.sending else Reply.WORK
+        if state.reply is not reply:
+            state = replace(state, reply=reply)
 
     if end is not None and not end.action.terminate:
         decision = ProfileDecision(action="clear", emit_turn_boundary=end.action.emit_turn_boundary)
@@ -298,13 +301,18 @@ def message_started(state: HoldState, *, now: float) -> HoldState:
 
 
 def message_ended(state: HoldState, *, now: float, delivered: bool = True) -> HoldState:
-    """The send ended; one that may have arrived replaces a check and starts its settle."""
+    """A delivery settles the hold, but cannot claim a reply if it crossed a turn end."""
     sending = max(0, state.sending - 1)
+    reply = state.reply
+    if reply is Reply.AMBIGUOUS:
+        reply = Reply.AMBIGUOUS if sending else Reply.WORK
+    elif delivered:
+        reply = Reply.MESSAGE
     if delivered:
         due = now + NATIVE_WAKE_SETTLE_SECONDS
-        return replace(state, sending=sending, messaged=True, turn_due=due, reply=Reply.MESSAGE)
+        return replace(state, sending=sending, messaged=True, turn_due=due, reply=reply)
     due = state.turn_due if sending or state.messaged else None
-    return replace(state, sending=sending, turn_due=due)
+    return replace(state, sending=sending, turn_due=due, reply=reply)
 
 
 def after_signals(state: HoldState, *, done: bool, rearm: bool) -> tuple[HoldState, bool]:

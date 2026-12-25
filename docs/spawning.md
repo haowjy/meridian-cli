@@ -610,7 +610,9 @@ rearms instead, it has said its work isn't finished, so once it goes idle Meridi
 stand, and its reply closes the spawn unless it rearms again. Everything it writes after a rearm is
 added below the report, after a `---` line, so `meridian spawn report show ID` has the first report,
 any progress notes and the final one, in order. A [message you send it](messaging.md) is different:
-the answer replaces the report, and what follows is added below that answer.
+the answer replaces the report, and what follows is added below that answer. If the spawn ends
+its turn before Meridian can confirm delivery, Meridian adds the reply rather than risk replacing
+the report with a reply to something else.
 
 ## Statuses and exit codes
 

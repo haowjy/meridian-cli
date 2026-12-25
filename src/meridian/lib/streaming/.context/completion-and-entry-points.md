@@ -95,7 +95,8 @@ marks a reply as a note rather than the final report.
 A message can also reach a child while it answers a confirmation ask: Codex steers it into that
 turn. The ask has already said the earlier reply is kept, so it also says that a message changes
 this and the last text should answer it. If that turn ends before the send is confirmed, whether the
-message joined it is unknown, so the reply is added: neither the report nor the answer is lost.
+message joined it is unknown, so the reply is added. A late receipt cannot settle which turn
+answered the message, so those pending sends do not make a later reply replace the report either.
 
 The drain waits for a send, including its place in the serialized action queue. A user
 message to a held child is neither work nor an ask; only the resulting turn's work renews

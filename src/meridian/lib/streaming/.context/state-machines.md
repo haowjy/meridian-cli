@@ -48,8 +48,10 @@ stateDiagram-v2
   (anything else, including a wake or an expiry ask) adds the reply below it. `check` (a
   confirmation ask alone) leaves the reply out, unless the child rearms in that turn. `message`
   puts the answer in the report's place; Codex and OpenCode take a message into the turn that is
-  answering the ask. A confirmation is never asked while a rearm stands (`rearmed`), because the
-  child has said it isn't finished. With a native source, every reply is the report.
+  answering the ask. If the turn ends while a send is pending, it is unclear which turn will
+  answer (`ambiguous`), so a late receipt cannot make a later reply replace the report. A
+  confirmation is never asked while a rearm stands (`rearmed`), because the child has said it
+  isn't finished. With a native source, every reply is the report.
 - Codex delivers `spawn done` and `spawn rearm` through the Meridian MCP tool. Claude
   delivers them through Bash; the same completion transitions apply to either route.
 - **A parent is woken** for unread child results on a ready tree, naming each owed launch
