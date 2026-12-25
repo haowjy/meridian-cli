@@ -228,12 +228,13 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
         else None
     )
     if refusal is not None:
+        if wakes:
+            failure = replace(
+                failure,
+                text=f"{failure.text} It can't be woken from here: {refusal}. Ask the session that "
+                "started this one.",
+            )
         resume, wakes, cache_expired = None, False, False
-        failure = replace(
-            failure,
-            text=f"{failure.text} It can't be woken from here: {refusal}. Ask the session that "
-            "started this one.",
-        )
     if cache_expired:
         failure = replace(
             failure,
