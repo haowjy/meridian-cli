@@ -54,7 +54,6 @@ from meridian.lib.streaming.drain_coordinator import (
     DrainLoopDecision,
     DrainPlan,
     DrainTerminalDecision,
-    ReportStep,
 )
 from meridian.lib.streaming.drain_policy import (
     DrainAction,
@@ -62,6 +61,7 @@ from meridian.lib.streaming.drain_policy import (
 )
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import HarnessConnection, RawHarnessEvent
     from meridian.lib.harness.semantics import NormalizedHarnessEvent
     from meridian.lib.launch.launch_types import ResolvedLaunchSpec

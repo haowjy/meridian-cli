@@ -805,12 +805,19 @@ def test_events() -> None:
 def test_a_turn_with_no_text_keeps_the_report() -> None:
     facts = AttemptFacts()
     facts.set_text("first")
-    facts.capture_completion_candidate()
-
-    facts.final_text = None  # Codex: the answering turn only ran a command
-    facts.capture_completion_candidate()
-
+    facts.update_report("capture")
+    facts.update_report("add")
     assert facts.completion_text == "first"
+
+    facts.set_text("Done.")
+    facts.update_report("skip_reply")
+    facts.update_report("add")
+    assert facts.completion_text == "first"
+
+    facts.set_text("follow-up")
+    facts.update_report("add")
+    facts.update_report("add")
+    assert facts.completion_text == "first\n\n---\n\nfollow-up"
 
 
 def test_check_reply_clears_after_turn_end_and_failed_send() -> None:

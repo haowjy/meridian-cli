@@ -604,6 +604,12 @@ something:
   visible is running; `--long` waits until the idle limit, for a wait Meridian can't see, such
   as remote CI.
 
+Before a Codex or OpenCode spawn closes, Meridian asks it to check its report against what you
+asked for. That report is kept: a bare "Done." in answer to the check is left out, and if the spawn
+rearms and does more work, what it writes next is added below the report, after a `---` line. So
+`meridian spawn report show ID` still has the whole report. A
+[message you send it](messaging.md) is different: the answer replaces the report.
+
 ## Statuses and exit codes
 
 | Status | Meaning |

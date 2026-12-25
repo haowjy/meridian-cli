@@ -105,6 +105,7 @@ from meridian.lib.state.spawn_status import read_cancel_intent
 from meridian.lib.streaming.spawn_manager import DrainOutcome, SpawnManager
 
 if TYPE_CHECKING:
+    from meridian.lib.harness.attempt_facts import ReportStep
     from meridian.lib.harness.connections.base import RawHarnessEvent
     from meridian.lib.spawn.lifecycle import SpawnLifecycleService
     from meridian.lib.state.spawn.model import CancelIntent
@@ -153,13 +154,9 @@ class _AttemptEventObserver:
                     self.budget_breach_holder[0] = breach
                     self.budget_signal.set()
 
-    def capture_completion_candidate(self) -> None:
+    def update_report(self, step: ReportStep) -> None:
         if self.fold is not None:
-            self.fold.capture_completion_candidate()
-
-    def clear_completion_candidate(self) -> None:
-        if self.fold is not None:
-            self.fold.clear_completion_candidate()
+            self.fold.update_report(step)
 
 
 class StartupPhaseTimeout(TimeoutError):
