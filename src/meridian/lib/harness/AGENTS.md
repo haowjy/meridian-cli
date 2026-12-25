@@ -372,8 +372,8 @@ same transcript reader as interactive sessions.
   and runtime root), and `_MERIDIAN_HARNESS=agy`; the result is
   `SidecarContext.env`, which `IdleService` and notice delivery read. Without
   `[harness.agy.idle] ttl_seconds`, `agy/idle.py::detect_ttl` estimates the cache TTL from
-  the latest `PLANNER_RESPONSE` model in the transcript (3600 s for Gemini, 300 s for
-  `claude-*`, the `HARNESS_CACHE_SECONDS` default for other or unknown; all `estimated=True`). `holds._run_loop`
+  the latest `PLANNER_RESPONSE` model in the transcript (600 s for Gemini, the
+  `HARNESS_CACHE_SECONDS` default for any other or unknown; all `estimated=True`). `holds._run_loop`
   runs each hold's coroutine on its own `new_event_loop()` and closes it without joining the
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving

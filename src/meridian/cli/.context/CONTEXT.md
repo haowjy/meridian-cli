@@ -126,9 +126,11 @@ file: the command runs outside the sandbox, and a repository file is content a
 sandboxed session can write.
 
 A finished spawn the `wake` setting (or `--wake`) allows is woken instead of refused:
-`lib/message/wake.py` runs `spawn --continue … --bg` as a subprocess with the environment and
-directory this process started with, so the caller's limits, the cycle check and re-entry into
-the spawn's project are that command's own. Under the launch lock, `--continue` checks that
+`lib/message/wake.py` runs `spawn --continue … --bg` as a subprocess **as the spawn's recorded
+owner**: `_owner_env` swaps the sender's spawn and chat IDs for the owner's, so the same command
+that re-parents for a typed `--continue` leaves the parent as it was. A sender that became the
+parent would cancel the spawn by finishing. What bounds the sender (sandbox, may-spawn, depth)
+stays in the environment, so a wake grants nothing its sender couldn't start itself. Under the launch lock, `--continue` checks that
 the current launch is still the one the sender chose to wake (`_MERIDIAN_WAKE_LAUNCH`).
 A competing sender can deliver to the new launch's socket but never start a second launch.
 If the socket closes first, the sender saves the text. Nothing in

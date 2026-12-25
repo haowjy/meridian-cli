@@ -198,7 +198,7 @@ keepwarm = true
 | Codex | Against `ttl_seconds`, 1800 by default |
 | OpenCode | 2.x `openai`: estimated 30-minute TTL. Other providers, and 1.x: push only |
 | Pi | `anthropic`, `openai-codex`, `openai` (long retention). Other providers: push only. Meridian sets `PI_CACHE_RETENTION=long` for interactive primaries unless you do |
-| agy | Estimated from the transcript's latest model: 3600 s (Gemini), 300 s (`claude-*`), 1800 s (other/unknown); `[harness.agy.idle] ttl_seconds` overrides |
+| agy | Estimated from the transcript's latest model: 600 s (Gemini), 300 s (any other or unknown); `[harness.agy.idle] ttl_seconds` overrides. With the default `warn_minutes`, push only |
 
 The OpenAI estimates are per provider, assume GPT-5.6 or later, and need `ttl_seconds` set
 for an older model. To get the same notices in a Claude TUI Meridian didn't start:
@@ -217,7 +217,7 @@ prompt cache lasts. Meridian takes the first of these it has:
    retention gives only an estimate, so `ttl_seconds` takes precedence.
 3. **`ttl_seconds`,** which you set per harness.
 4. **An estimate for the model or provider,** for Pi, OpenCode and agy.
-5. **A default per harness:** 300 seconds for Claude, OpenCode and Pi, 1800 for Codex and agy.
+5. **A default per harness:** 300 seconds for Claude, OpenCode, Pi and agy, 1800 for Codex.
    It places no warning, only the push.
 
 The first two are known, so `ttl_seconds` can't override them: raising Claude's leaves a
@@ -228,6 +228,15 @@ in five did. To treat it as warm for an hour, and accept more full-price turns:
 ```toml
 [harness.codex.idle]
 ttl_seconds = 3600
+```
+
+A cache that lasts no longer than `warn_minutes` gets the push and nothing else: no warning, state
+reminder or keepwarm, because the warning would be due as the turn ends. Agy's Gemini cache is
+one of these by default. To be warned with four minutes left, and get the other two back:
+
+```toml
+[harness.agy.idle]
+warn_minutes = 4
 ```
 
 ### Keepwarm and the state reminder

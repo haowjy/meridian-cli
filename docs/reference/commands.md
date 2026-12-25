@@ -270,7 +270,8 @@ Teaching: [Messaging](../messaging.md).
 {"ok": false, "address": "c20391", "spawn_id": "p20417", "error": {"kind": "not_running", "text": "..."}}
 ```
 
-`woken` and `wait_command` appear only when the message woke a finished spawn.
+`woken` appears only when this message woke a finished spawn. `wait_command` appears then, and
+when another message was waking the same spawn at that moment.
 
 `error.kind` is one of `usage`, `not_found`, `ambiguous`, `cold`, `not_running`, `no_route`,
 `too_large`, `sandboxed`, `refused`, `version`, `unreachable`, `auth`, `host_key`,

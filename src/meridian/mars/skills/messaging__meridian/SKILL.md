@@ -44,10 +44,10 @@ given. Without one, nothing you send reaches the sender from here: answer throug
 human or the session that launched you.
 
 **When it wakes a spawn.** A message to a spawn that finished minutes ago starts it again
-with your text, as `spawn --continue` does. The output says so and prints the
-`meridian spawn wait` command for its answer. Wait before you finish: in the same project
-you become its parent and finishing first can cancel it. Across projects or machines, use
-the wait command to get its result. To read what it already reported, use
+with your text, under the parent it already had. The output says so and prints the
+`meridian spawn wait` command for its answer. If you aren't its parent, that command is the only
+way the answer reaches you; finishing without it leaves the spawn running, unless it is a
+descendant of yours. `spawn --continue` is different: it makes you the parent. To read what it already reported, use
 `meridian spawn report show <id>` instead of a message.
 
 **When a send fails,** the error says why. With `--json`, `error.kind` says whether to
@@ -56,8 +56,8 @@ was sent. When the session isn't running (`not_running`) or is cold (`cold`), Me
 saves your text and prints the commands that use it. Cases the error alone doesn't tell
 you how to handle:
 - `not_running`, finished: the spawn ended, often because it reported, and was not woken:
-  its cache expired, it was cancelled, it was a primary, or the text after `Waking it
-  failed:` says why. The printed
+  its cache expired, it was cancelled, `wake = "never"` is set, it was a primary, you may not
+  start it, or the text after `Waking it failed:` says why. The printed
   command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
   starts a new one with its context. Once the session's prompt cache has expired,
   `--from` is printed first and `--continue` under "Or:", because continuing re-reads

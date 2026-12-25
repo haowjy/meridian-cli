@@ -2,7 +2,7 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
-## 0.43.12
+## 0.43.15
 
 ### A message wakes a finished spawn
 
@@ -21,6 +21,9 @@ One section per Meridian release, newest first. Each topic under a release says 
 - **Scripts.** The success object has `"woken": true` and a `wait_command`. A script that treated
   `not_running` as "finished" should check `woken` too.
 - **`--wake`** now also wakes a finished or cancelled spawn, whatever the age of its cache.
+- **Ownership stays put.** The woken spawn keeps its parent. If you aren't the parent, you can finish
+  without cancelling it, and you get the answer by running the printed `meridian spawn wait`.
+  `spawn --continue` still makes the session that runs it the parent.
 
 See [Choose when a message wakes a session](messaging.md#choose-when-a-message-wakes-a-session).
 
@@ -31,6 +34,24 @@ See [Choose when a message wakes a session](messaging.md#choose-when-a-message-w
   Meridian sets on interactive Pi sessions using `anthropic`.
 - **What to do.** Remove the key if you set it to correct a wrong lifetime. To get an earlier
   warning, raise `warn_minutes` instead.
+
+See [How long a cache is assumed to last](notifications.md#how-long-a-cache-is-assumed-to-last).
+
+### Antigravity's prompt cache is assumed to last 10 minutes, not 60
+
+- **What changed.** Meridian counts a Gemini conversation in `agy` as warm for 10 minutes after its
+  last turn (was 60), and one on an unknown model for 5 (was 30). A message to it after that is held
+  as cold. The default warning comes 10 minutes before expiry, which no longer fits, so `agy` now gets
+  the idle push but no cache warning, state reminder or keepwarm, even with `keepwarm = true`.
+- **What to do.** To get those back, warn later:
+
+  ```toml
+  # ~/.meridian/config.toml
+  [harness.agy.idle]
+  warn_minutes = 4
+  ```
+
+  If you set `ttl_seconds` for `agy`, your value still applies.
 
 See [How long a cache is assumed to last](notifications.md#how-long-a-cache-is-assumed-to-last).
 
