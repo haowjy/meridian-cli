@@ -285,6 +285,11 @@ pub fn cleanup_attempt(
     }
 }
 
+/// This process's own birth, in the terms of [`AttemptRecord::birth`].
+pub fn own_birth() -> io::Result<String> {
+    platform::own_birth()
+}
+
 fn same_variable(name: &OsStr, wanted: &str) -> bool {
     if cfg!(windows) {
         name.eq_ignore_ascii_case(wanted)

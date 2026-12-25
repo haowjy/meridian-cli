@@ -2,7 +2,7 @@
 
 Starts one coding CLI, records it, and after its program dies makes sure it is gone before the same
 conversation opens again. It depends on nothing of Meridian's, because Meridian Flow's runner will
-use it too. Only `crates/meridian` uses it yet, to create a daemon on Windows. Design: "Starting and cleaning up a CLI" in the Rust rewrite's
+use it too. Only `crates/meridian` uses it yet, in its worker. Design: "Starting and cleaning up a CLI" in the Rust rewrite's
 `engine.md`.
 
 - **An attempt's file is permanent.** `record.rs` links one file into place, a CLI's record or a

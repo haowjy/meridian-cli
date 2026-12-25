@@ -1,5 +1,10 @@
-//! What Meridian's own daemon and workers need from the system: a lock that says a worker lives, and
-//! a daemon that outlives whoever starts it. Starting a coding CLI is `meridian-engine`'s.
+//! Meridian's daemon, its workers, and what they need from the system: a lock that says a worker lives,
+//! and a daemon that outlives whoever starts it. Starting a coding CLI is `meridian-engine`'s.
+
+pub mod daemon;
+pub mod transport;
+pub mod wire;
+pub mod worker;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]
 #[cfg_attr(windows, path = "platform/windows.rs")]
@@ -9,18 +14,34 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 /// An exclusive lock on a file, held as long as this program lives. No child ever holds it.
 #[derive(Debug)]
 pub struct WorkerLock {
-    _file: File,
+    file: File,
 }
 
 impl WorkerLock {
     /// Create the file if needed and lock it. `None` when another program holds it.
     pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
         let file = platform::open_shared(path, true)?;
-        Ok(platform::try_lock(&file)?.then_some(Self { _file: file }))
+        Ok(platform::try_lock(&file)?.then_some(Self { file }))
+    }
+
+    /// Create the file, which must not exist yet, and lock it.
+    pub fn create_exclusive(path: &Path) -> io::Result<Self> {
+        let file = platform::create_private(path)?;
+        // Only someone checking whether it is free can hold it, and only for an instant.
+        while !platform::try_lock(&file)? {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(Self { file })
+    }
+
+    /// The locked file, to write to.
+    pub fn file(&self) -> &File {
+        &self.file
     }
 
     /// Whether nobody holds the lock. It takes the lock for an instant to find out.

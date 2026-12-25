@@ -448,6 +448,11 @@ fn all_running() -> io::Result<Vec<RunningProcess>> {
         .collect())
 }
 
+pub fn own_birth() -> io::Result<String> {
+    let own = os::running(std::process::id())?.ok_or(io::ErrorKind::NotFound)?;
+    Ok(format!("{}{}", os::birth_prefix()?, own.started))
+}
+
 /// The start time in a recorded birth. `None` if that was before this boot, which it can't outlive.
 fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
     match birth.strip_prefix(&os::birth_prefix()?) {
