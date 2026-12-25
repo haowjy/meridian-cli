@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::CodexSessionConfig;
-use super::wire::{
-    self, IncomingMessage, ItemInfo, Notification, Parsed, RpcResponse, is_mcp_server_allowed,
-};
+use super::wire::{self, IncomingMessage, ItemInfo, Notification, Parsed, RpcResponse};
 use crate::{
     Control, Exit, HarnessEvent, HolderAction, Input, Intent, IntentId, IntentRef, IntentState,
     LogRecord, Output, Phase, StdioMachine, StreamKind, Totals, TurnOutcome, Usage,
@@ -22,6 +20,8 @@ pub struct Machine {
     thread_usage_total: Usage,
     totals: Totals,
     ignored: Ignored,
+    /// Under lockdown, the configured MCP servers outside `config.mcp_servers`.
+    disabled_mcp_servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,6 +40,9 @@ enum Handshake {
         rpc_id: u64,
     },
     Initialized,
+    ReadingConfig {
+        rpc_id: u64,
+    },
     StartingThread {
         rpc_id: u64,
         is_resume: bool,
@@ -109,6 +112,7 @@ impl Machine {
             thread_usage_total: Usage::default(),
             totals: Totals::default(),
             ignored: Ignored::default(),
+            disabled_mcp_servers: Vec::new(),
         }
     }
 
@@ -165,9 +169,11 @@ impl Machine {
                     }
                     Handshake::Initialized => {
                         self.queued_turn = Some(QueuedTurn { id, text });
-                        self.send_thread_start(out);
+                        self.open_thread(out);
                     }
-                    Handshake::Initializing { .. } | Handshake::StartingThread { .. } => {
+                    Handshake::Initializing { .. }
+                    | Handshake::ReadingConfig { .. }
+                    | Handshake::StartingThread { .. } => {
                         self.queued_turn = Some(QueuedTurn { id, text });
                     }
                     Handshake::Ready { thread_id } => {
@@ -270,7 +276,7 @@ impl Machine {
             IncomingMessage::Response(resp) => self.on_response(resp, out),
             IncomingMessage::McpElicitationRequest { id, server_name } => {
                 if self.process == Process::Running {
-                    if is_mcp_server_allowed(&server_name, &self.config.allowed_mcp_servers) {
+                    if self.own_mcp_server(&server_name) {
                         write_line(out, wire::elicitation_accept_response(&id));
                     } else {
                         write_line(out, wire::elicitation_decline_response(&id));
@@ -320,30 +326,27 @@ impl Machine {
                     return;
                 }
                 write_line(out, wire::initialized_notification());
-
-                if let Some(resume_id) = self
-                    .config
-                    .resume_thread_id
-                    .clone()
-                    .filter(|id| !id.is_empty())
-                {
-                    let next_id = self.alloc_rpc_id();
-                    self.handshake = Handshake::StartingThread {
-                        rpc_id: next_id,
-                        is_resume: true,
-                    };
-                    write_line(
-                        out,
-                        wire::thread_resume_request(
-                            next_id,
-                            &resume_id,
-                            &self.config.cwd,
-                            self.config.model.as_deref(),
-                            self.config.base_instructions.as_deref(),
-                        ),
-                    );
-                } else {
-                    self.send_thread_start(out);
+                self.open_thread(out);
+                return;
+            }
+            Handshake::ReadingConfig { rpc_id } if rpc_id == resp_id => {
+                let configured = match (resp.result, resp.error) {
+                    (_, Some(err)) => Err(format!("({}): {}", err.code, err.message)),
+                    (result, None) => result
+                        .as_ref()
+                        .and_then(wire::parse_configured_mcp_servers)
+                        .ok_or_else(|| ": no settings in the reply".to_owned()),
+                };
+                match configured {
+                    Ok(mut servers) => {
+                        servers.retain(|name| !self.own_mcp_server(name));
+                        self.disabled_mcp_servers = servers;
+                        self.send_thread_open(out);
+                    }
+                    Err(why) => {
+                        self.handshake = Handshake::Initialized;
+                        self.fail_inflight_turn(format!("Codex config/read failed {why}"), out);
+                    }
                 }
                 return;
             }
@@ -460,13 +463,52 @@ impl Machine {
         };
         write_line(
             out,
-            wire::thread_start_request(
-                next_id,
-                &self.config.cwd,
-                self.config.model.as_deref(),
-                self.config.base_instructions.as_deref(),
-            ),
+            wire::thread_start_request(next_id, self.thread_settings()),
         );
+    }
+
+    fn own_mcp_server(&self, name: &str) -> bool {
+        self.config.mcp_servers.iter().any(|s| s.name == name)
+    }
+
+    /// Resumes or starts the thread, first learning which MCP servers a lockdown has to
+    /// switch off: Codex merges configuration, so no launch flag can replace the user's list.
+    fn open_thread(&mut self, out: &mut Vec<Output>) {
+        if self.config.lockdown {
+            let rpc_id = self.alloc_rpc_id();
+            self.handshake = Handshake::ReadingConfig { rpc_id };
+            write_line(out, wire::config_read_request(rpc_id, &self.config.cwd));
+        } else {
+            self.send_thread_open(out);
+        }
+    }
+
+    fn send_thread_open(&mut self, out: &mut Vec<Output>) {
+        let resume_id = self.config.resume_thread_id.clone();
+        let Some(resume_id) = resume_id.filter(|id| !id.is_empty()) else {
+            self.send_thread_start(out);
+            return;
+        };
+        let rpc_id = self.alloc_rpc_id();
+        self.handshake = Handshake::StartingThread {
+            rpc_id,
+            is_resume: true,
+        };
+        write_line(
+            out,
+            wire::thread_resume_request(rpc_id, &resume_id, self.thread_settings()),
+        );
+    }
+
+    fn thread_settings(&self) -> wire::ThreadSettings<'_> {
+        wire::ThreadSettings {
+            cwd: &self.config.cwd,
+            model: self.config.model.as_deref(),
+            base_instructions: self.config.base_instructions.as_deref(),
+            mcp_servers: &self.config.mcp_servers,
+            disabled_mcp_servers: &self.disabled_mcp_servers,
+            lockdown: self.config.lockdown,
+        }
     }
 
     fn dispatch_turn(
@@ -508,6 +550,7 @@ impl Machine {
                 &text,
                 self.config.model.as_deref(),
                 self.config.effort.as_deref(),
+                self.config.lockdown,
             ),
         );
     }

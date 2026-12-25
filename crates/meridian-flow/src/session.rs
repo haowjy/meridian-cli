@@ -576,7 +576,6 @@ impl SessionManager {
         let handle = self.spawner.spawn(
             SpawnSpec {
                 harness: launch.harness,
-                thread_id: session.spec.thread_id.clone(),
                 workspace: session.workspace.clone(),
                 resume_session_id,
                 model: launch.model.clone(),

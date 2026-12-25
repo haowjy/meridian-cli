@@ -98,9 +98,10 @@ jobs:
             exit 1
           fi
 
-      # Members that claim to build on Windows; checked, not linked or tested.
+      # `rust-windows` builds the other members that claim Windows. This one is checked, not
+      # linked or tested.
       - name: Windows compile check
-        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian-hold -p meridian-hold-client -p meridian-harness -p meridian-flow -p meridian
+        run: cargo check --locked --target x86_64-pc-windows-gnu -p meridian
 
   rust-windows:
     runs-on: windows-latest

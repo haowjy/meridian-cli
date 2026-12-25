@@ -167,17 +167,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -279,8 +276,7 @@ pub async fn detect_clis() -> Vec<DetectedCli> {
             harness: "codex",
             binary: codex_bin,
             version: Some(version),
-            // Codex 0.179 runs any MCP tool annotated `readOnlyHint` (from the user's own
-            // `~/.codex/config.toml` servers) without an elicitation the driver could decline.
+            // Codex has no setting that leaves out the user's global `AGENTS.md`.
             verified_isolation: false,
         });
     }

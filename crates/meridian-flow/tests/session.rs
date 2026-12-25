@@ -1783,17 +1783,21 @@ async fn codex_session_streams_handles_elicitation_cancels_and_stamps_installati
             .collect()
     };
 
-    // 1. initialize response (omitting jsonrpc) -> initialized + thread/start
+    // 1. initialize response (omitting jsonrpc) -> initialized + config/read -> thread/start
     send_stdout(0, serde_json::json!({ "id": 1, "result": {} }));
+    send_stdout(
+        0,
+        serde_json::json!({ "id": 2, "result": { "config": {} } }),
+    );
     tokio::time::sleep(Duration::from_millis(30)).await;
     let cmds = written_json(0);
     assert!(cmds.iter().any(|m| m["method"] == "initialized"));
     assert!(cmds.iter().any(|m| m["method"] == "thread/start"));
 
-    // 2. thread/start response -> dispatches turn/start (id: 3)
+    // 2. thread/start response -> dispatches turn/start (id: 4)
     send_stdout(
         0,
-        serde_json::json!({ "id": 2, "result": { "thread": { "id": "codex-thr-1" } } }),
+        serde_json::json!({ "id": 3, "result": { "thread": { "id": "codex-thr-1" } } }),
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(
@@ -1805,7 +1809,7 @@ async fn codex_session_streams_handles_elicitation_cancels_and_stamps_installati
     // 3. turn/start response + elicitation (flow allowed) + fileChange (declined) + delta + completed
     send_stdout(
         0,
-        serde_json::json!({ "id": 3, "result": { "turn": { "id": "codex-turn-1" } } }),
+        serde_json::json!({ "id": 4, "result": { "turn": { "id": "codex-turn-1" } } }),
     );
     send_stdout(
         0,
@@ -1883,7 +1887,7 @@ async fn codex_session_streams_handles_elicitation_cancels_and_stamps_installati
     assert_eq!(spawner.count.load(Ordering::SeqCst), 1);
     send_stdout(
         0,
-        serde_json::json!({ "id": 4, "result": { "turn": { "id": "codex-turn-2" } } }),
+        serde_json::json!({ "id": 5, "result": { "turn": { "id": "codex-turn-2" } } }),
     );
     tokio::time::sleep(Duration::from_millis(20)).await;
 
@@ -2379,8 +2383,6 @@ async fn holder_launch_failure_ends_the_turn_with_its_cause_and_leaves_no_artifa
         Arc::new(HolderProcessSpawner {
             home: dir.path().to_path_buf(),
             holder_bin: dir.path().join("nonexistent-meridian-hold"),
-            proxy_exe: PathBuf::from("meridian-flow"),
-            daemon_ipc: "/tmp/test.sock".into(),
         }),
         Arc::clone(&outbox),
         McpRouter::new(),

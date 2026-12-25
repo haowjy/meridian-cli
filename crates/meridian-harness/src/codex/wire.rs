@@ -2,6 +2,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use super::CodexMcpServer;
 use crate::Usage;
 
 pub enum Parsed<T> {
@@ -88,11 +89,6 @@ pub enum ItemInfo {
         text: String,
     },
     Other,
-}
-
-/// Returns `true` iff `server_name` is non-empty and matches an entry in `allowed_servers`.
-pub fn is_mcp_server_allowed(server_name: &str, allowed_servers: &[String]) -> bool {
-    !server_name.is_empty() && allowed_servers.iter().any(|s| s == server_name)
 }
 
 /// Parses one NDJSON line from `codex app-server --stdio`.
@@ -415,49 +411,84 @@ pub fn initialized_notification() -> String {
     .to_string()
 }
 
-pub fn thread_start_request(
-    id: u64,
-    cwd: &Path,
-    model: Option<&str>,
-    base_instructions: Option<&str>,
-) -> String {
-    let mut params = serde_json::Map::new();
-    params.insert("cwd".into(), json!(cwd.to_string_lossy()));
-    params.insert("sandbox".into(), json!("read-only"));
-    params.insert("approvalPolicy".into(), json!("on-request"));
-    if let Some(model) = model {
-        params.insert("model".into(), json!(model));
-    }
-    if let Some(text) = base_instructions.filter(|s| !s.is_empty()) {
-        params.insert("baseInstructions".into(), json!(text));
-    }
+/// Asks for the settings Codex resolves for `cwd`: the user's own, and the project's.
+pub fn config_read_request(id: u64, cwd: &Path) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
-        "method": "thread/start",
-        "params": params,
+        "method": "config/read",
+        "params": { "cwd": cwd.to_string_lossy(), "excludeOrigins": true },
     })
     .to_string()
 }
 
-pub fn thread_resume_request(
-    id: u64,
-    thread_id: &str,
-    cwd: &Path,
-    model: Option<&str>,
-    base_instructions: Option<&str>,
-) -> String {
-    let mut params = serde_json::Map::new();
+/// The MCP servers named in a `config/read` result, or `None` when it carries no config.
+pub fn parse_configured_mcp_servers(result: &Value) -> Option<Vec<String>> {
+    let config = result.get("config")?.as_object()?;
+    match config.get("mcp_servers") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(servers) => Some(servers.as_object()?.keys().cloned().collect()),
+    }
+}
+
+/// What `thread/start` and `thread/resume` both set.
+#[derive(Debug, Clone, Copy)]
+pub struct ThreadSettings<'a> {
+    pub cwd: &'a Path,
+    pub model: Option<&'a str>,
+    pub base_instructions: Option<&'a str>,
+    pub mcp_servers: &'a [CodexMcpServer],
+    pub disabled_mcp_servers: &'a [String],
+    pub lockdown: bool,
+}
+
+impl ThreadSettings<'_> {
+    fn params(&self) -> serde_json::Map<String, Value> {
+        let mut params = serde_json::Map::new();
+        params.insert("cwd".into(), json!(self.cwd.to_string_lossy()));
+        if self.lockdown {
+            // A resumed thread otherwise keeps the values it was saved with.
+            params.insert("sandbox".into(), json!("read-only"));
+            params.insert("approvalPolicy".into(), json!("on-request"));
+            params.insert("approvalsReviewer".into(), json!("user"));
+        }
+        // One table for both: it replaces any `-c mcp_servers.*` launch flag, and a dotted
+        // key can't address a server whose name has a dot.
+        let disabled = self
+            .disabled_mcp_servers
+            .iter()
+            .map(|name| (name.clone(), json!({ "enabled": false })));
+        let given = self.mcp_servers.iter().map(|s| {
+            let definition = json!({ "command": s.command, "args": s.args });
+            (s.name.clone(), definition)
+        });
+        let servers: serde_json::Map<String, Value> = disabled.chain(given).collect();
+        if !servers.is_empty() {
+            params.insert("config".into(), json!({ "mcp_servers": servers }));
+        }
+        if let Some(model) = self.model {
+            params.insert("model".into(), json!(model));
+        }
+        if let Some(text) = self.base_instructions.filter(|s| !s.is_empty()) {
+            params.insert("baseInstructions".into(), json!(text));
+        }
+        params
+    }
+}
+
+pub fn thread_start_request(id: u64, settings: ThreadSettings<'_>) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "thread/start",
+        "params": settings.params(),
+    })
+    .to_string()
+}
+
+pub fn thread_resume_request(id: u64, thread_id: &str, settings: ThreadSettings<'_>) -> String {
+    let mut params = settings.params();
     params.insert("threadId".into(), json!(thread_id));
-    params.insert("cwd".into(), json!(cwd.to_string_lossy()));
-    params.insert("sandbox".into(), json!("read-only"));
-    params.insert("approvalPolicy".into(), json!("on-request"));
-    if let Some(model) = model {
-        params.insert("model".into(), json!(model));
-    }
-    if let Some(text) = base_instructions.filter(|s| !s.is_empty()) {
-        params.insert("baseInstructions".into(), json!(text));
-    }
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -473,6 +504,7 @@ pub fn turn_start_request(
     text: &str,
     model: Option<&str>,
     effort: Option<&str>,
+    lockdown: bool,
 ) -> String {
     let mut params = serde_json::Map::new();
     params.insert("threadId".into(), json!(thread_id));
@@ -482,6 +514,11 @@ pub fn turn_start_request(
     }
     if let Some(effort) = effort {
         params.insert("effort".into(), json!(effort));
+    }
+    if lockdown {
+        // With no environment Codex has nowhere to run a command or apply a patch, so an
+        // `allow` rule in the user's `rules/` has nothing to let through.
+        params.insert("environments".into(), json!([]));
     }
     json!({
         "jsonrpc": "2.0",
