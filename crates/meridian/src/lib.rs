@@ -25,7 +25,7 @@ impl WorkerLock {
 
     /// Whether nobody holds the lock. It takes the lock for an instant to find out.
     pub fn is_free(path: &Path) -> io::Result<bool> {
-        match platform::open_shared(path, false) {
+        match platform::open_for_check(path) {
             Ok(file) => platform::try_lock(&file),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),

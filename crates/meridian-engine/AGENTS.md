@@ -30,6 +30,6 @@ use it too. Only `crates/meridian` uses it yet, to create a daemon on Windows. D
   inherits. `std::process::Command` would also pass on another launch's pipes.
 - On Windows the job does all of this, and only its last handle must stay in the program that owns it.
 
-`tests/gate.rs` is the gate, run on all three systems by `rust-engine-step1.yml`. Its processes are
+`tests/gate.rs` is the gate, run on all three systems by `rust.yml`. Its processes are
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The
 `MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only.

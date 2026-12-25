@@ -20,6 +20,10 @@ pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new().append(true).create(create).open(path)
 }
 
+pub fn open_for_check(path: &Path) -> io::Result<File> {
+    File::open(path)
+}
+
 pub fn try_lock(file: &File) -> io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),

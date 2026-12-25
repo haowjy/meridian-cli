@@ -1,16 +1,13 @@
-name: rust-engine-step1
+name: rust
 
 on:
-  push:
-    branches:
-      - rust-step1-engine
   pull_request:
     paths:
       - Cargo.toml
       - Cargo.lock
       - crates/meridian/**
       - crates/meridian-engine/**
-      - .github/workflows/rust-engine-step1.yml
+      - .github/workflows/rust.yml
   workflow_dispatch:
 
 jobs:

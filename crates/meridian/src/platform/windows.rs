@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -23,6 +23,10 @@ pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
         .create(create)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(path)
+}
+
+pub fn open_for_check(path: &Path) -> io::Result<File> {
+    open_shared(path, false)
 }
 
 /// Locks one byte far past any content, because Windows keeps others from reading a locked range.
@@ -64,11 +68,14 @@ pub fn detach(
         Some(log) => open_shared(log, true)?.into(),
         None => null_stream()?,
     };
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\"));
     let creation = Creation {
         program: image,
         args,
         env,
-        cwd: None,
+        cwd: Some(&root),
         stdio: [null_stream()?, null_stream()?, log],
         job: None,
         flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
