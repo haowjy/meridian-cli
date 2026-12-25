@@ -11,7 +11,7 @@ from meridian.lib.harness.common import (
     coerce_optional_float,
     coerce_optional_int,
     moment_after,
-    resets_in,
+    moment_after_duration,
 )
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.opencode_report import extract_opencode_session_id
@@ -50,7 +50,7 @@ class OpenCodeHarnessExtractor(HarnessExtractor[ResolvedLaunchSpec]):
             return None
 
 
-_LIMIT_ERRORS: dict[object, LimitKind] = {
+_LIMIT_ERRORS: dict[str, LimitKind] = {
     "provider.quota": "quota",
     "provider.free-limit": "quota",
     "provider.go-limit": "quota",
@@ -151,7 +151,8 @@ class OpenCodeFold(AttemptFold):
                 self.set_text((prior or "") + text.strip(), "opencode_v1_parts")
 
     def _usage_limit(self, error: Mapping[str, object]) -> UsageLimit | None:
-        kind = _LIMIT_ERRORS.get(error.get("type"))
+        error_type = error.get("type")
+        kind = _LIMIT_ERRORS.get(error_type) if isinstance(error_type, str) else None
         if kind is None:
             return None
         if kind == "quota" and error.get("status") == 402:
@@ -163,7 +164,9 @@ class OpenCodeFold(AttemptFold):
             account=self.provider,
             resets_at=moment_after(retry_ms / 1000)
             if retry_ms
-            else resets_in(str(error.get("message") or "")),
+            else moment_after_duration(
+                str(error.get("message") or "").lower().partition("resets in ")[2]
+            ),
         )
 
     def _fold_permission_denial(self, kind: str, payload: Mapping[str, object]) -> None:

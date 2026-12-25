@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -10,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from meridian.lib.core.domain import SpawnStatus, TokenUsage
-from meridian.lib.harness.common import coerce_optional_int, resets_in
+from meridian.lib.harness.common import coerce_optional_int, moment_after_duration
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.extractors.base import AttemptFold, HarnessExtractor
 from meridian.lib.harness.semantics import (
@@ -101,19 +100,7 @@ def _auto_mode_fallback_reason(stderr: str) -> str | None:
 
 
 # agy's words for a used-up plan ("Individual quota reached", "third-party quota reached").
-# Its status and code are the same 429 for a short-term limit.
-_QUOTA_REACHED = re.compile(r"\bquota reached\b", re.IGNORECASE)
-_ERROR_LINE_PREFIX = "AGY_ERROR: "
-
-
-def _is_short_term_limit(stderr: str) -> bool:
-    """Whether the last error agy printed is a 429."""
-    lines = [line for line in stderr.splitlines() if line.startswith(_ERROR_LINE_PREFIX)]
-    try:
-        error = json_object(json.loads(lines[-1].removeprefix(_ERROR_LINE_PREFIX))) or {}
-    except (IndexError, ValueError):
-        return False
-    return error.get("status") == "RESOURCE_EXHAUSTED"
+_QUOTA_REACHED = re.compile(r"\b(?:individual|third-party) quota reached\b", re.IGNORECASE)
 
 
 @dataclass
@@ -123,14 +110,11 @@ class AgyFold(AttemptFold):
     _step: object = None
     _parts: list[str] = field(default_factory=list[str])
     _approval: str = "default"
-    _failed: bool = False
 
     def bind_launch(self, spec: ResolvedLaunchSpec, *, env: Mapping[str, str], cwd: Path) -> None:
         self._approval = spec.permission_policy.approval
 
     def fold_stderr(self, text: str) -> None:
-        if self._failed and self.facts.usage_limit is None and _is_short_term_limit(text):
-            self.facts.usage_limit = UsageLimit(reported_by="Antigravity", kind="rate_limit")
         if self._approval != "auto":
             return
         reason = _auto_mode_fallback_reason(text)
@@ -157,10 +141,13 @@ class AgyFold(AttemptFold):
                     self._parts.append(delta)
         elif kind == "result":
             result = json_object(payload.get("result")) or {}
-            self._failed = result.get("status") != "SUCCESS"
-            error = str(result.get("error") or "") if self._failed else ""
+            error = str(result.get("error") or "") if result.get("status") != "SUCCESS" else ""
             self.facts.usage_limit = (
-                UsageLimit(reported_by="Antigravity", kind="quota", resets_at=resets_in(error))
+                UsageLimit(
+                    reported_by="Antigravity",
+                    kind="quota",
+                    resets_at=moment_after_duration(error.lower().partition("resets in ")[2]),
+                )
                 if _QUOTA_REACHED.search(error)
                 else None
             )

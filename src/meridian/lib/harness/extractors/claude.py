@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from meridian.lib.core.domain import TokenUsage
 from meridian.lib.harness.claude_sessions import resolve_claude_config_root
-from meridian.lib.harness.common import coerce_optional_float, coerce_optional_int, extract_text
+from meridian.lib.harness.common import (
+    coerce_optional_float,
+    coerce_optional_int,
+    extract_text,
+    utc_timestamp,
+)
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.permission_broker import HEADLESS_REJECT_REASON
 from meridian.lib.harness.projections.permissions_claude import compile_claude_permissions
@@ -101,6 +107,9 @@ _INIT_MODE_NAME = {"manual": "default"}
 # Claude has no field for a spend limit set on an API organization: ``error`` is "unknown".
 _API_SPEND_LIMIT = "reached your specified API usage limits"
 _API_SPEND_RESET = re.compile(r"regain access on (\d{4}-\d\d-\d\d) at (\d\d:\d\d) UTC")
+_KEY_SOURCES = frozenset(
+    {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "apiKeyHelper"}
+)
 
 
 def _env_account(env: Mapping[str, str], cwd: Path) -> str | None:
@@ -127,9 +136,11 @@ class ClaudeFold(AttemptFold):
         facts = self.facts
         self._fold_usage_limit(kind, payload)
         if kind == "system" and payload.get("subtype") == "init":
+            self.rejected_limit = None
+            facts.usage_limit = None
             key_source = payload.get("apiKeySource")
             if isinstance(key_source, str) and key_source not in {"none", "oauth"}:
-                self.account = key_source
+                self.account = key_source if key_source in _KEY_SOURCES else None
             actual = payload.get("permissionMode")
             expected = self.expected_permission_mode
             if expected is not None and isinstance(actual, str) and actual != expected:
@@ -185,8 +196,10 @@ class ClaudeFold(AttemptFold):
             self.rejected_limit = info if named else None
         elif kind == "assistant" and payload.get("parent_tool_use_id") is None:
             self.facts.usage_limit = self._usage_limit(payload)
-        elif kind == "result" and not payload.get("is_error"):
-            self.facts.usage_limit = None
+        elif kind == "result":
+            self.rejected_limit = None
+            if not payload.get("is_error"):
+                self.facts.usage_limit = None
 
     def _usage_limit(self, message: Mapping[str, object]) -> UsageLimit | None:
         error = message.get("error")
@@ -196,25 +209,32 @@ class ClaudeFold(AttemptFold):
             return UsageLimit(reported_by="Claude", kind="credit", account=self.account)
         if error == "rate_limit":
             params = json_object(message.get("api_error_params")) or {}
-            window = json_object(params.get("rate_limit_info")) or self.rejected_limit
+            window = json_object(params.get("rate_limit_info"))
+            if not window or not window.get("rateLimitType"):
+                window = self.rejected_limit
             if message.get("api_error") != "usage_limit_reached" and window is None:
                 return UsageLimit(reported_by="Claude", kind="rate_limit", account=self.account)
-            resets_at = coerce_optional_int((window or {}).get("resetsAt"))
             return UsageLimit(
                 reported_by="Claude",
                 kind="quota",
                 account=self.account,
-                resets_at=datetime.fromtimestamp(resets_at, UTC) if resets_at else None,
+                resets_at=utc_timestamp((window or {}).get("resetsAt")),
             )
+        if error != "unknown":
+            return None
         text = extract_text(message.get("message")) or ""
         if _API_SPEND_LIMIT not in text:
             return None
         reset = _API_SPEND_RESET.search(text)
+        resets_at = None
+        if reset:
+            with suppress(ValueError):
+                resets_at = datetime.fromisoformat(f"{reset[1]}T{reset[2]}+00:00")
         return UsageLimit(
             reported_by="Claude",
             kind="quota",
             account=self.account,
-            resets_at=datetime.fromisoformat(f"{reset[1]}T{reset[2]}+00:00") if reset else None,
+            resets_at=resets_at,
         )
 
     def _fold_result_usage(self, payload: Mapping[str, object]) -> None:

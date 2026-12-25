@@ -2,13 +2,19 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from meridian.lib.core.domain import TokenUsage
 from meridian.lib.harness.codex_rollout import resolve_codex_home
-from meridian.lib.harness.common import coerce_optional_int, extract_codex_thread_id, extract_text
+from meridian.lib.harness.common import (
+    coerce_optional_int,
+    extract_codex_thread_id,
+    extract_text,
+    utc_timestamp,
+)
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.state.usage_limit import UsageLimit
@@ -58,30 +64,61 @@ _QUOTA_ERRORS = frozenset(
 _PLAN_WITHOUT_CODEX = "To use Codex with your ChatGPT plan"
 # "try again at Dec 10th, 2026 2:38 AM", or the time alone for today, in this machine's zone.
 _TRY_AGAIN_AT = re.compile(
-    r"try again at (?:(\w{3} \d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}:\d\d [AP]M)", re.IGNORECASE
+    r"try again at (?:(\w{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?"
+    r"(\d{1,2}):(\d\d) ([AP]M)\b",
+    re.IGNORECASE,
 )
+_MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 
-def _reset_from_text(message: str) -> datetime | None:
-    found = _TRY_AGAIN_AT.search(message)
-    if found is None:
-        return None
-    day = f"{found[1]} {found[2]}" if found[1] else datetime.now().strftime("%b %d %Y")
+def _child_timezone(env: Mapping[str, str]) -> tzinfo | None:
+    zone = env.get("TZ", "").removeprefix(":")
     try:
-        return datetime.strptime(f"{day} {found[3]}", "%b %d %Y %I:%M %p").astimezone(UTC)
+        if zone and not zone.startswith("/"):
+            return ZoneInfo(zone)
+        with open(zone or "/etc/localtime", "rb") as file:
+            return ZoneInfo.from_file(file)
+    except (OSError, ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+def _reset_from_text(message: str, zone: tzinfo | None, completed_at: object) -> datetime | None:
+    found = _TRY_AGAIN_AT.search(message)
+    if found is None or zone is None:
+        return None
+    try:
+        if found[1]:
+            year, month, day = int(found[3]), _MONTHS.index(found[1].lower()) + 1, int(found[2])
+        else:
+            completed = utc_timestamp(completed_at)
+            if completed is None:
+                return None
+            local = completed.astimezone(zone)
+            year, month, day = local.year, local.month, local.day
+        hour = int(found[4])
+        if not 1 <= hour <= 12:
+            return None
+        hour = hour % 12 + (12 if found[6].upper() == "PM" else 0)
+        wall = datetime(year, month, day, hour, int(found[5]), tzinfo=zone)
+        # With only wall time, Codex doesn't distinguish the two sides of a DST change.
+        if wall.utcoffset() == wall.replace(fold=1).utcoffset():
+            return wall.astimezone(UTC)
     except ValueError:
         return None
+    return None
 
 
 class CodexFold(AttemptFold):
     main_thread_id: str | None = None
     account: str | None = None
+    timezone: tzinfo | None = None
     limit_type: str = ""
     spent_until: datetime | None = None
     """Reset time of the used-up plan window in Codex's last rate-limit update."""
 
     def bind_launch(self, spec: ResolvedLaunchSpec, *, env: Mapping[str, str], cwd: Path) -> None:
         self.account = str(resolve_codex_home(env))
+        self.timezone = _child_timezone(env)
 
     def accepts(self, kind: str, event: RawHarnessEvent) -> bool:
         thread_id = extract_codex_thread_id(event.payload)
@@ -98,8 +135,12 @@ class CodexFold(AttemptFold):
                 self.account = provider
         elif kind == "turn.completed":
             facts.usage_limit = self._usage_limit(json_object(payload.get("turn")) or {})
-        if kind == "turn.started" and self.main_thread_id is None:
-            self.main_thread_id = extract_codex_thread_id(dict(payload))
+        if kind == "turn.started":
+            if self.main_thread_id is None:
+                self.main_thread_id = extract_codex_thread_id(dict(payload))
+            self.limit_type = ""
+            self.spent_until = None
+            facts.usage_limit = None
         item = payload.get("item")
         if isinstance(item, dict):
             item = cast("dict[str, object]", item)
@@ -126,15 +167,13 @@ class CodexFold(AttemptFold):
         windows = [
             window for name in ("primary", "secondary") if (window := json_object(limits.get(name)))
         ]
-        if not windows:
-            return  # An update may leave the windows out; that does not clear them.
         resets = [
             reset
             for window in windows
             if (coerce_optional_int(window.get("usedPercent")) or 0) >= 100
-            and (reset := coerce_optional_int(window.get("resetsAt")))
+            and (reset := utc_timestamp(window.get("resetsAt"))) is not None
         ]
-        self.spent_until = datetime.fromtimestamp(max(resets), UTC) if resets else None
+        self.spent_until = max(resets, default=None)
 
     def _usage_limit(self, turn: Mapping[str, object]) -> UsageLimit | None:
         error = json_object(turn.get("error"))
@@ -145,16 +184,21 @@ class CodexFold(AttemptFold):
         if isinstance(info, str) and info in _QUOTA_ERRORS:
             if message.startswith(_PLAN_WITHOUT_CODEX):
                 return None
-            if self.limit_type.endswith("_credits_depleted"):
+            if info == "usageLimitExceeded" and self.limit_type.endswith("_credits_depleted"):
                 return UsageLimit(reported_by="Codex", kind="credit", account=self.account)
+            completed = utc_timestamp(turn.get("completedAt")) or datetime.now(UTC)
+            window = self.spent_until if info == "usageLimitExceeded" else None
             return UsageLimit(
                 reported_by="Codex",
                 kind="quota",
                 account=self.account,
-                resets_at=self.spent_until or _reset_from_text(message),
+                resets_at=(
+                    window
+                    if window is not None and window > completed
+                    else _reset_from_text(message, self.timezone, turn.get("completedAt"))
+                ),
             )
-        gave_up = json_object(_nested_get(info, "responseTooManyFailedAttempts")) or {}
-        if info == "rateLimitExceeded" or gave_up.get("httpStatusCode") == 429:
+        if info == "rateLimitExceeded":
             return UsageLimit(reported_by="Codex", kind="rate_limit", account=self.account)
         return None
 
