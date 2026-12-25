@@ -120,13 +120,15 @@ jobs:
           working-directory: crates/meridian-sync
           args: --release --out dist
 
+      # An Intel Mac can't run the Apple Silicon wheel.
       - name: Install uv
+        if: matrix.target != 'aarch64-apple-darwin'
         uses: astral-sh/setup-uv@v7
         with:
           version: "0.13.9"
 
       - name: Smoke-test the wheel
-        if: matrix.target != 'aarch64-apple-darwin' # an Intel Mac can't run it
+        if: matrix.target != 'aarch64-apple-darwin'
         run: |
           uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-sync version
           uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-mcp version
