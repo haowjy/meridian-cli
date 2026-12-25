@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/meridian-engine"]
+# Its own workspace: the release job writes the version into its own Cargo.lock.
+exclude = ["crates/meridian-sync"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false

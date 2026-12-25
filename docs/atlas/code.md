@@ -243,6 +243,8 @@ Features beside the main path. `lib/artifact/` publishes artifacts through Tails
 `lib/autosync/` is Python's half of context autosync, whose daemon is the Rust crate
 `crates/meridian-sync`. `lib/kg/`, `lib/markdown/` and `lib/mermaid/` check a docs tree's links
 and diagrams. `dev/` holds the source-tree lints and the version files.
+`crates/meridian-engine` is the start of the Rust engine that will run one coding CLI; nothing
+uses it yet, and it holds only probes of what each operating system does.
 
 - Kind: package
-- Paths: `src/meridian/lib/artifact`, `src/meridian/lib/autosync`, `crates/meridian-sync`, `src/meridian/lib/kg`, `src/meridian/lib/markdown`, `src/meridian/lib/mermaid`, `src/meridian/dev`
+- Paths: `src/meridian/lib/artifact`, `src/meridian/lib/autosync`, `crates/meridian-sync`, `crates/meridian-engine`, `src/meridian/lib/kg`, `src/meridian/lib/markdown`, `src/meridian/lib/mermaid`, `src/meridian/dev`
