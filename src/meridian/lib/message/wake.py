@@ -209,7 +209,11 @@ def _why(answer: dict[str, object]) -> str:
 
 
 async def _other_launch(runtime_root: Path, row: SpawnRecord) -> bool:
-    """Wait for a competing continuation to publish a live row under the launch lock."""
+    """Whether another launch took *row*'s place, once no process is deciding that.
+
+    The launch lock is held by the runner that finished *row* until it has exited, and by a
+    competing continuation before it publishes its row.
+    """
 
     path = lock_path(runtime_root, row.id)
     deadline = time.monotonic() + _OTHER_LAUNCH_TIMEOUT_SECONDS
@@ -218,9 +222,9 @@ async def _other_launch(runtime_root: Path, row: SpawnRecord) -> bool:
         current = read_derived(runtime_root, row.id)
         if current is None:
             return False
-        if is_active_spawn_status(current.status):
+        if is_active_spawn_status(current.status) or current.launch_number != row.launch_number:
             return True
-        if not held or current.launch_number != row.launch_number or time.monotonic() >= deadline:
+        if not held or time.monotonic() >= deadline:
             return False
         await asyncio.sleep(_OTHER_LAUNCH_POLL_SECONDS)
 
@@ -258,6 +262,8 @@ async def wake_finished(
 
     retry = failure.retry
     assert retry is not None
+    if await _other_launch(target.runtime_root, row):
+        return None
     try:
         status, stdout, stderr = _continue(target, row, text)
     except OSError as exc:

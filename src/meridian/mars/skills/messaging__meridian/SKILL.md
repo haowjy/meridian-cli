@@ -44,7 +44,8 @@ given. Without one, nothing you send reaches the sender from here: answer throug
 human or the session that launched you.
 
 **When it wakes a spawn.** A message to a spawn that finished minutes ago starts it again
-with your text, under the parent it already had. The output says so and prints the
+with your text, under the parent it already had. One sent while the spawn is closing waits a few
+seconds for that, then does the same. The output says so and prints the
 `meridian spawn wait` command for its answer. If you aren't its parent, that command is the only
 way the answer reaches you; finishing without it leaves the spawn running, unless it is a
 descendant of yours. `spawn --continue` is different: it makes you the parent. To read what it already reported, use

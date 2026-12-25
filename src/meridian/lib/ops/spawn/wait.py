@@ -21,7 +21,7 @@ from meridian.lib.core.domain import (
     is_terminal_spawn_status,
 )
 from meridian.lib.core.sink import NullSink, OutputSink
-from meridian.lib.machines.caller import command_for_reader
+from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.ops.locate import (
     resolve_spawn_targets,
 )
@@ -32,6 +32,7 @@ from meridian.lib.ops.runtime import (
 )
 from meridian.lib.state import history_index, spawn_store
 from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.state.session_identity import TERMINAL_OWNER_CHAT_ID, spawn_owner_chat_id
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_observations import LaunchKey, WaitPin, live_wait_pins
 from meridian.lib.state.spawn_observations import record as record_spawn_observation
@@ -76,6 +77,8 @@ _WAIT_POLL_INTERVAL_SECS = 0.25
 
 @dataclass(frozen=True)
 class _WaitTargetDiscovery:
+    # The conversation a no-ID wait covers; none for a spawn started outside any session.
+    chat_id: str | None = None
     blocked_on_ids: tuple[str, ...] = ()
     active_rows: tuple[SpawnRecord, ...] = ()
     owed_rows: tuple[SpawnRecord, ...] = ()
@@ -136,38 +139,27 @@ def _resolve_wait_targets(
     if candidates:
         return _WaitTargetDiscovery(blocked_on_ids=tuple(dict.fromkeys(candidates)))
 
-    chat_id = (ctx.chat_id or "").strip()
-    if not chat_id or runtime_root is None:
-        raise ValueError(
-            "No-arg wait requires MERIDIAN_CHAT_ID (run from inside a meridian session)"
-        )
-
-    if not ctx.spawn_id:
-        raise ValueError("No-arg wait requires MERIDIAN_SPAWN_ID")
+    assert ctx.spawn_id is not None and runtime_root is not None
     caller_spawn_id = str(ctx.spawn_id)
     current = read_derived(runtime_root, caller_spawn_id)
+    owner_chat_id = spawn_owner_chat_id(current) if current is not None else None
+    chat_id = owner_chat_id if owner_chat_id != TERMINAL_OWNER_CHAT_ID else None
     try:
         with history_index.HistoryIndex(runtime_root).snapshot(deadline=deadline) as snap:
-            roots = owned_parent_ids(
-                runtime_root,
-                current,
-                chat_id=chat_id,
-                caller_spawn_id=caller_spawn_id,
-                snapshot=snap,
-            )
+            roots = owned_parent_ids(runtime_root, current, snapshot=snap)
             pending = _discover_pending_spawns(runtime_root, roots, snap)
             owed_candidates = resolve_owed_finished_rows(
                 runtime_root=runtime_root,
-                chat_id=chat_id,
                 caller_spawn_id=caller_spawn_id,
                 parent_ids=roots,
                 excluded_refs=excluded_owed_refs.union(LaunchKey.of(row) for row in pending),
                 snapshot=snap,
             )
     except history_index.HistoryIndexBusy:
-        return _WaitTargetDiscovery(discovery_pending=True)
+        return _WaitTargetDiscovery(chat_id=chat_id, discovery_pending=True)
 
     return _WaitTargetDiscovery(
+        chat_id=chat_id,
         blocked_on_ids=tuple(row.id for row in pending),
         active_rows=tuple(pending),
         owed_rows=select_delivery_rows(owed_candidates),
@@ -449,12 +441,18 @@ def spawn_wait_sync(
     has_explicit_ids = bool(payload.spawn_ids) or bool(
         payload.spawn_id is not None and payload.spawn_id.strip()
     )
+    if not has_explicit_ids and resolved_context.spawn_id is None:
+        listing = command_for_reader("meridian spawn list", project=named_project())
+        raise ValueError(
+            "`meridian spawn wait` with no ID waits for the spawns the calling session started, "
+            "and no session of this project is running this command. Name the spawns to wait "
+            f"for: `meridian spawn wait <id>`. `{listing}` shows the running ones."
+        )
     # A claimed ID names a session in any project, so a caller whose own project has no
     # state can still wait on one.
     if runtime_root is None and not has_explicit_ids:
         active_sink.status("No pending spawns.")
         return SpawnWaitMultiOutput()
-    wait_chat_id = None if has_explicit_ids else (resolved_context.chat_id or "").strip() or None
     timeout_minutes = (
         payload.timeout if payload.timeout is not None else config.wait_timeout_minutes
     )
@@ -474,6 +472,7 @@ def spawn_wait_sync(
         resolved_context,
         deadline=min(wait_deadline, time.monotonic() + history_index.QUERY_TIMEOUT),
     )
+    wait_chat_id = targets.chat_id
     runtime_roots: dict[str, Path] = {}
     if targets.discovery_pending:
         return SpawnWaitMultiOutput(
@@ -486,8 +485,8 @@ def spawn_wait_sync(
     owed_rows = targets.owed_rows
 
     if not blocked_on_ids and not owed_rows:
-        chat_display = wait_chat_id or "current chat"
-        active_sink.status(f"No pending spawns for chat {chat_display}.")
+        scope = f"chat {wait_chat_id}" if wait_chat_id else "this session"
+        active_sink.status(f"No pending spawns for {scope}.")
         return SpawnWaitMultiOutput()
 
     if has_explicit_ids:

@@ -13,7 +13,9 @@ meridian spawn wait p12                   # the spawn ID printed above
 `No active work scope is resolvable`; write the file anywhere and pass its path).
 `meridian spawn` detaches by default and prints the spawn ID (`p12`); `spawn wait p12` waits for it and prints its report. An
 agent inside a session can run `spawn wait` with no ID: it waits for every spawn that session
-started and prints each report as it ends. At your own terminal that form refuses. Read a
+started and prints each report as it ends. That includes a spawn you launched from a script or CI:
+inside it, the form waits for the spawn's own children. At your own terminal it refuses, since no
+session is asking, and tells you to name the spawns. Read a
 finished spawn again with `meridian spawn show p12`, and its whole conversation with
 `meridian session log p12`.
 

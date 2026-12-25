@@ -144,7 +144,6 @@ def _pi_owed_parent_ids(
     *,
     runtime_root: Path,
     spawn_id: SpawnId,
-    child_env: Mapping[str, str],
 ) -> tuple[str, ...]:
     """Resolve the delivery parents this Pi session's watcher must honor.
 
@@ -154,16 +153,8 @@ def _pi_owed_parent_ids(
     leaves the extension its own direct children, as before the scope existed.
     """
 
-    chat_id = child_env.get("MERIDIAN_CHAT_ID", "").strip()
-    if not chat_id:
-        return ()
     try:
-        return owned_parent_ids(
-            runtime_root,
-            read_derived(runtime_root, str(spawn_id)),
-            chat_id=chat_id,
-            caller_spawn_id=str(spawn_id),
-        )
+        return owned_parent_ids(runtime_root, read_derived(runtime_root, str(spawn_id)))
     except (
         HistoryIndexIncomplete,
         OSError,
@@ -172,7 +163,6 @@ def _pi_owed_parent_ids(
         logger.warning(
             "pi_owed_parent_scope_unavailable",
             spawn_id=str(spawn_id),
-            chat_id=chat_id,
             error=str(exc),
         )
         return ()
@@ -464,7 +454,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             owed_parents = _pi_owed_parent_ids(
                 runtime_root=runtime_root,
                 spawn_id=spawn_id,
-                child_env=child_env,
             )
             if owed_parents:
                 env_overrides[PI_OWED_PARENT_IDS_ENV] = ",".join(owed_parents)

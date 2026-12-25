@@ -135,16 +135,21 @@ that re-parents for a typed `--continue` leaves the parent as it was. A sender t
 parent would cancel the spawn by finishing. What bounds the sender (sandbox, may-spawn, depth)
 stays in the environment, so a wake grants nothing its sender couldn't start itself. Under the launch lock, `--continue` checks that
 the current launch is still the one the sender chose to wake (`_MERIDIAN_WAKE_LAUNCH`).
-A competing sender can deliver to the new launch's socket but never start a second launch.
-If the socket closes first, the sender saves the text. Nothing in
+A competing sender delivers to the new launch's socket and never starts a second one beside it.
+
+A launch stops taking messages several seconds before its row says it finished, on every harness.
+`_send_to_session` is therefore one loop: a socket that is missing, refuses connections or answers
+`not_running` proves that nothing was sent, so it re-reads the row and tries again until the launch
+ends (then it wakes the spawn or says why not) or 30 s pass. Only those three may be retried; any
+other outcome after the first byte ends the loop. A wake first waits for the finished runner to
+release the launch lock, or `--continue` would call the spawn still running. Nothing in
 `lib/message/` may use `asyncio.to_thread`: Codex's sandbox denies the socket write that wakes
 the loop, and the command hangs.
 
-An ended session that isn't woken, a cold refusal, a session whose socket answers `not_running`, and
-a running session whose socket stays missing or refusing for discovery (`no_route`)
-save the unsent text. For `no_route`, the commands are a resend (`message --prompt-file`)
+An ended session that isn't woken, a cold refusal, and a running session whose socket stays missing
+or refusing for discovery (`no_route`) save the unsent text. For `no_route`, the commands are a resend (`message --prompt-file`)
 and `--continue` (after ending the session so it keeps its address); for a running row
-on `not_running` or `cold`, the alternative is `--from`, never `--continue`, which refuses
+that moved chats (`not_running`) or is `cold`, the alternative is `--from`, never `--continue`, which refuses
 a running spawn. During discovery, after 2 s, the CLI prints one wait line on stderr.
 The sending side keeps the text and renders the commands. A remote receiver only describes
 the retry. The session-address handler buffers that JSON answer before printing it; inbox
