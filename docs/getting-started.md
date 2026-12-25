@@ -94,12 +94,13 @@ When you launch a session in a project and a package has a newer release that it
 $ meridian -a tech-lead
 Mars package updates in /home/me/my-project:
   meridian-base v0.35.10 → v0.35.11
-Upgrade before launching? [Y/n]
+Upgrade before launching? [Y/n] (no in 15s)
 ```
 
 Enter upgrades: you see what `meridian mars upgrade` prints, and the session starts with the new
 agents and skills (one you continue keeps the agent prompt it started with). `n` keeps the locked
-versions, and the next launch asks again.
+versions, and the next launch asks again. With no answer in 15 seconds, the launch goes on as if you
+had said `n`, so a session you started and walked away from still starts.
 
 A launch also runs `meridian mars sync` when there is something else to install: a package someone
 added to `mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`.

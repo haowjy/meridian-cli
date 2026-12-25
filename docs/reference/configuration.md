@@ -259,7 +259,8 @@ auto_update = "sync"
 [Keep packages up to date](../getting-started.md#keep-packages-up-to-date) shows the question and
 says when to pick each value. The value comes from the project whose `mars.toml` is used, so it also
 holds in that project's subfolders. It does not apply to spawns, to a launch an agent makes, to
-`--dry-run`, or without a terminal to ask on (`--no-input` included); `--yes` answers yes. Mars's
+`--dry-run`, or without a terminal to ask on (`--no-input` included); `--yes` answers yes, and no
+answer in 15 seconds means no. Mars's
 output goes to stderr, so a launch's stdout stays parseable. The `upgrade` check shows one line
 while it runs and gives up after 10 seconds, and it [misses a few
 changes](../getting-started.md#keep-packages-up-to-date) that a sync would install. It says nothing
