@@ -605,10 +605,12 @@ something:
   as remote CI.
 
 Before a Codex or OpenCode spawn closes, Meridian asks it to check its report against what you
-asked for. That report is kept: a bare "Done." in answer to the check is left out, and if the spawn
-rearms and does more work, what it writes next is added below the report, after a `---` line. So
-`meridian spawn report show ID` still has the whole report. A
-[message you send it](messaging.md) is different: the answer replaces the report.
+asked for. That report is kept: a bare "Done." in answer to the check is left out. If the spawn
+rearms instead, it has said its work isn't finished, so once it goes idle Meridian asks where things
+stand, and its reply closes the spawn unless it rearms again. Everything it writes after a rearm is
+added below the report, after a `---` line, so `meridian spawn report show ID` has the first report,
+any progress notes and the final one, in order. A [message you send it](messaging.md) is different:
+the answer replaces the report, and what follows is added below that answer.
 
 ## Statuses and exit codes
 

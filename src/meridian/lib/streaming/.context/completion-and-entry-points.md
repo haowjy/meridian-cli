@@ -45,9 +45,13 @@ schedule a past-due wake during a turn, which would spin the drain. When visible
 appear, they become the lease because their clearance is observable. Native blockers remain
 visible even when descendant evidence is unknown, so a rearm can lease them.
 
-A rearm at turn end drops the candidate but retains report text. If its lease
-ends before another candidate exists, the ask must be expiry-kind: a turn-end ask
-would otherwise wait until the idle limit.
+A rearm says work remains, so without a native source the ask that ends its hold is
+expiry-kind: it asks where things stand, and the reply is reported. A confirmation there would
+throw the finished report away, because its answer is left out. No later evidence can tell the two
+apart: a child may write its final report in a turn whose only call is `spawn done`, exactly like
+one that only confirms. Whether the rearm is read during the turn or at its end makes no
+difference; it drops the candidate but retains the report text. With a native source every reply
+is the report, so an ask that has a candidate requests the complete report instead.
 
 An expiry ask sent between turns promises that the reply is the report and
 closes over remaining work. Only a successful or ambiguous send makes that
@@ -60,16 +64,15 @@ Signals can be read without a candidate: the mailbox is read at turn ends and ev
 so a signal is not reserved to pre-accept a future candidate. If `done` and `rearm` appear
 in one read, the later file timestamp wins (a tie favors `rearm`); `done` waits for the turn that wrote it.
 
-Wake a parent for unread child results, not merely for a blocker clearing: a child can finish
-while the parent is in a turn and never appear as a blocker. Wake only on a ready tree and
-name each owed launch once. A `done` takes precedence over a wake. A wake requests new work,
-so its answer replaces the report, or adds to one a check promised to keep; an answer with no
-text leaves it. Every expiry ask also names unwoken owed results: its
-reply may close over remaining blockers before a later wake is possible. Mark results woken
-only after the ask or wake is delivered, so a refusal cannot hide them. A failed send
-re-evaluates at once, so a refusal must not repeat there: the hold sends nothing more until a
-turn end or the next expiry, and does not publish while a result is unnamed. An expiry ask
-refused twice ends in the idle cleanup.
+Wake a parent for unread child results, not merely for a blocker clearing: a child can finish while
+the parent is in a turn and never appear as a blocker. Wake only on a ready tree and name each owed
+launch once. A `done` takes precedence over a wake. A wake requests new work, so its answer is
+reported; an answer with no text leaves the report as it was. Every expiry ask also names unwoken
+owed results: its reply may close over remaining blockers before a later wake is possible. Mark
+results woken only after the ask or wake is delivered, so a refusal cannot hide them. A failed send
+re-evaluates at once, so a refusal must not repeat there: the hold sends nothing more until a turn
+end or the next expiry, and does not publish while a result is unnamed. An expiry ask refused twice
+ends in the idle cleanup.
 
 The send grace allows a slow harness time to start a turn; OpenCode marks a turn
 active only at first output. An unknown delivery counts as sent because retrying
@@ -85,13 +88,14 @@ sender waits for the close and wakes the spawn. Pi's own drain is too short to s
 refuses from its micro-drain on.
 
 A confirmation ask says the report is kept, and also asks a child with work left to rearm and
-do it. The child may then write only an addendum that points at "the preceding report", so
-replies after a delivered confirmation are added below the report, never put in its place. This
-holds whether the rearm is read during the turn or at its end.
+do it. The child may then write only an addendum that points at "the preceding report", so a later
+reply is added below the report, never put in its place. Progress notes are added too: nothing
+marks a reply as a note rather than the final report.
 
 A message can also reach a child while it answers a confirmation ask: Codex steers it into that
 turn. The ask has already said the earlier reply is kept, so it also says that a message changes
-this and the last text should answer it.
+this and the last text should answer it. If that turn ends before the send is confirmed, whether the
+message joined it is unknown, so the reply is added: neither the report nor the answer is lost.
 
 The drain waits for a send, including its place in the serialized action queue. A user
 message to a held child is neither work nor an ask; only the resulting turn's work renews
