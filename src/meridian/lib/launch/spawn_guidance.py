@@ -366,9 +366,9 @@ def build_launch_facts_prompt(
         lines.append(
             f"- `{launched_by}` — the conversation that launched this spawn"
             f"{_env_ref('MERIDIAN_CHAT_ID', shown=shell_env)}, parent for handoff `--from`. "
-            "When you need a "
-            f"decision, ask it with `meridian message {launched_by}`; your report goes there "
-            "when you finish."
+            f"Send it `meridian message {launched_by}` to answer it, to get a decision, or when "
+            "it has to act before you finish, not to repeat progress or results: your report "
+            "goes there when you finish."
         )
     if work_link is not None:
         lines.append(_work_link_line(work_link, env=shell_env))
