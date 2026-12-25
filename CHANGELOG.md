@@ -6,6 +6,12 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.21] - 2026-12-25
+
+### Changed
+- The question a launch asks about newer Mars packages, `Upgrade before launching? [Y/n]`, now answers itself with no after 15 seconds. The session starts with the versions you have, and the next launch asks again.
+- Starting a session by hand waits about 0.1 seconds less for the package update check, and `meridian mars sync` is faster when little has changed (Mars 0.53.7).
+
 ## [0.43.20] - 2026-12-25
 
 ### Upgrade notes
