@@ -537,6 +537,7 @@ def _delivered_or_failed(
             retry = Retry(
                 source=session_id("source"),
                 resume=resume,
+                resume_refused=plan.get("resume_refused") is True,
                 project=caller_path(project) if isinstance(project, str) else None,
                 wake=wake,
                 moved_to=moved_to,

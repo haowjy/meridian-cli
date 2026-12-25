@@ -129,7 +129,6 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     def message(ref: str, *flags: str) -> str:
         return command(["meridian", "message", ref, *flags, *text], ref)
 
-    may_spawn = spawn_refusal() is None
     route = ["--from", retry.source] if retry.source else []
     if machine is not None:
         route += ["--task-dir", "."]
@@ -139,20 +138,29 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
         route += ["--sandbox", boundary.sandbox]
     fresh = command(["meridian", "spawn", *route, *prompt])
     resume = None
-    if may_spawn and retry.resume is not None:
+    if retry.resume is not None:
         launch = ["meridian"] if retry.primary else ["meridian", "spawn"]
         resume = command([*launch, "--continue", retry.resume, *prompt], retry.resume)
+    may_spawn = spawn_refusal() is None
+    refused = frozenset(
+        offered
+        for offered, allowed in (
+            (fresh, may_spawn),
+            (resume, may_spawn and not retry.resume_refused),
+        )
+        if offered is not None and not allowed
+    )
     if retry.resend is not None:
-        return Recovery(saved, message(retry.resend), alternative=resume)
+        return Recovery(saved, message(retry.resend), alternative=resume, refused=refused)
     if retry.moved_to is not None:
         # The running session the sender meant is in its new chat; `--from` starts another.
-        return Recovery(saved, message(retry.moved_to), alternative=fresh if may_spawn else None)
+        return Recovery(saved, message(retry.moved_to), alternative=fresh, refused=refused)
     wake = message(retry.wake, "--wake") if retry.wake is not None else None
     if resume is not None and not retry.cache_expired:
-        return Recovery(saved, resume, wake)
-    if not may_spawn and wake is not None:
-        return Recovery(saved, wake)
-    return Recovery(saved, fresh, wake, alternative=resume, sender_may_run=may_spawn)
+        # A sender that may start a spawn but not continue this one still has a use for the text.
+        other = fresh if retry.resume_refused else None
+        return Recovery(saved, resume, wake, alternative=other, refused=refused)
+    return Recovery(saved, fresh, wake, alternative=resume, refused=refused)
 
 
 def _provider(source: ResolvedSessionReference, row: SpawnRecord) -> str | None:
@@ -233,8 +241,8 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
                 text=f"{failure.text} It can't be woken from here: {refusal}. Ask the session that "
                 "started this one.",
             )
-        resume, wakes, cache_expired = None, False, False
-    if cache_expired:
+        wakes = False
+    if cache_expired and refusal is None:
         failure = replace(
             failure,
             text=f"{failure.text} Its prompt cache has expired: `--continue` re-reads the whole "
@@ -258,6 +266,7 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
         retry=Retry(
             source=source,
             resume=resume,
+            resume_refused=refusal is not None,
             project=str(project)
             if project is not None and (remote or project_is_named())
             else None,

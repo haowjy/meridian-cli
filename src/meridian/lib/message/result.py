@@ -83,15 +83,18 @@ class Recovery:
     """The other way to use the text, when the recommended one may not be what the sender
     wants: ``spawn --from`` after a ``/clear``, ``spawn --continue`` past the cache, or
     ``--continue`` after ``no_route``."""
-    sender_may_run: bool = True
-    """Whether the sender may run ``command``. If not, only ``--json`` carries it: scripts
-    expect the field beside ``saved_path``."""
+    refused: frozenset[str] = frozenset()
+    """The commands above that the sender may not run. The text output leaves them out;
+    ``--json`` keeps every field, because scripts read them."""
 
 
 @dataclass(frozen=True)
 class Retry:
     source: str | None
     resume: str | None = None
+    resume_refused: bool = False
+    """Whether the sender may not continue ``resume``: it runs with more access than the sender
+    may give, or the sender may start nothing."""
     project: str | None = None
     wake: str | None = None
     moved_to: str | None = None
@@ -174,6 +177,7 @@ def result_json(result: MessageResult) -> dict[str, object]:
             error["retry"] = {
                 "source": result.retry.source,
                 "resume": result.retry.resume,
+                "resume_refused": result.retry.resume_refused,
                 "project": result.retry.project,
                 "wake": result.retry.wake,
                 "moved_to": result.retry.moved_to,
@@ -220,22 +224,32 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
         print(f"Message {result.message} filed in {where} inbox")
     else:
         print(f"Error: {result.text}", file=sys.stderr)
-        if result.recovery is not None and not result.recovery.sender_may_run:
-            if result.recovery.saved_path is not None:
-                print(f"The text is saved in {result.recovery.saved_path}", file=sys.stderr)
-        elif result.recovery is not None:
-            advice = (
-                "Use the saved text:"
-                if result.recovery.saved_path is not None
-                else "To try again, replace <message> with the text:"
-            )
-            print(advice, file=sys.stderr)
-            print(f"  {result.recovery.command}", file=sys.stderr)
-            if result.recovery.alternative is not None:
-                print(f"Or:\n  {result.recovery.alternative}", file=sys.stderr)
-            if result.recovery.wake_command is not None:
-                print(f"Or deliver anyway:\n  {result.recovery.wake_command}", file=sys.stderr)
+        if result.recovery is not None:
+            _print_recovery(result.recovery)
     return 1 if isinstance(result, Failed) else 0
+
+
+def _print_recovery(recovery: Recovery) -> None:
+    offers = [
+        (label, command)
+        for label, command in (
+            ("Or:", recovery.command),
+            ("Or:", recovery.alternative),
+            ("Or deliver anyway:", recovery.wake_command),
+        )
+        if command is not None and command not in recovery.refused
+    ]
+    if not offers:
+        if recovery.saved_path is not None:
+            print(f"The text is saved in {recovery.saved_path}", file=sys.stderr)
+        return
+    first = (
+        "Use the saved text:"
+        if recovery.saved_path is not None
+        else "To try again, replace <message> with the text:"
+    )
+    for label, command in ((first, offers[0][1]), *offers[1:]):
+        print(f"{label}\n  {command}", file=sys.stderr)
 
 
 __all__ = [
