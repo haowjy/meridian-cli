@@ -245,18 +245,15 @@ async def _send_to_session(
     record = read_derived(runtime_root, spawn_id)
     if record is not None and receiver.chat_id is None:
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-    if (failure := ended(record)) is not None:
+    failure = ended(record)
+    if failure is not None:
         if record is None or not may_wake(failure, target, record, forced=wake):
             return failure
-        woken = await wake_finished(failure, target, record, text)
-        if woken is not None:
-            return woken
-        # Another sender woke it. Only try the socket, even if that launch has already ended.
-        record = read_derived(runtime_root, spawn_id)
-        if (failure := ended(record)) is not None:
-            return failure
-    assert record is not None
-    if not wake and (cold := _held_if_cold(target, record, receiver)) is not None:
+    elif (
+        record is not None
+        and not wake
+        and (cold := _held_if_cold(target, record, receiver)) is not None
+    ):
         return plan_retry(cold, target, record)
 
     remote = machine_call_caller()
@@ -298,6 +295,17 @@ async def _send_to_session(
             f"message is over the {MAX_REQUEST_BYTES // (1024 * 1024)} MiB limit",
             receiver,
         )
+
+    if failure is not None:
+        assert record is not None
+        woken = await wake_finished(failure, target, record, framed)
+        if woken is not None:
+            return woken
+        # Another sender woke it. Only try the socket, even if that launch has already ended.
+        record = read_derived(runtime_root, spawn_id)
+        if (failure := ended(record)) is not None:
+            return failure
+    assert record is not None
 
     discovery_started = time.monotonic()
     discovery_deadline = discovery_started + _ENDPOINT_DISCOVERY_TIMEOUT_SECONDS
