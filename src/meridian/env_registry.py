@@ -404,6 +404,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     # Internal handles.
     _internal_handle(
+        "_MERIDIAN_WAKE_LAUNCH", "The launch a message agreed to continue.", child=False
+    ),
+    _internal_handle(
         "_MERIDIAN_LAUNCH_LOCK_FD", "Runner launch-lock handoff descriptor.", child=False
     ),
     _internal_handle("_MERIDIAN_GATE_FD", "Launch gate read descriptor.", child=False),

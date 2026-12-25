@@ -128,8 +128,10 @@ sandboxed session can write.
 A finished spawn the `wake` setting (or `--wake`) allows is woken instead of refused:
 `lib/message/wake.py` runs `spawn --continue … --bg` as a subprocess with the environment and
 directory this process started with, so the caller's limits, the cycle check and re-entry into
-the spawn's project are that command's own. `--continue` takes the launch lock, so of two senders
-one launches and the other, refused, waits for that launch and delivers to its socket. Nothing in
+the spawn's project are that command's own. Under the launch lock, `--continue` checks that
+the current launch is still the one the sender chose to wake (`_MERIDIAN_WAKE_LAUNCH`).
+A competing sender can deliver to the new launch's socket but never start a second launch.
+If the socket closes first, the sender saves the text. Nothing in
 `lib/message/` may use `asyncio.to_thread`: Codex's sandbox denies the socket write that wakes
 the loop, and the command hangs.
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from meridian.lib.state.launch_lock import (
     shared_try,
 )
 from meridian.lib.state.liveness import is_process_dead_with_birth
-from meridian.lib.state.paths import RuntimePaths
+from meridian.lib.state.paths import LaunchPaths, RuntimePaths
 from meridian.lib.state.session_identity import chat_owner_spawn
 from meridian.lib.state.session_store import chat_lock
 from meridian.lib.state.spawn.model import SpawnRecord
@@ -125,6 +126,11 @@ def begin_continue(
         row = build_spawn_application_service_from_roots(
             project_root, runtime_root
         ).finish_last_launch(handle)
+        expected = os.environ.get("_MERIDIAN_WAKE_LAUNCH")
+        if expected is not None and LaunchPaths.for_row(runtime_root, row).dir.resolve() != Path(
+            expected
+        ):
+            raise ValueError(f"{spawn_id} changed while the message was waking it")
         if parent_id != row.parent_id:
             spawn_store.reject_continue_cycle(
                 RuntimePaths.from_root_dir(runtime_root).spawns_dir, spawn_id, parent_id

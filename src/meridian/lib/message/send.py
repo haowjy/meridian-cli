@@ -223,7 +223,7 @@ async def _send_to_session(
     spawn_id = str(target.spawn_id)
     receiver = dataclasses.replace(receiver, spawn_id=spawn_id, chat_id=target.chat_id)
 
-    async def ended(record: SpawnRecord | None) -> MessageResult | None:
+    def ended(record: SpawnRecord | None) -> Failed | None:
         name = f"chat {target.chat_id}" if target.chat_id is not None else spawn_id
         if record is None:
             reason = f"{name} is no longer available"
@@ -236,22 +236,8 @@ async def _send_to_session(
             )
         else:
             reason = f"{name} already finished ({record.status})"
-        failure = plan_retry(
+        return plan_retry(
             Failed("not_running", f"{reason}; nothing was sent.", receiver), target, record
-        )
-        if record is None or not may_wake(failure, target, record, forced=wake):
-            return failure
-        woken = await wake_finished(failure, target, record, text)
-        if woken is not None:
-            return woken
-        return await _send_to_session(
-            session_id,
-            text,
-            receiver,
-            sender_spawn_id=sender_spawn_id,
-            sender_project_root=sender_project_root,
-            wake=wake,
-            on_wait=on_wait,
         )
 
     sandbox = inside_launcher_sandbox()
@@ -259,8 +245,16 @@ async def _send_to_session(
     record = read_derived(runtime_root, spawn_id)
     if record is not None and receiver.chat_id is None:
         receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-    if (result := await ended(record)) is not None:
-        return result
+    if (failure := ended(record)) is not None:
+        if record is None or not may_wake(failure, target, record, forced=wake):
+            return failure
+        woken = await wake_finished(failure, target, record, text)
+        if woken is not None:
+            return woken
+        # Another sender woke it. Only try the socket, even if that launch has already ended.
+        record = read_derived(runtime_root, spawn_id)
+        if (failure := ended(record)) is not None:
+            return failure
     assert record is not None
     if not wake and (cold := _held_if_cold(target, record, receiver)) is not None:
         return plan_retry(cold, target, record)
@@ -357,7 +351,7 @@ async def _send_to_session(
         record = read_derived(runtime_root, spawn_id)
         if record is not None and receiver.chat_id is None:
             receiver = dataclasses.replace(receiver, chat_id=record.continue_chat_id)
-        if (result := await ended(record)) is not None:
+        if (result := ended(record)) is not None:
             return result
         assert record is not None
 
@@ -406,7 +400,7 @@ async def _send_to_session(
     failure = Failed(kind, error_text or "unknown error", receiver)
     if kind == "not_running":
         record = read_derived(runtime_root, spawn_id)
-        return await ended(record) or plan_retry(failure, target, record)
+        return ended(record) or plan_retry(failure, target, record)
     return failure
 
 

@@ -25,6 +25,7 @@ from meridian.lib.ops.locate import RunTarget
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.python_module import module_argv
 from meridian.lib.state.launch_lock import lock_path, shared_try
+from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import read_derived
 from meridian.lib.utils.json_shapes import json_object, loads_json_object
@@ -62,13 +63,14 @@ def may_wake(failure: Failed, target: RunTarget, row: SpawnRecord, *, forced: bo
             return False
 
 
-def _continue(retry: Retry, text: str) -> tuple[int, str, str]:
+def _continue(retry: Retry, text: str, launch: LaunchPaths) -> tuple[int, str, str]:
     """Run the command and block on it: Codex's sandbox denies the socket write a worker
     thread wakes asyncio with, so ``asyncio.to_thread`` never returns there."""
 
     assert retry.resume is not None
     project = ["-C", retry.project] if retry.project is not None else []
     env = starting_env()
+    env["_MERIDIAN_WAKE_LAUNCH"] = str(launch.dir.resolve())
     if config := os.environ.get("MERIDIAN_CONFIG"):
         env["MERIDIAN_CONFIG"] = str(Path(config).expanduser().absolute())
     # In a command another machine sent, the texts it carried are behind an inherited file.
@@ -113,12 +115,10 @@ def _why(answer: dict[str, object]) -> str:
 
 
 async def _other_launch(runtime_root: Path, row: SpawnRecord) -> bool:
-    """Whether another launch of *row* took its place, once that launch can be messaged or is
-    over; ``False`` when nothing else launched it."""
+    """Wait for a competing continuation to publish a live row under the launch lock."""
 
     path = lock_path(runtime_root, row.id)
     deadline = time.monotonic() + _OTHER_LAUNCH_TIMEOUT_SECONDS
-    seen = False
     while True:
         held = shared_try(path) is False
         current = read_derived(runtime_root, row.id)
@@ -126,10 +126,7 @@ async def _other_launch(runtime_root: Path, row: SpawnRecord) -> bool:
             return False
         if is_active_spawn_status(current.status):
             return True
-        if not held:
-            return seen or current.launch_number != row.launch_number
-        seen = True
-        if time.monotonic() >= deadline:
+        if not held or current.launch_number != row.launch_number or time.monotonic() >= deadline:
             return False
         await asyncio.sleep(_OTHER_LAUNCH_POLL_SECONDS)
 
@@ -147,7 +144,9 @@ async def wake_finished(
     retry = failure.retry
     assert retry is not None and retry.resume is not None
     try:
-        status, stdout, stderr = _continue(retry, text)
+        status, stdout, stderr = _continue(
+            retry, text, LaunchPaths.for_row(target.runtime_root, row)
+        )
     except OSError as exc:
         return replace(failure, text=f"{failure.text} Waking it failed: {exc}.")
     answer = _answer(stdout, stderr)
