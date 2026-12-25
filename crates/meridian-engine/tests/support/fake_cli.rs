@@ -71,9 +71,35 @@ fn main() {
         }
         "run-two-launches" => two_launches(&args),
         "run-owner" => {
-            let spec = spec(&path(1), &text(2), path(3), &args[4..]);
-            let _cli = start_cli(spec).expect("start the CLI");
-            std::thread::sleep(4 * LIFETIME);
+            let mut spec = spec(&path(1), &text(2), path(3), &args[4..]);
+            let owner_stdin = std::env::var_os("FAKE_CLI_OWNER_STDIN");
+            spec.env.retain(|(name, _)| name != "FAKE_CLI_OWNER_STDIN");
+            if let Some(input) = owner_stdin {
+                spec.stdin_piped = true;
+                spec.stdout_piped = true;
+                spec.stderr_piped = true;
+                let (cli, mut stdio) = start_cli(spec).expect("start the CLI");
+                if let Some(mut stdin) = stdio.stdin.take() {
+                    let _ = stdin.write_all(input.as_encoded_bytes());
+                }
+                if let Some(stdout) = stdio.stdout.take() {
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            say(&line);
+                        }
+                    });
+                }
+                if let Some(stderr) = stdio.stderr.take() {
+                    std::thread::spawn(move || {
+                        let _ = io::copy(&mut BufReader::new(stderr), &mut io::sink());
+                    });
+                }
+                let _cli = cli;
+                std::thread::sleep(4 * LIFETIME);
+            } else {
+                let _cli = start_cli(spec).expect("start the CLI");
+                std::thread::sleep(4 * LIFETIME);
+            }
         }
         "run-worker" => worker(&path(1), &path(2), &text(3), &text(4), &args[5..]),
         "run-cleanup" => {

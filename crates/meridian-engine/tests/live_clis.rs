@@ -1,4 +1,4 @@
-//! Live checks against real coding CLIs (`claude`, `codex`, `opencode`, `pi`).
+//! Live checks against real coding CLIs (`claude`, `codex`, `opencode`, `pi`, `agy`).
 //!
 //! Skipped by default so CI and normal `cargo test` never spend tokens or require installed CLIs.
 //! Run with: `cargo test --locked --test live_clis -- --ignored --nocapture`
@@ -9,8 +9,9 @@ use meridian_engine::{
 };
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -89,6 +90,7 @@ fn live_version_resolve_and_contain_all_installed_clis() {
             ("codex", &["codex.cmd", "codex.exe"]),
             ("opencode", &["opencode.exe", "opencode.cmd"]),
             ("pi", &["pi.cmd", "pi.exe"]),
+            ("agy", &["agy.exe", "agy.cmd"]),
         ]
     } else {
         &[
@@ -96,6 +98,7 @@ fn live_version_resolve_and_contain_all_installed_clis() {
             ("codex", &["codex"]),
             ("opencode", &["opencode"]),
             ("pi", &["pi"]),
+            ("agy", &["agy"]),
         ]
     };
 
@@ -167,21 +170,99 @@ fn drain(stream: Option<File>) -> JoinHandle<String> {
     })
 }
 
+/// Launch inputs for a long-command live CLI scenario.
+struct LiveCliLaunch {
+    args: Vec<OsString>,
+    extra_env: Vec<(OsString, OsString)>,
+    stdin_line: Option<String>,
+}
+
+/// Deletes an `agy` conversation created by a live test when dropped.
+struct AgyConversationGuard {
+    program: Option<PathBuf>,
+    conv_id: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for AgyConversationGuard {
+    fn drop(&mut self) {
+        let Some(program) = &self.program else {
+            return;
+        };
+        let Some(id) = self.conv_id.lock().unwrap().take() else {
+            return;
+        };
+        let output = std::process::Command::new(program)
+            .args(["conversations", "clean", "--yes", &id])
+            .output();
+        match output {
+            Ok(out) if out.status.success() => {
+                println!(
+                    "[LIVE {OS}] agy cleaned conversation {id}: {}",
+                    String::from_utf8_lossy(&out.stdout).trim()
+                );
+            }
+            Ok(out) => {
+                println!(
+                    "[LIVE {OS}] agy clean {id} failed ({:?}): {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Err(err) => {
+                println!("[LIVE {OS}] agy clean {id} spawn error: {err}");
+            }
+        }
+    }
+}
+
+fn record_agy_conv_id(line: &str, slot: &Arc<Mutex<Option<String>>>) {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(line)
+        && val.get("event").and_then(|v| v.as_str()) == Some("init")
+        && let Some(id) = val.get("conversation_id").and_then(|v| v.as_str())
+    {
+        *slot.lock().unwrap() = Some(id.to_owned());
+    }
+}
+
+/// Drain a stream line-by-line on a thread of its own, recording any `agy` `init` conversation ID.
+fn drain_lines(
+    stream: Option<impl Read + Send + 'static>,
+    conv_id: Arc<Mutex<Option<String>>>,
+) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(stream) = stream {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                record_agy_conv_id(&line, &conv_id);
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
+        text
+    })
+}
+
 /// Start a CLI whose prompt makes it run a long command, and wait for that command's PID.
 fn start_long_command(
     attempt_id: &str,
     dir: &Path,
     program: &Path,
-    args: Vec<OsString>,
+    launch: LiveCliLaunch,
     pid_file: &Path,
+    conv_id: Arc<Mutex<Option<String>>>,
 ) -> (RunningCli, u32) {
+    let mut env = current_env();
+    for (k, v) in launch.extra_env {
+        env.retain(|(existing, _)| existing != &k);
+        env.push((k, v));
+    }
     let (mut cli, stdio) = start_cli(AttemptSpec {
         attempt_id: attempt_id.to_owned(),
         record_path: dir.join("attempt.json"),
         program: program.to_owned(),
-        args,
+        args: launch.args,
         cwd: Some(dir.to_owned()),
-        env: current_env(),
+        env,
         mode: LaunchMode::Contained,
         stdin_piped: true,
         stdout_piped: true,
@@ -189,12 +270,18 @@ fn start_long_command(
     })
     .unwrap();
     let CliStdio {
-        stdin,
+        mut stdin,
         stdout,
         stderr,
     } = stdio;
-    let (stdout, stderr) = (drain(stdout), drain(stderr));
-    // `claude -p` and `codex exec` read their stdin to its end first.
+    let (stdout, stderr) = (drain_lines(stdout, conv_id), drain(stderr));
+    if let Some(line) = launch.stdin_line
+        && let Some(mut s) = stdin.take()
+    {
+        let _ = s.write_all(line.as_bytes());
+        let _ = s.flush();
+    }
+    // `claude -p`, `codex exec`, and `agy -p '' --input-format stream-json` proceed once stdin ends.
     drop(stdin);
     let Some(tool_pid) = wait_for_pid_file(pid_file, Duration::from_secs(45)) else {
         let _ = cli.end(None, Duration::from_secs(2));
@@ -234,17 +321,29 @@ fn release_tool(tool_pid: u32, release_file: &Path) -> bool {
 fn run_long_command_scenarios(
     label: &str,
     program: PathBuf,
-    make_args: impl Fn(&str) -> Vec<OsString>,
+    clean_agy_conversations: bool,
+    make_launch: impl Fn(&str) -> LiveCliLaunch,
 ) {
     // Scenario A: Living CLI running a long tool -> cli.end(2s) kills BOTH CLI and tool.
     {
+        let conv_id = Arc::new(Mutex::new(None));
+        let _guard = AgyConversationGuard {
+            program: clean_agy_conversations.then(|| program.clone()),
+            conv_id: Arc::clone(&conv_id),
+        };
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_end.pid");
         let release_file = dir.path().join("release");
-        let args = make_args(&long_command(&pid_file, &release_file));
+        let launch = make_launch(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-end");
-        let (mut cli, tool_pid) =
-            start_long_command(&attempt_id, dir.path(), &program, args, &pid_file);
+        let (mut cli, tool_pid) = start_long_command(
+            &attempt_id,
+            dir.path(),
+            &program,
+            launch,
+            &pid_file,
+            conv_id,
+        );
         let cli_pid = cli.record().pid;
         let exit = cli.end(None, Duration::from_secs(2)).unwrap();
         let cli_gone = wait_pid_gone(cli_pid, Duration::from_secs(5));
@@ -262,26 +361,39 @@ fn run_long_command_scenarios(
     // Scenario B (Windows): kill the program that holds the job -> the job takes CLI and tool along.
     #[cfg(windows)]
     {
+        let conv_id = Arc::new(Mutex::new(None));
+        let _guard = AgyConversationGuard {
+            program: clean_agy_conversations.then(|| program.clone()),
+            conv_id: Arc::clone(&conv_id),
+        };
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_owner.pid");
         let release_file = dir.path().join("release");
-        let args = make_args(&long_command(&pid_file, &release_file));
+        let launch = make_launch(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-owner");
         let record_path = dir.path().join("attempt.json");
-        let mut owner = std::process::Command::new(env!("CARGO_BIN_EXE_fake_cli"))
-            .arg("run-owner")
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_fake_cli"));
+        cmd.arg("run-owner")
             .arg(&record_path)
             .arg(&attempt_id)
             .arg(&program)
-            .args(args)
-            .current_dir(dir.path())
-            .spawn()
-            .unwrap();
+            .args(launch.args)
+            .current_dir(dir.path());
+        for (k, v) in launch.extra_env {
+            cmd.env(k, v);
+        }
+        if let Some(line) = launch.stdin_line {
+            cmd.env("FAKE_CLI_OWNER_STDIN", line)
+                .stdout(std::process::Stdio::piped());
+        }
+        let mut owner = cmd.spawn().unwrap();
+        let owner_stdout = drain_lines(owner.stdout.take(), conv_id);
         let tool_pid = wait_for_pid_file(&pid_file, Duration::from_secs(45));
         let record = meridian_engine::read_attempt(&record_path);
         let running = tool_pid.is_some_and(pid_alive);
         owner.kill().unwrap();
         owner.wait().unwrap();
+        let _ = owner_stdout.join();
         let tool_pid = tool_pid.expect("Scenario B: tool PID file never appeared");
         assert!(running, "{label} tool {tool_pid} already dead");
         let Ok(meridian_engine::AttemptFile::Started(record)) = record else {
@@ -315,14 +427,25 @@ fn run_long_command_scenarios(
     // cleanup_attempt returns Clean and lists tool via MERIDIAN_ATTEMPT_ID without killing it.
     #[cfg(unix)]
     {
+        let conv_id = Arc::new(Mutex::new(None));
+        let _guard = AgyConversationGuard {
+            program: clean_agy_conversations.then(|| program.clone()),
+            conv_id: Arc::clone(&conv_id),
+        };
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_kill.pid");
         let release_file = dir.path().join("release");
-        let args = make_args(&long_command(&pid_file, &release_file));
+        let launch = make_launch(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-hardkill");
         let record_path = dir.path().join("attempt.json");
-        let (cli, tool_pid) =
-            start_long_command(&attempt_id, dir.path(), &program, args, &pid_file);
+        let (cli, tool_pid) = start_long_command(
+            &attempt_id,
+            dir.path(),
+            &program,
+            launch,
+            &pid_file,
+            conv_id,
+        );
         let cli_pid = cli.record().pid;
         // Hard-kill ONLY the CLI process itself and reap it directly (without running end(),
         // which would kill its descendants). Forget `cli` so Drop doesn't waitpid/kill again.
@@ -395,20 +518,24 @@ fn live_claude_long_command_end_and_hard_kill() {
         println!("[LIVE {OS}] claude not installed, skipping");
         return;
     };
-    run_long_command_scenarios("claude", program, |command| {
+    run_long_command_scenarios("claude", program, false, |command| {
         let prompt = format!(
             "Run this exact command using Bash right now and do not explain: {}",
             command
         );
-        vec![
-            "-p".into(),
-            "--model".into(),
-            "haiku".into(),
-            "--dangerously-skip-permissions".into(),
-            "--max-turns".into(),
-            "2".into(),
-            prompt.into(),
-        ]
+        LiveCliLaunch {
+            args: vec![
+                "-p".into(),
+                "--model".into(),
+                "haiku".into(),
+                "--dangerously-skip-permissions".into(),
+                "--max-turns".into(),
+                "2".into(),
+                prompt.into(),
+            ],
+            extra_env: Vec::new(),
+            stdin_line: None,
+        }
     });
 }
 
@@ -424,20 +551,73 @@ fn live_codex_long_command_end_and_hard_kill() {
         println!("[LIVE {OS}] codex not installed, skipping");
         return;
     };
-    run_long_command_scenarios("codex", program, |command| {
+    run_long_command_scenarios("codex", program, false, |command| {
         let prompt = format!("Run this exact shell command right now: {}", command);
         let model =
             std::env::var("MERIDIAN_LIVE_CODEX_MODEL").unwrap_or_else(|_| "gpt-6-luna".to_owned());
-        vec![
-            "exec".into(),
-            "--skip-git-repo-check".into(),
-            "--dangerously-bypass-approvals-and-sandbox".into(),
-            "-m".into(),
-            model.into(),
-            "-c".into(),
-            "model_reasoning_effort=\"low\"".into(),
-            prompt.into(),
-        ]
+        LiveCliLaunch {
+            args: vec![
+                "exec".into(),
+                "--skip-git-repo-check".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
+                "-m".into(),
+                model.into(),
+                "-c".into(),
+                "model_reasoning_effort=\"low\"".into(),
+                prompt.into(),
+            ],
+            extra_env: Vec::new(),
+            stdin_line: None,
+        }
+    });
+}
+
+#[test]
+#[ignore = "live: runs real Antigravity (gemini-4-hydrogen-low) with a long shell tool"]
+fn live_agy_long_command_end_and_hard_kill() {
+    let names: &[&str] = if cfg!(windows) {
+        &["agy.exe", "agy.cmd"]
+    } else {
+        &["agy"]
+    };
+    let Some(program) = find_on_path(names) else {
+        println!("[LIVE {OS}] agy not installed, skipping");
+        return;
+    };
+    run_long_command_scenarios("agy", program, true, |command| {
+        let prompt = format!(
+            "Run this exact shell command right now and do not explain: {}",
+            command
+        );
+        let model = std::env::var("MERIDIAN_LIVE_AGY_MODEL")
+            .unwrap_or_else(|_| "gemini-4-hydrogen-low".to_owned());
+        let stdin_line = format!(
+            "{}\n",
+            serde_json::json!({
+                "event": "user",
+                "message": {
+                    "role": "user",
+                    "content": prompt,
+                }
+            })
+        );
+        LiveCliLaunch {
+            args: vec![
+                "-p".into(),
+                "".into(),
+                "--input-format".into(),
+                "stream-json".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--model".into(),
+                model.into(),
+                "--effort".into(),
+                "low".into(),
+                "--dangerously-skip-permissions".into(),
+            ],
+            extra_env: vec![("_MERIDIAN_AGY_RUNNER".into(), "1".into())],
+            stdin_line: Some(stdin_line),
+        }
     });
 }
 
