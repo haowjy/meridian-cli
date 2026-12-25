@@ -1,0 +1,28 @@
+[package]
+name = "meridian"
+version = "0.0.0"
+description = "What Meridian's own daemon and workers need from the system"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The daemons and the worker that tests/daemon.rs starts and kills.
+[[bin]]
+name = "fake_daemon"
+path = "tests/support/fake_daemon.rs"
+test = false
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+meridian-engine = { path = "../meridian-engine" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
