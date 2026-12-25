@@ -31,45 +31,27 @@ from meridian.lib.ops.mars import mars_root_report
 from meridian.lib.platform import termios
 from meridian.lib.platform.launch_gate import LaunchGate
 
-# Every launch by hand waits for the check. It takes 1-2 seconds online and fails at once with
-# no network; only a network that swallows packets reaches the limit.
+# Every launch by hand waits for the check. It takes about half a second online and
+# fails at once with no network; only a network that swallows packets reaches the limit.
 _CHECK_TIMEOUT_SECONDS = 10
 
 # Mars's exit code for a source, I/O, HTTP or git failure; 2 is a config or resolution error.
 _MARS_SOURCE_FAILURE = 3
-
-# Mars's reserved prefix for the packages of the user level (`~/.mars/`). A project follows that
-# level's lock, so a sync moves them just as an upgrade does.
-_USER_LEVEL_PREFIX = "_user-"
 
 
 class _Move(BaseModel):
     name: str
     from_: str = Field(alias="from")
     to: str
+    # A sync would keep the locked version, so "no" can refuse this move.
+    optional: bool
 
 
 class _Preview(BaseModel):
-    """What a Mars ``--diff --json`` says an upgrade or a sync would change.
+    """What a Mars ``--diff --json`` says an upgrade or a sync would change."""
 
-    ``kept`` is left out: a hand-edited file stays kept, so it would sync on every launch.
-    """
-
+    has_changes: bool
     dependencies_moved: tuple[_Move, ...] = ()
-    installed: int = 0
-    updated: int = 0
-    removed: int = 0
-    dropped_targets: tuple[str, ...] = ()
-    pending_targets: tuple[str, ...] = ()
-    dropped_outputs: tuple[str, ...] = ()
-    native_emitted: int = 0
-    native_removed: int = 0
-    hook_files_rewritten: int = 0
-    mcp_files_changed: int = 0
-
-    @property
-    def changes_anything(self) -> bool:
-        return any(value for _name, value in self)
 
 
 class _MarsError(BaseModel):
@@ -102,23 +84,21 @@ def update_packages(project_root: Path) -> None:
     if mode == "sync":
         _run(root.path, "sync")
         return
-    preview = _preview_upgrade(root.path)
-    if preview is None or not preview.changes_anything:
-        return
-    offers = tuple(
-        move for move in preview.dependencies_moved if not move.name.startswith(_USER_LEVEL_PREFIX)
+    preview = _preview(
+        root.path, "upgrade", progress="Checking for Mars package updates (Ctrl-C to skip)…"
     )
+    if preview is None or not preview.has_changes:
+        return
+    moves = preview.dependencies_moved
+    offers = tuple(move for move in moves if move.optional)
     if offers:
-        # "No" can keep the locked versions only when a sync would. `--frozen` fails when the sync
-        # would change the lock; without it `mars sync --diff` doesn't say which versions move.
-        sync = _check(root.path, "sync", "--diff", "--frozen")
-        if sync is None:
+        if _confirm(root.path, offers):
+            _run(root.path, "upgrade")
             return
-        if sync.returncode == 0:
-            if _confirm(root.path, offers):
-                _run(root.path, "upgrade")
-                return
-            if not _Preview.model_validate_json(sync.stdout_text).changes_anything:
+        if offers == moves:
+            # The upgrade's preview counts the moves just refused, so it can't say what is left.
+            rest = _preview(root.path, "sync")
+            if rest is None or not rest.has_changes:
                 return
     _run(root.path, "sync")
 
@@ -156,58 +136,47 @@ def _executable() -> str:
     return executable
 
 
-def _preview_upgrade(root: Path) -> _Preview | None:
-    """What an upgrade would change, or None when the check did not finish.
+def _preview(
+    root: Path, subcommand: Literal["sync", "upgrade"], *, progress: str = ""
+) -> _Preview | None:
+    """What a sync or an upgrade would change, or None when the check did not finish.
 
     A check stopped by the network says nothing, so an offline launch doesn't nag; a project
     whose packages can't be resolved says so.
     """
 
-    result = _check(root, "upgrade", "--diff")
-    if result is None:
-        return None
-    if result.returncode != 0:
-        _say(f"Could not check for Mars package updates: {_failure_line(result)}")
-        return None
-    try:
-        return _Preview.model_validate_json(result.stdout_text)
-    except ValidationError:
-        _say("Could not check for Mars package updates: Mars's answer was not readable.")
-        return None
-
-
-def _check(root: Path, *mars_args: str) -> MarsPassthroughResult | None:
-    """Mars's JSON answer to a dry run, or None when Ctrl-C, the time limit or a source that
-    can't be reached stopped it."""
-
     try:
         request = parse_mars_passthrough(
-            ["--root", root.as_posix(), *mars_args],
+            ["--root", root.as_posix(), subcommand, "--diff"],
             executable=_executable(),
             output_format="json",
         )
-        with _checking_line():
+        with _progress_line(progress):
             result = execute_mars_passthrough(request, run=_run_unattended)
-    except subprocess.TimeoutExpired:
+        if result.returncode == _MARS_SOURCE_FAILURE:
+            return None
+        if result.returncode == 0:
+            return _Preview.model_validate_json(result.stdout_text)
+        failure = _failure_line(result)
+    except (subprocess.TimeoutExpired, SystemExit):
         return None
     except KeyboardInterrupt:
         _say("Skipped the check for Mars package updates.")
         return None
-    except SystemExit:
-        return None
+    except ValidationError:
+        failure = "Mars's answer was not readable."
     except (ValueError, OSError) as exc:
-        _say(f"Could not check for Mars package updates: {exc}")
-        return None
-    return None if result.returncode == _MARS_SOURCE_FAILURE else result
+        failure = str(exc)
+    _say(f"Could not check for Mars package updates: {failure}")
+    return None
 
 
 @contextmanager
-def _checking_line() -> Generator[None]:
-    """Say on the terminal that the check is running; the line is gone when it ends."""
+def _progress_line(text: str) -> Generator[None]:
+    """Show *text* on the terminal while the check runs. At the end the line is cleared, with
+    any ``^C`` the terminal echoed on it."""
 
-    print(
-        "Checking for Mars package updates (Ctrl-C to skip)…", end="", file=sys.stderr, flush=True
-    )
+    print(text, end="", file=sys.stderr, flush=True)
     try:
         yield
     finally:

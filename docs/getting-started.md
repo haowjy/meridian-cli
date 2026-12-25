@@ -103,17 +103,22 @@ versions, and the next launch asks again.
 
 A launch also runs `meridian mars sync` when there is something else to install: a package someone
 added to `mars.toml`, an agent or skill you edited in `.mars-src/`, or a file missing from `.mars/`.
-When that sync has to change `mars.lock`, as after an edit to `mars.toml` or `.mars-src/`, it runs
-without a question, and the next launch asks about newer releases. When nothing changed, the launch
+If newer releases are waiting too, it asks about them first. Enter upgrades and installs the rest
+with it; `n` installs the rest and keeps the versions it listed. When nothing changed, the launch
 leaves nothing on screen.
+
+The question lists only versions you can refuse. When an edit to `mars.toml` rules out the locked
+version of a package, or you upgraded one of your user-level packages (`~/.mars/`), any sync moves
+it, so the launch moves it whatever you answer and doesn't list it.
 
 That check does not see a file deleted from a harness folder such as `.claude/`, a new entry in
 `targets`, or a change to `[settings.native_agents]`. Run `meridian mars sync` after one of those.
 
 Ctrl-C skips whichever step is running, and the launch goes on. It also goes on when a step fails,
 for example offline. If Ctrl-C stopped an upgrade that was already writing files, that session can
-start with some of the new agents and skills. Run `meridian mars upgrade` to finish it. Otherwise
-the next launch runs a sync that clears the half-installed files, and the one after it asks again.
+start with some of the new agents and skills. The next launch asks again: Enter finishes the upgrade,
+and `n` removes the agents and skills it had added. One it had already updated stays on the new
+version until you upgrade or run `meridian mars repair`.
 
 Choose how far a launch goes with `primary.auto_update`, in a `meridian.toml` beside the project's
 `mars.toml`:
