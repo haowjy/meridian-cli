@@ -22,7 +22,7 @@ use std::ptr::null;
 use std::time::{Duration, Instant};
 
 /// How often ending a CLI looks for new tools, which reads every process on the machine.
-const LOOK_INTERVAL: Duration = Duration::from_millis(150);
+const LOOK_INTERVAL: Duration = Duration::from_millis(300);
 
 /// A process's number means it only together with when it started.
 #[derive(Debug, Clone, Copy)]
