@@ -38,5 +38,5 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test
-        # --nocapture prints the [PROBE <os>] lines, which are the results.
+        # --nocapture prints the [GATE <os>] lines, which are the results.
         run: cargo test --locked --workspace -- --nocapture
