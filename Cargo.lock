@@ -70,6 +70,7 @@ name = "meridian"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "meridian-engine",
  "tempfile",
  "windows-sys 0.59.0",
 ]

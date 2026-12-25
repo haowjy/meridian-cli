@@ -1,21 +1,20 @@
+use meridian_engine::windows_process::{Creation, null_stream};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{
-    ERROR_LOCK_VIOLATION, HANDLE_FLAG_INHERIT, SetHandleInformation,
-};
+use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
 };
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
-use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+};
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new()
@@ -61,33 +60,18 @@ pub fn detach(
     env: &[(OsString, OsString)],
     log: Option<&Path>,
 ) -> io::Result<()> {
-    keep_own_streams();
-    Command::new(image)
-        .args(args)
-        .env_clear()
-        .envs(env.iter().map(|(name, value)| (name, value)))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(match log {
-            Some(log) => Stdio::from(open_shared(log, true)?),
-            None => Stdio::null(),
-        })
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()
-        .map(drop)
-}
-
-/// `Command` lets a child inherit every inheritable handle, and this program's own streams are
-/// inheritable when they came from its parent. A daemon that held them would keep whoever reads
-/// this program's output waiting for its end. Children that are given them still get a copy.
-fn keep_own_streams() {
-    let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
-    for stream in [
-        stdin.as_raw_handle(),
-        stdout.as_raw_handle(),
-        stderr.as_raw_handle(),
-    ] {
-        // SAFETY: only a flag of the handle changes. A stream this program lacks is refused.
-        unsafe { SetHandleInformation(stream, HANDLE_FLAG_INHERIT, 0) };
-    }
+    let log = match log {
+        Some(log) => open_shared(log, true)?.into(),
+        None => null_stream()?,
+    };
+    let creation = Creation {
+        program: image,
+        args,
+        env,
+        cwd: None,
+        stdio: [null_stream()?, null_stream()?, log],
+        job: None,
+        flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+    };
+    creation.create().map(drop)
 }

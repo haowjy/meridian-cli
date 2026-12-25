@@ -22,9 +22,12 @@ fn parse_stat(stat: &[u8]) -> Option<Stat> {
     let mut fields = std::str::from_utf8(&stat[name_end + 1..])
         .ok()?
         .split_ascii_whitespace();
-    let running = !matches!(fields.next()?, "Z" | "X");
+    let state = fields.next()?;
     let ppid = fields.next()?.parse().ok()?;
-    let started = fields.nth(17)?.parse().ok()?;
+    let threads: u32 = fields.nth(15)?.parse().ok()?;
+    let started = fields.nth(1)?.parse().ok()?;
+    // The state is the first thread's alone. Once that has exited, the others still run.
+    let running = !matches!(state, "Z" | "X") || threads > 1;
     Some(Stat {
         running,
         ppid,
@@ -32,7 +35,7 @@ fn parse_stat(stat: &[u8]) -> Option<Stat> {
     })
 }
 
-/// `None` when no process with that number runs. A zombie runs nothing.
+/// `None` when no process with that number runs. A zombie with no other thread runs nothing.
 pub fn running(pid: u32) -> io::Result<Option<RunningProcess>> {
     // One read each: ending a CLI looks at every process on the machine several times.
     let mut buffer = [0u8; 1024];

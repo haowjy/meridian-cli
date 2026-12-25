@@ -314,10 +314,15 @@ fn clean(outcome: CleanupOutcome) -> (bool, usize, Vec<Leftover>, bool) {
     }
 }
 
-/// Each kind of launch, with a child that runs on when its worker dies and with one that is held up.
+/// Each kind of launch, one of them by a program that has closed its stdin and stdout, with a child that runs on when its worker dies and with one that is held up.
 fn held_launches() -> impl Iterator<Item = (&'static str, bool)> {
+    let launches: &[_] = if cfg!(unix) {
+        &["contained", "primary", "primary-without-streams"]
+    } else {
+        &["contained", "primary"]
+    };
     let frozen = [false, true].into_iter().filter(|it| CAN_FREEZE || !it);
-    frozen.flat_map(|frozen| ["contained", "primary"].map(|launch| (launch, frozen)))
+    frozen.flat_map(|frozen| launches.iter().map(move |launch| (*launch, frozen)))
 }
 
 #[test]
@@ -349,7 +354,7 @@ fn gate_worker_killed_before_publish_claim_wins() {
 fn gate_worker_killed_after_publish_before_go() {
     for (launch, frozen) in held_launches() {
         // A primary is never killed, so a frozen one would only be waited for.
-        if launch == "primary" && frozen {
+        if launch != "contained" && frozen {
             continue;
         }
         let scene = Scene::new();
@@ -448,6 +453,43 @@ fn gate_worker_killed_mid_run_cleanup_and_immediate_retry() {
         wait_gone(cli);
         assert_eq!(scene.lines("started").len(), 2 * (round + 1));
     }
+}
+
+/// `/proc` calls a process whose first thread has exited a zombie, whatever its others do.
+#[cfg(target_os = "linux")]
+#[test]
+fn gate_cli_whose_first_thread_exited_is_still_killed() {
+    let scene = Scene::new();
+    let output = scene.path("output");
+    let mode = ["exit-first-thread", output.to_str().unwrap()];
+    let looks_dead = |pid: u32| {
+        wait_for("the first thread to exit", || {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            stat.contains(") Z ").then_some(())
+        });
+    };
+    let size = || fs::metadata(&output).map_or(0, |it| it.len());
+
+    let mut worker = scene.worker("a1", "contained", &mode, None);
+    let cli = numbers(&mut worker.stdout, "READY")[0];
+    looks_dead(cli);
+    worker.kill();
+    let before = size();
+    wait_for("the CLI to go on writing", || {
+        (size() > before).then_some(())
+    });
+    let (was_alive, killed, leftovers, _) = clean(scene.cleanup("a1", LONG));
+    let after = size();
+    std::thread::sleep(SHORT);
+    report!("first thread gone: CLI was alive={was_alive}, killed {killed}");
+    assert_eq!(size(), after, "the CLI still writes after its cleanup");
+    assert_eq!((was_alive, killed, leftovers), (true, 1, vec![]));
+    scene.conversation_opens("a2");
+
+    let mut living = scene.start("a3", &mode).unwrap();
+    looks_dead(living.pids[0]);
+    let outcome = living.cli.end(living.stdio.stdin.take(), SHORT).unwrap();
+    assert_eq!((outcome.signal, outcome.killed), (Some(9), 1));
 }
 
 #[test]

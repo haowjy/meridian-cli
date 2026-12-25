@@ -1,19 +1,17 @@
 use super::{KILL_WAIT, at, poll, publish};
 use crate::record::AttemptRecord;
+use crate::windows_process::{Creation, check, null_stream, own};
 use crate::{
     AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError, ExitOutcome, LaunchMode,
 };
-use std::ffi::{OsStr, OsString, c_void};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::Path;
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, INVALID_HANDLE_VALUE, WAIT_FAILED,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::JobObjects::{
@@ -23,32 +21,10 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    GetProcessTimes, InitializeProcThreadAttributeList, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_CREATION_FLAGS,
-    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread, TerminateProcess,
     WaitForSingleObject,
 };
-
-/// Turn a Win32 `BOOL` into a result. Call it before anything else can change the last error.
-fn check(result: i32) -> io::Result<()> {
-    match result {
-        0 => Err(io::Error::last_os_error()),
-        _ => Ok(()),
-    }
-}
-
-/// # Safety
-/// The handle, when it isn't null, is new and nothing else owns it.
-unsafe fn own(handle: HANDLE) -> io::Result<OwnedHandle> {
-    if handle.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: as this function's.
-    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
-}
 
 // --- Starting a CLI ---
 
@@ -99,165 +75,13 @@ impl Job {
     }
 }
 
-fn wide(text: impl AsRef<OsStr>) -> io::Result<Vec<u16>> {
-    let mut wide: Vec<u16> = text.as_ref().encode_wide().collect();
-    if wide.contains(&0) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "NUL in text"));
-    }
-    wide.push(0);
-    Ok(wide)
-}
-
-/// Quoted the way the C runtime takes a command line apart again.
-fn command_line(program: &Path, args: &[OsString]) -> io::Result<Vec<u16>> {
-    const QUOTE: u16 = b'"' as u16;
-    const BACKSLASH: u16 = b'\\' as u16;
-    let mut line = OsString::from("\"");
-    line.push(program);
-    line.push("\"");
-    let mut line: Vec<u16> = line.encode_wide().collect();
-    for arg in args {
-        line.extend([b' ' as u16, QUOTE]);
-        let mut backslashes = 0;
-        for unit in arg.encode_wide() {
-            if unit == QUOTE {
-                // Those before a quote count double, and one more keeps the quote itself.
-                line.extend(std::iter::repeat_n(BACKSLASH, backslashes + 1));
-            }
-            backslashes = if unit == BACKSLASH {
-                backslashes + 1
-            } else {
-                0
-            };
-            line.push(unit);
-        }
-        line.extend(std::iter::repeat_n(BACKSLASH, backslashes));
-        line.push(QUOTE);
-    }
-    if line.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "NUL in an argument",
-        ));
-    }
-    line.push(0);
-    Ok(line)
-}
-
-fn environment_block(env: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
-    // Windows wants it sorted by name, ignoring case.
-    let mut sorted: Vec<_> = env.iter().collect();
-    sorted.sort_by_key(|(name, _)| name.to_ascii_uppercase());
-    let mut block = Vec::new();
-    for (name, value) in sorted {
-        let mut entry = name.clone();
-        entry.push("=");
-        entry.push(value);
-        block.extend(wide(entry)?);
-    }
-    if block.is_empty() {
-        block.push(0);
-    }
-    block.push(0);
-    Ok(block)
-}
-
-struct Created {
-    process: OwnedHandle,
-    thread: OwnedHandle,
-    pid: u32,
-}
-
-struct Creation<'a> {
-    program: &'a Path,
-    args: &'a [OsString],
-    env: &'a [(OsString, OsString)],
-    cwd: Option<&'a Path>,
-    /// The only handles the process inherits. All different: Windows refuses one listed twice.
-    stdio: [OwnedHandle; 3],
-    /// The job the process is in from the moment it exists.
-    job: &'a Job,
-    flags: PROCESS_CREATION_FLAGS,
-}
-
-impl Creation<'_> {
-    fn create(self) -> io::Result<Created> {
-        let program = wide(self.program)?;
-        let mut line = command_line(self.program, self.args)?;
-        let env = environment_block(self.env)?;
-        let cwd = self.cwd.map(wide).transpose()?;
-        let stdio = self.stdio.each_ref().map(|it| it.as_raw_handle());
-        let job = self.job.0.as_raw_handle();
-        // SAFETY: every pointer handed over (the attribute buffer, the handle values, the strings)
-        // outlives `CreateProcessW` and the attribute list. The returned handles are new.
-        unsafe {
-            for handle in stdio {
-                let inherit = HANDLE_FLAG_INHERIT;
-                check(SetHandleInformation(handle, inherit, inherit))?;
-            }
-            let mut size = 0;
-            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
-            let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
-            let attributes = buffer.as_mut_ptr().cast();
-            check(InitializeProcThreadAttributeList(
-                attributes, 2, 0, &mut size,
-            ))?;
-            let set = |attribute: u32, value: *const c_void, size: usize| {
-                let attribute = attribute as usize;
-                let (previous, returned) = (null_mut(), null());
-                check(UpdateProcThreadAttribute(
-                    attributes, 0, attribute, value, size, previous, returned,
-                ))
-            };
-            let mut created: PROCESS_INFORMATION = std::mem::zeroed();
-            let result = (|| {
-                let handles = PROC_THREAD_ATTRIBUTE_HANDLE_LIST;
-                set(handles, stdio.as_ptr().cast(), size_of_val(&stdio))?;
-                let jobs = PROC_THREAD_ATTRIBUTE_JOB_LIST;
-                set(jobs, (&raw const job).cast(), size_of_val(&job))?;
-                let mut startup: STARTUPINFOEXW = std::mem::zeroed();
-                startup.StartupInfo.cb = size_of_val(&startup) as u32;
-                startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-                startup.StartupInfo.hStdInput = stdio[0];
-                startup.StartupInfo.hStdOutput = stdio[1];
-                startup.StartupInfo.hStdError = stdio[2];
-                startup.lpAttributeList = attributes;
-                check(CreateProcessW(
-                    program.as_ptr(),
-                    line.as_mut_ptr(),
-                    null(),
-                    null(),
-                    1,
-                    self.flags | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
-                    env.as_ptr().cast(),
-                    cwd.as_ref().map_or(null(), |cwd| cwd.as_ptr()),
-                    (&raw const startup).cast(),
-                    &mut created,
-                ))
-            })();
-            DeleteProcThreadAttributeList(attributes);
-            result?;
-            Ok(Created {
-                process: own(created.hProcess)?,
-                thread: own(created.hThread)?,
-                pid: created.dwProcessId,
-            })
-        }
-    }
-}
-
-fn no_stream() -> io::Result<OwnedHandle> {
-    let null = OpenOptions::new().read(true).write(true).open("NUL")?;
-    Ok(null.into())
-}
-
 /// A copy of this program's own stream, or an empty one where it has none.
 fn own_stream(stream: usize) -> io::Result<OwnedHandle> {
     let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
     let handle = [stdin.as_handle(), stdout.as_handle(), stderr.as_handle()][stream];
     let raw = handle.as_raw_handle();
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return no_stream();
+        return null_stream();
     }
     handle.try_clone_to_owned()
 }
@@ -281,7 +105,7 @@ pub fn launch(
         } else if spec.mode == LaunchMode::Primary {
             own_stream(stream)
         } else {
-            no_stream()
+            null_stream()
         }
     };
     let stdio = [stream(0)?, stream(1)?, stream(2)?];
@@ -297,7 +121,7 @@ pub fn launch(
         env: &spec.env,
         cwd: spec.cwd.as_deref(),
         stdio,
-        job: &job,
+        job: Some(job.0.as_handle()),
         flags: CREATE_SUSPENDED | no_window,
     }
     .create()

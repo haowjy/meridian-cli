@@ -57,6 +57,19 @@ fn wait_gone(pid: u32) {
     });
 }
 
+/// A pipe whose writing end a child would inherit, as a CLI's streams are while it is being started.
+#[cfg(windows)]
+fn inheritable_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    let (reader, writer) = std::io::pipe().unwrap();
+    let inherit = HANDLE_FLAG_INHERIT;
+    // SAFETY: only a flag of an open handle changes.
+    let set = unsafe { SetHandleInformation(writer.as_raw_handle(), inherit, inherit) };
+    assert_ne!(set, 0);
+    (reader, writer)
+}
+
 #[test]
 fn gate_worker_outlives_daemon_and_starts_daemon() {
     let directory = tempfile::tempdir().unwrap();
@@ -71,6 +84,8 @@ fn gate_worker_outlives_daemon_and_starts_daemon() {
         .iter()
         .filter_map(|name| Some((name.into(), std::env::var_os(name)?)))
         .collect();
+    #[cfg(windows)]
+    let (mut reader, writer) = inheritable_pipe();
     detach_daemon(
         Path::new(FAKE_DAEMON),
         &args,
@@ -79,6 +94,14 @@ fn gate_worker_outlives_daemon_and_starts_daemon() {
     )
     .unwrap();
     let (first, unit) = announced("daemon1");
+    #[cfg(windows)]
+    {
+        drop(writer);
+        // Only the daemon's end closes the pipe if the daemon holds it too.
+        std::io::Read::read_to_end(&mut reader, &mut Vec::new()).unwrap();
+        assert!(alive(first), "the daemon inherited another launch's pipe");
+        report!("the daemon didn't inherit an inheritable pipe");
+    }
     let (worker, _) = announced("worker");
     File::create(path("end-daemon1")).unwrap();
     wait_gone(first);

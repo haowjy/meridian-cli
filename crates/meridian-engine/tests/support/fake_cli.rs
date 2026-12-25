@@ -52,6 +52,23 @@ fn main() {
                 live_until(&path(1));
             }
         }
+        // The first thread ends and another goes on writing, so the CLI looks like a zombie.
+        #[cfg(target_os = "linux")]
+        "exit-first-thread" => {
+            let (exit_file, log) = (path(1), path(2));
+            std::thread::spawn(move || {
+                let start = Instant::now();
+                while start.elapsed() < LIFETIME && !exit_file.exists() {
+                    append(&log, "still writing\n");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                exit(0);
+            });
+            say(&format!("READY {}", id()));
+            // SAFETY: ends this thread alone. `pthread_exit` would unwind through Rust's `main`,
+            // which aborts.
+            unsafe { libc::syscall(libc::SYS_exit, 0) };
+        }
         "run-two-launches" => two_launches(&args),
         "run-owner" => {
             let spec = spec(&path(1), &text(2), path(3), &args[4..]);
@@ -181,6 +198,14 @@ fn worker(lock: &Path, record: &Path, attempt: &str, mode: &str, args: &[OsStrin
         spec.mode = LaunchMode::Primary;
     }
     (spec.stdin_piped, spec.stdout_piped) = (contained, contained);
+    #[cfg(unix)]
+    if mode == "primary-without-streams" {
+        // SAFETY: nothing here uses either again before this program is killed.
+        unsafe {
+            libc::close(0);
+            libc::close(1);
+        }
+    }
     launch(spec);
     std::thread::sleep(LIFETIME);
 }

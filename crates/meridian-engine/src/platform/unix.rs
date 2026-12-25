@@ -16,7 +16,7 @@ use std::convert::Infallible;
 use std::ffi::{CString, OsStr};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::ptr::null;
 use std::time::{Duration, Instant};
@@ -76,6 +76,20 @@ impl Child {
     }
 }
 
+/// The reading and the writing end, never as 0 to 2, even where this program has closed its own
+/// streams: what it then prints would go into the pipe.
+fn pipe() -> io::Result<(File, File)> {
+    let above_streams = |end: OwnedFd| -> io::Result<File> {
+        // SAFETY: the descriptor returned is new and nothing else owns it.
+        unsafe {
+            let end = check(libc::fcntl(end.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3))?;
+            Ok(File::from_raw_fd(end))
+        }
+    };
+    let (reader, writer) = io::pipe()?;
+    Ok((above_streams(reader.into())?, above_streams(writer.into())?))
+}
+
 /// What the child was doing when it failed, by its place in this list.
 const STEPS: [&str; 2] = ["prepare the CLI's process", "execute the CLI"];
 
@@ -96,31 +110,30 @@ pub fn launch(
     let (argv, envp) = (pointers(&child.argv), pointers(&child.envp));
 
     let mut ours = [None, None, None];
-    let mut theirs: [Option<OwnedFd>; 3] = [None, None, None];
+    let mut theirs: [Option<File>; 3] = [None, None, None];
     let piped = [spec.stdin_piped, spec.stdout_piped, spec.stderr_piped];
     for (stream, piped) in piped.into_iter().enumerate() {
         if piped {
-            let (reader, writer) = io::pipe()?;
-            let (reader, writer) = (OwnedFd::from(reader), OwnedFd::from(writer));
+            let (reader, writer) = pipe()?;
             let (our, their) = if stream == 0 {
                 (writer, reader)
             } else {
                 (reader, writer)
             };
-            ours[stream] = Some(File::from(our));
+            ours[stream] = Some(our);
             theirs[stream] = Some(their);
         } else if child.contained {
             let null = OpenOptions::new()
                 .read(true)
                 .write(true)
                 .open("/dev/null")?;
-            theirs[stream] = Some(null.into());
+            theirs[stream] = Some(null);
         }
     }
     // Closed without the byte, by this program or by its death, it ends the child.
-    let (go_reader, mut go) = io::pipe()?;
+    let (go_reader, mut go) = pipe()?;
     // Closed by the CLI's exec; whatever the child writes before says why there won't be one.
-    let (mut status, status_writer) = io::pipe()?;
+    let (mut status, status_writer) = pipe()?;
     let [stdin, stdout, stderr] = theirs
         .each_ref()
         .map(|it| it.as_ref().map(|fd| fd.as_raw_fd()));
@@ -163,7 +176,7 @@ pub fn launch(
 }
 
 /// Wait until the child is the CLI or has ended, and report the failure it wrote, if any.
-fn read_failure(status: &mut io::PipeReader) -> Result<(), EngineError> {
+fn read_failure(status: &mut File) -> Result<(), EngineError> {
     let mut failure = Vec::new();
     status.read_to_end(&mut failure)?;
     let [step, errno @ ..] = failure.as_slice() else {
@@ -240,6 +253,14 @@ unsafe fn try_become_cli(
         // Now, not at exec. While this child is held it would keep its dead parent's lock, and the
         // writing end of a go pipe, its own or another launch's, which then never reads as closed.
         os::close_from(STATUS + 1);
+        // So too for a stream the caller doesn't have, where something else of its may be: a lock,
+        // or a pipe another launch has just made. Only what isn't a stream is marked like this.
+        for stream in 0..GO_PIPE {
+            let flags = libc::fcntl(stream, libc::F_GETFD);
+            if flags != -1 && flags & libc::FD_CLOEXEC != 0 {
+                libc::close(stream);
+            }
+        }
 
         if child.contained {
             check(libc::setsid())?;

@@ -68,26 +68,6 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(unix)]
-fn hard_kill(pid: u32) {
-    unsafe {
-        libc::kill(pid as libc::pid_t, libc::SIGKILL);
-    }
-}
-
-#[cfg(windows)]
-fn hard_kill(pid: u32) {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !handle.is_null() {
-            TerminateProcess(handle, 1);
-            CloseHandle(handle);
-        }
-    }
-}
-
 fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -225,32 +205,44 @@ fn start_long_command(
     (cli, tool_pid)
 }
 
-/// A command that writes its PID and then runs for a minute, in quotes every shell here reads alike:
-/// Bash, zsh and PowerShell. Node takes forward slashes on Windows, where a shell may eat the others.
-fn long_command(pid_file: &Path) -> String {
-    let pid_file = pid_file.display().to_string();
-    let pid_file = if cfg!(windows) {
-        pid_file.replace('\\', "/")
-    } else {
-        pid_file
-    };
+/// A command that writes its PID and then runs until `release_file` exists, a minute at most, in
+/// quotes every shell here reads alike: Bash, zsh and PowerShell.
+fn long_command(pid_file: &Path, release_file: &Path) -> String {
+    // Node takes forward slashes on Windows, where a shell may eat the others.
+    let [pid_file, release_file] = [pid_file, release_file].map(|path| {
+        let path = path.display().to_string();
+        if cfg!(windows) {
+            path.replace('\\', "/")
+        } else {
+            path
+        }
+    });
     format!(
-        "node -e \"require('fs').writeFileSync(process.argv[1], String(process.pid)); \
-         setTimeout(()=>{{}}, 60000)\" \"{pid_file}\""
+        "node -e \"const fs=require('fs'); fs.writeFileSync(process.argv[1], String(process.pid)); \
+         setInterval(()=>{{if(fs.existsSync(process.argv[2]))process.exit(0)}},100); \
+         setTimeout(()=>process.exit(0),60000)\" \"{pid_file}\" \"{release_file}\""
     )
+}
+
+/// Let the tool end by itself. Its number came from a file a model's command wrote, so it is never
+/// signalled.
+fn release_tool(tool_pid: u32, release_file: &Path) -> bool {
+    File::create(release_file).unwrap();
+    wait_pid_gone(tool_pid, Duration::from_secs(5))
 }
 
 fn run_long_command_scenarios(
     label: &str,
     program: PathBuf,
-    make_args: impl Fn(&Path) -> Vec<OsString>,
+    make_args: impl Fn(&str) -> Vec<OsString>,
 ) {
     // Scenario A: Living CLI running a long tool -> cli.end(2s) kills BOTH CLI and tool.
     {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_end.pid");
+        let release_file = dir.path().join("release");
+        let args = make_args(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-end");
-        let args = make_args(&pid_file);
         let (mut cli, tool_pid) =
             start_long_command(&attempt_id, dir.path(), &program, args, &pid_file);
         let cli_pid = cli.record().pid;
@@ -261,7 +253,7 @@ fn run_long_command_scenarios(
             "[LIVE {OS}] {label} Scenario A (end living CLI): cli_pid={cli_pid} gone={cli_gone}, tool_pid={tool_pid} gone={tool_gone}, exit={exit:?}"
         );
         if !tool_gone {
-            hard_kill(tool_pid);
+            release_tool(tool_pid, &release_file);
         }
         assert!(cli_gone, "{label} CLI survived end()");
         assert!(tool_gone, "{label} tool {tool_pid} survived end()");
@@ -272,6 +264,8 @@ fn run_long_command_scenarios(
     {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_owner.pid");
+        let release_file = dir.path().join("release");
+        let args = make_args(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-owner");
         let record_path = dir.path().join("attempt.json");
         let mut owner = std::process::Command::new(env!("CARGO_BIN_EXE_fake_cli"))
@@ -279,7 +273,7 @@ fn run_long_command_scenarios(
             .arg(&record_path)
             .arg(&attempt_id)
             .arg(&program)
-            .args(make_args(&pid_file))
+            .args(args)
             .current_dir(dir.path())
             .spawn()
             .unwrap();
@@ -301,7 +295,7 @@ fn run_long_command_scenarios(
             record.pid
         );
         if !tool_gone {
-            hard_kill(tool_pid);
+            release_tool(tool_pid, &release_file);
         }
         assert!(cli_gone, "{label} CLI survived its job's owner");
         assert!(
@@ -323,15 +317,17 @@ fn run_long_command_scenarios(
     {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("tool_kill.pid");
+        let release_file = dir.path().join("release");
+        let args = make_args(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-hardkill");
         let record_path = dir.path().join("attempt.json");
-        let args = make_args(&pid_file);
         let (cli, tool_pid) =
             start_long_command(&attempt_id, dir.path(), &program, args, &pid_file);
         let cli_pid = cli.record().pid;
         // Hard-kill ONLY the CLI process itself and reap it directly (without running end(),
         // which would kill its descendants). Forget `cli` so Drop doesn't waitpid/kill again.
-        hard_kill(cli_pid);
+        // SAFETY: it is this program's own child and not collected yet, so the number is still its.
+        unsafe { libc::kill(cli_pid as libc::pid_t, libc::SIGKILL) };
         let mut status: libc::c_int = 0;
         let reaped = unsafe { libc::waitpid(cli_pid as libc::pid_t, &mut status, 0) };
         assert_eq!(
@@ -344,11 +340,7 @@ fn run_long_command_scenarios(
         let tool_alive_after_cli_kill = pid_alive(tool_pid);
         let outcome = cleanup_attempt(&attempt_id, &record_path, Duration::from_secs(5)).unwrap();
         let tool_alive_after_cleanup = pid_alive(tool_pid);
-        // Clean up our test tool now.
-        if tool_alive_after_cleanup {
-            hard_kill(tool_pid);
-            let _ = wait_pid_gone(tool_pid, Duration::from_secs(5));
-        }
+        let tool_released = release_tool(tool_pid, &release_file);
         println!(
             "[LIVE {OS}] {label} Scenario B (hard-kill CLI alone): tool_pid={tool_pid} alive_after_cli_kill={tool_alive_after_cli_kill}, alive_after_cleanup={tool_alive_after_cleanup}, cleanup={outcome:?}"
         );
@@ -384,6 +376,10 @@ fn run_long_command_scenarios(
             }
             other => panic!("expected Clean, got {other:?}"),
         }
+        assert!(
+            tool_released,
+            "{label} tool {tool_pid} outlived its release"
+        );
     }
 }
 
@@ -399,10 +395,10 @@ fn live_claude_long_command_end_and_hard_kill() {
         println!("[LIVE {OS}] claude not installed, skipping");
         return;
     };
-    run_long_command_scenarios("claude", program, |pid_file| {
+    run_long_command_scenarios("claude", program, |command| {
         let prompt = format!(
             "Run this exact command using Bash right now and do not explain: {}",
-            long_command(pid_file)
+            command
         );
         vec![
             "-p".into(),
@@ -428,11 +424,8 @@ fn live_codex_long_command_end_and_hard_kill() {
         println!("[LIVE {OS}] codex not installed, skipping");
         return;
     };
-    run_long_command_scenarios("codex", program, |pid_file| {
-        let prompt = format!(
-            "Run this exact shell command right now: {}",
-            long_command(pid_file)
-        );
+    run_long_command_scenarios("codex", program, |command| {
+        let prompt = format!("Run this exact shell command right now: {}", command);
         vec![
             "exec".into(),
             "--skip-git-repo-check".into(),

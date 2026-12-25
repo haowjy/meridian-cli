@@ -7,6 +7,8 @@
 mod platform;
 mod record;
 mod resolve;
+#[cfg(windows)]
+pub mod windows_process;
 
 pub use record::{AttemptFile, AttemptRecord, read as read_attempt};
 pub use resolve::{ResolvedCommand, resolve_executable};
