@@ -55,7 +55,8 @@ fn pid_alive(pid: u32) -> bool {
 #[cfg(windows)]
 fn pid_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
-    use windows_sys::Win32::System::Threading::{OpenProcess, SYNCHRONIZE, WaitForSingleObject};
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
     unsafe {
         let handle = OpenProcess(SYNCHRONIZE, 0, pid);
         if handle.is_null() {
