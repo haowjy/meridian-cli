@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.15] - 2026-12-25
+
+### Fixed
+- The warning that a work item exists in both the active and archive directories prints once per command. Before, it printed each time the command looked the item up, up to seven times at a launch.
+
 ## [0.43.14] - 2026-12-25
 
 ### Changed
