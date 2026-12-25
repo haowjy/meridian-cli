@@ -1,5 +1,5 @@
 // One root thread with a child and grandchild, plus one possible later attempt
-// on the root. Only root mail is expanded; descendant CLI lifetimes are real.
+// on the child thread. Only root mail is expanded; descendant CLI lifetimes are real.
 module worker_protocol {
   import worker_engine.* from "./worker_engine"
   import worker_delivery.* from "./worker_delivery"
@@ -16,8 +16,8 @@ module worker_protocol {
     sentToCli: Set[int], offered: int, steer: bool, written: bool,
     log: List[Event], engine: Engine, view: Engine, cursor: int, startLine: int,
     answers: int -> Set[int], // durable text blocks keyed by turn start
-    committed: Set[int], expired: bool,
-    prompt: Prompt, done: bool, rearm: bool, check: bool, needsCheck: bool
+    committed: Set[int], expired: bool, knowsRequired: bool,
+    prompt: Prompt, cancelledByCascade: bool, done: bool, rearm: bool, checked: Set[int], needsCheck: bool
   }
   pure def emptyAttempt(mode: Mode): Attempt = {
     phase: Absent, mode: mode, authorized: false, connected: false,
@@ -25,8 +25,8 @@ module worker_protocol {
     commands: [], wire: [], pending: -1, taken: Set(),
     sentToCli: Set(), offered: -1, steer: false, written: false,
     log: [], engine: emptyEngine, view: emptyEngine, cursor: 0, startLine: -1,
-    answers: Map(), committed: Set(), expired: false,
-    prompt: NoPrompt, done: false, rearm: false, check: false, needsCheck: false
+    answers: Map(), committed: Set(), expired: false, knowsRequired: false,
+    prompt: NoPrompt, cancelledByCascade: false, done: false, rearm: false, checked: Set(), needsCheck: false
   }
   type State = {
     daemon: Daemon, attempts: int -> Attempt, covered: Set[int],
@@ -42,10 +42,17 @@ module worker_protocol {
     { ...a, log: a.log.append(e), engine: apply(a.engine, a.commands, e) }
   pure def command(a: Attempt, c: Command): Attempt = { ...a, commands: a.commands.append(c) }
   pure def fullyRead(a: Attempt): bool = a.cursor == a.log.length()
+  pure def blocked(a: Attempt): bool =
+    not(a.knowsRequired) and not(fullyRead(a)) and a.log[a.cursor] == Required
   pure def gone(a: Attempt): bool = a.phase == Abandoned or a.cleaned or a.view.exited
   pure def ended(p: Prompt): bool = Set(Ok, PromptFailed, PromptCancelled).contains(p)
+  def reportReady(i: int): bool = {
+    val a = at(i)
+    ended(a.prompt) and not(blocked(a))
+      and (not(a.cancelledByCascade) or (vacant(a) and gone(a) and fullyRead(a)))
+  }
   def debtFor(i: int): bool = i == 1 and held(s.debt)
-  def grant(i: int): bool = s.daemon == Ready and not(s.covered.contains(i))
+  def grant(i: int): bool = s.daemon == Ready and not(s.covered.contains(i)) and not(blocked(at(i)))
   pure def alive(a: Attempt): bool = a.phase == Locked and not(a.engine.exited)
 
   action initAs(mode: Mode, check: bool): bool =
@@ -104,8 +111,10 @@ module worker_protocol {
   pure def scheduleClose(a: Attempt): Attempt = if (hasClose(a)) a else command(a, Close)
   pure def cancel(a: Attempt): Attempt =
     if (vacant(a)) a
-    else if (a.authorized) scheduleClose(a)
-    else abandon(a, PromptCancelled)
+    else {
+      val b = if (a.prompt == Open) { ...a, prompt: PromptCancelled, cancelledByCascade: true } else a
+      if (a.authorized) scheduleClose(b) else abandon(b, PromptCancelled)
+    }
   action cascade(root: int): bool = all {
     s.daemon == Ready, at(root).phase != Absent, s.covered == Set(),
     val covers = ids.filter(i => i >= root and (root != 3 or i == 3)
@@ -127,9 +136,7 @@ module worker_protocol {
       | Give(m) => Set(Request, Note).contains(m.purpose)
       | Answer => true | Stop(_) => true | _ => false
     },
-    val a = at(i)
-    val newRequest = match c { | Give(m) => m.purpose == Request | _ => false }
-    s' = updateAttempt(i, { ...command(a, c), check: if (newRequest) false else a.check })
+    s' = updateAttempt(i, command(at(i), c))
   }
   pure def observedTaken(a: Attempt, n: int): bool =
     a.log.slice(0, a.cursor).indices().exists(k => a.log[k] == Taken(n))
@@ -149,7 +156,7 @@ module worker_protocol {
     canSend(i, n),
     val a = at(i)
     all {
-      not(isReport(a.commands[n])) or s.debt.delivery == Handed,
+      not(isReport(a.commands[n])) or s.debt.delivery == Reserved,
       s' = updateAttempt(i, { ...a, wire: a.wire.append(n) })
     }
   }
@@ -204,8 +211,9 @@ module worker_protocol {
     val a = at(i)
     all {
       alive(a), a.cli, a.engine.mail.keys().contains(m), canOffer(a.engine, m),
-      // One FIFO, except that an exclusive head waits for the active turn.
-      a.engine.mail.keys().forall(k => k >= m or a.engine.mail.get(k).status != Waiting),
+      // FIFO among eligible messages; a joinable message can pass an
+      // earlier non-joinable one while a turn is running.
+      a.engine.mail.keys().forall(k => k >= m or not(canOffer(a.engine, k))),
       not(a.sentToCli.contains(m)),
       s' = updateAttempt(i, recordEvent({ ...a, offered: m, written: false,
         steer: a.mode == Codex and a.engine.active }, MessageSending(m)))
@@ -240,7 +248,7 @@ module worker_protocol {
     val a = at(i)
     all {
       alive(a), a.cli, a.written, not(a.engine.closing),
-      not(a.engine.active) or (a.engine.allowJoin and not(a.engine.mail.get(a.offered).message.ownTurn)),
+      not(a.engine.active) or a.engine.mail.get(a.offered).message.mayJoin,
       val e = if (a.engine.active) TurnJoined(a.offered) else TurnStarted(a.offered)
       s' = updateAttempt(i, recordEvent({ ...a, offered: -1, written: false, steer: false }, e))
     }
@@ -272,7 +280,7 @@ module worker_protocol {
       alive(a), a.engine.active, a.log.length() < 45,
       match event {
         | PermissionOpened => not(a.engine.permission)
-        | CheckWork => a.check
+        | CheckWork => a.checked != Set()
         | Stream => true
         | _ => false
       },
@@ -329,7 +337,7 @@ module worker_protocol {
   action restart = all { s.daemon == Down, s' = { ...s, daemon: Recovering } }
   action recovered = all {
     s.daemon == Recovering,
-    ids.forall(i => at(i).expired or fullyRead(at(i)) or at(i).log[at(i).cursor] == Required),
+    ids.forall(i => at(i).expired or fullyRead(at(i)) or blocked(at(i))),
     // Covered IDs were appended atomically and restored before Ready.
     s' = { ...s, daemon: Ready }
   }
@@ -357,7 +365,7 @@ module worker_protocol {
       s.daemon != Down, not(a.expired), not(fullyRead(a)),
       val e = a.log[a.cursor]
       all {
-        e != Required,
+        not(blocked(a)),
         not(endEvent(e)) or a.answers.keys().contains(a.startLine),
         val b = {
           ...a, view: apply(a.view, a.commands, e), cursor: a.cursor + 1,
@@ -379,13 +387,21 @@ module worker_protocol {
   action cleanup(i: int): bool = all {
     val a = at(i)
     all {
-      s.daemon != Down, a.phase == Dead, not(a.cleaned), fullyRead(a),
-      // A free lock triggers one last read first. Cleanup is itself proof of exit.
+      s.daemon != Down, a.phase == Dead, not(a.cleaned), fullyRead(a) or blocked(a),
+      // The final read stops at an unknown required line; physical cleanup does not.
       s' = updateAttempt(i, { ...a, record: if (a.record == NoRecord) Claimed else a.record,
         cleaned: true, cli: false })
     }
   }
 
+  action newerDaemon(i: int): bool = all {
+    s.daemon == Recovering, blocked(at(i)),
+    s' = updateAttempt(i, { ...at(i), knowsRequired: true })
+  }
+  action notifyUpgrade = all {
+    s.daemon != Down, blocked(at(2)), outstanding(s.debt), not(s.debt.upgradeNotified),
+    s' = { ...s, debt: { ...s.debt, upgradeNotified: true } }
+  }
   pure def settled(a: Attempt): bool =
     a.commands.indices().forall(k => match a.commands[k] {
       | Give(_) => a.view.mail.keys().contains(k) and isSettled(a.view.mail.get(k).status)
@@ -396,10 +412,19 @@ module worker_protocol {
       | Give(m) => m.purpose != Request or (a.view.mail.keys().contains(k) and a.view.mail.get(k).answered)
       | _ => true
     })
+  pure def stoppedRequests(a: Attempt): Set[int] =
+    a.view.mail.keys().filter(k => {
+      val m = a.view.mail.get(k)
+      m.message.purpose == Request and m.stopped and m.status != Unknown
+    })
+  def noHolds(i: int): bool = {
+    val a = at(i)
+    a.done or (not(a.view.nativeWork) and not(a.rearm) and not(debtFor(i)))
+  }
   def mayEnd(i: int): bool = {
     val a = at(i)
     a.prompt == Open and fullyRead(a) and settled(a)
-      and (a.done or (not(a.view.nativeWork) and not(a.rearm) and not(debtFor(i))))
+      and noHolds(i)
   }
   action setRearm(i: int, on: bool): bool = all {
     grant(i), at(i).prompt == Open, at(i).rearm != on,
@@ -414,27 +439,34 @@ module worker_protocol {
           else if (kids.contains(i)) cancel(at(i)) else at(i)) }
     }
   }
+  pure def pendingChecks(a: Attempt): Set[int] =
+    if (not(a.needsCheck) or a.done) Set()
+    else a.commands.indices().filter(k => match a.commands[k] {
+      | Give(m) => m.purpose == Request and not(a.checked.contains(k))
+      | _ => false
+    })
   action closingCheck(i: int): bool = all {
-    grant(i), mayEnd(i), at(i).needsCheck, not(at(i).check), not(at(i).done), at(i).cli,
-    s' = updateAttempt(i, { ...command(at(i), Give(ordinary(Check))), check: true })
+    grant(i), mayEnd(i), at(i).cli, stoppedRequests(at(i)) == Set(),
+    val a = at(i)
+    val pending = pendingChecks(a)
+    all {
+      pending != Set(),
+      val k = pending.fold(a.commands.length(), (n, j) => if (j < n) j else n)
+      s' = updateAttempt(i, { ...command(a, Give(ordinary(Check))), checked: a.checked.union(Set(k)) })
+    }
   }
   action finishPrompt(i: int): bool = all {
     grant(i), mayEnd(i),
     val a = at(i)
     all {
-      not(a.needsCheck) or a.check or a.done,
+      pendingChecks(a) == Set() or stoppedRequests(a) != Set(),
       not(gone(a)), a.cli,
-      val outcome = if (answered(a)) Ok
-        else if (a.view.mail.keys().exists(k => a.view.mail.get(k).stopped)
-          and a.view.mail.keys().forall(k => {
-            val m = a.view.mail.get(k)
-            m.message.purpose != Request or m.answered or (m.stopped and m.status != Unknown)
-          })) PromptCancelled else PromptFailed
+      val outcome = if (stoppedRequests(a) != Set()) PromptCancelled
+        else if (answered(a)) Ok else PromptFailed
       s' = updateAttempt(i, scheduleClose({ ...a, prompt: outcome }))
     }
   }
-  pure def closingOnly(a: Attempt): bool = a.check and not(a.view.checkWorked) and not(a.view.nativeWork)
-    and not(a.rearm) and a.commands.indices().forall(k => match a.commands[k] {
+  pure def closingOnly(a: Attempt): bool = a.checked != Set() and pendingChecks(a) == Set() and not(a.view.checkWorked) and a.commands.indices().forall(k => match a.commands[k] {
       | Give(m) => m.purpose == Check or (a.view.mail.keys().contains(k) and isSettled(a.view.mail.get(k).status))
       | _ => true
     })
@@ -450,8 +482,9 @@ module worker_protocol {
       all {
         val c = { ...b, phase: Closed,
           prompt: if (a.prompt != Open) a.prompt
-            else if (s.covered.contains(i)) PromptCancelled
-            else if (answered(a) and closingOnly(a) and not(debtFor(i))) Ok else PromptFailed }
+            else if (stoppedRequests(a) != Set() and mayEnd(i)) PromptCancelled
+            else if (answered(a) and noHolds(i) and (closingOnly(a)
+              or (settled(a) and pendingChecks(a) == Set()))) Ok else PromptFailed }
         val recoveredView = c.view.mail.keys().fold(c.view, (e, k) =>
           match e.mail.get(k).status {
             | Waiting => withStatus(e, k, Withdrawn)
@@ -472,25 +505,15 @@ module worker_protocol {
   }
 
   action planDelivery = all {
-    grant(1), at(1).prompt == Open, at(1).cli, fullyRead(at(1)), not(at(1).view.active),
-    ended(at(2).prompt), mayPlan(s.debt), at(1).commands.length() < 8,
-    s' = { ...s, debt: { ...s.debt, delivery: Intended } }
+    grant(1), at(1).prompt == Open, at(1).cli, fullyRead(at(1)), settled(at(1)),
+    reportReady(2), mayPlan(s.debt), at(1).commands.length() < 9,
+    // The intent and its numbered command are one journal append.
+    val a = command(at(1), Give({ purpose: Report(s.debt.generation), mayJoin: false }))
+    s' = { ...updateAttempt(1, a), debt: { ...s.debt, delivery: Reserved,
+      submissions: s.debt.submissions + 1 } }
   }
-  action reserveDeliveryAs(exclusive: bool): bool = all {
-    grant(1), mayHand(s.debt), at(1).prompt == Open, not(hasClose(at(1))),
-    fullyRead(at(1)), settled(at(1)), at(1).cli, at(1).commands.length() < 9,
-    // Conservative resolution of handoff uncertainty: commit "may be handed
-    // over" with the command before socket I/O. A late wait can read but not
-    // consume; a wait before this append can still win.
-    val a = command(at(1), Give({ ...ordinary(Report(s.debt.generation)), ownTurn: exclusive }))
-    all {
-      s' = { ...updateAttempt(1, a), debt: { ...s.debt, delivery: Handed,
-        submissions: s.debt.submissions + 1 } }
-    }
-  }
-  action reserveDelivery = reserveDeliveryAs(true)
   action resolveDelivery(i: int, k: int): bool = all {
-    i == 1, s.daemon == Ready, s.debt.delivery == Handed,
+    i == 1, s.daemon == Ready, s.debt.delivery == Reserved,
     val a = at(i)
     all {
       // Only the latest report command can settle the current intent.
@@ -521,11 +544,14 @@ module worker_protocol {
   action settleWait = all {
     s.daemon == Ready, s.debt.wait != NoWait, s.debt.reply == Pending,
     s.debt.wait != OwedWait or s.debt.receipt == Pending,
-    ended(at(s.debt.resolved).prompt),
+    val child = s.debt.resolved
+    blocked(at(child)) or reportReady(child),
     val d = s.debt
     all {
-      val p = if (d.resolved != 2 or d.wait == ReadOnly or not(held(d))) Read
-        else if (d.delivery == Handed) OnItsWay else WaitTook
+      val p = if (blocked(at(d.resolved))) NeedsUpgrade
+        else if (d.resolved != 2 or d.wait == ReadOnly or not(outstanding(d))) Read
+        else if (Set(Reserved, UnknownOnce).contains(d.delivery)) OnItsWay
+        else if (d.delivery == Uncertain) MayHaveArrived else WaitTook
       all {
         s' = { ...s, debt: if (p == WaitTook) {
           ...succeeded(d), receipt: WaitTook
@@ -564,7 +590,7 @@ module worker_protocol {
   }
   action hostStep(i: int): bool = any {
     enqueue(i, Give(ordinary(Request))), enqueue(i, Give(ordinary(Note))),
-    enqueue(i, Give({ purpose: Request, ownTurn: true, allowJoin: false })),
+    enqueue(i, Give({ purpose: Request, mayJoin: false })),
     enqueue(i, Answer),
     { nondet k = at(i).commands.indices().union(Set(-1)).oneOf(); enqueue(i, Stop(k)) },
     closingCheck(i), finishPrompt(i),
@@ -572,10 +598,10 @@ module worker_protocol {
   }
   action faults(i: int): bool = any {
     daemonDies, restart, recovered, workerDies(i), closeDeadline(i), cascade(i), finishCancel,
-    futureEvent(i, Optional), futureEvent(i, Required)
+    newerDaemon(i), notifyUpgrade, futureEvent(i, Optional), futureEvent(i, Required)
   }
   action deliveryStep = any {
-    planDelivery, reserveDelivery,
+    planDelivery,
     { nondet k = at(1).commands.indices().oneOf(); resolveDelivery(1, k) },
     openWait(OwedWait), openWait(ReadOnly), settleWait, replyWait, waitTimeout, retryWait(true), retryWait(false)
   }
@@ -612,7 +638,7 @@ module worker_protocol {
     val child = command(command(emptyAttempt(Claude), Start), Give(ordinary(Request)))
     val root = readyRoot(Claude, false)
     val rs = [Taken(2), Applied(2), MessageSending(2), MessageUnknown(2)]
-    val rc = root.commands.append(Give({ ...ordinary(Report(0)), ownTurn: true }))
+    val rc = root.commands.append(Give({ ...ordinary(Report(0)), mayJoin: false }))
     val rewound = {
       ...root, commands: rc, taken: Set(0, 1, 2), sentToCli: Set(1, 2),
       cursor: root.cursor + rs.length(), log: root.log.concat(rs),
@@ -621,7 +647,7 @@ module worker_protocol {
     }
     val owed = { ...emptyDebt, owed: true }
     s' = { daemon: Ready, covered: Set(), cancelComplete: false,
-      debt: if (retry) uncertain({ ...owed, delivery: Handed, submissions: 1 }) else owed,
+      debt: if (retry) uncertain({ ...owed, delivery: Reserved, submissions: 1 }) else owed,
       attempts: ids.mapBy(i => if (i == 1) (if (retry) rewound else root)
         else if (i == 2) abandon(child, PromptFailed) else emptyAttempt(Claude)) }
   }
@@ -667,14 +693,20 @@ module worker_protocol {
       and (not(a.engine.active) implies a.engine.members == Set())
       and (a.engine.stopping implies a.engine.active)
       and a.engine.members.forall(k => a.engine.mail.get(k).status == Started)
-      and (not(a.engine.allowJoin) implies a.engine.members.size() == 1)
-      and a.engine.members.filter(k => a.engine.mail.get(k).message.ownTurn).size() <= 1
+      and a.log.indices().forall(k => match a.log[k] {
+        | TurnJoined(m) => a.engine.mail.get(m).message.mayJoin
+        | _ => true
+      })
   })
-  val promptSafety = ids.forall(i => at(i).prompt == Ok implies answered(at(i)))
+  val promptSafety = ids.forall(i => {
+    val a = at(i)
+    (a.prompt == Ok implies answered(a))
+      and a.checked.size() == a.commands.indices().filter(k => a.commands[k] == Give(ordinary(Check))).size()
+  })
   val logSafety = ids.forall(i => {
     val a = at(i)
     a.cursor <= a.log.length()
-      and a.log.indices().forall(k => k >= a.cursor or a.log[k] != Required)
+      and a.log.indices().forall(k => k >= a.cursor or a.log[k] != Required or a.knowsRequired)
       and (a.expired implies (a.startLine < 0 and a.log.indices().forall(k =>
         not(startEvent(a.log[k])) or a.committed.contains(k))))
       and a.committed.forall(k => a.answers.keys().contains(k))
@@ -695,10 +727,18 @@ module worker_protocol {
   })
   val deliverySafety = {
     val d = s.debt
-    all { d.receipt == WaitTook implies (d.delivery == Consumed and d.owed),
+    all { d.receipt == WaitTook implies (d.delivery == Consumed and d.owed
+        and at(1).log.indices().forall(k => {
+          val m = memberId(at(1).log[k])
+          m < 0 or not(isReport(at(1).commands[m]))
+        })),
       d.reply == WaitTook implies d.receipt == WaitTook,
       d.delivery == Uncertain implies d.generation == 1,
       d.delivery == Consumed implies d.owed }
   }
-  val safety = launchAndCancel and orderedCommands and engineSafety and promptSafety and logSafety and deliverySafety and reportIsolation and noUnsafeMailboxRetry
+  val quarantineSafety = ids.forall(i => {
+    val a = at(i)
+    blocked(a) implies (not(reportReady(i)) and not(a.expired) and a.phase != Closed)
+  }) and (s.debt.upgradeNotified implies not(debtFor(1)))
+  val safety = quarantineSafety and launchAndCancel and orderedCommands and engineSafety and promptSafety and logSafety and deliverySafety and reportIsolation and noUnsafeMailboxRetry
 }

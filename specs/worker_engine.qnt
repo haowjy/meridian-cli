@@ -2,7 +2,7 @@
 // worker's stdin write is deliberately NOT a log event or part of this reducer.
 module worker_engine {
   type Purpose = Request | Note | Check | Report(int)
-  type Message = { purpose: Purpose, ownTurn: bool, allowJoin: bool }
+  type Message = { purpose: Purpose, mayJoin: bool }
   type Command = Start | Give(Message) | Answer | Stop(int) | Close
   type Status = Waiting | Sending | Started | Ended | Failed | Unknown | Withdrawn
   type Outcome = Completed | Cancelled | Interrupted
@@ -28,16 +28,16 @@ module worker_engine {
 
   type Mail = { message: Message, status: Status, stopped: bool, answered: bool }
   type Engine = {
-    mail: int -> Mail, active: bool, members: Set[int], allowJoin: bool,
+    mail: int -> Mail, active: bool, members: Set[int],
     stopping: bool, permission: bool, nativeWork: bool, checkWorked: bool,
     closing: bool, exited: bool
   }
   pure val emptyEngine: Engine = {
-    mail: Map(), active: false, members: Set(), allowJoin: true,
+    mail: Map(), active: false, members: Set(),
     stopping: false, permission: false, nativeWork: false, checkWorked: false,
     closing: false, exited: false
   }
-  pure def ordinary(p: Purpose): Message = { purpose: p, ownTurn: false, allowJoin: true }
+  pure def ordinary(p: Purpose): Message = { purpose: p, mayJoin: true }
   pure def isSettled(x: Status): bool = Set(Ended, Failed, Unknown, Withdrawn).contains(x)
   pure def withStatus(e: Engine, id: int, x: Status): Engine =
     { ...e, mail: e.mail.set(id, { ...e.mail.get(id), status: x }) }
@@ -45,7 +45,7 @@ module worker_engine {
     not(e.closing), not(e.stopping),
     e.mail.keys().forall(k => e.mail.get(k).status != Sending),
     e.mail.get(id).status == Waiting,
-    not(e.active) or (e.allowJoin and not(e.mail.get(id).message.ownTurn))
+    not(e.active) or e.mail.get(id).message.mayJoin
   }
 
   pure def stop(e: Engine, id: int): Engine =
@@ -78,11 +78,11 @@ module worker_engine {
       | MessageUnknown(id) => withStatus(e, id, Unknown)
       | MessageWithdrawn(id) => withStatus(e, id, Withdrawn)
       | TurnStarted(id) => if (id == -1)
-          { ...e, active: true, members: Set(), allowJoin: true }
+          { ...e, active: true, members: Set() }
         else {
           val m = e.mail.get(id)
           { ...withStatus(e, id, Started), active: true, members: Set(id),
-            allowJoin: m.message.allowJoin, stopping: m.stopped }
+            stopping: m.stopped }
         }
       | TurnJoined(id) =>
         { ...withStatus(e, id, Started), members: e.members.union(Set(id)),
@@ -90,7 +90,7 @@ module worker_engine {
       | TurnEnded(outcome) => {
         val mail = e.members.fold(e.mail, (m, id) =>
           m.set(id, { ...m.get(id), status: Ended, answered: outcome == Completed, stopped: outcome == Cancelled }))
-        { ...e, mail: mail, active: false, members: Set(), allowJoin: true,
+        { ...e, mail: mail, active: false, members: Set(),
           stopping: false, permission: false }
       }
       | PermissionOpened => { ...e, permission: true }

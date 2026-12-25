@@ -45,7 +45,7 @@ module worker_scenarios {
 
   run cancelledWorkerDrainsQueuedBTest =
     openA(Claude, false)
-      .then(enqueue(1, Give({ ...ordinary(Request), ownTurn: true }))).then(receive(1, 2))
+      .then(enqueue(1, Give({ ...ordinary(Request), mayJoin: false }))).then(receive(1, 2))
       .then(disconnect(1)).then(cascade(1)).then(finishes(1, Completed))
       .then(starts(1, 2)).then(finishes(1, Completed))
       .expect(at(1).view.mail.get(2).answered and not(s.cancelComplete))
@@ -96,7 +96,8 @@ module worker_scenarios {
     followA(Claude, false).then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 2))
       .then(enqueue(1, Stop(2))).then(receive(1, 3)).then(finishPrompt(1))
       .expect(at(1).view.mail.get(1).answered and at(1).view.mail.get(2).status == Withdrawn
-        and not(at(1).view.mail.get(2).answered) and at(1).prompt == PromptCancelled and safety)
+        and stoppedRequests(at(1)) == Set(2) and not(at(1).view.mail.get(2).answered)
+        and at(1).prompt == PromptCancelled and safety)
 
   run acceptedSteerUnknownAfterCompletedTest =
     openA(Codex, false).then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 2))
@@ -111,7 +112,7 @@ module worker_scenarios {
       .then(enqueue(1, Stop(1))).then(receive(1, 3))
       .then(turnEnd(1, Cancelled)).then(read(1)).then(saveAnswer(1)).then(read(1))
       .then(finishPrompt(1)).expect(at(1).view.mail.get(2).status == Unknown
-        and at(1).prompt == PromptFailed and safety)
+        and at(1).prompt == PromptCancelled and safety)
 
   run refusedSteerCanBeRetriedButUnknownCannotTest =
     openA(Codex, false).then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 2))
@@ -120,20 +121,25 @@ module worker_scenarios {
       .then(offer(1, 2)).then(writeCli(1)).then(failedWrite(1, true)).then(read(1)).then(read(1))
       .expect(at(1).view.mail.get(2).status == Unknown and not(canOffer(at(1).engine, 2)) and safety)
 
-  run exclusiveTurnTest =
+  run joinableOvertakesWaitingNonJoinableTest =
     openA(Claude, false)
-      .then(enqueue(1, Give({ purpose: Request, ownTurn: true, allowJoin: false })))
-      .then(receive(1, 2)).then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 3))
-      .expect(not(canOffer(at(1).engine, 2)))
+      .then(enqueue(1, Give({ purpose: Request, mayJoin: false }))).then(receive(1, 2))
+      .then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 3))
+      .expect(not(canOffer(at(1).engine, 2)) and canOffer(at(1).engine, 3))
+      .then(starts(1, 3)).expect(at(1).view.members == Set(1, 3))
       .then(finishes(1, Completed)).then(starts(1, 2))
-      .expect(not(canOffer(at(1).engine, 3)))
-      .then(finishes(1, Completed)).then(starts(1, 3)).expect(safety)
+      .expect(at(1).view.members == Set(2) and safety)
 
-  run ownTurnAllowsOptInJoiningTest =
-    followA(Claude, false).then(enqueue(1, Give({ purpose: Request, ownTurn: true, allowJoin: true })))
+  run laterMessageJoinsTurnStartedByNonJoinableTest =
+    followA(Claude, false).then(enqueue(1, Give({ purpose: Request, mayJoin: false })))
       .then(receive(1, 2)).then(starts(1, 2))
       .then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 3)).then(starts(1, 3))
       .expect(at(1).view.members == Set(2, 3) and safety)
+
+  run stoppedNoteDoesNotCancelAnsweredRequestTest =
+    followA(Claude, false).then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 2))
+      .then(enqueue(1, Stop(2))).then(receive(1, 3)).then(finishPrompt(1))
+      .expect(at(1).view.mail.get(2).stopped and at(1).prompt == Ok and safety)
 
   action textWithPermission: bool =
     openA(Codex, false).then(output(1, Stream)).then(read(1))
@@ -152,7 +158,7 @@ module worker_scenarios {
       .then(turnEnd(1, Completed)).then(workerDies(1)).then(saveAnswer(1)).then(read(1))
       .then(cleanup(1)).then(finishDead(1))
       .expect(at(1).view.mail.get(1).answered and at(1).answers.get(5) == Set(6, 8)
-        and at(1).prompt == PromptFailed and safety)
+        and at(1).prompt == Ok and safety)
 
   run doneDoesNotWaiveMessagesTest =
     openA(Claude, false).then(setRearm(1, true)).then(nativeWork(1, true)).then(read(1))
@@ -180,15 +186,15 @@ module worker_scenarios {
       .expect(at(1).prompt == Ok and safety)
 
   run waitSuppressesPushAndRetriesTest =
-    debtReady(true).then(planDelivery).then(openWait(OwedWait))
-      .expect(not(mayHand(s.debt)))
+    debtReady(true).then(openWait(OwedWait))
+      .expect(not(mayPlan(s.debt)))
       .then(settleWait).expect(s.debt.reply == Pending and s.debt.receipt == WaitTook)
       .then(daemonDies).then(restart).then(recovered).then(retryWait(false))
       .expect(s.debt.reply == KeyConflict)
       .then(retryWait(true)).expect(s.debt.reply == WaitTook and s.debt.submissions == 0 and safety)
 
   run lateWaitDoesNotStealTest =
-    debtReady(true).then(planDelivery).then(reserveDelivery).then(send(1, 2))
+    debtReady(true).then(planDelivery).then(send(1, 2))
       .then(daemonDies).then(restart).then(recovered)
       .then(openWait(OwedWait)).then(settleWait).expect(s.debt.reply == OnItsWay and held(s.debt))
       .then(take(1)).then(act(1)).then(read(1)).then(read(1)).then(starts(1, 2))
@@ -204,66 +210,92 @@ module worker_scenarios {
       .expect(s.debt.reply == Read and not(s.debt.owed) and not(mayPlan(s.debt)) and safety)
 
   action unknownReport(k: int): bool =
-    reserveDelivery.then(receive(1, k)).then(offer(1, k)).then(writeCli(1))
+    receive(1, k).then(offer(1, k)).then(writeCli(1))
       .then(failedWrite(1, true)).then(read(1)).then(read(1)).then(resolveDelivery(1, k))
   run reportUnknownTwiceTest =
     debtReady(true).then(planDelivery).then(unknownReport(2))
       .expect(s.debt.delivery == UnknownOnce)
       .then(planDelivery).then(unknownReport(3))
-      .expect(at(1).commands[3] == Give({ ...ordinary(Report(1)), ownTurn: true })
+      .expect(at(1).commands[3] == Give({ ...ordinary(Report(1)), mayJoin: false })
         and s.debt.delivery == Uncertain and s.debt.submissions == 2 and not(mayPlan(s.debt)) and safety)
 
-  // Counterexample witnesses pass when the documented gap is reproduced.
-  run requiredLineBlocksFinalReadTest =
-    openA(Claude, false).then(futureEvent(1, Optional)).then(read(1))
-      .then(futureEvent(1, Required)).then(cascade(1)).then(closeDeadline(1))
-      .expect(at(1).phase == Dead and at(1).cli and at(1).log[at(1).cursor] == Required
-        and not(fullyRead(at(1))) and not(s.cancelComplete) and safety)
+  // D48 doesn't specify how the parent hold ends after an explicit owed
+  // read of an uncertain delivery. This witnesses the literal read-only rule.
+  run twiceUnknownReadLeavesParentHoldTest =
+    debtReady(true).then(planDelivery).then(unknownReport(2))
+      .then(openWait(OwedWait)).then(settleWait)
+      .expect(s.debt.reply == OnItsWay and s.debt.receipt == Pending)
+      .then(planDelivery).then(unknownReport(3))
+      .then(openWait(OwedWait)).then(settleWait)
+      .expect(s.debt.reply == MayHaveArrived and s.debt.receipt == Pending
+        and not(mayEnd(1)) and not(mayPlan(s.debt)) and safety)
 
-  run ordinaryReportJoinsAutonomousTurnTest =
-    debtReady(true).then(planDelivery).then(reserveDeliveryAs(false)).then(receive(1, 2))
-      .then(autonomous(1)).then(read(1)).then(starts(1, 2))
-      .expect(at(1).log[at(1).cursor - 1] == TurnJoined(2) and s.debt.delivery == Consumed)
+  run waitAfterIntentBeforeAnySocketByteTest =
+    debtReady(true).then(planDelivery).then(daemonDies).then(restart).then(recovered)
+      .then(openWait(OwedWait)).then(settleWait)
+      .expect(at(1).wire == [] and s.debt.reply == OnItsWay and s.debt.receipt == Pending and safety)
 
-  // Alternative: the journal has the report intent, but the handoff marker
-  // would only be written after sending (or after observing Taken).
-  action sendThenMarkGap = all {
-    at(1).commands.length() == 2, mayHand(s.debt),
-    val a = command(at(1), Give({ ...ordinary(Report(0)), ownTurn: true }))
-    s' = updateAttempt(1, { ...a, wire: [2] })
-  }
-  run optimisticHandoffDoubleConsumesTest =
-    debtReady(true).then(planDelivery).then(sendThenMarkGap)
-      .then(daemonDies).then(restart).then(recovered)
+  run provedNonArrivalAllowsConsumingWaitTest =
+    debtReady(true).then(planDelivery).then(receive(1, 2)).then(offer(1, 2)).then(writeCli(1))
+      .then(failedWrite(1, false)).then(read(1)).then(read(1)).then(resolveDelivery(1, 2))
       .then(openWait(OwedWait)).then(settleWait).then(replyWait)
-      .then(take(1)).then(act(1)).then(read(1)).then(read(1)).then(starts(1, 2))
-      .expect(s.debt.receipt == WaitTook and s.debt.reply == WaitTook
-        and at(1).view.members == Set(2))
+      .expect(s.debt.reply == WaitTook and s.debt.submissions == 1 and safety)
 
-  // Alternative: cancellation acceptance is incorrectly used as report-ready.
-  action publishCancelOutcomeEarly = all {
-    s.covered.contains(2), at(2).prompt == Open,
-    s' = updateAttempt(2, { ...at(2), prompt: PromptCancelled })
-  }
-  run earlyCancelReportMissesBufferedAnswerTest =
+  run newRequestGetsNewCheckTest =
+    checkUnderway.then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 3))
+      .then(finishes(1, Completed)).then(starts(1, 3)).then(finishes(1, Completed))
+      .then(closingCheck(1)).then(receive(1, 4)).then(starts(1, 4)).then(finishes(1, Completed))
+      .then(finishPrompt(1)).expect(at(1).prompt == Ok and safety)
+
+  run twoRequestsBeforeFirstCheckEachGetOneTest =
+    openA(Codex, true).then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 2))
+      .then(starts(1, 2)).then(finishes(1, Completed))
+      .then(closingCheck(1)).then(receive(1, 3)).then(starts(1, 3)).then(finishes(1, Completed))
+      .expect(at(1).checked == Set(1) and pendingChecks(at(1)) == Set(2))
+      .then(closingCheck(1)).then(receive(1, 4)).then(starts(1, 4)).then(finishes(1, Completed))
+      .then(finishPrompt(1)).expect(at(1).checked == Set(1, 2) and at(1).prompt == Ok and safety)
+
+  action childBlocked: bool =
     followA(Claude, false).then(launch(2, true)).then(receive(2, 1)).then(starts(2, 1))
-      .then(output(2, Stream)).then(turnEnd(2, Completed)).then(cascade(2))
-      .then(publishCancelOutcomeEarly).then(planDelivery).then(reserveDelivery)
-      .then(receive(1, 2)).then(starts(1, 2))
-      .expect(s.debt.delivery == Consumed and at(2).answers.keys() == Set())
-      .then(read(2)).then(saveAnswer(2)).then(read(2))
-      .expect(at(2).view.mail.get(1).answered and at(2).answers.get(5) == Set(6))
+      .then(futureEvent(2, Optional)).then(read(2)).then(futureEvent(2, Required))
+
+  run requiredLineAllowsCloseAndPhysicalCancelCompletionTest =
+    childBlocked.then(cascade(2)).then(send(2, 2)).then(take(2)).then(act(2)).then(exit(2))
+      .then(cleanup(2)).then(finishCancel)
+      .expect(s.cancelComplete and blocked(at(2)) and not(reportReady(2)) and not(vacant(at(2))) and safety)
+
+  run requiredLineNotificationAndWaitReleaseParentTest =
+    childBlocked.expect(not(mayEnd(1)))
+      .then(notifyUpgrade).then(openWait(OwedWait)).then(settleWait)
+      .expect(s.debt.reply == NeedsUpgrade and s.debt.receipt == Pending and mayEnd(1))
+      .then(daemonDies).then(restart).then(recovered)
+      .expect(s.debt.upgradeNotified and mayEnd(1) and not(reportReady(2)))
+      .then(finishPrompt(1)).expect(at(1).prompt == Ok and safety)
+
+  run newerDaemonReconcilesAfterPhysicalCleanupTest =
+    childBlocked.then(cascade(2)).then(closeDeadline(2)).then(cleanup(2)).then(finishCancel)
+      .then(notifyUpgrade).then(daemonDies).then(restart).then(newerDaemon(2)).then(read(2))
+      .then(recovered).then(saveAnswer(2)).then(finishDead(2))
+      .expect(reportReady(2) and s.cancelComplete and not(debtFor(1)) and safety)
+      .then(expireLog(2)).then(journal(4, false)).expect(at(2).expired and safety)
+
+  run cancelDoesNotRetractAnAlreadyReadyStopReportTest =
+    followA(Claude, false).then(launch(2, true)).then(receive(2, 1)).then(starts(2, 1))
+      .then(enqueue(2, Stop(1))).then(receive(2, 2)).then(finishes(2, Cancelled)).then(finishPrompt(2))
+      .expect(reportReady(2)).then(cascade(2))
+      .expect(at(2).prompt == PromptCancelled and reportReady(2) and safety)
 
   run cancellationReportWaitsForFinalAnswerTest =
     followA(Claude, false).then(launch(2, true)).then(receive(2, 1)).then(starts(2, 1))
-      .then(output(2, Stream)).then(turnEnd(2, Completed)).then(cascade(2))
-      .expect(at(2).prompt == Open)
+      .then(cascade(2)).then(output(2, Stream)).then(turnEnd(2, Completed))
+      .expect(at(2).prompt == PromptCancelled and not(reportReady(2)))
       .then(closeDeadline(2)).then(read(2)).then(saveAnswer(2)).then(read(2))
-      .then(cleanup(2)).then(finishDead(2)).then(planDelivery)
+      .then(cleanup(2)).then(finishCancel).expect(not(reportReady(2)))
+      .then(finishDead(2)).then(planDelivery)
       .expect(at(2).prompt == PromptCancelled and at(2).answers.get(5) == Set(6) and safety)
 
-  run ownTurnReportDoesNotJoinAutonomousTurnTest =
-    debtReady(true).then(planDelivery).then(reserveDelivery).then(receive(1, 2))
+  run reportDoesNotJoinAutonomousTurnTest =
+    debtReady(true).then(planDelivery).then(receive(1, 2))
       .then(autonomous(1)).then(read(1)).expect(not(canOffer(at(1).engine, 2)))
       .then(finishes(1, Completed)).then(starts(1, 2))
       .expect(at(1).log[at(1).cursor - 1] == TurnStarted(2) and s.debt.delivery == Consumed and safety)

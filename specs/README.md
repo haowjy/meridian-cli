@@ -19,12 +19,16 @@ report. The seeded states are reachable prefixes of the scenario tests.
 - `worker_engine.qnt`: message and turn events interpreted by both log
   writer and log reader.
 - `worker_delivery.qnt`: debt, delivery and keyed wait consumption.
-- `worker_scenarios.qnt`: exact interleavings, including explicit
-  counterexample witnesses for weaker policies.
+- `worker_scenarios.qnt`: exact interleavings, including regressions for
+  D48 and a witness for an unresolved delivery edge.
 
-In the checked policy, durable delivery reservation precedes socket handoff,
-headless reports request their own turn, and cancellation acceptance does not
-make its report ready. These are model assumptions, not a frozen protocol. The
-required-event witness deliberately leaves final-read versus physical cleanup
-unresolved. Simulations check safety for bounded histories, not liveness or
-the OS/filesystem implementation.
+D48 makes the journaled delivery intent the reservation, numbers its
+command in the same append, and gives headless push reports
+`may_join = false`. This bit says whether the message can join a running
+turn, not whether later messages can join its turn. An unknown required log
+line blocks report readiness, continuing, and retention, but not close or
+physical cleanup. A cancelled report becomes ready only after final log
+reconciliation; physical cancellation can complete first.
+
+Simulations check safety for bounded histories, not liveness or the
+OS/filesystem implementation.
