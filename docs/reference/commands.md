@@ -118,6 +118,19 @@ the line shows on every such failure and its wording says when it applies. JSON 
 none, and so does a spawn that failed before it started for any reason but finding no model to run
 it on: an agent that isn't installed, or a session that may not spawn.
 
+A spawn that failed on an account limit adds `Usage limit:` and `To continue this spawn:` lines
+in the same places and in a `--no-bg` spawn's own output
+([what to do](../troubleshooting.md#out-of-quota-or-credit)). JSON carries them as:
+
+| Field | Value |
+| --- | --- |
+| `usage_limit.kind` | `quota`, `credit`, or `rate_limit` (short-term, not used-up quota) |
+| `usage_limit.reported_by` | The CLI that reported it: `Claude`, `Codex`, `Pi`, `OpenCode`, `Antigravity` |
+| `usage_limit.account` | Login directory, key variable or provider; absent when unknown |
+| `usage_limit.resets_at` | When the CLI says it resets, in UTC; absent when it doesn't say |
+| `usage_limit.message` | The text of the `Usage limit:` line |
+| `continue_command` | The command that continues this spawn |
+
 Inside a spawn, printing a non-empty terminal report through `spawn show`, `spawn status --full` or
 `spawn report show` consumes its pending completion notice, and `spawn cancel` consumes an outcome
 it reports as `cancelled`. `--no-observe` on any of them leaves the result owed. Piped or

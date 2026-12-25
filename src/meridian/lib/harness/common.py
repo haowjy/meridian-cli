@@ -1,8 +1,28 @@
 import json
 import math
+import re
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 from meridian.lib.harness.adapter import StreamEvent
+
+_RESETS_IN = re.compile(r"\bresets in ((?:\d+\s*[dhms][a-z]*[\s,]*)+)", re.IGNORECASE)
+_DURATION_PART = re.compile(r"(\d+)\s*([dhms])", re.IGNORECASE)
+_UNIT_SECONDS = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+
+
+def moment_after(seconds: float) -> datetime:
+    return datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=seconds)
+
+
+def resets_in(text: str) -> datetime | None:
+    """The moment an error's "resets in 4h 13m" names, counted from now."""
+    found = _RESETS_IN.search(text)
+    if found is None:
+        return None
+    return moment_after(
+        sum(int(n) * _UNIT_SECONDS[unit.lower()] for n, unit in _DURATION_PART.findall(found[1]))
+    )
 
 
 def _payload_text(payload: dict[str, object], key: str, *, default: str = "?") -> str:

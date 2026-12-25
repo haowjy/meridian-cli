@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, watch, type FSWatcher } from "node:fs";
-import { open, readdir } from "node:fs/promises";
+import { open, readFile, readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 
@@ -19,6 +19,7 @@ import {
   resolveLegacyClearedSpawnsPath,
   resolvePiBashDir,
   resolveReportPath,
+  resolveUsageLimitPath,
   resolveSpawnsDir,
 } from "../../shared/pi_state_paths";
 import type { BashRecordsFile, SpawnStateFile } from "../../shared/schemas";
@@ -51,7 +52,7 @@ type NotificationFields = {
 };
 // A spawn's report path comes from its parsed state, so the launch it names is the one read.
 type SpawnNotificationItem = NotificationFields & {
-  kind: "spawn"; reportPath: string; n: number; failurePointer?: string;
+  kind: "spawn"; reportPath: string; usageLimitPath?: string; n: number; failurePointer?: string;
 };
 type NotificationItem = SpawnNotificationItem | (NotificationFields & { kind: "bash" });
 type NotificationFrame = {
@@ -276,6 +277,7 @@ export class SpawnWatchRuntime {
       eligible.push({
         id: row.id, workId: launchKey(row.id, launchNumber(row)), n: launchNumber(row), kind: "spawn",
         status: row.status, reportPath: resolveReportPath(row),
+        usageLimitPath: row.status === "failed" ? resolveUsageLimitPath(row) : undefined,
         label: `${row.agent ?? "spawn"}${row.model ? ` (${row.model})` : ""}`,
         duration: formatDurationSecs(totalDurationSecs(row)),
         exitCode: row.terminal.exit_code,
@@ -428,7 +430,8 @@ export class SpawnWatchRuntime {
   private async renderSpawnNotification(item: SpawnNotificationItem, maxBytes: number): Promise<string | undefined> {
     const reportPath = item.reportPath;
     const report = await readBoundedReport(reportPath);
-    const frame = spawnNotificationFrame(item, report.text);
+    const usageLimit = item.usageLimitPath ? await readUsageLimitMessage(item.usageLimitPath) : undefined;
+    const frame = spawnNotificationFrame(item, report.text, usageLimit);
     if (report.truncated) frame.truncationNotice = spawnReportTruncationNotice(item.id);
     return renderNotificationFrame(frame, maxBytes);
   }
@@ -632,6 +635,15 @@ export class SpawnWatchRuntime {
   }
 }
 
+// The file holds the line ready to print (``state/usage_limit.py``). An unreadable one drops the
+// line, never the notice.
+async function readUsageLimitMessage(file: string): Promise<string | undefined> {
+  try {
+    const value = JSON.parse(await readFile(file, "utf8")) as { message?: unknown } | null;
+    return typeof value?.message === "string" ? value.message : undefined;
+  } catch { return undefined; }
+}
+
 async function readBoundedReport(reportPath: string): Promise<{ text: string | null; truncated: boolean }> {
   let report;
   try { report = await open(reportPath, "r"); }
@@ -680,9 +692,14 @@ function notificationOutcome(item: NotificationItem): string {
   return `${code}${item.duration}${item.error === undefined ? "" : "; result error"}`;
 }
 
-function spawnNotificationFrame(item: SpawnNotificationItem, report: string | null): NotificationFrame {
+function spawnNotificationFrame(
+  item: SpawnNotificationItem, report: string | null, usageLimit?: string,
+): NotificationFrame {
   const details = [`Worker: ${item.label}`];
   if (item.error) details.push(`Failure: ${item.error}`);
+  if (usageLimit) {
+    details.push(`Usage limit: ${usageLimit}`, `To continue this spawn: meridian spawn --continue ${item.id} -p "continue"`);
+  }
   if (item.failurePointer) details.push(item.failurePointer);
   details.push("", report || "No durable report content was published.");
   return {

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from meridian.lib.core.domain import SpawnStatus, TokenUsage
-from meridian.lib.harness.common import coerce_optional_int
+from meridian.lib.harness.common import coerce_optional_int, resets_in
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.extractors.base import AttemptFold, HarnessExtractor
 from meridian.lib.harness.semantics import (
@@ -18,6 +21,7 @@ from meridian.lib.harness.semantics import (
     connection_closed_outcome,
 )
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.state.usage_limit import UsageLimit
 from meridian.lib.utils.json_shapes import json_list, json_object
 
 if TYPE_CHECKING:
@@ -96,6 +100,22 @@ def _auto_mode_fallback_reason(stderr: str) -> str | None:
     return None
 
 
+# agy's words for a used-up plan ("Individual quota reached", "third-party quota reached").
+# Its status and code are the same 429 for a short-term limit.
+_QUOTA_REACHED = re.compile(r"\bquota reached\b", re.IGNORECASE)
+_ERROR_LINE_PREFIX = "AGY_ERROR: "
+
+
+def _is_short_term_limit(stderr: str) -> bool:
+    """Whether the last error agy printed is a 429."""
+    lines = [line for line in stderr.splitlines() if line.startswith(_ERROR_LINE_PREFIX)]
+    try:
+        error = json_object(json.loads(lines[-1].removeprefix(_ERROR_LINE_PREFIX))) or {}
+    except (IndexError, ValueError):
+        return False
+    return error.get("status") == "RESOURCE_EXHAUSTED"
+
+
 @dataclass
 class AgyFold(AttemptFold):
     generic_usage = False
@@ -103,11 +123,14 @@ class AgyFold(AttemptFold):
     _step: object = None
     _parts: list[str] = field(default_factory=list[str])
     _approval: str = "default"
+    _failed: bool = False
 
-    def bind_launch(self, spec: ResolvedLaunchSpec) -> None:
+    def bind_launch(self, spec: ResolvedLaunchSpec, *, env: Mapping[str, str], cwd: Path) -> None:
         self._approval = spec.permission_policy.approval
 
     def fold_stderr(self, text: str) -> None:
+        if self._failed and self.facts.usage_limit is None and _is_short_term_limit(text):
+            self.facts.usage_limit = UsageLimit(reported_by="Antigravity", kind="rate_limit")
         if self._approval != "auto":
             return
         reason = _auto_mode_fallback_reason(text)
@@ -134,6 +157,13 @@ class AgyFold(AttemptFold):
                     self._parts.append(delta)
         elif kind == "result":
             result = json_object(payload.get("result")) or {}
+            self._failed = result.get("status") != "SUCCESS"
+            error = str(result.get("error") or "") if self._failed else ""
+            self.facts.usage_limit = (
+                UsageLimit(reported_by="Antigravity", kind="quota", resets_at=resets_in(error))
+                if _QUOTA_REACHED.search(error)
+                else None
+            )
             text = "".join(self._parts) or result.get("response")
             if isinstance(text, str):
                 self.set_text(text, "agy_result")

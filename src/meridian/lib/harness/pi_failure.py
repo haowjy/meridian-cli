@@ -1,7 +1,47 @@
 import logging
+import re
+from collections.abc import Mapping
 from typing import cast
 
+from meridian.lib.harness.common import moment_after, resets_in
 from meridian.lib.harness.pi_lifecycle_events import PI_PHASE_EVENT_TYPE
+from meridian.lib.state.usage_limit import UsageLimit
+
+# Pi passes each provider's error on as text, so the provider's own wording decides.
+_CREDIT = re.compile(
+    r"\b402\b|run out of credits|credit balance is too low|insufficient balance", re.IGNORECASE
+)
+_QUOTA = re.compile(
+    r"GoUsageLimitError|FreeUsageLimitError|usage_limit_reached|insufficient_quota|quota exceeded"
+    r"|subscription_sharing_\w*usage_limit_exceeded|Subscription Sharing usage limit"
+    r"|usage limit reached|hit your ChatGPT usage limit.*Try again in",
+    re.IGNORECASE,
+)
+_RATE_LIMIT = re.compile(r"\b429\b|rate.?limit|too many requests", re.IGNORECASE)
+_PROVIDER_BUSY = re.compile(r"\b(?:at|over) capacity\b|overloaded", re.IGNORECASE)
+_TRY_AGAIN_MINUTES = re.compile(r"try again in ~(\d+) min", re.IGNORECASE)
+
+
+def pi_usage_limit(message: Mapping[str, object]) -> UsageLimit | None:
+    """The limit an assistant message that ended in an error names."""
+    error = message.get("errorMessage")
+    if message.get("stopReason") != "error" or not isinstance(error, str):
+        return None
+    provider = message.get("provider")
+    account = provider if isinstance(provider, str) else None
+    if _QUOTA.search(error):
+        minutes = _TRY_AGAIN_MINUTES.search(error)
+        return UsageLimit(
+            reported_by="Pi",
+            kind="quota",
+            account=account,
+            resets_at=moment_after(int(minutes[1]) * 60) if minutes else resets_in(error),
+        )
+    if _CREDIT.search(error):
+        return UsageLimit(reported_by="Pi", kind="credit", account=account)
+    if _RATE_LIMIT.search(error) and not _PROVIDER_BUSY.search(error):
+        return UsageLimit(reported_by="Pi", kind="rate_limit", account=account)
+    return None
 
 
 def _pi_failure_output_verbose() -> bool:

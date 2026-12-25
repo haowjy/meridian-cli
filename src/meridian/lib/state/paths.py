@@ -464,6 +464,10 @@ class LaunchPaths:
         return self.dir / _REPORT_FILENAME
 
     @property
+    def usage_limit(self) -> Path:
+        return self.dir / "usage-limit.json"
+
+    @property
     def stderr_log(self) -> Path:
         return self.dir / "stderr.log"
 

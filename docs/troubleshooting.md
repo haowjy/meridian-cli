@@ -85,6 +85,40 @@ Two things that look like a failure and are not:
 - A spawn directory that is missing entirely means the launch died before the artifacts
   stabilized. Relaunch.
 
+### Out of quota or credit
+
+When a CLI refuses a spawn because its account hit a limit, the failure says which limit, on
+which account, and when that CLI says it resets:
+
+```text
+$ meridian spawn wait p42
+p42 failed (exit 1) (23.1s)
+Failure: You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 2:38 AM.
+Usage limit: out of quota on /home/ana/.codex; Codex says it resets at 2026-12-10 02:38 EST
+To continue this spawn: meridian spawn --continue p42 -p "continue"
+```
+
+What you do next depends on the limit:
+
+- **`out of quota`** or **`out of credit`**: retrying on the same account fails again until
+  something changes. Reset the quota, add credit or sign in to another account, then run the
+  printed command: the spawn carries on in the same conversation, with the work it had done. Or
+  give the task to another model with a new spawn.
+- **`short-term rate limit`**: too many requests in a short time, not used-up quota. Run the
+  printed command in a minute or so.
+
+Meridian only passes this on. It doesn't switch accounts, retry or wait for the reset, and it
+never holds a launch back because of an earlier limit, so you can continue the moment the account
+works again.
+
+The account is the login directory, the key's variable or the provider's name, never a key or an
+email address. A part the CLI doesn't report is left out: xAI gives no reset time, for example,
+and Antigravity spawns show no account. For a script, `--format json` has the same facts in
+`usage_limit` and the command in `continue_command`
+([fields](reference/commands.md#spawn-output)).
+
+### Other model or API errors
+
 If a model or API error is in the spawn's `stderr.log`, check `meridian mars models list` and your
 provider credentials.
 
@@ -363,6 +397,7 @@ paths: `meridian spawn show ID`, `meridian spawn report show ID`, `meridian sess
 | `launch.lock` | Held while the runner lives; a free lock on an active spawn means a crash |
 | `launches/<n>/report.md` | The agent's final report for that run |
 | `launches/<n>/stderr.log` | Harness stderr, warnings, errors |
+| `launches/<n>/usage-limit.json` | The account limit that failed the run, when one did |
 | `launches/<n>/system-prompt.md`, `starting-prompt.md` | What was sent to the harness |
 | `launches/<n>/projection-manifest.json` | How each category of content was routed |
 | `launches/<n>/output.jsonl` | Captured stdout of a Claude `--print` run only |

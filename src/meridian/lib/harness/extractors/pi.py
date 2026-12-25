@@ -8,7 +8,11 @@ from meridian.lib.harness.attempt_facts import HarnessFailure
 from meridian.lib.harness.common import coerce_optional_float, coerce_optional_int
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.permission_broker import HEADLESS_REJECT_REASON
-from meridian.lib.harness.pi_failure import compact_pi_failure_output, pi_failure_from_payload
+from meridian.lib.harness.pi_failure import (
+    compact_pi_failure_output,
+    pi_failure_from_payload,
+    pi_usage_limit,
+)
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.state.permission_journal import PermissionDenial
 
@@ -154,6 +158,8 @@ class PiFold(AttemptFold):
             message = payload.get("message")
             if isinstance(message, dict):
                 message = cast("dict[str, object]", message)
+                if message.get("role") == "assistant":
+                    facts.usage_limit = pi_usage_limit(message)
                 usage = _usage_from_message(message)
                 if usage is not None:
                     self.usage_is_specific = True
