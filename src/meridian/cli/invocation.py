@@ -77,6 +77,21 @@ class Emitter(Protocol):
 _GLOBAL_OPTIONS: ContextVar[GlobalOptions] = ContextVar("_GLOBAL_OPTIONS")
 
 
+def placed_by_session(options: GlobalOptions) -> bool:
+    """Whether an agent session ran this command, not a person: from inside it, under a ``-C``
+    that set the session aside (``caller``), or from another machine."""
+
+    from meridian.lib.core.depth import is_managed_meridian_session
+    from meridian.lib.machines.caller import machine_call_caller
+
+    remote = machine_call_caller()
+    return (
+        is_managed_meridian_session()
+        or options.caller is not None
+        or (remote is not None and remote.spawn_id is not None)
+    )
+
+
 def get_global_options() -> GlobalOptions:
     """Return parsed global options for the current command."""
 
@@ -150,4 +165,5 @@ __all__ = [
     "emit_error",
     "get_global_options",
     "invocation_scope",
+    "placed_by_session",
 ]

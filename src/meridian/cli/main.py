@@ -26,6 +26,7 @@ from meridian.cli.hooks_authority import (
 from meridian.cli.invocation import (
     GlobalOptions,
     invocation_scope,
+    placed_by_session,
 )
 from meridian.cli.invocation import (
     emit_error as _emit_error,
@@ -378,6 +379,7 @@ def _autosync_at_startup(
     startup_class: StartupClass,
     project_root: Path | None,
     skipped: bool,
+    by_session: bool,
 ) -> None:
     """Tell the sync daemon what this project's git contexts are: the one record write.
 
@@ -396,7 +398,7 @@ def _autosync_at_startup(
     primary = startup_class == StartupClass.PRIMARY_LAUNCH
     with suppress(ValueError, OSError):
         registration = register_project(project_root, force=primary)
-        if registration is None or not primary or is_managed_meridian_session():
+        if registration is None or not primary or by_session:
             return
         from meridian.lib.ops.sync_daemon import startup_notices
 
@@ -626,6 +628,7 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
             startup_class=startup_class,
             project_root=project_root,
             skipped=bootstrap_skipped or launch_dry_run,
+            by_session=placed_by_session(options),
         )
         _emit_usage_command_invoked(cleaned_args)
 

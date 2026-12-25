@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 from meridian.cli.argv_normalization import validate_fork_mode
 from meridian.cli.invocation import current_output_sink, emit
+from meridian.cli.package_update import update_packages
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
@@ -482,6 +483,10 @@ def run_primary_launch(
         else harness
     )
     resolved_goal = normalize_goal(goal) or normalize_goal(source_goal)
+
+    # Before the continue's lock: a question left open must not refuse another terminal.
+    if not dry_run:
+        update_packages(project_root)
 
     hold: ContinueHold | None = None
     if continue_source is not None:

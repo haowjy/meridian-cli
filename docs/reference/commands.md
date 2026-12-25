@@ -454,7 +454,7 @@ own CLI reference is the `cli/commands.md` page in the docs folder `meridian mar
 | `meridian mars add SOURCE` | Add an agent or skill package |
 | `meridian mars remove NAME` | Remove a dependency and prune its installed items |
 | `meridian mars sync` | Compile packages and your user-level items into `.mars/` and materialize the configured targets. Keeps each dependency at its locked version and names the ones with a newer release |
-| `meridian mars upgrade [NAME]` | Move dependencies to their newest compatible release and sync; the only command that does |
+| `meridian mars upgrade [NAME]` | Move dependencies to their newest compatible release and sync; the only command that does. A launch by hand [offers to run it](configuration.md#package-updates-at-launch) |
 | `meridian mars link DIR`, `unlink DIR` | Link or unlink compiled output in a harness tool directory |
 | `meridian mars list` | Installed agents, skills and bootstrap docs |
 | `meridian mars check [PATH]` | Validate a package's schema, structure and plugin output |

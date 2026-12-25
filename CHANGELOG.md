@@ -6,6 +6,24 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.14] - 2026-12-25
+
+### Changed
+- The upgrade question at launch shows `[Y/n]` again. Enter, `y` and `yes` all upgrade, in capitals or not.
+
+## [0.43.13] - 2026-12-25
+
+### Changed
+- The upgrade question at launch now shows `[y/n]: [default: y]` instead of `[Y/n]`, which read as if yes needed a capital Y. The answers it accepts are the same.
+
+## [0.43.12] - 2026-12-25
+
+### Added
+- **Launching a session offers package upgrades.** When you launch a session yourself and a Mars package has a newer version your `mars.toml` allows, Meridian lists the updates for that project and asks whether to upgrade first. Saying no keeps the project's locked versions. If other package changes are waiting, such as an edit to `mars.toml`, it runs `meridian mars sync`. Ctrl-C skips the check or the upgrade. Set `primary.auto_update` to `"sync"` to sync on every launch without being asked, or `"off"` for neither. See [Keep packages up to date](https://github.com/haowjy/meridian-cli/blob/main/docs/getting-started.md#keep-packages-up-to-date).
+
+### Fixed
+- The sync-service notice no longer appears to agents that launch a session with `-C` or from another machine.
+
 ## [0.43.11] - 2026-12-25
 
 ### Changed

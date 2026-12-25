@@ -50,7 +50,10 @@ flowchart LR
 ## person
 
 Whoever changes the project's packages, usually through `meridian mars sync`, `add` or
-`upgrade`. A launch normally reads what the last sync left, and runs `meridian mars sync` once
+`upgrade`. In a project, a launch a person makes at a terminal first asks Mars what an upgrade would
+change, then runs `meridian mars upgrade` if they agree to the newer versions it lists,
+`meridian mars sync` if there is anything else to install, or neither (`primary.auto_update` sets how
+far this goes). Any other launch reads what the last sync left, and runs `meridian mars sync` once
 before reading Mars only when `<project>/.mars/machine.lock` is missing or its
 `[dependencies._provided-meridian]` row disagrees with the current bundle path, version, or
 exclusions.

@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     ConfigDict,
@@ -471,6 +471,14 @@ class PrimaryConfig(ConfigModel):
             file_aliases=(file_alias("primary", "approval"),),
         ),
     ] = None
+    auto_update: Annotated[
+        Literal["sync", "upgrade", "off"],
+        config_field(
+            "primary.auto_update",
+            value_kind="str",
+            file_aliases=(file_alias("primary", "auto_update"),),
+        ),
+    ] = "upgrade"
     timeout: float | None = None
 
     @field_validator("agent", "effort", "sandbox", "approval", mode="before")
