@@ -426,8 +426,8 @@ fn live_codex_long_command_end_and_hard_kill() {
     };
     run_long_command_scenarios("codex", program, |command| {
         let prompt = format!("Run this exact shell command right now: {}", command);
-        let model = std::env::var("MERIDIAN_LIVE_CODEX_MODEL")
-            .unwrap_or_else(|_| "gpt-5.6-luna".to_owned());
+        let model =
+            std::env::var("MERIDIAN_LIVE_CODEX_MODEL").unwrap_or_else(|_| "gpt-6-luna".to_owned());
         vec![
             "exec".into(),
             "--skip-git-repo-check".into(),
