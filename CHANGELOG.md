@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.13] - 2026-12-25
+
+### Changed
+- The upgrade question at launch now shows `[y/n]: [default: y]` instead of `[Y/n]`, which read as if yes needed a capital Y. The answers it accepts are the same.
+
 ## [0.43.12] - 2026-12-25
 
 ### Added
