@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.18] - 2026-12-25
+
+### Changed
+- An alias in Mars's `disabled-models` (`{ model = "opus" }`) covers what the alias means in your packages, in its own config file and in the files below it. Pinning or narrowing the alias no longer lets its other versions run, and an alias in a higher file no longer changes what a lower file disables. Check `disabled-models` if you use it: some models may now be off that ran before, or the reverse. See the [Mars 0.53.4 notes](https://github.com/haowjy/mars-agents/releases/tag/v0.53.4).
+
+### Fixed
+- `meridian mars sync` and `meridian mars upgrade` try a GitHub package download up to three times when it stalls, loses its connection or gets a server error (HTTP 5xx), so one bad download no longer fails the whole command.
+
 ## [0.43.17] - 2026-12-25
 
 ### Upgrade notes
