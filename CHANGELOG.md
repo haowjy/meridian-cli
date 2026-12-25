@@ -6,6 +6,18 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.16] - 2026-12-25
+
+### Changed
+- The check for package updates when you launch a session is about a second faster, and it runs once instead of twice when updates are waiting. Saying no can take a few tenths of a second longer, because Meridian then checks whether anything else needs installing. Needs Mars 0.53.3, which Meridian installs.
+- The upgrade question at launch now also appears when you have just edited `mars.toml` or a skill or agent in `.mars-src/`. Before, that launch installed the edit and asked about newer releases the next time. `n` still installs the edit and keeps the versions it listed. See [Keep packages up to date](https://github.com/haowjy/meridian-cli/blob/main/docs/getting-started.md#keep-packages-up-to-date).
+
+### Fixed
+- A launch no longer skips the sync when the only thing to update is an Antigravity (`agy`) plugin file such as `.agy/plugin.json`.
+
+### Security
+- Mars 0.53.3 refuses a package with a link to a file outside the package's own folder, and names the package and the link. Before, some of those files were copied into your project. If a sync stops on one of your own packages, replace the link with a copy of the file. See [links inside a package](https://github.com/haowjy/mars-agents/blob/main/docs/publishing.md#links-inside-a-package).
+
 ## [0.43.15] - 2026-12-25
 
 ### Fixed
