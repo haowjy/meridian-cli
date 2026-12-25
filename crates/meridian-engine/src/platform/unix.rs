@@ -175,22 +175,24 @@ pub fn launch(
     };
     drop((status_writer, theirs));
     let mut failure = Vec::new();
-    status.read_to_end(&mut failure)?;
-    let started = match failure.as_slice() {
-        // It may also have been killed before it got as far as its record.
-        [] => match record::read(&spec.record_path) {
-            Ok(AttemptFile::Started(record)) if record.pid == pid as u32 => Ok(record),
-            Ok(_) => Err(EngineError::AttemptClaimed),
-            Err(error) => Err(at(STEPS[1])(error)),
-        },
-        [step, errno @ ..] => match STEPS[usize::from(*step)] {
-            CLAIMED => Err(EngineError::AttemptClaimed),
-            step => {
-                let errno = errno.try_into().map_or(0, i32::from_ne_bytes);
-                Err(at(step)(io::Error::from_raw_os_error(errno)))
-            }
-        },
-    };
+    let started = status
+        .read_to_end(&mut failure)
+        .map_err(EngineError::from)
+        .and_then(|_| match failure.as_slice() {
+            // It may also have been killed before it got as far as its record.
+            [] => match record::read(&spec.record_path) {
+                Ok(AttemptFile::Started(record)) if record.pid == pid as u32 => Ok(record),
+                Ok(_) => Err(EngineError::AttemptClaimed),
+                Err(error) => Err(at(STEPS[1])(error)),
+            },
+            [step, errno @ ..] => match STEPS[usize::from(*step)] {
+                CLAIMED => Err(EngineError::AttemptClaimed),
+                step => {
+                    let errno = errno.try_into().map_or(0, i32::from_ne_bytes);
+                    Err(at(step)(io::Error::from_raw_os_error(errno)))
+                }
+            },
+        });
     let process = started.and_then(|record| {
         let started = started_this_boot(&record.birth)?;
         let process = Process {
@@ -282,8 +284,8 @@ unsafe fn try_become_cli(
         wait_while_paused(&child.pause_before);
         let (started, pid) = (os::own_start()?, libc::getpid());
         write!(child.json, r#"{started}","pid":{pid}}}}}"#)?;
-        write_new(&child.temporary, &child.json)?;
-        let linked = check(libc::link(child.temporary.as_ptr(), child.record.as_ptr()));
+        let linked = write_new(&child.temporary, &child.json)
+            .and_then(|()| check(libc::link(child.temporary.as_ptr(), child.record.as_ptr())));
         libc::unlink(child.temporary.as_ptr());
         if let Err(error) = linked {
             if error.raw_os_error() == Some(libc::EEXIST) {
@@ -306,16 +308,16 @@ fn write_new(path: &CStr, bytes: &[u8]) -> io::Result<()> {
     unsafe {
         let fd = check(libc::open(path.as_ptr(), flags, 0o666))?;
         let written = libc::write(fd, bytes.as_ptr().cast(), bytes.len());
-        if written < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if written as usize != bytes.len() {
-            return Err(io::Error::from_raw_os_error(libc::ENOSPC));
-        }
-        check(libc::fsync(fd))?;
-        check(libc::close(fd))?;
+        let result = if written < 0 {
+            Err(io::Error::last_os_error())
+        } else if written as usize != bytes.len() {
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        } else {
+            check(libc::fsync(fd)).map(drop)
+        };
+        let closed = check(libc::close(fd)).map(drop);
+        result.and(closed)
     }
-    Ok(())
 }
 
 /// Async-signal-safe.

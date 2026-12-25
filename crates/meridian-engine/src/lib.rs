@@ -164,6 +164,9 @@ impl RunningCli {
     /// Stop the turn of a CLI that has no message for it: an interrupt on Unix, which it may
     /// survive, and its end on Windows.
     pub fn stop(&self) -> Result<(), EngineError> {
+        if self.ended.is_some() {
+            return Ok(());
+        }
         Ok(self.process.stop()?)
     }
 
@@ -295,7 +298,8 @@ impl WorkerLock {
     }
 }
 
-/// Start a daemon outside the tree of whoever starts it, with this environment and no other.
+/// Start a daemon outside the tree of whoever starts it, with this environment (on Linux, a
+/// transient systemd user service also inherits the user service manager's environment).
 /// Never call it from inside a contained CLI on Windows: the daemon would die with that CLI's job.
 pub fn detach_daemon(
     image: &Path,

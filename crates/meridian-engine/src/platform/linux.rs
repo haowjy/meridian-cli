@@ -42,8 +42,12 @@ pub fn own_start() -> io::Result<u64> {
     let length = unsafe {
         let fd = super::check(libc::open(c"/proc/self/stat".as_ptr(), libc::O_RDONLY))?;
         let length = libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len());
+        let error = (length < 0).then(io::Error::last_os_error);
         libc::close(fd);
-        usize::try_from(length).map_err(|_| io::Error::last_os_error())?
+        match error {
+            Some(error) => return Err(error),
+            None => length as usize,
+        }
     };
     parse_stat(&buffer[..length])
         .map(|stat| stat.started)
