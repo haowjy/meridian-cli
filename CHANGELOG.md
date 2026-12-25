@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.10] - 2026-12-25
+
+### Changed
+- Meridian installs [Mars 0.52.2](https://github.com/haowjy/mars-agents/releases/tag/v0.52.2). `meridian mars check` now accepts a package that has no agents or skills but ships something else, such as model aliases, exported hooks or MCP servers.
+
 ## [0.43.9] - 2026-12-24
 
 ### Upgrade notes
