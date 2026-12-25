@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.14] - 2026-12-25
+
+### Changed
+- The upgrade question at launch shows `[Y/n]` again. Enter, `y` and `yes` all upgrade, in capitals or not.
+
 ## [0.43.13] - 2026-12-25
 
 ### Changed
