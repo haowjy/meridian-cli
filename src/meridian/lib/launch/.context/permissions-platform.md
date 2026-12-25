@@ -53,7 +53,7 @@ Each harness declares its tool name, shell wait support and shell environment in
 `RunPromptPolicy`; guidance uses those facts and the catalog.
 
 A tier grants a command to every launch, primaries and spawners, or spawners only.
-The MCP server does not decide who a caller is. When the CLI resolves the invocation,
+The MCP tool does not decide who a caller is. When the CLI resolves the invocation,
 it checks the same descriptor's tier against the launch's recorded spawn capability.
 The child launch boundary refuses real launches by non-spawners, even though the
 catalog grants the `spawn` route to everyone so they can request a preview.

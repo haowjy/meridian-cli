@@ -185,7 +185,7 @@ scripts/manually-release.sh patch --no-collect --notes-file notes.md --push
 ```
 
 `release.yml` builds the `meridian-sync` wheels (Linux x86_64 and arm64, macOS arm64 and
-x86_64) and sdist, validates meridian-cli's wheel and sdist with `--find-links` at the
+x86_64; each carries the `meridian-sync` and `meridian-mcp` programs) and sdist, validates meridian-cli's wheel and sdist with `--find-links` at the
 `meridian-sync` wheel (the exact pin is not on PyPI yet), and publishes `meridian-sync` before
 meridian-cli. `release.yml` is the only PyPI trusted publishing workflow identity. It runs on
 `workflow_dispatch` with a `tag` input (what `release-on-merge.yml` uses) and on a

@@ -63,8 +63,11 @@ same renderer. The group owns `--harness` after its command name, where it
 selects settings to manage rather than a harness to launch.
 
 `meridian harness-mcp stdio` also enters through the fast path. It serves one tool using
-the inherited session identity; stdout belongs to MCP. `meridian harness-mcp agy` enters
-through the plugin-hosted dispatch because it still owns interactive rows.
+the inherited session identity; stdout belongs to MCP. It execs the Rust helper
+`meridian-mcp`, which starts `meridian harness-mcp call` for each tool call
+(`lib/mcp/.context/CONTEXT.md`). An admitted call continues in `entrypoint.py` as if its
+arguments had been typed. `meridian harness-mcp agy` enters through the plugin-hosted
+dispatch because it still owns interactive rows.
 The tool passes its wait budget along as an internal argument, not an environment
 override: a machine-forwarded wait needs the same cap after crossing the CLI boundary.
 

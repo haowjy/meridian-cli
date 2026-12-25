@@ -1,9 +1,12 @@
-"""Run the allowed Meridian commands over MCP without a shell."""
+"""Serve the Meridian tool from this Python process.
+
+Interactive agy needs it: the process also holds the session's rows. Every other launch runs
+the Rust helper (``helper.py``) and comes here only when that binary is missing.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import os
 import signal
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
@@ -12,59 +15,13 @@ from typing import Any
 
 from anyio import CancelScope
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
 
-from meridian.cli.bootstrap import extract_global_options
-from meridian.cli.startup.catalog import COMMAND_CATALOG
-from meridian.command_resolution import InvocationResolutionError, resolve_invocation
 from meridian.lib.core.logging import configure_logging
 from meridian.lib.mcp.stdio import StdioMCP
+from meridian.lib.mcp.tool import TOOL_NAME, prepare_command, tool_description
 from meridian.lib.platform.python_module import module_argv
 
-_ACTION_GROUPS = ", ".join(
-    dict.fromkeys(
-        descriptor.command_path[0]
-        for descriptor in COMMAND_CATALOG.all_descriptors()
-        if descriptor.tool_allowed and descriptor.effect == "acts"
-    )
-)
-_ALLOWED_COMMANDS = f"reads, help, and selected actions under {_ACTION_GROUPS}"
-_TOOL_DESCRIPTION_PREFIX = (
-    f"Run Meridian outside the harness sandbox. Allowed: {_ALLOWED_COMMANDS}. "
-    'Pass the argument list after `meridian`; start with ["-h"]. '
-)
 _OUTPUT_LIMIT = 256 * 1024
-
-
-def prepare_command(args: list[str], *, tool_timeout_seconds: float) -> list[str]:
-    args = args or ["-h"]
-    try:
-        invocation = resolve_invocation(args)
-    except InvocationResolutionError as exc:
-        raise ToolError(f"Nothing ran: {exc}") from None
-    descriptor = invocation.descriptor
-    if descriptor is None:
-        raise ToolError(
-            "Nothing ran: command has no catalog descriptor; ask the person running this session."
-        )
-    if not descriptor.tool_admits(invocation.arguments):
-        raise ToolError(
-            f"Nothing ran: this tool only allows {_ALLOWED_COMMANDS}. "
-            "Run other commands in your shell. If its sandbox or permissions refuse them too, "
-            "ask the person running this session; do not bypass the sandbox."
-        )
-    if invocation.kind == "command" and invocation.command_path == ("spawn", "wait"):
-        # Leave time for subprocess startup, checkpoint rendering and transport.
-        budget = tool_timeout_seconds - min(15.0, tool_timeout_seconds / 2)
-        # Carry the budget with argv so waits forwarded to another machine keep it.
-        end = args.index("--") if "--" in args else len(args)
-        args = [*args[:end], f"--tool-wait-budget-secs={budget}", *args[end:]]
-    # Only agents call this tool, and a session started by hand carries no managed-session
-    # env to say so: without the flag the command would render for a person.
-    _, parsed = extract_global_options(
-        args, normalize_output_format=lambda requested, _: requested or ""
-    )
-    return args if parsed.forced_render_mode is not None else ["--mode", "agent", *args]
 
 
 async def _read_output(stream: asyncio.StreamReader) -> str:
@@ -90,16 +47,6 @@ def format_result(stdout: str, stderr: str, exit_code: int) -> str:
 
 type ToolContext = Context[Any, Any, Any]
 type CallLocation = tuple[Mapping[str, str], Path]
-
-
-def task_cwd(env: Mapping[str, str], *, fallback: Path) -> Path:
-    if (task_dir := env.get("MERIDIAN_TASK_DIR")) and (path := Path(task_dir)).is_dir():
-        return path
-    return fallback
-
-
-async def _stdio_location(_: ToolContext) -> CallLocation:
-    return os.environ, task_cwd(os.environ, fallback=Path.cwd())
 
 
 async def run_meridian(args: list[str], *, env: Mapping[str, str], cwd: Path) -> str:
@@ -140,7 +87,7 @@ def build_server(
     *,
     tool_timeout_seconds: float,
     may_spawn: bool = True,
-    resolve_call: Callable[[ToolContext], Awaitable[CallLocation]] = _stdio_location,
+    resolve_call: Callable[[ToolContext], Awaitable[CallLocation]],
     lifespan: Callable[[FastMCP[Any]], AbstractAsyncContextManager[Any]] | None = None,
 ) -> FastMCP[Any]:
     server = StdioMCP("meridian", lifespan=lifespan)
@@ -150,12 +97,11 @@ def build_server(
         env, cwd = await resolve_call(ctx)
         return await run_meridian(command, env=env, cwd=cwd)
 
-    spawn_hint = "Pass --bg when you spawn. " if may_spawn else ""
     # Structured output repeats the text as structuredContent; Codex shows both to the model.
     server.add_tool(
         meridian,
-        name="meridian",
-        description=f"{_TOOL_DESCRIPTION_PREFIX}{spawn_hint}Returns stdout, stderr and exit code.",
+        name=TOOL_NAME,
+        description=tool_description(may_spawn=may_spawn),
         structured_output=False,
     )
     return server
