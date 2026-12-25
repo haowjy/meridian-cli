@@ -79,6 +79,19 @@ when the `[dependencies._provided-meridian]` row is missing, unparseable, points
 the Mars root the sync runs at, which is the config that sync reads). Every launch but a `--dry-run`
 checks, a spawn's read-only preview included, since a foreground spawn launches what the preview
 composed. A failed sync never stops the launch: it shows as the `mars_sync_failed` launch warning.
+A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), as
+`primary.auto_update` says, with Mars's output on stderr. In `upgrade` mode one `mars upgrade --diff
+--json` decides: an upgrade they agree to, a sync when they refuse or only other changes show,
+nothing when none do or the preview fails. A dry run does not compare the harness folders, so it
+misses a deleted `.claude/` file, an added target and a changed `[settings.native_agents]`; `sync`
+mode runs the sync every time and catches them. The step sits in the CLI, before `begin_continue`,
+because a question open inside the launch pipeline would hold the continue lock. Both writes leave a
+current host row, so the check above then finds nothing to do and the two need no coordination. An
+upgrade stopped by Ctrl-C is followed by a sync: Mars can stop between writes, and without the sync
+the launch would run on part of the new release. The sync removes the half-installed new items, but
+Mars keeps an existing item it had already replaced as "locally modified" until the next upgrade or
+`mars repair`. Mars exits 3 for any source failure (no network, a refused password, a deleted
+repository), so none of those prints anything; exit 2 (config or resolution) prints one line.
 A name Mars renamed on a
 collision stays its `agent_renamed` error. Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`

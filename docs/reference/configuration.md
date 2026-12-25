@@ -154,6 +154,7 @@ it overrides the file.
 | `primary.effort` | str | unset | Reasoning effort of the primary (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `auto`) | |
 | `primary.sandbox` | str | unset | Sandbox of the primary: `default`, `read-only`, `workspace-write`, `danger-full-access` | |
 | `primary.approval` | str | unset | Approval of the primary: `default`, `confirm`, `auto`, `never` | |
+| `primary.auto_update` | `upgrade`\|`sync`\|`off` | `upgrade` | What a launch by hand does to the project's Mars packages first; see [below](#package-updates-at-launch) | |
 | `output.show`, `output.verbosity`, `output.format` | | | Accepted and listed by `config show`, but no command reads them: choose output with `--format`, `--json` or `--verbose` | |
 | `state.retention_days` | int | 30 | Age for pruning stale state (`-1` never, `0` immediately) | `MERIDIAN_STATE_RETENTION_DAYS` |
 | `environment.ignore_direnv` | bool | `false` | Undo inherited direnv changes before a harness launch; see [below](#ignoring-direnv-during-harness-launches) | `MERIDIAN_IGNORE_DIRENV` |
@@ -237,6 +238,33 @@ recorded replays as `inline`); a fork is a new launch and uses the current setti
 are absolute, so run the comparison in a project with its own `mars.toml`: outside one, skills come
 from the Mars user level (`~/.mars/`), which sits outside the directories a harness is granted, and a
 strict permission mode may refuse to read them.
+
+### Package updates at launch
+
+`primary.auto_update` applies when you start or continue a session yourself, in a project with a
+`mars.toml`:
+
+| Value | Before the harness starts |
+| --- | --- |
+| `upgrade` (default) | Check what `meridian mars upgrade` would change. If it would move a package, ask to run it, and run `meridian mars sync` if you say no. If it finds only other changes, run the sync. If it finds none, or can't finish, run nothing |
+| `sync` | Run `meridian mars sync` every time; never look for newer versions |
+| `off` | Neither |
+
+```toml
+# ~/.meridian/config.toml for every project, or meridian.toml for one
+[primary]
+auto_update = "sync"
+```
+
+[Keep packages up to date](../getting-started.md#keep-packages-up-to-date) shows the question and
+says when to pick each value. It does not apply to spawns, to a launch an agent makes, to
+`--dry-run`, or without a terminal to ask on (`--no-input` included); `--yes` answers yes. Mars's
+output goes to stderr, so a launch's stdout stays parseable. The `upgrade` check gives up after 10
+seconds, and it [misses a few changes](../getting-started.md#keep-packages-up-to-date) that a sync
+would install. It says nothing when a package source can't be reached or refuses access, which
+`meridian doctor` reports, and prints one line when the versions in `mars.toml` conflict. In every
+mode, any launch still runs a sync when the last one was made by another Meridian version or with
+another `spawn.builtin_agents`.
 
 ### Ignoring direnv during harness launches
 

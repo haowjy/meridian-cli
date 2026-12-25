@@ -208,9 +208,13 @@ def execute_mars_passthrough(
     request: MarsPassthroughRequest,
     *,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    stdout: TextIO | None = None,
     stderr: TextIO | None = None,
 ) -> MarsPassthroughResult:
-    """Execute a prepared Mars passthrough request."""
+    """Execute a prepared Mars passthrough request.
+
+    *stdout*: where Mars's text output goes instead of this process's stdout.
+    """
 
     stderr_stream = sys.stderr if stderr is None else stderr
     run_kwargs: dict[str, object] = {
@@ -239,6 +243,8 @@ def execute_mars_passthrough(
                 stderr_text=result.stderr or "",
             )
         else:
+            if stdout is not None:
+                run_kwargs["stdout"] = stdout
             result = run(list(request.command), check=False, **run_kwargs)
             outcome = MarsPassthroughResult(request=request, returncode=result.returncode)
     except FileNotFoundError:
