@@ -276,7 +276,7 @@ def _confirm(root: Path, moves: tuple[_Move, ...]) -> bool:
         # Keys pressed before the question are not an answer to it.
         with suppress(OSError, termios.error):
             termios.tcflush(sys.stdin, termios.TCIFLUSH)
-        print("Upgrade before launching? [y/n]: [default: y] ", end="", file=sys.stderr, flush=True)
+        print("Upgrade before launching? [Y/n] ", end="", file=sys.stderr, flush=True)
         try:
             line = sys.stdin.readline()
         except KeyboardInterrupt:
