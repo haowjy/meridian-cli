@@ -366,11 +366,14 @@ def locate_work_dirs(paths: ProjectPaths, work_id: str) -> tuple[Path | None, Pa
 
 def warn_both_locations(work_id: str, active_dir: Path | None, archived_dir: Path | None) -> None:
     if active_dir is not None and archived_dir is not None:
-        logger.warning(
-            "Work item exists in both active and archive directories; preferring active copy.",
-            work_id=work_id,
-            active_dir=active_dir.as_posix(),
-            archived_dir=archived_dir.as_posix(),
+        warn_once(
+            ("work-item-both-locations", active_dir),
+            lambda: logger.warning(
+                "Work item exists in both active and archive directories; preferring active copy.",
+                work_id=work_id,
+                active_dir=active_dir.as_posix(),
+                archived_dir=archived_dir.as_posix(),
+            ),
         )
 
 
