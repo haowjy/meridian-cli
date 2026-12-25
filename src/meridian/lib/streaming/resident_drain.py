@@ -248,16 +248,8 @@ class _HoldProfile:
         deadline_at = context.state.deadline_at
         if end is not None:
             # Read before `decide`: a publish resets the state, and the report follows the
-            # decision. A rearm makes the turn work, whether it is read now or was mid-turn.
-            only_checked = (
-                self._state.reply is Reply.CHECK
-                and not self._state.sending
-                and not context.directives.rearm
-            )
-            if only_checked:
-                self._turn_report = "skip_reply"
-            else:
-                self._turn_report = "add" if self._state.report_kept else "capture"
+            # decision.
+            self._turn_report = self._report_step(rearm=context.directives.rearm)
         step = decide(
             self._state,
             HoldFacts(
@@ -292,6 +284,16 @@ class _HoldProfile:
         self._note_hold(context, step.decision)
         return step.decision
 
+    def _report_step(self, *, rearm: bool) -> ReportStep:
+        """What the turn that just ended does to the report."""
+        reply = self._state.reply
+        if self.skips_ask or reply is Reply.MESSAGE:
+            return "capture"
+        # A rearm makes the turn work. With a message on its way, this may be its answer.
+        if reply is Reply.CHECK and not rearm and not self._state.sending:
+            return "skip_reply"
+        return "add"
+
     def deadline_for(self, decision: ProfileDecision, now: float) -> float | None:
         return next_deadline(
             self._state, decision.action, now=now, window_ends=self._window.deadline_for(now)
@@ -307,7 +309,7 @@ class _HoldProfile:
 
     def should_defer_close(self, state: CompletionState) -> bool:
         # Asked only once the stream has closed.
-        return defers_close(self._state, state, dead=self._backend_dead())
+        return defers_close(state, dead=self._backend_dead())
 
     def next_nudge_at(self, state: CompletionState, assessment: WorkAssessment) -> float | None:
         del assessment
@@ -519,7 +521,6 @@ class ResidentDrainCoordinator(CompletionCoordinator):
 
     def report_step(self, *, had_candidate: bool, turn_ended: bool, published: bool) -> ReportStep:
         # A candidate may go at a rearm, but its report stays until a later turn replaces it.
-        # The answer to Meridian's own check is not reported; what follows a check adds to it.
         del had_candidate, published
         return self._hold.turn_report if turn_ended else "keep"
 

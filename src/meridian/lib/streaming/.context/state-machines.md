@@ -9,7 +9,7 @@ doesn't prove it is done. The hold decides. Its state is one value, `HoldState` 
 returns. Why each row is where it is: [completion-and-entry-points.md](completion-and-entry-points.md).
 
 The diagram shows the states a reader needs. `HoldState` spreads them over `ask`, `answer`,
-`lease`, `rearmed`, `stays`, `closing`, `reply`, `report_kept`, `reply_closes`, `sending`, `messaged`
+`lease`, `rearmed`, `closing`, `reply`, `reply_closes`, `sending`, `messaged`
 and `turn_due`.
 
 ```mermaid
@@ -23,13 +23,15 @@ stateDiagram-v2
   settling --> candidate: 1 s passes with no turn
   candidate --> asked: no task source: a confirmation ask is sent
   asked --> working: the child answers in a new turn
-  candidate --> held: the child ran meridian spawn rearm
-  held --> asked: the lease ends (blockers clear, spacing passes)
+  working --> held: the child ran meridian spawn rearm
+  held --> expiry: the lease ends (blockers clear, spacing passes)
+  held --> asked: the lease ends, with a native task source and a candidate
   working --> expiry: idle limit passes with no work
   candidate --> expiry: idle limit passes with no work
   held --> expiry: idle limit passes
   expiry --> answering: expiry ask sent, 300 s answer window
-  answering --> published: the reply's turn ends: the reply is the report
+  answering --> published: the reply's turn ends: the reply is reported
+  answering --> held: the child ran meridian spawn rearm again
   expiry --> closed: the ask is refused twice (idle cleanup)
   candidate --> published: meridian spawn done was latched
   published --> [*]
@@ -41,13 +43,15 @@ stateDiagram-v2
   a Meridian nudge, a heartbeat or a user message doesn't. Otherwise a chatty idle child could
   keep itself alive forever.
 - **A running turn outdates the candidate.** Later evidence must never publish an old reply.
-- **A report the check promised to keep is never replaced by Meridian's own asks.** `reply` says
-  what the next turn end answers: `work`, `check` (a confirmation ask alone) or `request` (a
-  message, a wake or an expiry ask). A `check` turn's reply is not reported, unless the child
-  rearmed in it. Once a check is delivered, `report_kept` makes every later reply an addition below
-  the report. Without it, the last reply is the report. A message clears `report_kept` and changes
-  `check` to `request`: its answer is the report, and Codex and OpenCode take it into the turn that
-  is answering the ask.
+- **Meridian's own asks never replace a report or drop a finished one.** Without a native task
+  source, `reply` says what the next turn end answers, and so what it does to the report. `work`
+  (anything else, including a wake or an expiry ask) adds the reply below it. `check` (a
+  confirmation ask alone) leaves the reply out, unless the child rearms in that turn. `message`
+  puts the answer in the report's place; Codex and OpenCode take a message into the turn that is
+  answering the ask. If the turn ends while a send is pending, it is unclear which turn will
+  answer (`ambiguous`), so a late receipt cannot make a later reply replace the report. A
+  confirmation is never asked while a rearm stands (`rearmed`), because the child has said it
+  isn't finished. With a native source, every reply is the report.
 - Codex delivers `spawn done` and `spawn rearm` through the Meridian MCP tool. Claude
   delivers them through Bash; the same completion transitions apply to either route.
 - **A parent is woken** for unread child results on a ready tree, naming each owed launch
@@ -59,7 +63,7 @@ stateDiagram-v2
   both.
 - Change this diagram with `decide` in `hold_state.py`.
 
-**What a rewrite could drop.** This is the largest machine in Meridian: fourteen fields, and a
-decision table that fills most of a 670-line module. It exists because Meridian infers "finished" from a harness's turn ends,
+**What a rewrite could drop.** This is the largest machine in Meridian: twelve fields, and a
+decision table that fills much of a 715-line module. It exists because Meridian infers "finished" from a harness's turn ends,
 renews, asks and timers. If the child said it was done (`meridian spawn done`) or a process
 owned its descendants, most rows would have nothing to decide.
