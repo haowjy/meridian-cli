@@ -100,8 +100,10 @@ jobs:
             runner: ubuntu-latest
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
+          # Cross-built: ARM macOS runners are often unavailable, and one missing leg blocks
+          # the release.
           - target: aarch64-apple-darwin
-            runner: macos-latest
+            runner: macos-15-intel
           - target: x86_64-apple-darwin
             runner: macos-15-intel
     steps:
@@ -124,6 +126,7 @@ jobs:
           version: "0.13.9"
 
       - name: Smoke-test the wheel
+        if: matrix.target != 'aarch64-apple-darwin' # an Intel Mac can't run it
         run: |
           uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-sync version
           uv run --isolated --no-project --with crates/meridian-sync/dist/*.whl meridian-mcp version
