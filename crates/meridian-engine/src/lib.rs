@@ -288,8 +288,17 @@ pub fn cleanup_attempt(
     }
     match winner {
         AttemptFile::Claimed(_) => Ok(CleanupOutcome::ClaimedNeverRan),
-        AttemptFile::Started(record) => Ok(platform::cleanup(&record, wait_timeout)?),
+        AttemptFile::Started(record) => cleanup_record(&record, wait_timeout),
     }
+}
+
+/// The same for a process whose record the caller has: it is ended only while it is still the one
+/// recorded.
+pub fn cleanup_record(
+    record: &AttemptRecord,
+    wait_timeout: Duration,
+) -> Result<CleanupOutcome, EngineError> {
+    Ok(platform::cleanup(record, wait_timeout)?)
 }
 
 /// This process's own birth, in the terms of [`AttemptRecord::birth`].

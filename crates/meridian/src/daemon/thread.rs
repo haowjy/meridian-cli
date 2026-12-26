@@ -1,6 +1,7 @@
 //! One thread on disk: its journal, which is its record, its answers, and its process's log.
 
 use super::index::{Index, Summary};
+use super::room::Room;
 use super::state::{
     Answer, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, Prompt, RequestRecord, State,
 };
@@ -12,7 +13,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
+
+/// How long the daemon reads one log before everyone else gets a turn.
+pub const PIECE: Duration = Duration::from_millis(2);
 
 pub struct Thread {
     pub number: u64,
@@ -23,6 +28,11 @@ pub struct Thread {
     marked_open: bool,
     journal_length: u64,
     pub state: State,
+    /// Its log is known to have more than was taken in.
+    pub behind: bool,
+    /// How far a restarted daemon is with reading the running turn's text again, which only the log
+    /// has. Until it has got to where the journal ends, the text is short.
+    rereading: Option<u64>,
 
     /// No worker is let in any more.
     pub given_up: bool,
@@ -44,6 +54,8 @@ impl Thread {
             marked_open: false,
             journal_length: 0,
             state: State::default(),
+            behind: false,
+            rereading: None,
             given_up: false,
             connection: None,
             changed: Rc::default(),
@@ -75,33 +87,9 @@ impl Thread {
             self.state.apply(entry);
         }
         self.summarize(&requests)?;
+        let turn = self.state.process.turn.as_ref();
+        self.rereading = turn.map(|turn| turn.started.offset);
         Ok((whole > 0).then_some(self))
-    }
-
-    /// Read on where the last daemon stopped, with a running turn's text from its start.
-    pub fn catch_up(&mut self) -> io::Result<()> {
-        if let Some(turn) = &self.state.turn {
-            let from = turn.started;
-            let mut log = LogReader::open(&self.log_path(), from.offset)?;
-            while log.offset < self.state.read.offset
-                && let Some(line) = log.next()?
-            {
-                if let Ok(line) = serde_json::from_slice::<LogLine>(line)
-                    && let LogEvent::Harness(event) = line.event
-                    && matches!(
-                        event,
-                        HarnessEvent::Stream { .. }
-                            | HarnessEvent::ToolStart { .. }
-                            | HarnessEvent::ResponseCompleted { .. }
-                    )
-                {
-                    self.state.see(event, line.ts_ms);
-                }
-            }
-        }
-        // Perhaps this daemon knows what stopped the last one.
-        self.state.unreadable = false;
-        self.read_log()
     }
 
     fn journal_path(&self) -> PathBuf {
@@ -109,11 +97,11 @@ impl Thread {
     }
 
     pub fn log_path(&self) -> PathBuf {
-        self.process_file(self.state.proc_num, "log")
+        self.process_file(self.state.process.proc_num, "log")
     }
 
     pub fn record_path(&self) -> PathBuf {
-        self.process_file(self.state.proc_num, "pid")
+        self.process_file(self.state.process.proc_num, "pid")
     }
 
     pub fn process_file(&self, proc_num: u32, extension: &str) -> PathBuf {
@@ -127,7 +115,7 @@ impl Thread {
             let exists = |extension| self.process_file(*number, extension).exists();
             exists("log") || exists("pid")
         };
-        let mut numbers = self.state.proc_num + 1..;
+        let mut numbers = self.state.process.proc_num + 1..;
         numbers.find(|it| !used(it)).expect("there is a next one")
     }
 
@@ -197,7 +185,7 @@ impl Thread {
         let prompt = state.prompts.last();
         let status = prompt.map_or(Status::Failed, |prompt| state.status(prompt));
         let status = serde_json::json!(status);
-        let (recipe, exit) = (state.recipe.as_ref(), state.exit.as_ref());
+        let (recipe, exit) = (state.process.recipe.as_ref(), state.process.exit.as_ref());
         let open = self.journal_length > 0 && state.is_open();
         self.index.update(
             &Summary {
@@ -220,31 +208,55 @@ impl Thread {
         Ok(())
     }
 
-    /// Take in the whole lines the log has gained, and copy to the journal what it should keep.
+    /// Take in whole lines the log has gained, and copy to the journal what it should keep. It stops
+    /// after a while, and `behind` then says that there is more.
     pub fn read_log(&mut self) -> io::Result<()> {
-        if self.state.unreadable {
-            return Ok(());
+        let was_behind = std::mem::take(&mut self.behind);
+        let before = self.state.process.read;
+        self.behind = self.read_piece()?;
+        // Whoever looks because of this looks at the log again, so not when nothing was new.
+        if self.state.process.read != before || (was_behind && !self.behind) {
+            self.changed.notify_waiters();
         }
-        let mut log = match LogReader::open(&self.log_path(), self.state.read.offset) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(())
+    }
+
+    /// Whether there is more.
+    fn read_piece(&mut self) -> io::Result<bool> {
+        let begun = Instant::now();
+        let from = self.rereading.unwrap_or(self.state.process.read.offset);
+        let mut log = match LogReader::open(&self.log_path(), from) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             log => log?,
         };
-        let before = self.state.read;
-        while let Some(line) = log.next()? {
-            let parsed = serde_json::from_slice::<LogLine>(line);
-            let known = parsed.ok().filter(|line| {
-                let unknown = matches!(line.event, LogEvent::Unknown(_));
-                !(unknown && line.required)
-            });
-            let Some(line) = known else {
-                self.state.unreadable = true;
-                break;
+        while begun.elapsed() < PIECE {
+            let Some(line) = log.next()? else {
+                self.rereading = None;
+                return Ok(false);
             };
+            let line = serde_json::from_slice::<LogLine>(line);
+            if self.rereading.is_some() {
+                self.rereading = Some(log.offset);
+                if log.offset <= self.state.process.read.offset {
+                    if let Ok(line) = line
+                        && let LogEvent::Harness(event) = line.event
+                        && !is_kept(&event)
+                    {
+                        self.state.see(event, line.ts_ms);
+                    }
+                    continue;
+                }
+                self.rereading = None;
+            }
             let mut position = Position {
-                line: line.line,
                 offset: log.offset,
-                taken: self.state.read.taken,
+                ..self.state.process.read
             };
+            let Ok(line) = line else {
+                self.state.advance(position);
+                continue;
+            };
+            position.line = line.line;
             let mut event = match line.event {
                 LogEvent::Harness(event) => event,
                 event => {
@@ -255,7 +267,7 @@ impl Thread {
                     continue;
                 }
             };
-            if !line.required {
+            if !is_kept(&event) {
                 self.state.advance(position);
                 self.state.see(event, line.ts_ms);
                 continue;
@@ -276,16 +288,12 @@ impl Thread {
             facts.push(Fact::Log { event });
             self.append(Some(position), None, facts)?;
         }
-        // Whoever looks because of this looks at the log again, so not when nothing was new.
-        if self.state.read != before || self.state.unreadable {
-            self.changed.notify_waiters();
-        }
-        Ok(())
+        Ok(true)
     }
 
     /// Whole on disk before the journal names it. After a crash in between it is written again.
     fn save_answer(&mut self, text: String, unfinished: bool) -> io::Result<Option<Answer>> {
-        let Some(turn) = &self.state.turn else {
+        let Some(turn) = &self.state.process.turn else {
             return Ok(None);
         };
         let text = if text.is_empty() {
@@ -296,33 +304,41 @@ impl Thread {
         if text.is_empty() {
             return Ok(None);
         }
-        let file = format!("{}-{}.md", self.state.proc_num, self.state.turns);
+        let file = format!(
+            "{}-{}.md",
+            self.state.process.proc_num, self.state.process.turns
+        );
         write_whole(&self.directory.join("answers"), &file, text.as_bytes())?;
         Ok(Some(Answer {
             file,
             message_ids: self.state.carried(),
             unfinished,
-            worked: self.state.worked || self.state.native_work,
+            worked: self.state.process.worked || self.state.process.native_work,
         }))
     }
 
     /// Its CLI is proved gone and its log was read to the end.
     pub fn end_process(&mut self, end: ProcessEnd) -> io::Result<()> {
         let mut facts = Vec::new();
-        if !end.unread {
-            facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
-        }
+        facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
         facts.push(Fact::ProcessEnded(end));
         self.record(facts)
     }
 
-    fn read_answer(&self, answer: &Answer) -> io::Result<String> {
-        fs::read_to_string(self.directory.join("answers").join(&answer.file))
+    fn answer_path(&self, answer: &Answer) -> PathBuf {
+        self.directory.join("answers").join(&answer.file)
+    }
+
+    fn read_answer(&self, answer: &Answer, room: &mut Room) -> io::Result<String> {
+        let path = self.answer_path(answer);
+        let text = fs::read_to_string(&path);
+        let text = text.map_err(|it| error(it.kind(), format!("{}: {it}", path.display())))?;
+        Ok(room.fit(&text, &path))
     }
 
     /// The answer to the latest request, then each later one that followed work, whole. Every other
     /// reply gets a line that says where it is.
-    fn report(&self, prompt: &Prompt) -> io::Result<String> {
+    fn report(&self, prompt: &Prompt, room: &mut Room) -> io::Result<String> {
         let finished = prompt.answers.iter().filter(|answer| !answer.unfinished);
         let finished: Vec<_> = finished.collect();
         let main = finished.iter().rposition(|it| !it.message_ids.is_empty());
@@ -330,9 +346,9 @@ impl Thread {
         let mut others = Vec::new();
         for (at, answer) in finished.into_iter().enumerate() {
             if main.is_none_or(|main| at == main || (at > main && answer.worked)) {
-                whole.push(self.read_answer(answer)?);
+                whole.push(self.read_answer(answer, room)?);
             } else {
-                let path = self.directory.join("answers").join(&answer.file);
+                let path = self.answer_path(answer);
                 others.push(format!("(Another reply: {})", path.display()));
             }
         }
@@ -347,10 +363,12 @@ impl Thread {
     }
 
     /// The text of a turn that hasn't finished, or never did.
-    fn unfinished_text(&self, prompt: &Prompt) -> io::Result<String> {
-        match (&self.state.turn, prompt.answers.last()) {
-            (Some(turn), _) if prompt.outcome.is_none() => Ok(turn.said.text.clone()),
-            (_, Some(answer)) if answer.unfinished => self.read_answer(answer),
+    fn unfinished_text(&self, prompt: &Prompt, room: &mut Room) -> io::Result<String> {
+        match (&self.state.process.turn, prompt.answers.last()) {
+            (Some(turn), _) if prompt.outcome.is_none() => {
+                Ok(room.fit(&turn.said.text, &self.log_path()))
+            }
+            (_, Some(answer)) if answer.unfinished => self.read_answer(answer, room),
             _ => Ok(String::new()),
         }
     }
@@ -359,7 +377,7 @@ impl Thread {
     pub fn notice(&self, leftovers: &ProcessEnd) -> io::Result<Option<String>> {
         let mut parts = Vec::new();
         if let Some(prompt) = self.state.prompts.last() {
-            let text = self.unfinished_text(prompt)?;
+            let text = self.unfinished_text(prompt, &mut Room::new(Room::NOTICE))?;
             let interrupted = prompt.messages.iter().any(|message| {
                 matches!(
                     message.state,
@@ -396,19 +414,45 @@ impl Thread {
         Ok((!parts.is_empty()).then_some(text))
     }
 
-    /// One prompt, the latest unless it is named, and `holding` the spawns it waits for.
+    /// The latest unless it is named.
+    pub fn prompt(&self, id: Option<&str>) -> io::Result<&Prompt> {
+        let mut prompts = self.state.prompts.iter().rev();
+        let found = prompts.find(|it| id.is_none_or(|id| it.id == id));
+        found.ok_or_else(|| {
+            let problem = format!("{} has no prompt {}", self.handle, id.unwrap_or("yet"));
+            error(io::ErrorKind::NotFound, problem)
+        })
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        Cursor {
+            proc_num: self.state.process.proc_num,
+            line: self.state.process.read.line,
+        }
+    }
+
+    /// One prompt, and `holding` the spawns it waits for.
     pub fn describe(&self, prompt: Option<&str>, holding: Vec<String>) -> io::Result<ThreadState> {
         let state = &self.state;
-        let mut prompts = state.prompts.iter().rev();
-        let found = prompts.find(|it| prompt.is_none_or(|id| it.id == id));
-        let found = found.ok_or_else(|| {
-            let problem = format!("{} has no prompt {}", self.handle, prompt.unwrap_or("yet"));
-            error(io::ErrorKind::NotFound, problem)
-        })?;
-        let recipe = state.recipe.as_ref();
+        let found = self.prompt(prompt)?;
+        let recipe = state.process.recipe.as_ref();
         let recipe = recipe.ok_or_else(|| error(io::ErrorKind::NotFound, "it never started"))?;
-        let (ended, exit) = (state.ended.as_ref(), state.exit.as_ref());
+        let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
         let settled = found.outcome.is_some();
+        let mut room = Room::new(Room::REPLY);
+        let report = match settled {
+            true => self.report(found, &mut room)?,
+            false => String::new(),
+        };
+        let unfinished_text = self.unfinished_text(found, &mut room)?;
+        let mut permissions = state.process.permissions.clone();
+        for permission in &mut permissions {
+            room.fit_value(&mut permission.detail, &self.log_path());
+        }
+        let mut undelivered = State::undelivered(found);
+        for message in &mut undelivered {
+            message.text = room.fit(&message.text, &self.journal_path());
+        }
         Ok(ThreadState {
             handle: self.handle.clone(),
             parent: state.parent.clone(),
@@ -421,25 +465,33 @@ impl Thread {
                 .outcome
                 .as_ref()
                 .and_then(|(_, reason)| reason.clone()),
-            report: match settled {
-                true => self.report(found)?,
-                false => String::new(),
-            },
-            unfinished_text: self.unfinished_text(found)?,
+            report,
+            unfinished_text,
             ended: ended.is_some(),
             exit_code: exit.and_then(|it| it.code),
             exit_signal: exit.and_then(|it| it.signal),
-            permissions: state.permissions.clone(),
+            permissions,
             waiting_for: if settled { Vec::new() } else { holding },
-            undelivered: State::undelivered(found),
+            undelivered,
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
-            cursor: Cursor {
-                proc_num: state.proc_num,
-                line: state.read.line,
-            },
+            cursor: self.cursor(),
         })
     }
+}
+
+/// Whether the journal keeps it. The others only show how a turn goes, and a restarted daemon reads
+/// those of the running one again.
+fn is_kept(event: &HarnessEvent) -> bool {
+    !matches!(
+        event,
+        HarnessEvent::Phase { .. }
+            | HarnessEvent::Stream { .. }
+            | HarnessEvent::ToolStart { .. }
+            | HarnessEvent::ToolEnd { .. }
+            | HarnessEvent::ResponseCompleted { .. }
+            | HarnessEvent::UnknownMessage { .. }
+    )
 }
 
 /// The whole lines of a log, from a byte on. The last may be half written, and is then left alone.

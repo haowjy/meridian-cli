@@ -22,8 +22,7 @@ module worker_engine {
     | PermissionClosed
     | NativeWork(bool)
     | CheckWork
-    | Optional
-    | Required
+    | Unfamiliar // from a newer build: every reader skips it
     | Exited
 
   type Mail = { message: Message, status: Status, stopped: bool, answered: bool }

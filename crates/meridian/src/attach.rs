@@ -40,6 +40,7 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
                         return Err(io::Error::other(message));
                     }
                     Ok(Some(other)) => return Err(unexpected(&other)),
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
                     // The next daemon goes on from the last line shown.
                     Ok(None) | Err(_) => break,
                 },
@@ -55,10 +56,12 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
             if let (false, Some(state)) = (typing, &view.state)
                 && is_over(state)
             {
-                return Ok(match state.status {
+                let code = match state.status {
                     Status::Ok => ExitCode::SUCCESS,
                     _ => ExitCode::FAILURE,
-                });
+                };
+                view.end_line()?;
+                return Ok(code);
             }
         }
     }
@@ -67,7 +70,7 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
 fn is_over(state: &ThreadState) -> bool {
     let settled = matches!(
         state.status,
-        Status::Ok | Status::Failed | Status::Cancelled | Status::NeedsUpgrade
+        Status::Ok | Status::Failed | Status::Cancelled
     );
     settled && state.ended
 }
@@ -109,10 +112,15 @@ struct View {
 }
 
 impl View {
-    fn note(&mut self, text: &str) -> io::Result<()> {
-        if std::mem::take(&mut self.in_line) {
-            writeln!(io::stdout())?;
+    fn end_line(&mut self) -> io::Result<()> {
+        match std::mem::take(&mut self.in_line) {
+            true => writeln!(io::stdout()),
+            false => Ok(()),
         }
+    }
+
+    fn note(&mut self, text: &str) -> io::Result<()> {
+        self.end_line()?;
         eprintln!("[{text}]");
         Ok(())
     }
@@ -158,18 +166,14 @@ impl View {
 
     fn show_line(&mut self, proc_num: u32, line: serde_json::Value) -> io::Result<()> {
         let Ok(line) = serde_json::from_value::<LogLine>(line) else {
-            return self.note("a line this Meridian can't read");
+            return Ok(());
         };
         self.last = Some(Cursor {
             proc_num,
             line: line.line,
         });
-        let event = match line.event {
-            LogEvent::Harness(event) => event,
-            LogEvent::Unknown(_) if line.required => {
-                return self.note("something only a newer Meridian can read");
-            }
-            _ => return Ok(()),
+        let LogEvent::Harness(event) = line.event else {
+            return Ok(());
         };
         match event {
             HarnessEvent::Stream {
@@ -179,11 +183,8 @@ impl View {
             HarnessEvent::ToolStart { name, .. } => self.note(&name),
             HarnessEvent::PermissionOpened { id, tool, detail } => self.ask(&id, &tool, &detail),
             HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
-            HarnessEvent::ResponseCompleted { .. } | HarnessEvent::TurnCompleted { .. }
-                if self.in_line =>
-            {
-                self.in_line = false;
-                writeln!(io::stdout())
+            HarnessEvent::ResponseCompleted { .. } | HarnessEvent::TurnCompleted { .. } => {
+                self.end_line()
             }
             HarnessEvent::TurnCancelled { .. } => self.note("stopped"),
             HarnessEvent::TurnError { reason, .. } => self.note(&reason),

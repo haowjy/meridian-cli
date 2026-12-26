@@ -3,17 +3,20 @@ module worker_delivery {
   // intent (which reserves the handoff) and consumption; active waits are volatile.
   type Delivery = NoneDue | Reserved | UnknownOnce | Uncertain | Consumed
   type Wait = NoWait | OwedWait | ReadOnly
-  type Reply = Pending | Read | OnItsWay | WaitTook | WaitTimedOut | KeyConflict | NeedsUpgrade | MayHaveArrived
+  type Reply = Pending | Read | OnItsWay | WaitTook | WaitTimedOut | KeyConflict | MayHaveArrived
   type Debt = {
-    owed: bool, upgradeNotified: bool, delivery: Delivery, generation: int, submissions: int,
-    wait: Wait, resolved: int, receipt: Reply, reply: Reply, replies: int
+    owed: bool, delivery: Delivery, generation: int, submissions: int,
+    seen: bool, wait: Wait, resolved: int, receipt: Reply, reply: Reply, replies: int
   }
   pure val emptyDebt: Debt = {
-    owed: false, upgradeNotified: false, delivery: NoneDue, generation: 0, submissions: 0,
-    wait: NoWait, resolved: 0, receipt: Pending, reply: Pending, replies: 0
+    owed: false, delivery: NoneDue, generation: 0, submissions: 0,
+    seen: false, wait: NoWait, resolved: 0, receipt: Pending, reply: Pending, replies: 0
   }
   pure def outstanding(d: Debt): bool = d.owed and d.delivery != Consumed
-  pure def held(d: Debt): bool = outstanding(d) and not(d.upgradeNotified)
+  // A second unknown fate itself releases the parent's prompt, whether or not anyone
+  // reads the report. Until someone does, it shows as one that may not have arrived.
+  pure def held(d: Debt): bool = outstanding(d) and d.delivery != Uncertain
+  pure def marked(d: Debt): bool = d.delivery == Uncertain and not(d.seen)
   pure def mayPlan(d: Debt): bool =
     outstanding(d) and d.wait != OwedWait and Set(NoneDue, UnknownOnce).contains(d.delivery)
   pure def succeeded(d: Debt): Debt = { ...d, delivery: Consumed }

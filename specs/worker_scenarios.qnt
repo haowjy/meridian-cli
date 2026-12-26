@@ -219,16 +219,17 @@ module worker_scenarios {
       .expect(at(1).commands[3] == Give({ ...ordinary(Report(1)), mayJoin: false })
         and s.debt.delivery == Uncertain and s.debt.submissions == 2 and not(mayPlan(s.debt)) and safety)
 
-  // D48 doesn't specify how the parent hold ends after an explicit owed
-  // read of an uncertain delivery. This witnesses the literal read-only rule.
-  run twiceUnknownReadLeavesParentHoldTest =
+  run secondUnknownReleasesParentAndStaysMarkedTest =
     debtReady(true).then(planDelivery).then(unknownReport(2))
       .then(openWait(OwedWait)).then(settleWait)
-      .expect(s.debt.reply == OnItsWay and s.debt.receipt == Pending)
+      .expect(s.debt.reply == OnItsWay and s.debt.receipt == Pending and not(mayEnd(1)))
       .then(planDelivery).then(unknownReport(3))
+      .expect(mayEnd(1) and marked(s.debt) and not(mayPlan(s.debt)))
+      .then(daemonDies).then(restart).then(recovered)
+      .expect(mayEnd(1) and marked(s.debt))
       .then(openWait(OwedWait)).then(settleWait)
-      .expect(s.debt.reply == MayHaveArrived and s.debt.receipt == Pending
-        and not(mayEnd(1)) and not(mayPlan(s.debt)) and safety)
+      .expect(s.debt.reply == MayHaveArrived and s.debt.receipt == Pending and not(marked(s.debt)))
+      .then(finishPrompt(1)).expect(at(1).prompt == Ok and safety)
 
   run waitAfterIntentBeforeAnySocketByteTest =
     debtReady(true).then(planDelivery).then(daemonDies).then(restart).then(recovered)
@@ -255,29 +256,12 @@ module worker_scenarios {
       .then(closingCheck(1)).then(receive(1, 4)).then(starts(1, 4)).then(finishes(1, Completed))
       .then(finishPrompt(1)).expect(at(1).checked == Set(1, 2) and at(1).prompt == Ok and safety)
 
-  action childBlocked: bool =
-    followA(Claude, false).then(launch(2, true)).then(receive(2, 1)).then(starts(2, 1))
-      .then(futureEvent(2, Optional)).then(read(2)).then(futureEvent(2, Required))
-
-  run requiredLineAllowsCloseAndPhysicalCancelCompletionTest =
-    childBlocked.then(cascade(2)).then(send(2, 2)).then(take(2)).then(act(2)).then(exit(2))
-      .then(cleanup(2)).then(finishCancel)
-      .expect(s.cancelComplete and blocked(at(2)) and not(reportReady(2)) and not(vacant(at(2))) and safety)
-
-  run requiredLineNotificationAndWaitReleaseParentTest =
-    childBlocked.expect(not(mayEnd(1)))
-      .then(notifyUpgrade).then(openWait(OwedWait)).then(settleWait)
-      .expect(s.debt.reply == NeedsUpgrade and s.debt.receipt == Pending and mayEnd(1))
-      .then(daemonDies).then(restart).then(recovered)
-      .expect(s.debt.upgradeNotified and mayEnd(1) and not(reportReady(2)))
-      .then(finishPrompt(1)).expect(at(1).prompt == Ok and safety)
-
-  run newerDaemonReconcilesAfterPhysicalCleanupTest =
-    childBlocked.then(cascade(2)).then(closeDeadline(2)).then(cleanup(2)).then(finishCancel)
-      .then(notifyUpgrade).then(daemonDies).then(restart).then(newerDaemon(2)).then(read(2))
-      .then(recovered).then(saveAnswer(2)).then(finishDead(2))
-      .expect(reportReady(2) and s.cancelComplete and not(debtFor(1)) and safety)
-      .then(expireLog(2)).then(journal(4, false)).expect(at(2).expired and safety)
+  run unfamiliarEventMidTurnIsSkippedTest =
+    openA(Codex, false).then(output(1, Stream)).then(futureEvent(1)).then(output(1, Stream))
+      .then(turnEnd(1, Completed)).then(workerDies(1)).then(daemonDies).then(restart)
+      .then(read(1)).then(read(1)).then(read(1)).then(saveAnswer(1)).then(read(1)).then(recovered)
+      .then(cleanup(1)).then(finishDead(1))
+      .expect(at(1).prompt == Ok and at(1).answers.get(5) == Set(6, 8) and safety)
 
   run cancelDoesNotRetractAnAlreadyReadyStopReportTest =
     followA(Claude, false).then(launch(2, true)).then(receive(2, 1)).then(starts(2, 1))

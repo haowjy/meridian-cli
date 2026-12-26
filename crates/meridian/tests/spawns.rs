@@ -4,8 +4,8 @@ use meridian::WorkerLock;
 use meridian::limits::Claim;
 use meridian::transport;
 use meridian::wire::{
-    Accepted, COMMANDS, ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening,
-    Status, ThreadState,
+    Accepted, ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Status,
+    ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -158,31 +158,6 @@ impl Home {
 
     fn journal(&self, handle: &str) -> PathBuf {
         self.threads().join(handle).join("journal.jsonl")
-    }
-
-    /// As if the spawn's worker, of another build, had never said that it understands this.
-    fn unlearn(&self, handle: &str, command: &str) {
-        self.kill_daemon();
-        let journal = std::fs::read_to_string(self.journal(handle)).unwrap();
-        let known = serde_json::json!(COMMANDS).to_string();
-        let mut left = COMMANDS.to_vec();
-        left.retain(|it| *it != command);
-        let without = journal.replace(&known, &serde_json::json!(left).to_string());
-        assert_ne!(journal, without);
-        std::fs::write(self.journal(handle), without).unwrap();
-        self.show(handle);
-    }
-
-    /// It is refused before anything of it is kept.
-    fn refused_as_too_new(&self, handle: &str, request: ClientRequest) {
-        let before = std::fs::read(self.journal(handle)).unwrap();
-        match self.ask(Claim::Owner, None, request) {
-            ClientResponse::Error { message } => {
-                assert!(message.contains("older Meridian"), "{message}");
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(std::fs::read(self.journal(handle)).unwrap(), before);
     }
 }
 
@@ -514,52 +489,28 @@ fn a_stop_ends_the_reply_and_what_waits_runs_next() {
 }
 
 #[test]
-fn a_worker_of_another_build_is_asked_only_what_it_understands() {
+fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_a_turn() {
     let home = Home::new();
-    let handle = home.start("one", &["--permission"]);
-    home.wait_until(&handle, |state| !state.permissions.is_empty());
-    let later = home.run(&["message", &handle, "two", "--may-join=false", "--json"]);
-    let later: Accepted = serde_json::from_str(&later).unwrap();
-    // The request is open and the message on its way while the daemon is replaced.
-    home.unlearn(&handle, "stop");
-    let stop = ClientRequest::Stop {
-        handle: handle.clone(),
-    };
-    home.refused_as_too_new(&handle, stop);
-    let allow = || ClientRequest::Answer {
-        handle: handle.clone(),
-        request_id: "ask-1".to_owned(),
-        allow: true,
-        message: None,
-    };
-    for text in ["echo: one", "echo: two"] {
-        home.wait_until(&handle, |state| {
-            state.unfinished_text == text && !state.permissions.is_empty()
-        });
-        let answer = home.ask(Claim::Owner, None, allow());
-        assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+    let (handle, _) = home.start_turn("one", "20000", &[]);
+    let worker = home.worker(&handle);
+    home.kill_daemon();
+    kill(worker);
+    // What a newer worker would have written on.
+    let written = std::fs::read_to_string(home.log(&handle)).unwrap();
+    let mut log = std::fs::OpenOptions::new();
+    let mut log = log.append(true).open(home.log(&handle)).unwrap();
+    let events = [
+        serde_json::json!({"type": "from.the.future", "outcome": "failed"}),
+        serde_json::json!({"type": "stream", "text": " and more"}),
+        serde_json::json!({"type": "turn.completed", "text": ""}),
+    ];
+    for (line, event) in (written.lines().count() + 1..).zip(events) {
+        let line = serde_json::json!({"line": line, "ts_ms": 0, "new": true, "event": event});
+        writeln!(log, "{line}").unwrap();
     }
     let state = home.end(&handle);
-    assert_eq!(state.status, Status::Ok);
-    assert!(state.report.starts_with("echo: two [allowed]"), "{state:?}");
-    let log = std::fs::read_to_string(home.log(&handle)).unwrap();
-    for id in [&later.prompt, &later.message] {
-        let sending = format!("{{\"type\":\"message.sending\",\"id\":\"{id}\"}}");
-        assert_eq!(log.matches(&sending).count(), 1, "{log}");
-    }
-
-    let handle = home.start("three", &["--permission"]);
-    home.wait_until(&handle, |state| !state.permissions.is_empty());
-    home.unlearn(&handle, "answer");
-    let answer = ClientRequest::Answer {
-        handle: handle.clone(),
-        request_id: "ask-1".to_owned(),
-        allow: true,
-        message: None,
-    };
-    home.refused_as_too_new(&handle, answer);
-    home.run(&["spawn", "cancel", &handle]);
-    assert_eq!(home.end(&handle).status, Status::Cancelled);
+    assert_eq!(state.status, Status::Ok, "{state:?}");
+    assert_eq!(state.report, "echo: one and more");
 }
 
 #[test]
@@ -606,8 +557,7 @@ fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
     kill(worker);
     for file in [home.log(&handle), home.journal(&handle)] {
         let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
-        file.write_all(br#"{"line":99,"ts_ms":1,"required":true,"ev"#)
-            .unwrap();
+        file.write_all(br#"{"line":99,"ts_ms":1,"ev"#).unwrap();
     }
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Failed);
@@ -827,11 +777,15 @@ mod unix {
         assert_eq!(state.status, Status::Failed);
         assert_eq!(state.exit_signal, Some(9));
         assert!(state.reason.unwrap().contains("out of memory"));
-        assert_eq!(state.leftovers.len(), 1);
-        let tool = format!(
-            "{} (PID {})",
-            state.leftovers[0].name, state.leftovers[0].pid
-        );
+        let tool = match &state.leftovers[..] {
+            [tool] => format!("{} (PID {})", tool.name, tool.pid),
+            // macOS hides the environment of its own programs, by which a tool is found.
+            [] if cfg!(target_os = "macos") => {
+                assert!(state.leftovers_may_be_incomplete);
+                "may still run".to_owned()
+            }
+            other => panic!("{other:?}"),
+        };
         let shown = home.run(&["spawn", "show", &handle]);
         assert!(shown.contains(&tool), "{shown}");
         assert!(
@@ -852,7 +806,9 @@ mod unix {
             report.contains(&tool) && report.contains("echo: one"),
             "{report}"
         );
-        kill(state.leftovers[0].pid);
+        if let [tool] = &state.leftovers[..] {
+            kill(tool.pid);
+        }
     }
 
     fn cli(state: &ThreadState) -> u32 {
@@ -866,32 +822,23 @@ mod unix {
     }
 
     #[test]
-    fn a_line_from_a_newer_build_stops_only_what_depends_on_it() {
+    fn a_reply_longer_than_a_line_on_the_wire_is_cut_and_says_where_all_of_it_is() {
+        const LENGTH: usize = 5_000_000;
         let home = Home::new();
-        let (handle, _) = home.start_turn("one", "20000", &[]);
-        signal("-STOP", home.worker(&handle));
-        // The next daemon, which the worker can't tell of new lines, looks for them itself.
-        home.kill_daemon();
-        let mut log = std::fs::OpenOptions::new();
-        let mut log = log.append(true).open(home.log(&handle)).unwrap();
-        let mut write = |line: u64, required: bool| {
-            let event = serde_json::json!({"type": "from.the.future"});
-            let line =
-                serde_json::json!({"line": line, "ts_ms": 0, "required": required, "event": event});
-            writeln!(log, "{line}").unwrap();
-        };
-        write(90, false);
-        let state = home.wait_until(&handle, |state| state.cursor.line == 90);
+        let write = format!("head -c {LENGTH} /dev/zero | tr '\\0' a");
+        let handle = home.start("one", &["--run", &write, "--hold-ms", "3000"]);
+        let long = |state: &ThreadState| state.unfinished_text.len() > 1 << 20;
+        let state = home.wait_until(&handle, long);
         assert_eq!(state.status, Status::Running);
-        write(91, true);
-        home.wait_until(&handle, |state| state.status == Status::NeedsUpgrade);
-        // The stopped worker never takes the close, so it is ended, unread line or not.
-        let begun = Instant::now();
-        let output = home.output(&["spawn", "cancel", &handle]);
-        assert_eq!(output.status.code(), Some(3), "{output:?}");
-        assert!(begun.elapsed() >= Duration::from_secs(9));
-        let state = home.end(&handle);
-        assert_eq!(state.status, Status::NeedsUpgrade);
-        assert!(is_free(&home.log(&handle)));
+        assert!(state.unfinished_text.contains("[Cut here."));
+        // It gets the end of the turn as well, which has all of the text once more.
+        let (succeeded, seen) = Attached::new(&home, &handle).finish();
+        assert!(succeeded && seen.contains("aaaa"), "{} bytes", seen.len());
+
+        let report = home.run(&["spawn", "wait", &handle]);
+        let (_, whole) = report.rsplit_once("bytes are in ").unwrap();
+        let whole = std::fs::read(whole.trim_end_matches(']')).unwrap();
+        assert_eq!(whole.iter().filter(|it| **it == b'a').count(), LENGTH);
+        assert!(report.len() < 2 << 20);
     }
 }

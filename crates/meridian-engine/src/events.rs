@@ -93,31 +93,6 @@ pub enum HarnessEvent {
 }
 
 impl HarnessEvent {
-    /// Every event's name, for a program that tells another which ones it understands.
-    pub const NAMES: [&str; 21] = [
-        "native.bound",
-        "turn.started",
-        "turn.joined",
-        "message.sending",
-        "message.refused",
-        "message.failed",
-        "message.unknown",
-        "message.withdrawn",
-        "phase",
-        "stream",
-        "tool.start",
-        "tool.end",
-        "response.completed",
-        "permission.opened",
-        "permission.closed",
-        "native_work.changed",
-        "turn.completed",
-        "turn.cancelled",
-        "turn.error",
-        "harness.exited",
-        "unknown.message",
-    ];
-
     /// The preview is cut short and holds nothing that names the account.
     pub fn unknown(kind: impl Into<String>, raw: &Value) -> Self {
         let mut raw = raw.clone();

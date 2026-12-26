@@ -2,9 +2,10 @@
 //! needs of its caller before anything is journaled.
 
 use super::process::Start;
+use super::room::Room;
 use super::state::{Fact, Message, Recipe, RequestRecord};
-use super::thread::{LogReader, write_whole};
-use super::{Daemon, Shared, refusal, runs_an_older_build};
+use super::thread::{LogReader, PIECE, Thread, write_whole};
+use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Claim, refused};
 use crate::platform::ServerStream;
 use crate::transport::{Connection, error, hash};
@@ -13,13 +14,18 @@ use crate::wire::{
     Status, ThreadState, WaitEnd,
 };
 use serde::de::IgnoredAny;
+use serde_json::Value;
 use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::task::yield_now;
 use tokio::time::sleep;
+
+/// As JSON. A worker has to be given it in one line, with what Meridian tells the agent before it.
+const LONGEST_MESSAGE: usize = 3 << 20;
 
 /// Who asks, and the key that makes asking again safe.
 struct Asked {
@@ -56,6 +62,21 @@ fn invalid(problem: impl Into<String>) -> io::Error {
     error(io::ErrorKind::InvalidInput, problem)
 }
 
+/// The thread whose log decides the answer. A cancel waits for nothing.
+fn depends_on(request: &ClientRequest) -> Option<&str> {
+    match request {
+        ClientRequest::Spawn(request) => request.resume.as_deref(),
+        ClientRequest::Show { handle, .. }
+        | ClientRequest::Wait { handle, .. }
+        | ClientRequest::Attach { handle, .. }
+        | ClientRequest::Message { handle, .. }
+        | ClientRequest::Answer { handle, .. }
+        | ClientRequest::Stop { handle }
+        | ClientRequest::Done { handle } => Some(handle),
+        ClientRequest::Cancel { .. } | ClientRequest::Ping | ClientRequest::DaemonStop => None,
+    }
+}
+
 impl Daemon {
     pub async fn serve_client(
         self: Rc<Self>,
@@ -78,28 +99,44 @@ impl Daemon {
                 return std::future::pending().await;
             }
             ClientRequest::Attach { handle, after } => {
+                self.caught_up(&handle).await;
                 match self.may_attach(&asked.caller, &handle) {
-                    Ok(thread) => return self.follow(&thread, after, &mut connection).await,
+                    Ok(thread) => match self.follow(&thread, after, &mut connection).await {
+                        Ok(()) => return Ok(()),
+                        Err(error) => Err(error),
+                    },
                     Err(error) => Err(error),
                 }
             }
-            ClientRequest::Wait {
-                handle,
-                prompt,
-                timeout_ms,
-                through_permissions,
-            } => {
-                let waited = self.wait(&handle, &prompt, timeout_ms, through_permissions);
-                tokio::select! {
-                    waited = waited => waited,
-                    // The caller left.
-                    _ = connection.receive::<IgnoredAny>() => return Ok(()),
-                }
-            }
-            request => self.perform(&asked, request).await,
+            // Whoever leaves before the answer has asked for nothing, unless it is on disk by then.
+            request => tokio::select! {
+                response = self.perform(&asked, request) => response,
+                _ = connection.receive::<IgnoredAny>() => return Ok(()),
+            },
         };
         let response = response.unwrap_or_else(|error| refusal(&error));
-        connection.send(&response).await
+        match connection.send(&response).await {
+            // Said rather than broken off, or the client would ask again and again.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                connection.send(&refusal(&error)).await
+            }
+            sent => sent,
+        }
+    }
+
+    /// Returns once what the thread's log has is taken in. It holds up only who asks about this one.
+    async fn caught_up(&self, handle: &str) {
+        let Ok(thread) = self.thread(handle) else {
+            return;
+        };
+        let changed = thread.borrow().changed.clone();
+        loop {
+            let change = changed.notified();
+            if !thread.borrow().behind {
+                return;
+            }
+            change.await;
+        }
     }
 
     fn identify(&self, claim: Claim) -> io::Result<Caller> {
@@ -114,13 +151,13 @@ impl Daemon {
         let ended = || refused("this session's process has ended, and its token with it");
         let thread = thread.ok_or_else(ended)?;
         let thread = thread.borrow();
-        if thread.state.proc_num != proc_num || thread.state.ended.is_some() {
+        if thread.state.process.proc_num != proc_num || thread.state.process.ended.is_some() {
             return Err(ended());
         }
-        if thread.state.cancelling {
+        if thread.state.process.cancelling {
             return Err(refused("this session was cancelled"));
         }
-        let recipe = thread.state.recipe.as_ref().ok_or_else(unknown)?;
+        let recipe = thread.state.process.recipe.as_ref().ok_or_else(unknown)?;
         Ok(Caller {
             name: handle,
             limits: Some(recipe.limits.clone()),
@@ -146,8 +183,19 @@ impl Daemon {
         asked: &Asked,
         request: ClientRequest,
     ) -> io::Result<ClientResponse> {
+        if let Some(handle) = depends_on(&request) {
+            self.caught_up(handle).await;
+        }
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
+        }
+        if let ClientRequest::Spawn(SpawnRequest { prompt: text, .. })
+        | ClientRequest::Message { text, .. } = &request
+            && serde_json::to_vec(text)?.len() > LONGEST_MESSAGE
+        {
+            return Err(invalid(
+                "a message may have 3 MiB at most. Put it in a file and name that",
+            ));
         }
         match request {
             ClientRequest::Spawn(request) if request.resume.is_none() => self.spawn(asked, request),
@@ -173,8 +221,17 @@ impl Daemon {
             }
             ClientRequest::Show { handle, prompt } => {
                 let thread = self.thread(&handle)?;
-                self.describe(&thread, prompt.as_deref())
-                    .map(|it| ClientResponse::Thread(Box::new(it)))
+                let state = self.describe(&thread, prompt.as_deref())?;
+                Ok(ClientResponse::Thread(state))
+            }
+            ClientRequest::Wait {
+                handle,
+                prompt,
+                timeout_ms,
+                through_permissions,
+            } => {
+                self.wait(&handle, &prompt, timeout_ms, through_permissions)
+                    .await
             }
             ClientRequest::Answer {
                 handle,
@@ -184,14 +241,11 @@ impl Daemon {
             } => {
                 let thread = self.controlled(asked, &handle)?;
                 let mut thread = thread.borrow_mut();
-                let open = thread.state.permissions.iter();
+                let open = thread.state.process.permissions.iter();
                 if !open.clone().any(|it| it.id == request_id) {
                     return Err(invalid(format!(
                         "{handle} has no open permission request {request_id}"
                     )));
-                }
-                if !thread.state.takes("answer") {
-                    return Err(runs_an_older_build());
                 }
                 let command = CommandKind::Answer {
                     request_id,
@@ -213,15 +267,16 @@ impl Daemon {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
             }),
-            ClientRequest::Wait { .. }
-            | ClientRequest::Attach { .. }
-            | ClientRequest::DaemonStop => unreachable!("served by serve_client"),
+            ClientRequest::Attach { .. } | ClientRequest::DaemonStop => {
+                unreachable!("served by serve_client")
+            }
         }
     }
 
-    fn describe(&self, thread: &Shared, prompt: Option<&str>) -> io::Result<ThreadState> {
+    fn describe(&self, thread: &Shared, prompt: Option<&str>) -> io::Result<Box<ThreadState>> {
         let thread = thread.borrow();
-        thread.describe(prompt, self.holding(&thread.handle))
+        let state = thread.describe(prompt, self.holding(&thread.handle))?;
+        Ok(Box::new(state))
     }
 
     fn is_own(&self, caller: &Caller, handle: &str) -> io::Result<bool> {
@@ -238,7 +293,7 @@ impl Daemon {
     /// A running spawn of the caller's, within the caller's limits.
     fn controlled(&self, asked: &Asked, handle: &str) -> io::Result<Shared> {
         let thread = self.may_attach(&asked.caller, handle)?;
-        if thread.borrow().state.ended.is_some() {
+        if thread.borrow().state.process.ended.is_some() {
             return Err(invalid(format!("{handle} isn't running")));
         }
         Ok(thread)
@@ -342,54 +397,49 @@ impl Daemon {
             {
                 let mut thread = thread.borrow_mut();
                 let state = &thread.state;
-                if state.cancelling {
+                if state.process.cancelling {
                     return Err(invalid(format!("{handle} is being cancelled")));
                 }
-                if state.ended.is_none() && !state.is_closing() {
+                if state.process.ended.is_none() && !state.is_closing() {
                     if takeover {
                         return Err(invalid(format!("{handle} is running; send it a message")));
                     }
                     if !note {
-                        check_control(caller, state.recipe.as_ref())?;
+                        check_control(caller, state.process.recipe.as_ref())?;
                     }
-                    if state.authorized.is_some() {
-                        if !state.takes("message") {
-                            return Err(runs_an_older_build());
-                        }
-                        let id = state.next_id();
-                        let prompt = state.open_prompt().map(|it| it.id.clone());
-                        let response = ClientResponse::Accepted(Accepted {
-                            handle: handle.to_owned(),
-                            message: id.clone(),
-                            prompt: prompt.unwrap_or_default(),
-                            joined: true,
-                            note,
-                        });
-                        let name = caller.name.clone();
-                        let message = Message::new(id, name, owed, request.prompt, None, may_join);
-                        let request = asked.record(&response)?;
-                        thread.record_request(vec![Fact::Message(message)], request)?;
-                        return Ok(response);
-                    }
+                    let id = state.next_id();
+                    let prompt = state.open_prompt().map(|it| it.id.clone());
+                    let response = ClientResponse::Accepted(Accepted {
+                        handle: handle.to_owned(),
+                        message: id.clone(),
+                        prompt: prompt.unwrap_or_default(),
+                        joined: true,
+                        note,
+                    });
+                    let name = caller.name.clone();
+                    let message = Message::new(id, name, owed, request.prompt, None, may_join);
+                    let request = asked.record(&response)?;
+                    thread.record_request(vec![Fact::Message(message)], request)?;
+                    return Ok(response);
                 }
-                if state.ended.is_some() {
+                if state.process.ended.is_some() {
                     break;
                 }
             }
-            // Its worker hasn't said yet what it understands, or its CLI is just closing.
+            // Its CLI is just closing.
             change.await;
         }
         let (proc_num, mut recipe) = {
             let thread = thread.borrow();
             let state = &thread.state;
-            if state.unreadable {
-                let problem = format!("{handle} needs a newer Meridian");
-                return Err(error(io::ErrorKind::Unsupported, problem));
-            }
             if takeover && caller.name != "owner" && self.is_below(&caller.name, handle)? {
                 return Err(refused(format!("{handle} is above this session")));
             }
-            let was_cancelled = state.ended.as_ref().is_some_and(|end| end.cancelled);
+            let was_cancelled = state
+                .process
+                .ended
+                .as_ref()
+                .is_some_and(|end| end.cancelled);
             if was_cancelled && !takeover {
                 return Err(invalid(format!(
                     "{handle} was cancelled; `spawn --continue {handle}` wakes it"
@@ -400,18 +450,22 @@ impl Daemon {
                     "{handle} never got as far as a conversation, so there is nothing to continue"
                 ))
             })?;
-            let mut recipe = state.recipe.clone().ok_or_else(|| invalid("no recipe"))?;
+            let mut recipe = state
+                .process
+                .recipe
+                .clone()
+                .ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
             recipe.limits = caller.waking_limits(granted, &recipe.cwd, note)?;
             recipe.resume = Some(native_id);
-            (state.proc_num, recipe)
+            (state.process.proc_num, recipe)
         };
         // Looked at again now: some may have ended since, and it is what the agent is told.
         let leftovers = self.leftovers(&thread).await?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        if thread.borrow().state.proc_num != proc_num {
+        if thread.borrow().state.process.proc_num != proc_num {
             return Err(invalid(format!("{handle} was just woken by someone else")));
         }
         recipe.program = request.program.or(recipe.program);
@@ -458,11 +512,7 @@ impl Daemon {
                 return Err(invalid(format!("{handle} has nothing left to stop")));
             }
             let fact = match thread.state.stop_target() {
-                Some(command) if thread.state.takes("stop") => Fact::Command { command },
-                Some(_) if thread.state.authorized.is_none() => {
-                    return Err(invalid(format!("{handle} is only just starting")));
-                }
-                Some(_) => return Err(runs_an_older_build()),
+                Some(command) => Fact::Command { command },
                 None => Fact::PromptStopped,
             };
             thread.record_request(vec![fact], asked.record(&done)?)?;
@@ -477,9 +527,9 @@ impl Daemon {
         let mut covers = Vec::new();
         for thread in self.in_memory() {
             let thread = thread.borrow();
-            let runs = thread.state.ended.is_none();
+            let runs = thread.state.process.ended.is_none();
             if runs && (thread.handle == handle || self.is_below(&thread.handle, handle)?) {
-                covers.push((thread.handle.clone(), thread.state.proc_num));
+                covers.push((thread.handle.clone(), thread.state.process.proc_num));
             }
         }
         if covers.is_empty() {
@@ -538,18 +588,20 @@ impl Daemon {
         let mut timed_out = false;
         loop {
             let change = changed.notified();
-            let state = self.describe(&thread, Some(prompt))?;
-            let reason = match state.status {
-                Status::Ok | Status::Failed | Status::Cancelled => Some(WaitEnd::Finished),
-                Status::NeedsUpgrade => Some(WaitEnd::NeedsUpgrade),
-                _ if !state.permissions.is_empty() && !through_permissions => {
-                    Some(WaitEnd::Permission)
+            let reason = {
+                let thread = thread.borrow();
+                let state = &thread.state;
+                match state.status(thread.prompt(Some(prompt))?) {
+                    Status::Ok | Status::Failed | Status::Cancelled => Some(WaitEnd::Finished),
+                    _ if !state.process.permissions.is_empty() && !through_permissions => {
+                        Some(WaitEnd::Permission)
+                    }
+                    _ if timed_out => Some(WaitEnd::Timeout),
+                    _ => None,
                 }
-                _ if timed_out => Some(WaitEnd::Timeout),
-                _ => None,
             };
             if let Some(reason) = reason {
-                let thread = Box::new(state);
+                let thread = self.describe(&thread, Some(prompt))?;
                 return Ok(ClientResponse::Waited { reason, thread });
             }
             tokio::select! {
@@ -569,21 +621,29 @@ impl Daemon {
         let changed = thread.borrow().changed.clone();
         let mut offset = match after {
             Some(_) => 0,
-            None => thread.borrow().state.read.offset,
+            None => thread.borrow().state.process.read.offset,
         };
         let mut shown = None;
         let mut at = after;
+        let mut turn_began = Instant::now();
         loop {
             let change = changed.notified();
             // Taken before the lines are read, so they always reach at least as far as it says.
-            let state = self.describe(thread, None)?;
-            let latest = state.cursor;
+            let (now, latest) = {
+                let thread = thread.borrow();
+                (summary(&thread)?, thread.cursor())
+            };
             let last = at.get_or_insert(latest);
-            if shown.is_none() {
-                shown = Some(summary(&state));
-                let first = ClientResponse::Thread(Box::new(state.clone()));
-                connection.send(&first).await?;
+            let mut state = match shown.as_ref() == Some(&now) {
+                true => None,
+                false => Some(self.describe(thread, None)?),
+            };
+            if shown.is_none()
+                && let Some(state) = state.take()
+            {
+                connection.send(&ClientResponse::Thread(state)).await?;
             }
+            shown = Some(now);
             loop {
                 let path = thread.borrow().process_file(last.proc_num, "log");
                 match LogReader::open(&path, offset) {
@@ -591,13 +651,23 @@ impl Daemon {
                     log => {
                         let mut log = log?;
                         while let Some(line) = log.next()? {
-                            let line: serde_json::Value = serde_json::from_slice(line)?;
+                            let is_long = line.len() > Room::LINE;
+                            let Ok(mut line) = serde_json::from_slice::<Value>(line) else {
+                                continue;
+                            };
                             let number = line["line"].as_u64().unwrap_or(0);
                             if number > last.line {
                                 last.line = number;
                                 let proc_num = last.proc_num;
+                                if is_long {
+                                    Room::new(Room::LINE).fit_value(&mut line, &path);
+                                }
                                 let line = ClientResponse::Line { proc_num, line };
                                 connection.send(&line).await?;
+                            }
+                            if turn_began.elapsed() > PIECE {
+                                yield_now().await;
+                                turn_began = Instant::now();
                             }
                         }
                         offset = log.offset;
@@ -613,12 +683,8 @@ impl Daemon {
                 };
                 offset = 0;
             }
-            let now = Some(summary(&state));
-            if shown != now {
-                shown = now;
-                connection
-                    .send(&ClientResponse::Thread(Box::new(state)))
-                    .await?;
+            if let Some(state) = state {
+                connection.send(&ClientResponse::Thread(state)).await?;
             }
             tokio::select! {
                 () = change => {}
@@ -629,14 +695,20 @@ impl Daemon {
 }
 
 /// What a watcher is told of when it changes. The lines say the rest.
-fn summary(state: &ThreadState) -> (String, Status, bool) {
-    (state.prompt.clone(), state.status, state.ended)
+fn summary(thread: &Thread) -> io::Result<(String, Status, bool)> {
+    let prompt = thread.prompt(None)?;
+    let status = thread.state.status(prompt);
+    Ok((
+        prompt.id.clone(),
+        status,
+        thread.state.process.ended.is_some(),
+    ))
 }
 
 fn may_control(caller: &Caller, thread: &Shared) -> io::Result<()> {
     let thread = thread.borrow();
-    match thread.state.ended {
-        None => check_control(caller, thread.state.recipe.as_ref()),
+    match thread.state.process.ended {
+        None => check_control(caller, thread.state.process.recipe.as_ref()),
         Some(_) => Ok(()),
     }
 }

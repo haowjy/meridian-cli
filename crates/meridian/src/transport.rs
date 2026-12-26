@@ -1,5 +1,6 @@
 //! A Meridian home, and how programs on this machine reach its daemon.
 
+use crate::WorkerLock;
 use crate::platform;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
@@ -18,6 +19,7 @@ pub use platform::{ClientStream, Listener};
 pub const HOME_VARIABLE: &str = "MERIDIAN_NEXT_HOME";
 
 const LONGEST_LINE: usize = 4 << 20;
+const TOO_LONG: &str = "longer than the 4 MiB that one request or answer may have";
 
 pub fn error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
     io::Error::new(kind, message.into())
@@ -113,6 +115,8 @@ impl Home {
 
     pub async fn connect_or_start(&self, image: &Path) -> io::Result<Connection<ClientStream>> {
         const LIMIT: Duration = Duration::from_secs(5);
+        /// For one that holds the lock: it may be building the index again from a long history.
+        const START_LIMIT: Duration = Duration::from_secs(30);
         const START_AGAIN: Duration = Duration::from_secs(2);
         // There, a daemon started from inside a spawn's job would die with it. Its worker, which is
         // outside, starts one.
@@ -120,12 +124,20 @@ impl Home {
             cfg!(windows) && std::env::var_os(meridian_engine::ATTEMPT_VARIABLE).is_some();
         let begun = Instant::now();
         let mut next_start = begun;
+        // As far as is known, no daemon has been starting since then.
+        let mut nobody_since = begun;
         loop {
             let refused = match self.connect().await {
                 Ok(connection) => return Ok(connection),
                 Err(refused) => refused,
             };
-            if begun.elapsed() > LIMIT {
+            if nobody_since.elapsed() > LIMIT {
+                // Looked at this seldom, since looking takes the lock for an instant.
+                let lock = WorkerLock::is_free(&self.run("daemon.lock"));
+                if matches!(lock, Ok(false)) && begun.elapsed() < START_LIMIT {
+                    nobody_since = Instant::now();
+                    continue;
+                }
                 let log = self.run("daemon.log");
                 let why = format!("no daemon answers ({refused}); see {}", log.display());
                 return Err(error(refused.kind(), why));
@@ -219,7 +231,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
         if line.len() > LONGEST_LINE {
-            return Err(error(io::ErrorKind::InvalidInput, "longer than 4 MiB"));
+            return Err(error(io::ErrorKind::InvalidInput, TOO_LONG));
         }
         self.stream.write_all(&line).await?;
         self.stream.flush().await
@@ -236,7 +248,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             return Ok(Some(message?));
         }
         if self.partial.len() == LONGEST_LINE {
-            return Err(error(io::ErrorKind::InvalidData, "longer than 4 MiB"));
+            return Err(error(io::ErrorKind::InvalidData, TOO_LONG));
         }
         Ok(None)
     }

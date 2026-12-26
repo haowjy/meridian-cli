@@ -60,15 +60,14 @@ pub struct WorkerHello {
     pub proc_num: u32,
     pub worker_key: String,
     pub build: String,
-    /// The commands it understands. It is never sent another.
+    /// The commands it understands. Every worker knows these five; one added later is sent only to
+    /// a worker that names it.
     pub commands: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct DaemonHello {
     pub build: String,
-    /// The log events it understands.
-    pub events: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -114,12 +113,11 @@ pub struct LogNotice {}
 pub struct LogLine {
     pub line: u64,
     pub ts_ms: u64,
-    /// A reader that doesn't know the event must stop here instead of skipping it.
-    pub required: bool,
     pub event: LogEvent,
 }
 
-/// What happened: the engine's events, and what only a worker can say.
+/// What happened: the engine's events, and what only a worker can say. These alone decide every
+/// outcome, so a reader skips any other.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum LogEvent {
@@ -137,30 +135,6 @@ pub enum LogEvent {
     /// From a newer build, or not as this one knows it. Only ever read.
     #[serde(untagged)]
     Unknown(Value),
-}
-
-impl LogEvent {
-    /// The names of all of them, for the daemon's greeting.
-    pub fn names() -> Vec<String> {
-        let own = ["worker.started", "command.taken"];
-        let names = own.iter().chain(&HarnessEvent::NAMES);
-        names.map(|name| (*name).to_owned()).collect()
-    }
-
-    /// Whether a reader that doesn't know it would get an outcome wrong by skipping it.
-    pub fn is_required(&self) -> bool {
-        !matches!(
-            self,
-            Self::Harness(
-                HarnessEvent::Phase { .. }
-                    | HarnessEvent::Stream { .. }
-                    | HarnessEvent::ToolStart { .. }
-                    | HarnessEvent::ToolEnd { .. }
-                    | HarnessEvent::ResponseCompleted { .. }
-                    | HarnessEvent::UnknownMessage { .. }
-            )
-        )
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -288,10 +262,10 @@ pub enum WaitEnd {
     Finished,
     Permission,
     Timeout,
-    NeedsUpgrade,
 }
 
-/// How a thread and one of its prompts stand.
+/// How a thread and one of its prompts stand. Texts too long for one line on the wire are cut, and end
+/// by saying where the whole is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadState {
     pub handle: String,
@@ -357,6 +331,4 @@ pub enum Status {
     Ok,
     Failed,
     Cancelled,
-    /// Its log has something that matters and that only a newer Meridian can read.
-    NeedsUpgrade,
 }

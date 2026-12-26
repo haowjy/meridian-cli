@@ -7,6 +7,11 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
 - **The worker's part of `wire.rs` is frozen from the first release**: what its stdin carries, the greeting,
   the commands and the log's lines. A worker keeps its build while daemons are replaced, so either side
   may be the older one. Add a name; never change or reuse one.
+- **The frozen events alone decide every outcome**, so a reader skips one it doesn't know. Every worker
+  takes the five commands; check `WorkerHello::commands` before sending one added later.
+- **A worker is started from the daemon's own running file** (`platform::running_image`), never from the
+  installed path, which may hold another build by then. macOS can't run a file that was replaced, so
+  there it can still happen. The worker is told the installed path only to start a daemon from.
 - **The worker logs that it took a command before it acts on it**, and the daemon journals
   `cli.authorized` before it sends `start`. Swapping either order lets a crash run something twice, or
   leaves a CLI nobody knows of.
@@ -19,7 +24,8 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
   finishes handing out launches first: no other daemon has those environments. It watches that path with its
   links, never the resolved one, and never takes one from a client.
 - **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced
-  meanwhile, the client asks the next one again, environment included, and nothing is lost.
+  meanwhile, the client asks the next one again, environment included, and nothing is lost. One whose client
+  leaves first is dropped, with nothing journaled.
 - **The daemon learns what a CLI did only from the log**, never from the connection, which says no more
   than "read it". So a restarted daemon catches up the same way.
 - **A dropped connection means nothing; a free lock on the log means a dead worker.** After one, the log
@@ -31,8 +37,12 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
   client's request key. A turn's text is written to `answers/` before the line that names it.
 - **A thread is marked open in the index before its journal is written**, since a start reads only those.
   `Thread::append` is the one place that writes a journal, and does both.
-- **A log line that this build doesn't know, marked required, stops only what depends on its meaning.**
-  Closing and cleaning up never wait for it.
+- **Clients are answered once the open threads' journals are read; logs come after.** A log is read in
+  pieces of 2 ms, one piece at a time for all threads (`Daemon::take_in`), because one long log would
+  hold up everyone. Until `Thread::behind` is false the state is old: a request about that thread waits
+  (`caught_up`), all but a cancel, and nothing is decided from it (`review`).
+- **No text from an agent goes on the wire uncut.** A line there has 4 MiB at most, and one that is
+  longer never arrives. `daemon/room.rs` cuts what a reply carries and names the file with all of it.
 - **Who may do what is checked in `daemon/requests.rs`, with `limits.rs`**, once per request and before
   anything is journaled. A bad token is refused, never taken for the owner.
 - **The daemon is one thread, and that is its lock.** Deciding and journaling may have no `await` between

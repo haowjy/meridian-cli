@@ -105,6 +105,25 @@ pub fn running_image() -> io::Result<PathBuf> {
     }
 }
 
+/// The daemon has a file open for every worker and client, and macOS allows 256 by default.
+pub fn raise_file_limit() -> io::Result<()> {
+    const WANTED: libc::rlim_t = 8192;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` outlives both calls.
+    unsafe {
+        check(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+        let wanted = limit.rlim_max.min(WANTED);
+        if limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted;
+            check(libc::setrlimit(libc::RLIMIT_NOFILE, &limit))?;
+        }
+    }
+    Ok(())
+}
+
 /// Make `name` in the directory mean this program.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let temporary = directory.join(format!("{name}.tmp"));
@@ -194,7 +213,10 @@ impl WorkerProcess {
         input: &[u8],
     ) -> io::Result<Self> {
         let mut command = Command::new(image);
+        // In a list of processes, `/proc/self/exe` would say nothing.
+        let name = std::env::args_os().next().unwrap_or_default();
         command
+            .arg0(name)
             .arg("worker")
             .env_clear()
             .envs(env.iter().map(|(name, value)| (name, value)))

@@ -19,15 +19,16 @@ report. The seeded states are reachable prefixes of the scenario tests.
 - `worker_engine.qnt`: message and turn events interpreted by both log
   writer and log reader.
 - `worker_delivery.qnt`: debt, delivery and keyed wait consumption.
-- `worker_scenarios.qnt`: exact interleavings, including regressions for
-  D48 and a witness for an unresolved delivery edge.
+- `worker_scenarios.qnt`: exact interleavings, including regressions for D48.
 
 D48 makes the journaled delivery intent the reservation, numbers its
 command in the same append, and gives headless push reports
 `may_join = false`. This bit says whether the message can join a running
-turn, not whether later messages can join its turn. An unknown required log
-line blocks report readiness, continuing, and retention, but not close or
-physical cleanup. A cancelled report becomes ready only after final log
+turn, not whether later messages can join its turn. Only the
+frozen events decide an outcome, so a reader skips one it doesn't know, in
+the middle of a turn too. A report whose fate is unknown twice releases the
+parent's prompt at that moment and shows as one that may not have arrived
+until someone reads it. A cancelled report becomes ready only after final log
 reconciliation; physical cancellation can complete first.
 
 Simulations check safety for bounded histories, not liveness or the

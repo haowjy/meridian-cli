@@ -248,7 +248,7 @@ impl Command {
                     env,
                 })
                 .await?;
-                print_accepted(&accepted, json);
+                print_accepted(&accepted, may_join, json);
                 Ok(ExitCode::SUCCESS)
             }
             Action::Attach(handle) => attach::attach(handle, environment()).await,
@@ -400,15 +400,16 @@ async fn spawn(request: SpawnRequest, background: bool, json: bool) -> io::Resul
     print_waited(&waited, json)
 }
 
-fn print_accepted(accepted: &Accepted, json: bool) {
+fn print_accepted(accepted: &Accepted, may_join: bool, json: bool) {
     if json {
         println!("{}", json!(accepted));
         return;
     }
     let handle = &accepted.handle;
-    let what = match accepted.joined {
-        true => "It joins the work under way, whose one report covers both",
-        false => "It starts the spawn again",
+    let what = match (accepted.joined, may_join) {
+        (true, true) => "It joins the work under way, whose one report covers both",
+        (true, false) => "It waits for the next turn, and one report covers both",
+        (false, _) => "It starts the spawn again",
     };
     println!("Sent to {handle}. {what}.");
     if accepted.note {
@@ -453,9 +454,6 @@ fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io:
     if waited.is_none() || state.status != Status::Ok {
         lines.push(describe(state));
     }
-    if waited == Some(WaitEnd::NeedsUpgrade) {
-        lines.push("Only a newer Meridian can read how it went.".to_owned());
-    }
     if waited.is_none()
         && let Some(native) = &state.native_id
     {
@@ -484,10 +482,13 @@ fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io:
             false => format!("Not sent: {}", message.text),
         });
     }
-    if state.undelivered.iter().any(|message| !message.unknown) && state.native_id.is_some() {
-        lines.push(format!(
-            "  meridian-next spawn --continue {handle} --prompt <text> sends it"
-        ));
+    if state.status == Status::Failed || !state.undelivered.is_empty() {
+        lines.push(match state.native_id {
+            Some(_) => {
+                format!("To go on with it: meridian-next spawn --continue {handle} --prompt <text>")
+            }
+            None => "It never got as far as a conversation, so start a new spawn".to_owned(),
+        });
     }
     for process in &state.leftovers {
         let (name, pid) = (&process.name, process.pid);
@@ -495,8 +496,15 @@ fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io:
             "Still running and may change files: {name} (PID {pid})"
         ));
     }
-    if state.leftovers_may_be_incomplete && !state.leftovers.is_empty() {
-        lines.push("There may be others.".to_owned());
+    // A report that went well stays alone: on macOS nobody can ever be sure.
+    if state.leftovers_may_be_incomplete && (waited.is_none() || state.status != Status::Ok) {
+        lines.push(
+            match state.leftovers.is_empty() {
+                true => "Commands it had started may still run: not every process could be checked",
+                false => "There may be others: not every process could be checked",
+            }
+            .to_owned(),
+        );
     }
     if !lines.is_empty() {
         println!("{}", lines.join("\n"));

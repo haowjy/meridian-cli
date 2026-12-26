@@ -127,7 +127,6 @@ impl Log {
             let line = LogLine {
                 line: self.lines,
                 ts_ms: now_ms(),
-                required: event.is_required(),
                 event,
             };
             serde_json::to_writer(&mut bytes, &line).expect("an event is always JSON");
@@ -143,9 +142,9 @@ fn write_or_wait(file: &mut impl Write, mut rest: &[u8]) {
     while !rest.is_empty() {
         // Nobody else writes here, so half a line is simply continued.
         match file.write(rest) {
-            Ok(written) => rest = &rest[written..],
+            Ok(written @ 1..) => rest = &rest[written..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => thread::sleep(Duration::from_millis(500)),
+            Ok(0) | Err(_) => thread::sleep(Duration::from_millis(500)),
         }
     }
 }
@@ -181,11 +180,21 @@ struct Text {
 }
 
 impl Text {
-    fn take(&mut self) -> Option<LogEvent> {
+    /// In lines that the daemon can pass on as they are, however much the CLI wrote at once.
+    fn take(&mut self) -> Vec<LogEvent> {
+        const LONGEST: usize = 256 << 10;
         self.due = None;
         let text = std::mem::take(&mut self.text);
         let reasoning = self.reasoning;
-        (!text.is_empty()).then_some(LogEvent::Harness(HarnessEvent::Stream { text, reasoning }))
+        let mut events = Vec::new();
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let (text, after) = rest.split_at(rest.floor_char_boundary(LONGEST));
+            let text = text.to_owned();
+            events.push(LogEvent::Harness(HarnessEvent::Stream { text, reasoning }));
+            rest = after;
+        }
+        events
     }
 }
 
@@ -288,7 +297,7 @@ impl Worker {
 
     fn write_text(&mut self) {
         let text = self.text.take();
-        self.record(text.into_iter().collect());
+        self.record(text);
     }
 
     fn record(&mut self, events: Vec<LogEvent>) {
@@ -374,8 +383,9 @@ impl Worker {
             id: id.clone(),
             seq: command.seq,
         };
-        let text = self.text.take().into_iter();
-        self.record(text.chain([taken]).collect());
+        let mut events = self.text.take();
+        events.push(taken);
+        self.record(events);
         let input = match command.kind {
             CommandKind::Start => match self.start() {
                 Ok(running) => {

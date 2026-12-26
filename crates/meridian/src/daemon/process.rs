@@ -2,22 +2,20 @@
 //! and cleaning up after it.
 
 use super::state::{Fact, Message, ProcessEnd, Recipe, RequestRecord, first_message_id};
-use super::thread::{LogReader, write_whole};
+use super::thread::LogReader;
 use super::{Daemon, Shared};
 use crate::WorkerLock;
 use crate::limits::{child_environment, refused};
-use crate::platform::{ServerStream, WorkerProcess};
+use crate::platform::{ServerStream, WorkerProcess, running_image};
 use crate::transport::{Connection, error};
 use crate::wire::{
     BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, WorkerHello,
     WorkerLaunch, now_ms,
 };
-use meridian_engine::{
-    AttemptFile, AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, read_attempt,
-};
+use meridian_engine::{AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record};
 use std::fs::OpenOptions;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -117,16 +115,13 @@ impl Daemon {
         {
             let mut thread = thread.borrow_mut();
             // Decided here, with no `await` between: once given up, an attempt never starts.
-            let is_over = thread.given_up || thread.state.ended.is_some();
-            if is_over || thread.state.proc_num != proc_num {
+            let is_over = thread.given_up || thread.state.process.ended.is_some();
+            if is_over || thread.state.process.proc_num != proc_num {
                 return Err(refused());
             }
-            thread.read_log()?;
-            if thread.state.authorized.is_none() {
-                thread.record(vec![Fact::CliAuthorized {
-                    build: hello.build,
-                    commands: hello.commands,
-                }])?;
+            if !thread.state.process.authorized {
+                let build = hello.build;
+                thread.record(vec![Fact::CliAuthorized { build }])?;
             }
             if let Some(older) = thread.connection.replace(this.clone()) {
                 older.notify_one();
@@ -150,24 +145,33 @@ impl Daemon {
     ) -> io::Result<()> {
         let hello = DaemonHello {
             build: BUILD.to_owned(),
-            events: LogEvent::names(),
         };
         connection.send(&hello).await?;
-        self.take_in(thread)?;
         let mut sent = 0;
+        let mut more = true;
         loop {
+            if more {
+                self.take_in(thread).await?;
+                more = thread.borrow().behind;
+            }
             let (next, unanswered) = {
                 let thread = thread.borrow();
                 if !thread.is_connected_by(this) {
                     return Ok(());
                 }
                 let state = &thread.state;
-                let oldest = state.permissions.first().filter(|_| state.takes("answer"));
-                (state.next_command(sent), oldest.map(|it| it.opened_ms))
+                let next = state.next_command(sent);
+                // The rest of the log may show the others as taken. A close waits for nothing.
+                let next = next.filter(|_| !more || state.is_closing());
+                let oldest = state.process.permissions.first();
+                (next, oldest.map(|it| it.opened_ms))
             };
             if let Some(command) = next {
                 connection.send(&command).await?;
                 sent = command.seq;
+                continue;
+            }
+            if more {
                 continue;
             }
             let expires = unanswered.map(|opened| {
@@ -179,7 +183,7 @@ impl Daemon {
                     if notice?.is_none() {
                         return Ok(());
                     }
-                    self.take_in(thread)?;
+                    more = true;
                 }
                 () = this.notified() => {}
                 () = until(expires) => decline_unanswered(thread)?,
@@ -206,7 +210,7 @@ impl Daemon {
             let mut thread = thread.borrow_mut();
             thread.given_up = true;
             let (record, log) = (thread.record_path(), thread.log_path());
-            (thread.state.attempt_id.clone(), record, log)
+            (thread.state.process.attempt_id.clone(), record, log)
         };
         // By its handle, when this daemon started it; else as the engine ends what it finds recorded.
         if let Some(process) = process {
@@ -220,7 +224,7 @@ impl Daemon {
                 clean_up(&attempt_id, &record)
             };
             let ended = match spawn_blocking(cleanup).await {
-                Ok(Ok(end)) => self.end(&thread, problem.clone(), end),
+                Ok(Ok(end)) => self.end(&thread, problem.clone(), end).await,
                 Ok(Err(error)) => Err(error),
                 Err(error) => Err(error.into()),
             };
@@ -256,7 +260,7 @@ impl Daemon {
             if connected {
                 pause = SHORTEST;
             } else {
-                if let Err(error) = self.take_in(thread) {
+                if let Err(error) = self.take_in(thread).await {
                     eprintln!("can't take in {}: {error}", thread.borrow().handle);
                 }
                 if process.as_mut().is_some_and(|it| it.exited()) {
@@ -264,11 +268,11 @@ impl Daemon {
                 }
                 let thread = thread.borrow();
                 // A log without a first line may be one its worker is only just locking.
-                let begun = thread.state.read.line > 0;
+                let begun = thread.state.process.read.line > 0;
                 if begun && matches!(WorkerLock::is_free(&thread.log_path()), Ok(true)) {
                     return None;
                 }
-                if thread.state.authorized.is_none() && now >= connect_by {
+                if !thread.state.process.authorized && now >= connect_by {
                     return Some("the worker didn't connect in 30 seconds".to_owned());
                 }
                 next = Some(now + pause);
@@ -279,7 +283,8 @@ impl Daemon {
                 if thread.given_up {
                     return None;
                 }
-                let wanted = thread.state.urgent();
+                // Its log may say that it has taken it.
+                let wanted = thread.state.urgent().filter(|_| !thread.behind);
                 if wanted != urgent.map(|(seq, _)| seq) {
                     urgent = wanted.map(|seq| (seq, now + TAKE_LIMIT));
                 }
@@ -294,6 +299,10 @@ impl Daemon {
                 }
                 next = Some(next.map_or(limit, |next| next.min(limit)));
             }
+            if !connected && thread.borrow().behind {
+                pause = SHORTEST;
+                continue;
+            }
             tokio::select! {
                 () = change => {}
                 () = until(next) => {}
@@ -302,14 +311,16 @@ impl Daemon {
     }
 
     /// The CLI is gone, so what its log says by now is all there is.
-    fn end(&self, thread: &Shared, error: Option<String>, end: ProcessEnd) -> io::Result<()> {
+    async fn end(&self, thread: &Shared, error: Option<String>, end: ProcessEnd) -> io::Result<()> {
+        self.take_in(thread).await?;
+        while thread.borrow().behind {
+            self.take_in(thread).await?;
+        }
         {
             let mut thread = thread.borrow_mut();
-            thread.read_log()?;
             let end = ProcessEnd {
                 error,
-                cancelled: thread.state.cancelling,
-                unread: thread.state.unreadable,
+                cancelled: thread.state.process.cancelling,
                 ..end
             };
             thread.end_process(end)?;
@@ -319,12 +330,13 @@ impl Daemon {
     }
 
     async fn start_worker(&self, launch: WorkerLaunch) -> io::Result<WorkerProcess> {
-        let (image, env) = (self.image.path.clone(), self.home.environment());
+        let env = self.home.environment();
         let stderr = self.home.run("daemon.log");
         let start = move || {
             let input = serde_json::to_vec(&launch)?;
             let stderr = OpenOptions::new().create(true).append(true).open(stderr)?;
-            WorkerProcess::start(&image, &env, stderr, &input)
+            // This daemon's own build, though an install may just have put another in its place.
+            WorkerProcess::start(&running_image()?, &env, stderr, &input)
         };
         spawn_blocking(start).await?
     }
@@ -333,7 +345,10 @@ impl Daemon {
     pub async fn leftovers(&self, thread: &Shared) -> io::Result<ProcessEnd> {
         let (attempt_id, record) = {
             let thread = thread.borrow();
-            (thread.state.attempt_id.clone(), thread.record_path())
+            (
+                thread.state.process.attempt_id.clone(),
+                thread.record_path(),
+            )
         };
         spawn_blocking(move || clean_up(&attempt_id, &record)).await?
     }
@@ -348,7 +363,7 @@ async fn until(moment: Option<Instant>) {
 
 fn decline_unanswered(thread: &Shared) -> io::Result<()> {
     let mut thread = thread.borrow_mut();
-    let Some(oldest) = thread.state.permissions.first() else {
+    let Some(oldest) = thread.state.process.permissions.first() else {
         return Ok(());
     };
     let command = CommandKind::Answer {
@@ -359,8 +374,8 @@ fn decline_unanswered(thread: &Shared) -> io::Result<()> {
     thread.record(vec![Fact::Command { command }])
 }
 
-/// A worker that doesn't react is recorded where the engine finds it, which ends it, and the CLI with
-/// it, only after checking that the process is still the one its log names.
+/// End a worker that doesn't react, and the CLI with it, only after checking that the process is still
+/// the one its log names.
 fn end_worker(attempt_id: &str, log: &Path) -> io::Result<()> {
     if WorkerLock::is_free(log)? {
         return Ok(());
@@ -374,30 +389,29 @@ fn end_worker(attempt_id: &str, log: &Path) -> io::Result<()> {
         // It hasn't got as far as asking what to do, and won't be told.
         return Ok(());
     };
-    let attempt_id = format!("{attempt_id}-worker");
-    let path = log.with_extension("worker");
-    if read_attempt(&path).is_err() {
-        let record = AttemptFile::Started(AttemptRecord {
-            attempt_id: attempt_id.clone(),
-            mode: LaunchMode::Contained,
-            pid,
-            birth,
-        });
-        let directory = path.parent().map(PathBuf::from).unwrap_or_default();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        write_whole(&directory, &name, &serde_json::to_vec(&record)?)?;
-    }
-    clean_up(&attempt_id, &path).map(drop)
+    let record = AttemptRecord {
+        attempt_id: format!("{attempt_id}-worker"),
+        mode: LaunchMode::Contained,
+        pid,
+        birth,
+    };
+    let ended = cleanup_record(&record, CLEANUP_WAIT).map_err(io::Error::other)?;
+    process_end(ended).map(drop)
 }
 
 fn clean_up(attempt_id: &str, record: &Path) -> io::Result<ProcessEnd> {
-    match cleanup_attempt(attempt_id, record, CLEANUP_WAIT) {
-        Ok(CleanupOutcome::ClaimedNeverRan) => Ok(ProcessEnd::default()),
-        Ok(CleanupOutcome::Clean {
+    let cleaned = cleanup_attempt(attempt_id, record, CLEANUP_WAIT);
+    process_end(cleaned.map_err(io::Error::other)?)
+}
+
+fn process_end(cleaned: CleanupOutcome) -> io::Result<ProcessEnd> {
+    match cleaned {
+        CleanupOutcome::ClaimedNeverRan => Ok(ProcessEnd::default()),
+        CleanupOutcome::Clean {
             leftovers,
             leftovers_may_be_incomplete,
             ..
-        }) => Ok(ProcessEnd {
+        } => Ok(ProcessEnd {
             leftovers: leftovers
                 .into_iter()
                 .map(|it| LeftoverProcess {
@@ -408,10 +422,9 @@ fn clean_up(attempt_id: &str, record: &Path) -> io::Result<ProcessEnd> {
             leftovers_may_be_incomplete,
             ..ProcessEnd::default()
         }),
-        Ok(CleanupOutcome::Blocked(process)) => Err(error(
+        CleanupOutcome::Blocked(process) => Err(error(
             io::ErrorKind::ResourceBusy,
             format!("process {} won't end ({:?})", process.pid, process.reason),
         )),
-        Err(error) => Err(io::Error::other(error)),
     }
 }

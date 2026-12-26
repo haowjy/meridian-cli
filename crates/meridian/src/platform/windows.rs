@@ -2,8 +2,8 @@ use meridian_engine::windows_process::{Creation, null_stream};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
-use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -12,7 +12,8 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY, LocalFree, WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY, LocalFree,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -23,8 +24,9 @@ use windows_sys::Win32::Security::{
     TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
 };
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
 use windows_sys::Win32::System::Registry::{
@@ -32,8 +34,9 @@ use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS, GetCurrentProcess,
-    OpenProcessToken, TerminateProcess, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    GetCurrentProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
@@ -76,8 +79,6 @@ pub fn try_lock(file: &File) -> io::Result<bool> {
     Err(error)
 }
 
-/// Without asking to leave the caller's job: a worker may be inside one that nothing may leave,
-/// which isn't a spawn's and doesn't end with it.
 pub fn detach(
     image: &Path,
     args: &[OsString],
@@ -91,7 +92,9 @@ pub fn detach(
     start_apart(image, args, env, null_stream()?, log).map(drop)
 }
 
-/// Without this program's console, and not holding its directory open.
+/// Without this program's console, not holding its directory open, and outside its job: that of an ssh
+/// session or a terminal kills everything in it when it closes. A job may forbid leaving it, and then
+/// the program runs inside.
 fn start_apart(
     image: &Path,
     args: &[OsString],
@@ -102,16 +105,26 @@ fn start_apart(
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\"));
-    let creation = Creation {
+    let mut creation = Creation {
         program: image,
         args,
         env,
         cwd: Some(&root),
         stdio: [stdin, null_stream()?, stderr],
         job: None,
-        flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+        flags: DETACHED_PROCESS
+            | CREATE_NEW_PROCESS_GROUP
+            | CREATE_NO_WINDOW
+            | CREATE_BREAKAWAY_FROM_JOB,
     };
-    Ok(creation.create()?.process)
+    let created = match creation.create() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            creation.flags &= !CREATE_BREAKAWAY_FROM_JOB;
+            creation.create()?
+        }
+        created => created?,
+    };
+    Ok(created.process)
 }
 
 pub fn create_private(path: &Path) -> io::Result<File> {
@@ -230,17 +243,36 @@ impl OwnAccess {
     }
 }
 
-/// Tells a program file from another that takes its place: when it was made and written, and its size.
-pub type Identity = (u64, u64, u64);
+/// Tells a program file from another that takes its place. Not by its times: a file renamed to a name
+/// that was just freed gets the old one's.
+pub type Identity = (u64, u64);
 
 pub fn identity(path: &Path) -> io::Result<Identity> {
-    let found = std::fs::metadata(path)?;
-    let (made, written) = (found.creation_time(), found.last_write_time());
-    Ok((made, written, found.file_size()))
+    let file = File::open(path)?;
+    // SAFETY: `found` is plain data that the call fills in, and the handle is open.
+    let found = unsafe {
+        let mut found: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        check(GetFileInformationByHandle(file.as_raw_handle(), &mut found))?;
+        found
+    };
+    let index = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
+    Ok((found.dwVolumeSerialNumber.into(), index))
 }
 
+/// Where the file this process runs is by now: an install moves it aside.
 pub fn running_image() -> io::Result<PathBuf> {
-    std::env::current_exe()
+    let mut name = vec![0_u16; 32 << 10];
+    let mut length = name.len() as u32;
+    // SAFETY: the handle always names this process, and the buffer is as long as is said.
+    check(unsafe {
+        QueryFullProcessImageNameW(GetCurrentProcess(), 0, name.as_mut_ptr(), &mut length)
+    })?;
+    Ok(OsString::from_wide(&name[..length as usize]).into())
+}
+
+/// Windows has no such limit that a daemon would reach.
+pub fn raise_file_limit() -> io::Result<()> {
+    Ok(())
 }
 
 /// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
@@ -401,9 +433,13 @@ impl WorkerProcess {
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
     }
 
-    /// Kill it if it still runs.
+    /// Kill it if it still runs, and wait until it is gone, its lock included.
     pub fn end(self) {
+        const LIMIT_MS: u32 = 5000;
         // SAFETY: the handle is open.
-        unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+        unsafe {
+            TerminateProcess(self.0.as_raw_handle(), 1);
+            WaitForSingleObject(self.0.as_raw_handle(), LIMIT_MS);
+        }
     }
 }

@@ -4,17 +4,17 @@
 mod index;
 mod process;
 mod requests;
+mod room;
 mod state;
 mod thread;
 
 use crate::WorkerLock;
 use crate::image::Image;
-use crate::limits::refused;
 use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
 use crate::wire::{ClientResponse, Opening};
 use index::{Found, Index};
-use state::{Fact, ProcessEnd, State};
+use state::{Fact, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -23,8 +23,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 use thread::Thread;
-use tokio::sync::Notify;
-use tokio::task::{LocalSet, spawn_local};
+use tokio::sync::{Mutex, Notify};
+use tokio::task::{LocalSet, spawn_local, yield_now};
 use tokio::time::{interval, sleep};
 
 type Shared = Rc<RefCell<Thread>>;
@@ -46,6 +46,8 @@ struct Daemon {
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
     last_number: Cell<u64>,
+    /// Held by whoever reads a piece of a log, until everyone else has had a turn.
+    reading: Mutex<()>,
     stop: Notify,
 }
 
@@ -58,6 +60,9 @@ pub fn run(home: Home) -> io::Result<()> {
     let Some(_lock) = WorkerLock::try_acquire(&home.run("daemon.lock"))? else {
         return Ok(());
     };
+    if let Err(error) = platform::raise_file_limit() {
+        eprintln!("can't raise the limit on open files: {error}");
+    }
     let state = home.root.join("state");
     private_directory(&state)?;
     check_version(&state)?;
@@ -73,6 +78,7 @@ pub fn run(home: Home) -> io::Result<()> {
         index: index.clone(),
         threads: RefCell::default(),
         last_number: Cell::new(0),
+        reading: Mutex::default(),
         stop: Notify::new(),
         home,
     });
@@ -208,14 +214,11 @@ impl Daemon {
         threads.retain(|_, it| Rc::strong_count(it) > 1 || it.borrow().state.is_open());
     }
 
-    /// Reads only the threads that a killed or stopped daemon left open.
+    /// Reads only the journals of threads that a killed or stopped daemon left open. What their logs
+    /// have gained since is read once clients are answered.
     fn recover(self: &Rc<Self>) -> io::Result<()> {
         for found in self.index.open_threads()? {
-            let loaded = self.load(&found).and_then(|thread| match thread {
-                Some(thread) => thread.borrow_mut().catch_up(),
-                None => Ok(()),
-            });
-            if let Err(error) = loaded {
+            if let Err(error) = self.load(&found) {
                 eprintln!("can't read {}: {error}", found.handle);
             }
         }
@@ -226,34 +229,26 @@ impl Daemon {
             self.mark_cancelled(&covers.unwrap_or_default());
         }
         for thread in threads {
-            let end = thread.borrow().state.ended.clone();
-            match end {
-                None => drop(spawn_local(self.clone().supervise(thread.clone(), None))),
-                Some(end) if end.unread && !thread.borrow().state.unreadable => {
-                    let end = ProcessEnd {
-                        unread: false,
-                        ..end
-                    };
-                    thread.borrow_mut().end_process(end)?;
-                }
-                Some(_) => {}
+            if thread.borrow().state.process.ended.is_none() {
+                thread.borrow_mut().behind = true;
+                spawn_local(self.clone().supervise(thread, None));
+            } else {
+                self.review(&thread)?;
             }
-            self.review(&thread)?;
         }
         self.complete_cancels()?;
         self.forget_closed();
         Ok(())
     }
 
-    /// The running spawns whose reports a thread waits for. One that only a newer Meridian can read
-    /// holds nobody up.
+    /// The running spawns whose reports a thread waits for.
     fn holding(&self, handle: &str) -> Vec<String> {
         let mut holding = Vec::new();
         for thread in self.threads.borrow().values() {
             let thread = thread.borrow();
             let prompt = thread.state.open_prompt();
             let holds = prompt.is_some_and(|it| State::owed_to(it).any(|to| to == handle));
-            if holds && !thread.state.unreadable {
+            if holds {
                 holding.push(thread.handle.clone());
             }
         }
@@ -272,10 +267,8 @@ impl Daemon {
                 return Ok(());
             };
             let ending = thread.state.ending(&holding);
-            if ending.is_some() || thread.state.unreadable {
-                askers.extend(State::owed_to(prompt).map(str::to_owned));
-            }
             if let Some((outcome, reason)) = ending {
+                askers.extend(State::owed_to(prompt).map(str::to_owned));
                 thread.record(vec![Fact::PromptEnded {
                     outcome,
                     reason,
@@ -290,9 +283,14 @@ impl Daemon {
         Ok(())
     }
 
-    /// Take in what its log gained, and what follows from that.
-    fn take_in(&self, thread: &Shared) -> io::Result<()> {
+    /// Take in a piece of what its log gained and, once there is no more, what follows from it.
+    async fn take_in(&self, thread: &Shared) -> io::Result<()> {
+        let _reading = self.reading.lock().await;
         thread.borrow_mut().read_log()?;
+        if thread.borrow().behind {
+            yield_now().await;
+            return Ok(());
+        }
         self.review(thread)
     }
 
@@ -303,10 +301,10 @@ impl Daemon {
                 continue;
             };
             let mut thread = thread.borrow_mut();
-            if thread.state.proc_num == *proc_num && thread.state.ended.is_none() {
-                thread.state.cancelling = true;
+            if thread.state.process.proc_num == *proc_num && thread.state.process.ended.is_none() {
+                thread.state.process.cancelling = true;
                 // One whose CLI was never let start is simply given up.
-                thread.given_up |= thread.state.authorized.is_none();
+                thread.given_up |= !thread.state.process.authorized;
                 thread.wake();
             }
         }
@@ -322,7 +320,7 @@ impl Daemon {
                 let covered = self.threads.borrow().get(handle).cloned();
                 covered.is_some_and(|covered| {
                     let covered = &covered.borrow().state;
-                    covered.proc_num == *proc_num && covered.ended.is_none()
+                    covered.process.proc_num == *proc_num && covered.process.ended.is_none()
                 })
             };
             if !covers.iter().any(runs) {
@@ -364,10 +362,4 @@ fn refusal(error: &io::Error) -> ClientResponse {
     ClientResponse::Error {
         message: error.to_string(),
     }
-}
-
-fn runs_an_older_build() -> io::Error {
-    refused(
-        "this spawn runs an older Meridian, which can't do that. It can be cancelled, or continued once it has ended",
-    )
 }
