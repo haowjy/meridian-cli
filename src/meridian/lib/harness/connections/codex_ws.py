@@ -39,7 +39,6 @@ from meridian.lib.harness.codex_rollout import (
 )
 from meridian.lib.harness.codex_tool_hook import check_hooks_list
 from meridian.lib.harness.connections.base import (
-    MAX_HARNESS_MESSAGE_BYTES,
     AutoAcceptHandler,
     ConnectionCapabilities,
     ConnectionConfig,
@@ -648,7 +647,9 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                 raise self._startup_exit_exception()
 
             try:
-                return await websockets.connect(ws_url, max_size=MAX_HARNESS_MESSAGE_BYTES)
+                # No size limit: Codex sends pasted and generated images inline, and one
+                # message over a limit closes the connection for the rest of the session.
+                return await websockets.connect(ws_url, max_size=None)
             except Exception as exc:
                 last_error = exc
                 await asyncio.sleep(0.1)
@@ -1360,7 +1361,9 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         turns fine.
         """
         thread_id = self._require_thread_id("bootstrap_turn")
-        prompt = bootstrap_turn_prompt(agent_name)
+        config = self._config
+        chat_id = config.child_env.get("MERIDIAN_CHAT_ID") if config is not None else None
+        prompt = bootstrap_turn_prompt(agent_name, chat_id)
         await self._request(
             "turn/start",
             {

@@ -34,8 +34,10 @@ Meridian handles that by sending a minimal bootstrap turn, then waiting until:
 1. the Codex rollout file contains a matching `session_meta` entry for the project cwd;
 2. the observer receives `turn/completed` for that bootstrap turn.
 
-The bootstrap turn text is `Meridian started (agent: reviewer)` when an agent profile is active, otherwise
-`Meridian started`.
+The bootstrap turn text is `Meridian started (agent: reviewer, chat: c123)`; the agent is left out when
+no profile is active. Codex names an untitled thread after its first message, so the line is also what the
+TUI's `thread-name` status-line item shows. Codex's status line takes only built-in items, so this is the
+only way to put the chat ID there. A fork keeps its source's first line, and with it the source's chat ID.
 
 This bootstrap is intentionally small and deterministic. Meridian does **not** temporarily override Codex model/reasoning defaults for the bootstrap turn. The session should preserve Codex's own default or last-used settings.
 

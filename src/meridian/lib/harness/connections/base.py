@@ -23,7 +23,6 @@ if TYPE_CHECKING:
     from meridian.lib.streaming.drain_coordinator import DrainPlan
     from meridian.lib.streaming.drain_plan_factory import DrainPlanContext
 
-MAX_HARNESS_MESSAGE_BYTES: Final[int] = 10 * 1024 * 1024
 
 MAX_INITIAL_PROMPT_BYTES: Final[int] = 10 * 1024 * 1024
 
@@ -479,7 +478,6 @@ class HarnessConnection(Generic[SpecT], ABC):
 
 
 __all__ = [
-    "MAX_HARNESS_MESSAGE_BYTES",
     "MAX_INITIAL_PROMPT_BYTES",
     "RUNTIME_REQUEST_CANCELLED",
     "RUNTIME_REQUEST_CLOSED",
