@@ -1,9 +1,16 @@
 //! Starts one coding CLI, records it, contains it, and after a crash proves the old one is gone
 //! before the same conversation opens again. Depends on nothing else of Meridian's.
 //!
+//! [`core`] and the adapters drive a CLI that runs, and do no I/O.
+//!
 //! Two promises: no CLI runs without a record of it, and no conversation is opened while an old CLI
 //! may still write to it.
 
+pub mod adapter;
+pub mod claude;
+pub mod codex;
+pub mod core;
+pub mod events;
 mod platform;
 mod record;
 mod resolve;

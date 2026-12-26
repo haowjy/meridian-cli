@@ -1,9 +1,33 @@
 # meridian-engine
 
-Starts one coding CLI, records it, and after its program dies makes sure it is gone before the same
+Starts one coding CLI, drives it, and after its program dies makes sure it is gone before the same
 conversation opens again. It depends on nothing of Meridian's, because Meridian Flow's runner will
-use it too. Only `crates/meridian` uses it yet, in its worker. Design: "Starting and cleaning up a CLI" in the Rust rewrite's
-`engine.md`.
+use it too. Only `crates/meridian` uses it yet, in its worker. Design: the Rust rewrite's
+`engine.md` and `harness-adapters.md`.
+
+## Driving it
+
+`core.rs` decides, `claude.rs` and `codex.rs` translate, and neither does I/O: the host feeds
+`core::Engine` lines, commands and a clock, and carries out what each step returns.
+
+- **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
+  write is a message that may be sent twice.
+- **Record the step's events, not the adapter's.** The core adds the Stop's ID and the text so far.
+- **Only the adapter says a message can no longer start.** The core can't settle it at a turn's end:
+  Claude starts it as its next turn, and Codex may refuse it only after `turn/completed`, which means it
+  can be sent again.
+- **A message that starts a turn goes to Claude as `priority: "later"`**, or a turn Claude starts by itself
+  in between would take it.
+- **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise.
+- **Only a result known to mean success completes a turn.** Claude sets `is_error` on some good reports;
+  `outcome` in `claude.rs` says which.
+- **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
+- **An event's preview is scrubbed** of what names the account. Never report a line another way.
+
+`tests/core_and_adapters.rs` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
+one when a CLI's protocol changes instead of editing an old one.
+
+## Starting and cleaning up
 
 - **An attempt's file is permanent.** `record.rs` links one file into place, a CLI's record or a
   cleanup's claim. Never replace, delete or write to it: a child held up for an hour still has to

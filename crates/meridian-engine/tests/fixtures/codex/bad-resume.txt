@@ -1,0 +1,6 @@
+> {"id": "engine:initialize", "jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {"experimentalApi": true}, "clientInfo": {"name": "meridian-engine", "version": "0.0.0"}}}
+< {"id": "engine:initialize", "result": {"userAgent": "meridian-engine/0.180.0"}}
+> {"jsonrpc": "2.0", "method": "initialized", "params": {}}
+> {"id": "engine:thread", "jsonrpc": "2.0", "method": "thread/resume", "params": {"cwd": "/work", "excludeTurns": true, "model": "gpt-5.6-luna", "threadId": "01a299dc-ae1b-7023-ab67-bcb8ff300c0f"}}
+< {"error": {"code": -32600, "message": "no rollout found for thread id 01a299dc-ae1b-7023-ab67-bcb8ff300c0f"}, "id": "engine:thread"}
+!exit Some(0)
