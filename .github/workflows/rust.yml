@@ -7,12 +7,16 @@ on:
       - Cargo.lock
       - crates/meridian/**
       - crates/meridian-engine/**
+      - crates/meridian-sync/**.md
       - specs/**
+      - tools/ci/**
+      - AGENTS.md
+      - .context/**
       - .github/workflows/rust.yml
   workflow_dispatch:
 
 jobs:
-  quint:
+  checks:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -20,17 +24,28 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # check-context compares with the base branch, and check-specs with the last approval.
+          fetch-depth: 0
 
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: 22
 
-      - name: Check the model's types
-        run: npx --yes @informalsystems/quint@0.35.1 typecheck specs/worker_scenarios.qnt
+      - name: Test the checks
+        run: node --test tools/ci/test/*.test.mjs
 
-      - name: Run the model's scenarios
-        run: npx --yes @informalsystems/quint@0.35.1 test specs/worker_scenarios.qnt --max-samples=1
+      - name: Check crate and module boundaries
+        run: node tools/ci/check-layers.mjs
+
+      - name: Check the guides' links and names
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node tools/ci/check-context.mjs ${BASE_REF:+--base "origin/$BASE_REF"}
+
+      - name: Check the models against the code
+        run: node tools/ci/check-specs.mjs --all
 
   engine:
     strategy:

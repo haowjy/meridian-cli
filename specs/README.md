@@ -1,6 +1,19 @@
 # Rust worker contract model
 
-This model checks Step 2 before the wire is implemented. Run it from the
+`worker_protocol.spec.json` ties the model to the Rust it describes. It names the functions and
+types of the engine's core and the daemon's state, and records a hash of each and of the model.
+`check-specs` fails when either changed since, comments and formatting aside, and runs the model:
+
+```sh
+node tools/ci/check-specs.mjs --all      # what CI runs; without --all, only models the branch touches
+node tools/ci/spec-approve.mjs worker_protocol --no-verify
+```
+
+When it fails, compare the model with the code and change the one that is wrong. Only then approve:
+that records that you compared them. Without `--no-verify` the approval also checks every history of
+the first few steps with Apalache, which takes minutes and needs Java; so does `check-specs --verify`.
+
+This model checks Step 2 before the wire is implemented. To run it by hand, from the
 repository root with Quint 0.35.1:
 
 ```sh
