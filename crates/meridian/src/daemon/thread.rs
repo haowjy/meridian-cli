@@ -1,164 +1,130 @@
-//! One thread: its journal, which is its record, and what its process's log says beyond that.
+//! One thread on disk: its journal, which is its record, its answers, and its process's log.
 
+use super::index::{Index, Summary};
+use super::state::{
+    Answer, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, Prompt, RequestRecord, State,
+};
 use crate::platform::create_private;
-use crate::wire::{CommandKind, LogEvent, LogLine, Status, ThreadState, WorkerCommand, now_ms};
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use crate::transport::error;
+use crate::wire::{Cursor, LogEvent, LogLine, Status, ThreadState, now_ms};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use tokio::sync::Notify;
 
-/// What the daemon itself decides, as opposed to what it learns from a log.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "type")]
-pub enum Fact {
-    #[serde(rename = "thread.created")]
-    ThreadCreated { handle: String },
-    #[serde(rename = "attempt.started")]
-    AttemptStarted {
-        proc_num: u32,
-        attempt_id: String,
-        prompt: String,
-        program: PathBuf,
-        args: Vec<String>,
-        cwd: PathBuf,
-    },
-    /// From here on a CLI may be running.
-    #[serde(rename = "cli.authorized")]
-    CliAuthorized,
-    #[serde(rename = "attempt.ended")]
-    AttemptEnded {
-        error: Option<String>,
-        /// Its log has more, for a newer Meridian to read.
-        unread: bool,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum JournalEvent {
-    Decided(Fact),
-    /// Copied from this line of the process's log.
-    Logged {
-        line: u64,
-        event: LogEvent,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct JournalLine {
-    ts_ms: u64,
-    #[serde(flatten)]
-    event: JournalEvent,
-}
-
-/// What the process's log says, as far as it was read.
-#[derive(Debug, Default)]
-pub struct LogView {
-    pub begun: bool,
-    pub unreadable: bool,
-    taken: HashSet<u64>,
-    native_id: Option<String>,
-    /// The turn that runs, and whether it is the prompt's: a CLI may start one by itself.
-    turn: Option<bool>,
-    text: String,
-    outcome: Option<(Status, Option<String>)>,
-    exit_code: Option<i32>,
-}
-
-#[derive(Default)]
 pub struct Thread {
-    directory: PathBuf,
+    pub number: u64,
     pub handle: String,
-    pub proc_num: u32,
-    pub attempt_id: String,
-    prompt: String,
-    pub authorized: bool,
-    pub ended: bool,
-    ending_error: Option<String>,
-    pub log: LogView,
-    /// How far into the log `log` goes, and the last line of it the journal has.
-    log_offset: u64,
-    journaled_line: u64,
+    directory: PathBuf,
+    project: String,
+    index: Rc<Index>,
+    marked_open: bool,
+    journal_length: u64,
+    pub state: State,
 
     /// No worker is let in any more.
     pub given_up: bool,
     /// Wakes the task that serves the worker's connection. A new connection replaces it.
     pub connection: Option<Rc<Notify>>,
-    pub disconnected: Rc<Notify>,
     pub changed: Rc<Notify>,
 }
 
-const START: u64 = 1;
-const PROMPT: u64 = 2;
-const CLOSE: u64 = 3;
-
 impl Thread {
-    pub fn create(directory: PathBuf, handle: String, attempt: Fact) -> io::Result<Self> {
-        fs::create_dir_all(directory.join("procs"))?;
-        create_private(&directory.join("journal.jsonl"))?;
-        let mut thread = Self {
-            directory,
-            handle: handle.clone(),
-            ..Self::default()
-        };
-        thread.record(Fact::ThreadCreated { handle })?;
-        thread.record(attempt)?;
-        Ok(thread)
+    /// Not on disk until its first entry is.
+    pub fn new(project_directory: &Path, project: &str, number: u64, index: Rc<Index>) -> Self {
+        let handle = format!("p{number}");
+        Self {
+            number,
+            directory: project_directory.join("threads").join(&handle),
+            handle,
+            project: project.to_owned(),
+            index,
+            marked_open: false,
+            journal_length: 0,
+            state: State::default(),
+            given_up: false,
+            connection: None,
+            changed: Rc::default(),
+        }
     }
 
-    /// `None` when the daemon was killed before it had accepted the spawn.
-    pub fn load(directory: PathBuf, handle: String) -> io::Result<Option<Self>> {
-        let path = directory.join("journal.jsonl");
-        let mut journal = match fs::read(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+    /// Read its journal, and index what it gained since `indexed`. `None` when the daemon was killed
+    /// before it had accepted the spawn.
+    pub fn load(mut self, indexed: u64) -> io::Result<Option<Self>> {
+        let path = self.journal_path();
+        let journal = match fs::read(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             journal => journal?,
         };
         let newline = journal.iter().rposition(|byte| *byte == b'\n');
         let whole = newline.map_or(0, |at| at + 1);
         if whole < journal.len() {
             // A daemon was killed while it wrote this line, so before it acted on it.
-            OpenOptions::new()
-                .write(true)
-                .open(&path)?
-                .set_len(whole as u64)?;
-            journal.truncate(whole);
+            let file = OpenOptions::new().write(true).open(&path)?;
+            file.set_len(whole as u64)?;
         }
-        let mut thread = Self {
-            directory,
-            handle,
-            ..Self::default()
-        };
-        let mut unread = false;
-        for line in journal.split_inclusive(|byte| *byte == b'\n') {
-            let line: JournalLine = serde_json::from_slice(line)?;
-            unread |= matches!(
-                line.event,
-                JournalEvent::Decided(Fact::AttemptEnded { unread: true, .. })
-            );
-            thread.apply(line.event);
+        let mut requests = Vec::new();
+        for line in journal[..whole].split_inclusive(|byte| *byte == b'\n') {
+            let entry: Entry = serde_json::from_slice(line)?;
+            if self.journal_length >= indexed {
+                requests.extend(entry.request.clone());
+            }
+            self.journal_length += line.len() as u64;
+            self.state.apply(entry);
         }
-        if !thread.ended || unread || thread.log.turn.is_some() {
-            // The journal lacks the commands taken and the text of a turn that has no end.
-            thread.log = LogView::default();
-            thread.read_log()?;
+        self.summarize(&requests)?;
+        Ok((whole > 0).then_some(self))
+    }
+
+    /// Read on where the last daemon stopped, with a running turn's text from its start.
+    pub fn catch_up(&mut self) -> io::Result<()> {
+        if let Some(turn) = &self.state.turn {
+            let from = turn.started;
+            let mut log = LogReader::open(&self.log_path(), from.offset)?;
+            while log.offset < self.state.read.offset
+                && let Some(line) = log.next()?
+            {
+                if let Ok(line) = serde_json::from_slice::<LogLine>(line)
+                    && matches!(
+                        line.event,
+                        LogEvent::Stream { .. } | LogEvent::ToolStart { .. }
+                    )
+                {
+                    self.state.see(line.event, line.ts_ms);
+                }
+            }
         }
-        Ok((thread.proc_num > 0).then_some(thread))
+        // Perhaps this daemon knows what stopped the last one.
+        self.state.unreadable = false;
+        self.read_log()
+    }
+
+    fn journal_path(&self) -> PathBuf {
+        self.directory.join("journal.jsonl")
     }
 
     pub fn log_path(&self) -> PathBuf {
-        self.process_file("log")
+        self.process_file(self.state.proc_num, "log")
     }
 
     pub fn record_path(&self) -> PathBuf {
-        self.process_file("pid")
+        self.process_file(self.state.proc_num, "pid")
     }
 
-    fn process_file(&self, extension: &str) -> PathBuf {
-        let name = format!("{}.{extension}", self.proc_num);
+    pub fn process_file(&self, proc_num: u32, extension: &str) -> PathBuf {
+        let name = format!("{proc_num}.{extension}");
         self.directory.join("procs").join(name)
+    }
+
+    /// Never one that a power loss left a file of.
+    pub fn next_process(&self) -> u32 {
+        let used = |number: &u32| {
+            let exists = |extension| self.process_file(*number, extension).exists();
+            exists("log") || exists("pid")
+        };
+        let mut numbers = self.state.proc_num + 1..;
+        numbers.find(|it| !used(it)).expect("there is a next one")
     }
 
     pub fn is_connected_by(&self, connection: &Rc<Notify>) -> bool {
@@ -167,185 +133,352 @@ impl Thread {
     }
 
     /// On disk first, then in effect.
-    pub fn record(&mut self, fact: Fact) -> io::Result<()> {
-        self.journal(JournalEvent::Decided(fact))
+    pub fn record(&mut self, facts: Vec<Fact>) -> io::Result<()> {
+        self.append(None, None, facts)
     }
 
-    fn journal(&mut self, event: JournalEvent) -> io::Result<()> {
-        let line = JournalLine {
+    /// The effect of a client's request, which its answer is kept with.
+    pub fn record_request(
+        &mut self,
+        facts: Vec<Fact>,
+        request: Option<RequestRecord>,
+    ) -> io::Result<()> {
+        self.append(None, request, facts)
+    }
+
+    fn append(
+        &mut self,
+        log: Option<Position>,
+        request: Option<RequestRecord>,
+        facts: Vec<Fact>,
+    ) -> io::Result<()> {
+        if !self.marked_open {
+            self.index.mark_open(self.number, &self.project)?;
+            self.marked_open = true;
+        }
+        if self.journal_length == 0 {
+            fs::create_dir_all(self.directory.join("procs"))?;
+            match create_private(&self.journal_path()) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
+            }
+        }
+        let entry = Entry {
             ts_ms: now_ms(),
-            event,
+            log,
+            request,
+            facts,
         };
-        append_line(&self.directory.join("journal.jsonl"), &line)?;
-        self.apply(line.event);
-        self.changed.notify_waiters();
+        self.journal_length = append_line(&self.journal_path(), &entry)?;
+        let requests: Vec<_> = entry.request.clone().into_iter().collect();
+        self.state.apply(entry);
+        if let Err(error) = self.summarize(&requests) {
+            // It stays marked as open there, so the next start reads it again.
+            eprintln!("can't index {}: {error}", self.handle);
+        }
+        self.wake();
         Ok(())
     }
 
-    fn apply(&mut self, event: JournalEvent) {
-        match event {
-            JournalEvent::Decided(Fact::ThreadCreated { .. }) => {}
-            JournalEvent::Decided(Fact::AttemptStarted {
-                proc_num,
-                attempt_id,
-                prompt,
-                ..
-            }) => {
-                self.proc_num = proc_num;
-                self.attempt_id = attempt_id;
-                self.prompt = prompt;
-            }
-            JournalEvent::Decided(Fact::CliAuthorized) => self.authorized = true,
-            JournalEvent::Decided(Fact::AttemptEnded { error, unread }) => {
-                self.ended = true;
-                self.ending_error = error;
-                self.log.unreadable = unread;
-            }
-            JournalEvent::Logged { line, event } => {
-                self.journaled_line = line;
-                self.see(event);
-            }
+    /// Whoever waits for it, watches it or serves its worker looks at it again.
+    pub fn wake(&self) {
+        self.changed.notify_waiters();
+        if let Some(connection) = &self.connection {
+            connection.notify_one();
         }
+    }
+
+    fn summarize(&mut self, requests: &[RequestRecord]) -> io::Result<()> {
+        let state = &self.state;
+        let prompt = state.prompts.last();
+        let status = prompt.map_or(Status::Failed, |prompt| state.status(prompt));
+        let status = serde_json::json!(status);
+        let recipe = state.recipe.as_ref();
+        let open = self.journal_length > 0 && state.is_open();
+        self.index.update(
+            &Summary {
+                number: self.number,
+                project: &self.project,
+                parent: state.parent.as_deref(),
+                status: status.as_str().unwrap_or_default(),
+                harness: recipe.map(|it| it.harness.as_str()),
+                model: recipe.and_then(|it| it.model.as_deref()),
+                open,
+                journal_offset: self.journal_length,
+                created_ms: state.created_ms,
+                updated_ms: state.updated_ms,
+                exit_code: state.exit.code,
+                exit_signal: state.exit.signal,
+            },
+            requests,
+        )?;
+        self.marked_open = open;
+        Ok(())
     }
 
     /// Take in the whole lines the log has gained, and copy to the journal what it should keep.
     pub fn read_log(&mut self) -> io::Result<()> {
-        let mut log = match File::open(self.log_path()) {
+        if self.state.unreadable {
+            return Ok(());
+        }
+        let mut log = match LogReader::open(&self.log_path(), self.state.read.offset) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             log => log?,
         };
-        log.seek(SeekFrom::Start(self.log_offset))?;
-        let mut log = BufReader::new(log);
-        let mut bytes = Vec::new();
-        while !self.log.unreadable && log.read_until(b'\n', &mut bytes)? > 0 {
-            if !bytes.ends_with(b"\n") {
+        let before = self.state.read;
+        while let Some(line) = log.next()? {
+            let parsed = serde_json::from_slice::<LogLine>(line);
+            let known = parsed.ok().filter(|line| {
+                let unknown = matches!(line.event, LogEvent::Unknown);
+                !(unknown && line.required)
+            });
+            let Some(line) = known else {
+                self.state.unreadable = true;
                 break;
-            }
-            match serde_json::from_slice::<LogLine>(&bytes) {
-                Ok(LogLine {
-                    required: false,
-                    event: LogEvent::Unknown,
-                    ..
-                }) => {}
-                Err(_)
-                | Ok(LogLine {
-                    event: LogEvent::Unknown,
-                    ..
-                }) => {
-                    self.log.unreadable = true;
-                    break;
+            };
+            let mut position = Position {
+                line: line.line,
+                offset: log.offset,
+                taken: self.state.read.taken,
+            };
+            match line.event {
+                LogEvent::CommandTaken { seq, .. } => {
+                    position.taken = position.taken.max(seq);
+                    self.state.advance(position);
                 }
-                Ok(LogLine { line, event, .. }) => {
-                    let keep = matches!(
-                        event,
-                        LogEvent::NativeBound { .. }
-                            | LogEvent::TurnStarted { .. }
-                            | LogEvent::TurnCompleted { .. }
-                            | LogEvent::TurnCancelled
-                            | LogEvent::TurnError { .. }
-                            | LogEvent::HarnessExited { .. }
-                    );
-                    if keep && line > self.journaled_line {
-                        self.journal(JournalEvent::Logged { line, event })?;
-                    } else {
-                        self.see(event);
+                event
+                    if !event.is_required() || matches!(event, LogEvent::WorkerStarted { .. }) =>
+                {
+                    self.state.advance(position);
+                    self.state.see(event, line.ts_ms);
+                }
+                mut event => {
+                    let mut facts = Vec::new();
+                    let (text, unfinished) = match &mut event {
+                        LogEvent::TurnCompleted { text } => (std::mem::take(text), false),
+                        LogEvent::TurnCancelled { text, .. } | LogEvent::TurnError { text, .. } => {
+                            (std::mem::take(text), true)
+                        }
+                        _ => Default::default(),
+                    };
+                    if event.ends_turn() {
+                        facts.extend(self.save_answer(text, unfinished)?.map(Fact::Answer));
                     }
+                    facts.push(Fact::Log { event });
+                    self.append(Some(position), None, facts)?;
                 }
             }
-            self.log_offset += bytes.len() as u64;
-            bytes.clear();
         }
-        self.changed.notify_waiters();
+        // Whoever looks because of this looks at the log again, so not when nothing was new.
+        if self.state.read != before || self.state.unreadable {
+            self.changed.notify_waiters();
+        }
         Ok(())
     }
 
-    fn see(&mut self, event: LogEvent) {
-        let prompt = self.command_id(PROMPT);
-        let log = &mut self.log;
-        // A CLI that didn't start fails its prompt without a turn.
-        let mut end_turn = |status, error| {
-            if log.turn.take().unwrap_or(log.outcome.is_none()) {
-                log.outcome = Some((status, error));
-            }
+    /// Whole on disk before the journal names it. After a crash in between it is written again.
+    fn save_answer(&mut self, text: String, unfinished: bool) -> io::Result<Option<Answer>> {
+        let Some(turn) = &self.state.turn else {
+            return Ok(None);
         };
-        match event {
-            LogEvent::WorkerStarted { .. } => log.begun = true,
-            LogEvent::CommandTaken { seq, .. } => drop(log.taken.insert(seq)),
-            LogEvent::NativeBound { native_id } => log.native_id = Some(native_id),
-            LogEvent::TurnStarted { message_ids } => {
-                log.turn = Some(message_ids.contains(&prompt));
-                log.text.clear();
+        let text = if text.is_empty() { &turn.text } else { &text };
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let file = format!("{}-{}.md", self.state.proc_num, self.state.turns);
+        write_whole(&self.directory.join("answers"), &file, text.as_bytes())?;
+        Ok(Some(Answer {
+            file,
+            message_ids: self.state.carried(),
+            unfinished,
+            worked: self.state.worked,
+        }))
+    }
+
+    /// Its CLI is proved gone and its log was read to the end.
+    pub fn end_process(&mut self, end: ProcessEnd) -> io::Result<()> {
+        let mut facts = Vec::new();
+        if !end.unread {
+            facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
+        }
+        facts.push(Fact::ProcessEnded(end));
+        self.record(facts)
+    }
+
+    fn read_answer(&self, answer: &Answer) -> io::Result<String> {
+        fs::read_to_string(self.directory.join("answers").join(&answer.file))
+    }
+
+    /// The answer to the latest request, then each later one that followed work, whole. Every other
+    /// reply gets a line that says where it is.
+    fn report(&self, prompt: &Prompt) -> io::Result<String> {
+        let finished = prompt.answers.iter().filter(|answer| !answer.unfinished);
+        let finished: Vec<_> = finished.collect();
+        let main = finished.iter().rposition(|it| !it.message_ids.is_empty());
+        let mut whole = Vec::new();
+        let mut others = Vec::new();
+        for (at, answer) in finished.into_iter().enumerate() {
+            if main.is_none_or(|main| at == main || (at > main && answer.worked)) {
+                whole.push(self.read_answer(answer)?);
+            } else {
+                let path = self.directory.join("answers").join(&answer.file);
+                others.push(format!("(Another reply: {})", path.display()));
             }
-            LogEvent::Stream { text } => log.text += &text,
-            LogEvent::TurnCompleted { text } => {
-                end_turn(Status::Ok, None);
-                log.text = text;
-            }
-            LogEvent::TurnCancelled => end_turn(Status::Cancelled, None),
-            LogEvent::TurnError { reason } => end_turn(Status::Failed, Some(reason)),
-            LogEvent::HarnessExited { code, .. } => log.exit_code = code,
-            LogEvent::Unknown => {}
+        }
+        let declined = prompt.declined.iter();
+        others.extend(declined.map(|what| format!("(Permission declined: {what})")));
+        let running = prompt.running.iter();
+        others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
+        if !others.is_empty() {
+            whole.push(others.join("\n"));
+        }
+        Ok(whole.join("\n\n"))
+    }
+
+    /// The text of a turn that hasn't finished, or never did.
+    fn unfinished_text(&self, prompt: &Prompt) -> io::Result<String> {
+        match (&self.state.turn, prompt.answers.last()) {
+            (Some(turn), _) if prompt.outcome.is_none() => Ok(turn.text.clone()),
+            (_, Some(answer)) if answer.unfinished => self.read_answer(answer),
+            _ => Ok(String::new()),
         }
     }
 
-    fn command_id(&self, seq: u64) -> String {
-        format!("{}.{seq}", self.attempt_id)
-    }
-
-    /// The first command after `sent` that the log doesn't show as taken. They follow from the
-    /// journal and the log alone, so a restarted daemon sends the same ones.
-    pub fn next_command(&self, sent: u64) -> Option<WorkerCommand> {
-        let last = if self.log.outcome.is_some() {
-            CLOSE
-        } else {
-            PROMPT
-        };
-        let seq = (sent + 1..=last).find(|seq| !self.log.taken.contains(seq))?;
-        let kind = match seq {
-            START => CommandKind::Start,
-            PROMPT => CommandKind::Message {
-                text: self.prompt.clone(),
-                may_join: true,
-            },
-            _ => CommandKind::Close,
-        };
-        let id = self.command_id(seq);
-        Some(WorkerCommand { id, seq, kind })
-    }
-
-    pub fn state(&self) -> ThreadState {
-        let log = &self.log;
-        let (status, error) = match &log.outcome {
-            _ if log.unreadable => (Status::NeedsUpgrade, None),
-            Some(outcome) => outcome.clone(),
-            None if self.ended => {
-                let error = self.ending_error.clone();
-                let error = error.unwrap_or_else(|| "interrupted".to_owned());
-                (Status::Failed, Some(error))
+    /// What to tell an agent whose last turn was cut off, before anything else.
+    pub fn notice(&self, leftovers: &ProcessEnd) -> io::Result<Option<String>> {
+        let mut parts = Vec::new();
+        if let Some(prompt) = self.state.prompts.last() {
+            let text = self.unfinished_text(prompt)?;
+            let interrupted = prompt.messages.iter().any(|message| {
+                matches!(
+                    message.state,
+                    MessageState::Failed(_) | MessageState::Unknown
+                )
+            });
+            let cut_off = match prompt.outcome {
+                Some((Outcome::Cancelled, _)) => true,
+                Some((Outcome::Failed, _)) => interrupted,
+                _ => false,
+            };
+            if cut_off {
+                parts.push("Your last turn was cut off before it finished.".to_owned());
             }
-            None if log.turn.is_some() => (Status::Running, None),
-            None => (Status::Starting, None),
-        };
-        ThreadState {
+            if !text.is_empty() {
+                parts.push(format!("You had written this much of it:\n\n{text}"));
+            }
+        }
+        if !leftovers.leftovers.is_empty() {
+            let mut part =
+                "Commands you had started still run and may still change files. Look before you edit:"
+                    .to_owned();
+            for process in &leftovers.leftovers {
+                part += &format!("\n- {} (PID {})", process.name, process.pid);
+            }
+            if leftovers.leftovers_may_be_incomplete {
+                part += "\nThere may be others.";
+            }
+            parts.push(part);
+        } else if leftovers.leftovers_may_be_incomplete && !parts.is_empty() {
+            parts.push("Commands you had started may still run.".to_owned());
+        }
+        let text = format!("[Meridian] {}", parts.join("\n\n"));
+        Ok((!parts.is_empty()).then_some(text))
+    }
+
+    /// One prompt, the latest unless it is named, and `holding` the spawns it waits for.
+    pub fn describe(&self, prompt: Option<&str>, holding: Vec<String>) -> io::Result<ThreadState> {
+        let state = &self.state;
+        let mut prompts = state.prompts.iter().rev();
+        let found = prompts.find(|it| prompt.is_none_or(|id| it.id == id));
+        let found = found.ok_or_else(|| {
+            let problem = format!("{} has no prompt {}", self.handle, prompt.unwrap_or("yet"));
+            error(io::ErrorKind::NotFound, problem)
+        })?;
+        let recipe = state.recipe.as_ref();
+        let ended = state.ended.as_ref();
+        let settled = found.outcome.is_some();
+        Ok(ThreadState {
             handle: self.handle.clone(),
-            status,
-            ended: self.ended,
-            proc_num: self.proc_num,
-            native_id: log.native_id.clone(),
-            last_text: log.text.clone(),
-            exit_code: log.exit_code,
-            error,
-        }
+            parent: state.parent.clone(),
+            harness: recipe.map_or(String::new(), |it| it.harness.clone()),
+            model: recipe.and_then(|it| it.model.clone()),
+            native_id: state.native_id.clone(),
+            prompt: found.id.clone(),
+            status: state.status(found),
+            reason: found
+                .outcome
+                .as_ref()
+                .and_then(|(_, reason)| reason.clone()),
+            report: match settled {
+                true => self.report(found)?,
+                false => String::new(),
+            },
+            unfinished_text: self.unfinished_text(found)?,
+            ended: ended.is_some(),
+            exit_code: state.exit.code,
+            exit_signal: state.exit.signal,
+            permissions: state.permissions.clone(),
+            waiting_for: if settled { Vec::new() } else { holding },
+            undelivered: State::undelivered(found),
+            leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
+            leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
+            cursor: Cursor {
+                proc_num: state.proc_num,
+                line: state.read.line,
+            },
+        })
     }
 }
 
-/// Whole or not at all: half a line on a full disk is cut off again.
-fn append_line(path: &Path, value: &impl Serialize) -> io::Result<()> {
+/// The whole lines of a log, from a byte on. The last may be half written, and is then left alone.
+pub struct LogReader {
+    log: BufReader<File>,
+    line: Vec<u8>,
+    pub offset: u64,
+}
+
+impl LogReader {
+    pub fn open(path: &Path, offset: u64) -> io::Result<Self> {
+        let mut log = File::open(path)?;
+        log.seek(SeekFrom::Start(offset))?;
+        Ok(Self {
+            log: BufReader::new(log),
+            line: Vec::new(),
+            offset,
+        })
+    }
+
+    pub fn next(&mut self) -> io::Result<Option<&[u8]>> {
+        if self.line.ends_with(b"\n") {
+            self.line.clear();
+        }
+        self.log.read_until(b'\n', &mut self.line)?;
+        if !self.line.ends_with(b"\n") {
+            return Ok(None);
+        }
+        self.offset += self.line.len() as u64;
+        Ok(Some(&self.line))
+    }
+}
+
+/// Create the file whole, or leave an equal one.
+pub fn write_whole(directory: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(directory)?;
+    let temporary = directory.join(format!("{name}.tmp"));
+    // One may be left from a daemon killed right here.
+    let _ = fs::remove_file(&temporary);
+    create_private(&temporary)?.write_all(contents)?;
+    fs::rename(&temporary, directory.join(name))
+}
+
+/// Whole or not at all: half a line on a full disk is cut off again. Returns the file's new length.
+fn append_line(path: &Path, value: &impl serde::Serialize) -> io::Result<u64> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
     let mut file = OpenOptions::new().write(true).open(path)?;
     let end = file.seek(SeekFrom::End(0))?;
     file.write_all(&line).inspect_err(|_| {
         let _ = file.set_len(end);
-    })
+    })?;
+    Ok(end + line.len() as u64)
 }

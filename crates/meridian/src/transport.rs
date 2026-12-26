@@ -23,6 +23,17 @@ pub fn error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
     io::Error::new(kind, message.into())
 }
 
+/// For a request key: never the same twice.
+pub fn random_id() -> io::Result<String> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id)?;
+    Ok(hex(id))
+}
+
+pub fn hash(bytes: impl AsRef<[u8]>) -> String {
+    hex(Sha256::digest(bytes))
+}
+
 fn hex(bytes: impl AsRef<[u8]>) -> String {
     let digits = bytes.as_ref().iter().map(|byte| format!("{byte:02x}"));
     digits.collect()
@@ -51,7 +62,7 @@ impl Home {
     pub fn open(root: &Path) -> io::Result<Self> {
         platform::private_directory(&root.join("run"))?;
         let root = fs::canonicalize(root)?;
-        let mut id = hex(Sha256::digest(root.as_os_str().as_encoded_bytes()));
+        let mut id = hash(root.as_os_str().as_encoded_bytes());
         id.truncate(16);
         Ok(Self { root, id })
     }
@@ -150,18 +161,39 @@ impl DaemonKey {
         Ok(Self(key))
     }
 
+    /// What proves that its holder is this process's worker.
     pub fn worker_key(&self, thread_handle: &str, proc_num: u32) -> String {
-        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("any length is a key");
-        mac.update(format!("worker/{thread_handle}/{proc_num}").as_bytes());
-        hex(mac.finalize().into_bytes())
+        self.sign(&format!("worker/{thread_handle}/{proc_num}"))
     }
 
     pub fn is_worker_key(&self, given: &str, thread_handle: &str, proc_num: u32) -> bool {
-        let expected = self.worker_key(thread_handle, proc_num);
-        // How long it takes doesn't say where they differ.
-        let differences = expected.bytes().zip(given.bytes());
-        given.len() == expected.len() && differences.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+        is_same(given, &self.worker_key(thread_handle, proc_num))
     }
+
+    /// What proves that its holder runs inside this process. It names the process, too.
+    pub fn token(&self, thread_handle: &str, proc_num: u32) -> String {
+        let key = self.sign(&format!("thread/{thread_handle}/{proc_num}"));
+        format!("{thread_handle}.{proc_num}.{key}")
+    }
+
+    /// The process a token names. `None` for one that this home's daemon never made.
+    pub fn read_token(&self, token: &str) -> Option<(String, u32)> {
+        let mut parts = token.split('.');
+        let (handle, number) = (parts.next()?, parts.next()?.parse().ok()?);
+        is_same(token, &self.token(handle, number)).then(|| (handle.to_owned(), number))
+    }
+
+    fn sign(&self, what: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("any length is a key");
+        mac.update(what.as_bytes());
+        hex(mac.finalize().into_bytes())
+    }
+}
+
+/// How long it takes doesn't say where they differ.
+fn is_same(given: &str, expected: &str) -> bool {
+    let differences = expected.bytes().zip(given.bytes());
+    given.len() == expected.len() && differences.fold(0, |all, (a, b)| all | (a ^ b)) == 0
 }
 
 /// JSON lines, both ways.

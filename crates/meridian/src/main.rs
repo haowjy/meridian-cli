@@ -1,24 +1,61 @@
 //! `meridian-next`: the daemon, the worker, and the client of both.
 
-use meridian::transport::{Home, error};
-use meridian::wire::{ClientRequest, ClientResponse, Opening, SpawnRequest, Status, ThreadState};
+mod attach;
+mod client;
+
+use client::{ask, gone, hello, show, unexpected};
+use meridian::transport::Home;
+use meridian::wire::{
+    Accepted, ClientRequest, ClientResponse, SpawnRequest, Status, ThreadState, WaitEnd,
+};
 use meridian::{daemon, worker};
+use serde_json::json;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage:
-  meridian-next spawn --program <path> [--arg <argument>]... [--prompt <text>] [--bg]
-      Run the program as an agent and print its answer. --bg prints its handle and returns.
-  meridian-next spawn show <handle> [--json]
-      Show how a spawn stands.
+  meridian-next spawn --harness <claude|codex|fake> --prompt <text> [options]
+      Run an agent and print its report.
+      --prompt-file <path>         read the prompt from a file, or from stdin with -
+      --system-prompt-file <path>  give the agent these instructions
+      --model <name>               which of the harness's models
+      --program <path>             run this instead of the harness's own program
+      --arg <argument>             pass this to it; repeatable
+      --cwd <path>                 where it works; by default here
+      --bg                         return at once; `spawn wait` gets the report
+      --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
+                                   directory and instructions
+  meridian-next spawn show <handle>
+      How it stands: its report, or its text so far, and what it waits for.
+  meridian-next spawn wait <handle> [--timeout <seconds>]
+      Wait for the report of what it is working on now, by default 1800 seconds. It also returns when
+      the spawn asks for permission. It cancels nothing and can be repeated.
+  meridian-next message <handle> <text> [--may-join=false]
+      Tell it something. A working spawn reads it in its running turn, or after that with
+      --may-join=false. An ended one starts again.
+  meridian-next attach <handle>
+      Watch it. Each line typed is a message; /stop ends its reply, /allow <id> and /deny <id> answer a
+      permission request.
+  meridian-next spawn cancel <handle>
+      End it and every spawn below it, and wait until they are gone.
+  meridian-next spawn done <handle>
+      Let it finish without waiting for its own spawns, which are cancelled, or background commands.
   meridian-next daemon stop
       Stop the daemon. Running spawns go on, and one of them soon starts it again.
   meridian-next daemon
       Run the daemon here. Every other command starts it when it is needed.
 
+--json prints one JSON object, for every command but attach and daemon.
+Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
 State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
+
+const UNFINISHED: u8 = 3;
+/// What a cancel can take: 30 seconds to close, and cleaning up after.
+const CANCEL_WAIT: Duration = Duration::from_secs(60);
+const WAIT_SECONDS: u64 = 1800;
 
 fn main() -> ExitCode {
     let args: Result<Vec<String>, _> = std::env::args_os()
@@ -26,27 +63,22 @@ fn main() -> ExitCode {
         .map(|arg| arg.into_string())
         .collect();
     let Ok(args) = args else {
-        eprintln!("meridian-next: an argument isn't UTF-8");
-        return ExitCode::from(2);
+        return misuse("an argument isn't UTF-8");
     };
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args.as_slice() {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") && !args.iter().any(|it| it == "--arg")
+    {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["worker"] => worker::run().map(|()| ExitCode::SUCCESS),
         ["daemon"] => Home::from_environment()
             .and_then(daemon::run)
             .map(|()| ExitCode::SUCCESS),
-        ["daemon", "stop"] => in_runtime(stop()),
-        ["spawn", "show", handle] => in_runtime(show(handle, false)),
-        ["spawn", "show", handle, "--json"] => in_runtime(show(handle, true)),
-        ["-h" | "--help"] | ["spawn" | "daemon", "-h" | "--help"] => {
-            println!("{USAGE}");
-            Ok(ExitCode::SUCCESS)
-        }
-        ["spawn", options @ ..] => match parse_spawn(options) {
-            Ok((request, background)) => in_runtime(spawn(request, background)),
+        _ => match Command::parse(args) {
+            Ok(command) => in_runtime(command.run()),
             Err(problem) => return misuse(&problem),
         },
-        _ => return misuse("unknown command"),
     };
     result.unwrap_or_else(|error| {
         eprintln!("meridian-next: {error}");
@@ -66,27 +98,238 @@ fn in_runtime(command: impl Future<Output = io::Result<ExitCode>>) -> io::Result
         .block_on(command)
 }
 
-fn parse_spawn(options: &[&str]) -> Result<(SpawnRequest, bool), String> {
-    let mut program = None;
-    let mut args = Vec::new();
-    let mut prompt = String::new();
-    let mut background = false;
-    let mut options = options.iter();
-    while let Some(option) = options.next() {
-        let mut value = || options.next().ok_or(format!("{option} needs a value"));
-        match *option {
-            "--program" => program = Some(PathBuf::from(value()?)),
-            "--arg" => args.push(value()?.to_string()),
-            "--prompt" => prompt = value()?.to_string(),
-            "--bg" => background = true,
-            _ => return Err(format!("unknown option {option}")),
+/// Arguments, from which options are taken out one by one. What is left at the end is a mistake.
+struct Args(Vec<String>);
+
+impl Args {
+    fn flag(&mut self, name: &str) -> bool {
+        let at = self.0.iter().position(|arg| arg == name);
+        at.map(|at| self.0.remove(at)).is_some()
+    }
+
+    fn value(&mut self, name: &str) -> Result<Option<String>, String> {
+        let with_equals = format!("{name}=");
+        let is_it = |arg: &String| arg == name || arg.starts_with(&with_equals);
+        let Some(at) = self.0.iter().position(is_it) else {
+            return Ok(None);
+        };
+        let arg = self.0.remove(at);
+        if let Some(value) = arg.strip_prefix(&with_equals) {
+            return Ok(Some(value.to_owned()));
+        }
+        match at < self.0.len() {
+            true => Ok(Some(self.0.remove(at))),
+            false => Err(format!("{name} needs a value")),
         }
     }
-    let mut program = program.ok_or("--program is required")?;
-    // A bare name is looked up on PATH. The daemon has another working directory.
-    if program.components().count() > 1 {
-        program = std::path::absolute(&program).map_err(|error| error.to_string())?;
+
+    fn positional<const N: usize>(self, what: &str) -> Result<[String; N], String> {
+        if let Some(option) = self.0.iter().find(|arg| arg.starts_with("--")) {
+            return Err(format!("unknown option {option}"));
+        }
+        self.0.try_into().map_err(|_| format!("expected {what}"))
     }
+}
+
+enum Action {
+    Spawn {
+        request: Box<SpawnRequest>,
+        background: bool,
+    },
+    Show(String),
+    Wait {
+        handle: String,
+        timeout: Duration,
+    },
+    Message {
+        handle: String,
+        text: String,
+        may_join: bool,
+    },
+    Attach(String),
+    Cancel(String),
+    Done(String),
+    StopDaemon,
+}
+
+struct Command {
+    action: Action,
+    json: bool,
+}
+
+impl Command {
+    fn parse(mut args: Vec<String>) -> Result<Self, String> {
+        let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
+        let (name, length) = match words[..] {
+            ["spawn", name @ ("show" | "wait" | "cancel" | "done")] => (name, 2),
+            ["spawn", ..] => ("spawn", 1),
+            [name @ ("message" | "attach"), ..] => (name, 1),
+            ["daemon", "stop"] => ("stop daemon", 2),
+            _ => return Err("unknown command".to_owned()),
+        };
+        let name = name.to_owned();
+        let mut args = Args(args.split_off(length));
+        // `--arg` takes whatever follows it, so those go first.
+        let mut passed = Vec::new();
+        while name == "spawn"
+            && let Some(arg) = args.value("--arg")?
+        {
+            passed.push(arg);
+        }
+        let json = args.flag("--json");
+        let action = match name.as_str() {
+            "spawn" => parse_spawn(args, passed)?,
+            "wait" => {
+                let timeout = args.value("--timeout")?.map(|value| value.parse());
+                let timeout = timeout.unwrap_or(Ok(WAIT_SECONDS));
+                let seconds = timeout.map_err(|_| "--timeout needs whole seconds")?;
+                let [handle] = args.positional("one handle")?;
+                let timeout = Duration::from_secs(seconds);
+                Action::Wait { handle, timeout }
+            }
+            "message" => {
+                let may_join = match args.value("--may-join")?.as_deref() {
+                    None | Some("true") => true,
+                    Some("false") => false,
+                    Some(_) => return Err("--may-join is true or false".to_owned()),
+                };
+                let [handle, text] = args.positional("a handle and one text")?;
+                Action::Message {
+                    handle,
+                    text,
+                    may_join,
+                }
+            }
+            "stop daemon" => {
+                let [] = args.positional("nothing more")?;
+                Action::StopDaemon
+            }
+            other => {
+                let [handle] = args.positional("one handle")?;
+                match other {
+                    "show" => Action::Show(handle),
+                    "attach" => Action::Attach(handle),
+                    "cancel" => Action::Cancel(handle),
+                    _ => Action::Done(handle),
+                }
+            }
+        };
+        Ok(Self { action, json })
+    }
+
+    async fn run(self) -> io::Result<ExitCode> {
+        let json = self.json;
+        match self.action {
+            Action::Spawn {
+                request,
+                background,
+            } => spawn(*request, background, json).await,
+            Action::Show(handle) => {
+                let state = show(&handle, None).await?;
+                print_thread(&state, json, None)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            Action::Wait { handle, timeout } => {
+                let prompt = show(&handle, None).await?.prompt;
+                let waited = wait(&handle, &prompt, Some(timeout), false).await?;
+                print_waited(&waited, json)
+            }
+            Action::Message {
+                handle,
+                text,
+                may_join,
+            } => {
+                let env = environment();
+                let accepted = accepted(ClientRequest::Message {
+                    handle,
+                    text,
+                    may_join,
+                    env,
+                })
+                .await?;
+                print_accepted(&accepted, json);
+                Ok(ExitCode::SUCCESS)
+            }
+            Action::Attach(handle) => attach::attach(handle, environment()).await,
+            Action::Cancel(handle) => {
+                let prompt = show(&handle, None).await?.prompt;
+                let request = ClientRequest::Cancel {
+                    handle: handle.clone(),
+                };
+                done(request).await?;
+                let waited = wait(&handle, &prompt, Some(CANCEL_WAIT), true).await?;
+                print_thread(&waited.1, json, Some(waited.0))?;
+                Ok(match waited.0 {
+                    WaitEnd::Finished => ExitCode::SUCCESS,
+                    _ => ExitCode::from(UNFINISHED),
+                })
+            }
+            Action::Done(handle) => {
+                let request = ClientRequest::Done {
+                    handle: handle.clone(),
+                };
+                done(request).await?;
+                print_thread(&show(&handle, None).await?, json, None)?;
+                Ok(ExitCode::SUCCESS)
+            }
+            Action::StopDaemon => stop_daemon(json).await,
+        }
+    }
+}
+
+fn parse_spawn(mut args: Args, passed: Vec<String>) -> Result<Action, String> {
+    let read = |path: String| {
+        let text = match path.as_str() {
+            "-" => io::read_to_string(io::stdin()),
+            path => std::fs::read_to_string(path),
+        };
+        text.map_err(|error| format!("{path}: {error}"))
+    };
+    let background = args.flag("--bg");
+    let resume = args.value("--continue")?;
+    let harness = args.value("--harness")?;
+    let cwd = args.value("--cwd")?;
+    let system_prompt = args.value("--system-prompt-file")?.map(read).transpose()?;
+    if resume.is_some() && (harness.is_some() || cwd.is_some() || system_prompt.is_some()) {
+        return Err("a continued spawn keeps its harness, directory and instructions".to_owned());
+    }
+    let program = args.value("--program")?.map(PathBuf::from);
+    let model = args.value("--model")?;
+    let prompt = match (args.value("--prompt")?, args.value("--prompt-file")?) {
+        (Some(prompt), None) => prompt,
+        (None, Some(path)) => read(path)?,
+        (Some(_), Some(_)) => return Err("give --prompt or --prompt-file, not both".to_owned()),
+        (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
+    };
+    let [] = args.positional("only options")?;
+    if harness.is_none() && resume.is_none() {
+        return Err("--harness is required".to_owned());
+    }
+    // A bare name is looked up on PATH. The daemon has another working directory.
+    let absolute = |path: PathBuf| std::path::absolute(path).map_err(|error| error.to_string());
+    let program = match program {
+        Some(program) if program.components().count() > 1 => Some(absolute(program)?),
+        program => program,
+    };
+    let request = SpawnRequest {
+        prompt,
+        resume,
+        harness,
+        program,
+        args: passed,
+        model,
+        system_prompt,
+        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()).into())?,
+        env: environment(),
+    };
+    Ok(Action::Spawn {
+        request: Box::new(request),
+        background,
+    })
+}
+
+/// This command's own, for the agent it starts.
+fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
         let Ok(value) = value.into_string() else {
@@ -95,102 +338,194 @@ fn parse_spawn(options: &[&str]) -> Result<(SpawnRequest, bool), String> {
         };
         Some((name, value))
     });
-    let request = SpawnRequest {
-        prompt,
-        program,
-        args,
-        cwd: std::env::current_dir().map_err(|error| error.to_string())?,
-        env: env.collect(),
-    };
-    Ok((request, background))
+    env.collect()
 }
 
-async fn ask(request: ClientRequest) -> io::Result<ClientResponse> {
-    let home = Home::from_environment()?;
-    let mut daemon = home.connect_or_start(&std::env::current_exe()?).await?;
-    daemon.send(&Opening::Client(request)).await?;
-    match daemon.receive().await? {
-        Some(ClientResponse::Error { message }) => Err(io::Error::other(message)),
-        Some(response) => Ok(response),
-        None => Err(gone()),
+async fn accepted(request: ClientRequest) -> io::Result<Accepted> {
+    match ask(request).await? {
+        ClientResponse::Accepted(accepted) => Ok(accepted),
+        other => Err(unexpected(&other)),
     }
 }
 
-fn gone() -> io::Error {
-    let kind = io::ErrorKind::ConnectionReset;
-    error(kind, "the daemon ended before it answered")
-}
-
-async fn ask_thread(handle: &str, wait: bool) -> io::Result<ThreadState> {
-    let handle = handle.to_owned();
-    match ask(ClientRequest::SpawnShow { handle, wait }).await? {
-        ClientResponse::Thread(state) => Ok(state),
-        other => Err(io::Error::other(format!("unexpected answer {other:?}"))),
+async fn done(request: ClientRequest) -> io::Result<()> {
+    match ask(request).await? {
+        ClientResponse::Done => Ok(()),
+        other => Err(unexpected(&other)),
     }
 }
 
-async fn spawn(request: SpawnRequest, background: bool) -> io::Result<ExitCode> {
-    let handle = match ask(ClientRequest::Spawn(request)).await? {
-        ClientResponse::Spawned { handle } => handle,
-        other => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
-    };
-    if background {
-        println!("{handle}");
-        return Ok(ExitCode::SUCCESS);
-    }
-    eprintln!("{handle} started");
-    let state = loop {
-        match ask_thread(&handle, true).await {
-            // The next daemon knows the spawn too.
+/// On this prompt alone, whatever the thread is asked next, and across daemons.
+async fn wait(
+    handle: &str,
+    prompt: &str,
+    timeout: Option<Duration>,
+    through_permissions: bool,
+) -> io::Result<(WaitEnd, ThreadState)> {
+    let begun = Instant::now();
+    loop {
+        let left = timeout.map(|timeout| timeout.saturating_sub(begun.elapsed()));
+        let request = ClientRequest::Wait {
+            handle: handle.to_owned(),
+            prompt: prompt.to_owned(),
+            timeout_ms: left.map(|left| left.as_millis() as u64),
+            through_permissions,
+        };
+        match ask(request).await {
+            Ok(ClientResponse::Waited { reason, thread }) => return Ok((reason, *thread)),
+            Ok(other) => return Err(unexpected(&other)),
+            // The next daemon knows the prompt too.
             Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
-            state => break state?,
+            Err(error) => return Err(error),
         }
-    };
-    println!("{}", state.last_text);
-    if state.status == Status::Ok {
+    }
+}
+
+async fn spawn(request: SpawnRequest, background: bool, json: bool) -> io::Result<ExitCode> {
+    let accepted = accepted(ClientRequest::Spawn(request)).await?;
+    if background {
+        match json {
+            true => println!("{}", json!(accepted)),
+            false => println!("{}", accepted.handle),
+        }
         return Ok(ExitCode::SUCCESS);
     }
-    eprintln!("{}", describe(&state));
-    Ok(ExitCode::FAILURE)
+    eprintln!("{} started", accepted.handle);
+    let waited = wait(&accepted.handle, &accepted.prompt, None, false).await?;
+    print_waited(&waited, json)
+}
+
+fn print_accepted(accepted: &Accepted, json: bool) {
+    if json {
+        println!("{}", json!(accepted));
+        return;
+    }
+    let handle = &accepted.handle;
+    let what = match accepted.joined {
+        true => "It joins the work under way, whose one report covers both",
+        false => "It starts the spawn again",
+    };
+    println!("Sent to {handle}. {what}.");
+    if accepted.note {
+        println!(
+            "{handle} isn't one of your spawns, so its answer comes only if it sends you one."
+        );
+    }
+    println!("To wait for the report: meridian-next spawn wait {handle}");
+}
+
+fn print_waited((reason, state): &(WaitEnd, ThreadState), json: bool) -> io::Result<ExitCode> {
+    print_thread(state, json, Some(*reason))?;
+    Ok(match (reason, state.status) {
+        (WaitEnd::Finished, Status::Ok) => ExitCode::SUCCESS,
+        (WaitEnd::Finished, _) => ExitCode::FAILURE,
+        _ => ExitCode::from(UNFINISHED),
+    })
 }
 
 fn describe(state: &ThreadState) -> String {
-    let status = serde_json::json!(state.status);
-    let mut text = format!("{} {}", state.handle, status.as_str().unwrap_or_default());
-    if let Some(error) = &state.error {
-        text += &format!(": {error}");
+    let status = json!(state.status);
+    let status = status.as_str().unwrap_or_default().replace('_', " ");
+    let mut text = format!("{} {status}", state.handle);
+    if let Some(reason) = state.reason.as_ref().filter(|it| **it != status) {
+        text += &format!(": {reason}");
     }
     text
 }
 
-async fn show(handle: &str, json: bool) -> io::Result<ExitCode> {
-    let state = ask_thread(handle, false).await?;
+/// The report alone goes to stdout when the spawn did well; what is wrong or missing is said first.
+fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::Result<()> {
     if json {
-        println!("{}", serde_json::to_string(&state)?);
-    } else {
-        println!("{}", describe(&state));
-        if !state.last_text.is_empty() {
-            println!("\n{}", state.last_text);
+        let mut value = serde_json::to_value(state)?;
+        if let Some(reason) = waited {
+            value["wait"] = json!(reason);
         }
+        println!("{value}");
+        return Ok(());
     }
-    Ok(ExitCode::SUCCESS)
+    let handle = &state.handle;
+    let mut lines = Vec::new();
+    if waited.is_none() || state.status != Status::Ok {
+        lines.push(describe(state));
+    }
+    if waited == Some(WaitEnd::NeedsUpgrade) {
+        lines.push("Only a newer Meridian can read how it went.".to_owned());
+    }
+    if waited.is_none()
+        && let Some(native) = &state.native_id
+    {
+        lines.push(format!("{} session {native}", state.harness));
+    }
+    match (state.exit_signal, state.exit_code) {
+        (Some(signal), _) => lines.push(format!("Its CLI was ended by signal {signal}")),
+        (None, Some(code)) if code != 0 || waited.is_none() => {
+            lines.push(format!("Its CLI exited with code {code}"));
+        }
+        _ => {}
+    }
+    if !state.waiting_for.is_empty() {
+        lines.push(format!("Waiting for {}", state.waiting_for.join(", ")));
+    }
+    for permission in &state.permissions {
+        let (id, tool, detail) = (&permission.id, &permission.tool, &permission.detail);
+        lines.push(format!("It asks to use {tool} {detail}"));
+        lines.push(format!(
+            "  echo '/allow {id}' | meridian-next attach {handle}    (or /deny {id})"
+        ));
+    }
+    for message in &state.undelivered {
+        lines.push(match message.unknown {
+            true => format!("It may or may not have read: {}", message.text),
+            false => format!("Not sent: {}", message.text),
+        });
+    }
+    if state.undelivered.iter().any(|message| !message.unknown) && state.native_id.is_some() {
+        lines.push(format!(
+            "  meridian-next spawn --continue {handle} --prompt <text> sends it"
+        ));
+    }
+    for process in &state.leftovers {
+        let (name, pid) = (&process.name, process.pid);
+        lines.push(format!(
+            "Still running and may change files: {name} (PID {pid})"
+        ));
+    }
+    if state.leftovers_may_be_incomplete && !state.leftovers.is_empty() {
+        lines.push("There may be others.".to_owned());
+    }
+    if !lines.is_empty() {
+        println!("{}", lines.join("\n"));
+    }
+    let gap = |printed: bool| if printed { "\n" } else { "" };
+    if !state.report.is_empty() {
+        println!("{}{}", gap(!lines.is_empty()), state.report);
+    }
+    if !state.unfinished_text.is_empty() {
+        println!("\nUnfinished, not its answer:\n{}", state.unfinished_text);
+    }
+    Ok(())
 }
 
-async fn stop() -> io::Result<ExitCode> {
+async fn stop_daemon(json: bool) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
-    let Ok(mut daemon) = home.connect().await else {
-        println!("no daemon was running");
-        return Ok(ExitCode::SUCCESS);
-    };
-    daemon
-        .send(&Opening::Client(ClientRequest::DaemonStop))
-        .await?;
-    match daemon.receive().await? {
-        Some(ClientResponse::Stopping) => {}
-        _ => return Err(gone()),
+    let running = home.connect().await.ok();
+    let was_running = running.is_some();
+    if let Some(mut daemon) = running {
+        daemon
+            .send(&hello(ClientRequest::DaemonStop, None)?)
+            .await?;
+        match daemon.receive().await? {
+            Some(ClientResponse::Stopping) => {}
+            Some(ClientResponse::Error { message }) => return Err(io::Error::other(message)),
+            _ => return Err(gone()),
+        }
+        // It keeps the connection open until it has stopped.
+        while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}
     }
-    // It keeps the connection open until it has stopped.
-    while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}
-    println!("stopped");
+    match (json, was_running) {
+        (true, _) => println!("{}", json!({"was_running": was_running})),
+        (false, true) => println!("stopped"),
+        (false, false) => println!("no daemon was running"),
+    }
     Ok(ExitCode::SUCCESS)
 }

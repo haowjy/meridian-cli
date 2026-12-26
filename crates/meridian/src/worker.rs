@@ -3,8 +3,8 @@
 use crate::WorkerLock;
 use crate::transport::Home;
 use crate::wire::{
-    BUILD, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, WorkerCommand,
-    WorkerHello, WorkerLaunch, now_ms,
+    BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening,
+    WorkerCommand, WorkerHello, WorkerLaunch, now_ms,
 };
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
@@ -13,18 +13,18 @@ use meridian_engine::{
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc as blocking};
 use std::thread;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
-use tokio::time::{Instant, interval, sleep, timeout};
+use tokio::time::{Instant, interval, sleep, sleep_until, timeout};
 
 /// Without a daemon, how long a CLI may do nothing before it is closed.
 const ALONE_LIMIT: Duration = Duration::from_secs(60);
 
-/// The commands this worker acts on.
-const COMMANDS: [&str; 3] = ["start", "message", "close"];
+/// Text of a turn is logged at most this long after it came.
+const TEXT_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn run() -> io::Result<()> {
     let launch: WorkerLaunch = serde_json::from_reader(io::stdin().lock())?;
@@ -39,6 +39,7 @@ pub fn run() -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         let home = Home::open(&launch.home)?;
+        let driver = Driver::for_harness(&launch.harness, launch.program.is_some())?;
         let (sender, events) = mpsc::channel(64);
         let logged = Arc::new(Notify::new());
         let hello = Opening::Worker(WorkerHello {
@@ -58,7 +59,9 @@ pub fn run() -> io::Result<()> {
         ));
         let worker = Worker {
             launch,
+            driver,
             log,
+            text: Text::default(),
             logged,
             sender,
             taken: HashSet::new(),
@@ -88,7 +91,7 @@ impl Log {
         let line = LogLine {
             line: self.lines,
             ts_ms: now_ms(),
-            required: !matches!(event, LogEvent::Stream { .. }),
+            required: event.is_required(),
             event,
         };
         let mut bytes = serde_json::to_vec(&line).expect("an event is always JSON");
@@ -109,7 +112,8 @@ enum Event {
     Connected,
     Disconnected,
     Command(WorkerCommand),
-    Output(LogEvent),
+    /// A line the CLI wrote.
+    Output(Vec<u8>),
     OutputEnded,
     Ended(Result<ExitOutcome, EngineError>),
 }
@@ -126,9 +130,19 @@ enum Cli {
     Ending,
 }
 
+/// Text that isn't in the log yet, all of one kind.
+#[derive(Default)]
+struct Text {
+    text: String,
+    reasoning: bool,
+    due: Option<Instant>,
+}
+
 struct Worker {
     launch: WorkerLaunch,
+    driver: Driver,
     log: Log,
+    text: Text,
     logged: Arc<Notify>,
     sender: mpsc::Sender<Event>,
     taken: HashSet<String>,
@@ -149,8 +163,13 @@ impl Worker {
         let mut tick = interval(Duration::from_secs(1));
         let mut output_ended = false;
         loop {
+            let due = self.text.due;
             let event = tokio::select! {
                 Some(event) = events.recv() => event,
+                () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                    self.write_text();
+                    continue;
+                }
                 _ = tick.tick() => {
                     if self.check_on_cli() == Next::Leave {
                         return;
@@ -168,8 +187,8 @@ impl Worker {
                     Next::Continue
                 }
                 Event::Command(command) => self.take(command),
-                Event::Output(event) => {
-                    self.record_output(event);
+                Event::Output(line) => {
+                    self.read_output(&line);
                     Next::Continue
                 }
                 Event::OutputEnded => {
@@ -186,6 +205,7 @@ impl Worker {
                             code: exit.code,
                             signal: exit.signal,
                             killed: exit.killed,
+                            error: None,
                         });
                     }
                     Next::Leave
@@ -202,23 +222,59 @@ impl Worker {
         const LIMIT: Duration = Duration::from_secs(1);
         while let Ok(Some(event)) = timeout(LIMIT, events.recv()).await {
             match event {
-                Event::Output(event) => self.record(event),
+                Event::Output(line) => self.read_output(&line),
                 Event::OutputEnded => return,
                 _ => {}
             }
         }
     }
 
+    /// All text that came before an event is in the log before it.
     fn record(&mut self, event: LogEvent) {
+        self.write_text();
         self.log.append(event);
         self.logged.notify_one();
     }
 
-    fn record_output(&mut self, event: LogEvent) {
+    fn write_text(&mut self) {
+        let Text {
+            text, reasoning, ..
+        } = std::mem::take(&mut self.text);
+        if !text.is_empty() {
+            self.log.append(LogEvent::Stream { text, reasoning });
+            self.logged.notify_one();
+        }
+    }
+
+    fn read_output(&mut self, line: &[u8]) {
         if let Some(since) = &mut self.alone_since {
             *since = Instant::now();
         }
-        self.record(event);
+        let step = self.driver.read(line);
+        self.carry_out(step);
+    }
+
+    fn carry_out(&mut self, step: Step) {
+        for event in step.events {
+            match event {
+                LogEvent::Stream { text, reasoning } => {
+                    if reasoning != self.text.reasoning {
+                        self.write_text();
+                        self.text.reasoning = reasoning;
+                    }
+                    self.text.text += &text;
+                    let due = Instant::now() + TEXT_INTERVAL;
+                    self.text.due.get_or_insert(due);
+                }
+                event => self.record(event),
+            }
+        }
+        if let Cli::Running { input, .. } = &self.cli {
+            for line in step.lines {
+                // It fails when the CLI has closed its stdin; its end says the rest.
+                let _ = input.send(line);
+            }
+        }
     }
 
     fn check_on_cli(&mut self) -> Next {
@@ -238,12 +294,7 @@ impl Worker {
     }
 
     fn take(&mut self, command: WorkerCommand) -> Next {
-        // Not among COMMANDS, so no daemon sends them.
-        let foreign = matches!(
-            command.kind,
-            CommandKind::Answer { .. } | CommandKind::Stop { .. }
-        );
-        if foreign || !self.taken.insert(command.id.clone()) {
+        if !self.taken.insert(command.id.clone()) {
             return Next::Continue;
         }
         self.record(LogEvent::CommandTaken {
@@ -252,16 +303,12 @@ impl Worker {
         });
         match command.kind {
             CommandKind::Start => self.start(),
-            CommandKind::Message { text, .. } => {
-                if let Cli::Running { input, .. } = &self.cli {
-                    let line = serde_json::json!({"id": command.id, "text": text});
-                    // It fails when the CLI has closed its stdin; its end says the rest.
-                    let _ = input.send(format!("{line}\n"));
-                }
+            CommandKind::Close => self.close(),
+            kind => {
+                let step = self.driver.command(&command.id, &kind);
+                self.carry_out(step);
                 Next::Continue
             }
-            CommandKind::Close => self.close(),
-            CommandKind::Answer { .. } | CommandKind::Stop { .. } => Next::Continue,
         }
     }
 
@@ -271,22 +318,28 @@ impl Worker {
                 self.cli = running;
                 Next::Continue
             }
-            Err(error) => {
-                self.record(LogEvent::TurnError {
-                    reason: format!("the CLI didn't start: {error}"),
-                });
-                Next::Leave
-            }
+            Err(error) => self.leave_without_cli(format!("the CLI didn't start: {error}")),
         }
+    }
+
+    fn leave_without_cli(&mut self, error: String) -> Next {
+        self.record(LogEvent::HarnessExited {
+            code: None,
+            signal: None,
+            killed: 0,
+            error: Some(error),
+        });
+        Next::Leave
     }
 
     fn try_start(&mut self) -> Result<Cli, EngineError> {
         let env = std::mem::take(&mut self.launch.env);
+        let (program, args) = self.driver.plan(&self.launch);
         let (cli, stdio) = start_cli(AttemptSpec {
             attempt_id: self.launch.attempt_id.clone(),
             record_path: self.launch.record_path.clone(),
-            program: self.launch.program.clone(),
-            args: self.launch.args.iter().map(Into::into).collect(),
+            program,
+            args: args.into_iter().map(Into::into).collect(),
             cwd: Some(self.launch.cwd.clone()),
             env: env.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
             mode: LaunchMode::Contained,
@@ -313,7 +366,7 @@ impl Worker {
     /// The engine waits for the CLI on a thread of its own, since its output must be read meanwhile.
     fn close(&mut self) -> Next {
         match std::mem::replace(&mut self.cli, Cli::Ending) {
-            Cli::NotStarted => Next::Leave,
+            Cli::NotStarted => self.leave_without_cli("closed before its CLI started".to_owned()),
             Cli::Ending => Next::Continue,
             Cli::Running {
                 mut cli,
@@ -332,33 +385,93 @@ impl Worker {
     }
 }
 
-/// The fake CLI already speaks in log events. A real one's adapter goes here.
 fn read_output(stdout: File, sender: &mpsc::Sender<Event>) {
     let mut stdout = BufReader::new(stdout);
-    let mut line = Vec::new();
-    while matches!(stdout.read_until(b'\n', &mut line), Ok(1..)) {
-        // Only what a CLI can know: it must not say that a command was taken.
-        if let Ok(
-            event @ (LogEvent::NativeBound { .. }
-            | LogEvent::TurnStarted { .. }
-            | LogEvent::Stream { .. }
-            | LogEvent::TurnCompleted { .. }
-            | LogEvent::TurnCancelled
-            | LogEvent::TurnError { .. }),
-        ) = serde_json::from_slice(&line)
-            && sender.blocking_send(Event::Output(event)).is_err()
-        {
+    loop {
+        let mut line = Vec::new();
+        if !matches!(stdout.read_until(b'\n', &mut line), Ok(1..)) {
+            break;
+        }
+        if sender.blocking_send(Event::Output(line)).is_err() {
             return;
         }
-        line.clear();
     }
     let _ = sender.blocking_send(Event::OutputEnded);
+}
+
+/// Speaks one harness's protocol, without I/O: commands and the CLI's lines go in, lines for the CLI
+/// and events for the log come out. The engine's Claude and Codex adapters each become a variant.
+pub enum Driver {
+    Fake,
+}
+
+#[derive(Default)]
+struct Step {
+    lines: Vec<String>,
+    events: Vec<LogEvent>,
+}
+
+impl Driver {
+    pub fn for_harness(harness: &str, has_program: bool) -> io::Result<Self> {
+        let problem = match harness {
+            "fake" if has_program => return Ok(Self::Fake),
+            "fake" => "the fake harness needs --program".to_owned(),
+            other => format!("this build can't run {other} yet"),
+        };
+        Err(io::Error::new(io::ErrorKind::Unsupported, problem))
+    }
+
+    fn plan(&self, launch: &WorkerLaunch) -> (PathBuf, Vec<String>) {
+        match self {
+            Self::Fake => {
+                let mut args = launch.args.clone();
+                if let Some(native_id) = &launch.resume {
+                    args.extend(["--resume".to_owned(), native_id.clone()]);
+                }
+                (launch.program.clone().unwrap_or_default(), args)
+            }
+        }
+    }
+
+    fn command(&mut self, id: &str, command: &CommandKind) -> Step {
+        match self {
+            // The fake CLI takes the worker's own commands and decides itself when each is due.
+            Self::Fake => {
+                let line = serde_json::json!({"id": id, "command": command});
+                Step {
+                    lines: vec![format!("{line}\n")],
+                    ..Step::default()
+                }
+            }
+        }
+    }
+
+    fn read(&mut self, line: &[u8]) -> Step {
+        match self {
+            // It speaks in log events, but must not say what only a worker can know.
+            Self::Fake => {
+                let event = serde_json::from_slice(line).ok().filter(|event| {
+                    !matches!(
+                        event,
+                        LogEvent::WorkerStarted { .. }
+                            | LogEvent::CommandTaken { .. }
+                            | LogEvent::HarnessExited { .. }
+                            | LogEvent::Unknown
+                    )
+                });
+                Step {
+                    events: event.into_iter().collect(),
+                    ..Step::default()
+                }
+            }
+        }
+    }
 }
 
 /// Reach a daemon, starting one if need be, and pass on its commands, again and again.
 async fn stay_connected(
     home: Home,
-    image: std::path::PathBuf,
+    image: PathBuf,
     hello: Opening,
     sender: mpsc::Sender<Event>,
     logged: Arc<Notify>,

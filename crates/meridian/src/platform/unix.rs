@@ -89,6 +89,34 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
 }
 
+/// Make `name` in the directory mean this program.
+pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
+    let temporary = directory.join(format!("{name}.tmp"));
+    let _ = fs::remove_file(&temporary);
+    std::os::unix::fs::symlink(image, &temporary)?;
+    fs::rename(&temporary, directory.join(name))
+}
+
+/// Names this boot of the machine.
+#[cfg(target_os = "linux")]
+pub fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned())
+}
+
+/// Not the boot time, which moves when the clock is set.
+#[cfg(target_os = "macos")]
+pub fn boot_id() -> Option<String> {
+    let mut id = [0_u8; 64];
+    let mut length = id.len();
+    let name = c"kern.bootsessionuuid".as_ptr();
+    let (value, none) = (id.as_mut_ptr().cast(), std::ptr::null_mut());
+    // SAFETY: it writes at most `length` bytes to `id`.
+    check(unsafe { libc::sysctlbyname(name, value, &mut length, none, 0) }).ok()?;
+    let text = std::ffi::CStr::from_bytes_until_nul(&id).ok()?;
+    Some(text.to_str().ok()?.to_owned())
+}
+
 pub type ServerStream = UnixStream;
 pub type ClientStream = UnixStream;
 

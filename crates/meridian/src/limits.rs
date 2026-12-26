@@ -1,0 +1,306 @@
+//! Who is asking, and what they may do. A caller is known by the token of the process it runs in, by
+//! the limits Python Meridian gave its session, or by presenting neither: then it is the owner.
+//!
+//! This keeps agents inside what they were given. It is no defence against a program that sheds its
+//! own environment.
+
+use crate::transport::{HOME_VARIABLE, error};
+use serde::{Deserialize, Serialize};
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub const TOKEN_VARIABLE: &str = "MERIDIAN_NEXT_TOKEN";
+const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
+/// How many spawns deep a person's own can go, as in Python Meridian.
+const MAX_DEPTH: u32 = 3;
+
+pub fn refused(message: impl Into<String>) -> io::Error {
+    error(io::ErrorKind::PermissionDenied, message)
+}
+
+/// Narrowest first. What a harness does by default is unknown, so that counts as the widest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sandbox {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+    Default,
+}
+
+/// What one process was given. A child's are never wider than its parent's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    pub may_spawn: bool,
+    /// How many more levels of spawns fit below it.
+    pub remaining_depth: u32,
+    /// A real path. The working directory of everything below it is inside.
+    pub workspace: PathBuf,
+    pub sandbox: Sandbox,
+}
+
+impl Limits {
+    fn may_start(&self) -> io::Result<()> {
+        if !self.may_spawn {
+            return Err(refused("this session may not spawn"));
+        }
+        if self.remaining_depth == 0 {
+            return Err(refused("this session is at the deepest level of spawns"));
+        }
+        Ok(())
+    }
+
+    /// The narrower of both in each respect.
+    fn and(&self, other: &Self) -> io::Result<Self> {
+        let (a, b) = (&self.workspace, &other.workspace);
+        let workspace = if a.starts_with(b) {
+            a
+        } else if b.starts_with(a) {
+            b
+        } else {
+            let (a, b) = (a.display(), b.display());
+            return Err(refused(format!(
+                "the workspace {a} is outside the caller's, {b}"
+            )));
+        };
+        Ok(Self {
+            may_spawn: self.may_spawn && other.may_spawn,
+            remaining_depth: self.remaining_depth.min(other.remaining_depth),
+            workspace: workspace.clone(),
+            sandbox: self.sandbox.min(other.sandbox),
+        })
+    }
+
+    /// No adapter can yet be shown to hold its CLI to a sandbox.
+    fn enforceable(self) -> io::Result<Self> {
+        if self.sandbox <= Sandbox::WorkspaceWrite {
+            let sandbox = serde_json::json!(self.sandbox);
+            return Err(refused(format!(
+                "it would have to run in the {sandbox} sandbox, and this build can't prove that its harness enforces one"
+            )));
+        }
+        Ok(self)
+    }
+}
+
+/// What a client says of itself. Presenting something invalid never makes it the owner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Claim {
+    Owner,
+    Token(String),
+    Python(PythonCaller),
+}
+
+/// A session that Python Meridian started.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PythonCaller {
+    /// Its spawn or chat.
+    pub id: String,
+    pub limits: Limits,
+}
+
+/// The parts of Python Meridian's record that matter here. A field it adds later is skipped.
+#[derive(Deserialize)]
+struct PythonBoundary {
+    pid_namespace: Option<String>,
+    sandbox: Sandbox,
+    spawn: Option<bool>,
+    primary: Option<bool>,
+}
+
+impl Claim {
+    pub fn from_environment() -> io::Result<Self> {
+        Self::read(|name| std::env::var_os(name), &std::env::current_dir()?)
+    }
+
+    pub fn read(variable: impl Fn(&str) -> Option<OsString>, directory: &Path) -> io::Result<Self> {
+        if let Some(token) = variable(TOKEN_VARIABLE) {
+            return Ok(Self::Token(token.to_string_lossy().into_owned()));
+        }
+        let Some(record) = variable(PYTHON_BOUNDARY) else {
+            return Ok(Self::Owner);
+        };
+        let unreadable =
+            |what: &str| refused(format!("this session's {what} from Python can't be read"));
+        let record: serde_json::Value = serde_json::from_str(&record.to_string_lossy())
+            .map_err(|_| unreadable("caller boundary"))?;
+        let has_namespace = record.get("pid_namespace").is_some();
+        let boundary: PythonBoundary =
+            serde_json::from_value(record).map_err(|_| unreadable("caller boundary"))?;
+        if !has_namespace {
+            return Err(unreadable("caller boundary"));
+        }
+        let text = |name: &str| {
+            let value = variable(name)?.to_string_lossy().trim().to_owned();
+            (!value.is_empty()).then_some(value)
+        };
+        let number = |name: &str| match text(name) {
+            Some(value) => value.parse().map(Some).map_err(|_| unreadable(name)),
+            None => Ok(None),
+        };
+        let depth: u32 = number("_MERIDIAN_DEPTH")?.unwrap_or(0);
+        let deepest = number("_MERIDIAN_CALLER_MAX_DEPTH")?.unwrap_or(MAX_DEPTH);
+        // It was given both, and may work in either.
+        let given = ["MERIDIAN_TASK_DIR", "MERIDIAN_PROJECT_DIR"];
+        let given: Vec<PathBuf> = given
+            .iter()
+            .filter_map(|name| PathBuf::from(text(name)?).canonicalize().ok())
+            .collect();
+        let directory = directory.canonicalize()?;
+        let workspace = given
+            .iter()
+            .find(|workspace| directory.starts_with(workspace))
+            .or(given.first())
+            .unwrap_or(&directory)
+            .clone();
+        // A record from an older build, without `primary`, says only what its profile could do.
+        let constrained = boundary.sandbox <= Sandbox::WorkspaceWrite;
+        let refuses = boundary.spawn == Some(false) && (boundary.primary.is_some() || constrained);
+        let namespace = std::fs::read_link("/proc/self/ns/pid").ok();
+        let namespaces = namespace.zip(boundary.pid_namespace);
+        if namespaces.is_some_and(|(own, launcher)| own.as_os_str() != OsStr::new(&launcher)) {
+            // A daemon started from in here would be confined too, and what it starts elsewhere wouldn't.
+            return Err(refused("this command runs inside its session's sandbox"));
+        }
+        let id = text("MERIDIAN_SPAWN_ID").or_else(|| text("MERIDIAN_CHAT_ID"));
+        Ok(Self::Python(PythonCaller {
+            id: id.ok_or_else(|| unreadable("identity"))?,
+            limits: Limits {
+                may_spawn: !refuses,
+                remaining_depth: deepest.min(MAX_DEPTH).saturating_sub(depth),
+                workspace,
+                sandbox: boundary.sandbox,
+            },
+        }))
+    }
+}
+
+/// A checked [`Claim`].
+#[derive(Debug, Clone)]
+pub struct Caller {
+    /// `owner`, a thread's handle, or `python/<id>`. Request keys and parents go by it.
+    pub name: String,
+    /// The owner has none.
+    pub limits: Option<Limits>,
+}
+
+impl Caller {
+    pub fn owner() -> Self {
+        Self {
+            name: "owner".to_owned(),
+            limits: None,
+        }
+    }
+
+    pub fn python(caller: PythonCaller) -> Self {
+        Self {
+            name: format!("python/{}", caller.id),
+            limits: Some(caller.limits),
+        }
+    }
+
+    pub fn is_owner(&self) -> bool {
+        self.limits.is_none()
+    }
+
+    pub fn parent_name(&self) -> Option<String> {
+        (!self.is_owner()).then(|| self.name.clone())
+    }
+
+    /// What a spawn of the caller's gets, in this working directory.
+    pub fn child_limits(&self, cwd: &Path) -> io::Result<Limits> {
+        let within = match &self.limits {
+            Some(limits) => {
+                limits.may_start()?;
+                if !cwd.starts_with(&limits.workspace) {
+                    let (cwd, workspace) = (cwd.display(), limits.workspace.display());
+                    return Err(refused(format!(
+                        "{cwd} is outside this session's workspace, {workspace}"
+                    )));
+                }
+                Some(limits)
+            }
+            None => None,
+        };
+        let project = cwd.ancestors().find(|directory| {
+            directory.join(".git").exists() || directory.join("meridian.toml").exists()
+        });
+        let project = project.unwrap_or(cwd);
+        let workspace = match within {
+            Some(limits) if !project.starts_with(&limits.workspace) => &limits.workspace,
+            _ => project,
+        };
+        Limits {
+            may_spawn: true,
+            remaining_depth: within.map_or(MAX_DEPTH, |limits| limits.remaining_depth) - 1,
+            workspace: workspace.to_owned(),
+            sandbox: within.map_or(Sandbox::Default, |limits| limits.sandbox),
+        }
+        .enforceable()
+    }
+
+    /// What a dormant thread runs under when the caller wakes it: never more than it was given at
+    /// birth, nor, when the caller asks for work, more than the caller could give a new spawn.
+    pub fn waking_limits(&self, granted: &Limits, cwd: &Path, note: bool) -> io::Result<Limits> {
+        match &self.limits {
+            Some(limits) if note => {
+                limits.may_start()?;
+                granted.clone().enforceable()
+            }
+            Some(_) => granted.and(&self.child_limits(cwd)?)?.enforceable(),
+            None => granted.clone().enforceable(),
+        }
+    }
+
+    /// A running process can't be narrowed, so one with wider limits than the caller's is out of its
+    /// hands until it closes.
+    pub fn may_control(&self, process: &Limits) -> io::Result<()> {
+        let Some(own) = &self.limits else {
+            return Ok(());
+        };
+        let narrower = process.workspace.starts_with(&own.workspace)
+            && process.sandbox <= own.sandbox
+            && (own.may_spawn || !process.may_spawn)
+            && process.remaining_depth <= own.remaining_depth;
+        if narrower {
+            return Ok(());
+        }
+        Err(refused(
+            "it runs with wider limits than this session has; try again once it has ended",
+        ))
+    }
+}
+
+/// The environment a CLI gets: its caller's, without Meridian's secrets and either build's own
+/// variables, and with `meridian` meaning this build.
+pub fn child_environment(
+    mut env: Vec<(String, String)>,
+    home: &Path,
+    shims: &Path,
+    token: String,
+) -> io::Result<Vec<(String, String)>> {
+    let is = |name: &str, wanted: &str| {
+        name == wanted || cfg!(windows) && name.eq_ignore_ascii_case(wanted)
+    };
+    env.retain(|(name, _)| {
+        let name = name.trim_start_matches('_').to_ascii_uppercase();
+        !name.starts_with("MERIDIAN_")
+    });
+    let utf8 = |path: OsString| {
+        let problem = |_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8");
+        path.into_string().map_err(problem)
+    };
+    let at = env.iter().position(|(name, _)| is(name, "PATH"));
+    let (name, path) = match at {
+        Some(at) => env.swap_remove(at),
+        None => ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
+    };
+    let directories = std::iter::once(shims.to_owned()).chain(std::env::split_paths(&path));
+    let path = std::env::join_paths(directories).map_err(io::Error::other)?;
+    env.push((name, utf8(path)?));
+    env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
+    env.push((TOKEN_VARIABLE.to_owned(), token));
+    Ok(env)
+}

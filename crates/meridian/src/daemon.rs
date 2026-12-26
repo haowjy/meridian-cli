@@ -1,40 +1,48 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their workers' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod index;
+mod process;
+mod requests;
+mod state;
 mod thread;
 
 use crate::WorkerLock;
-use crate::platform::{ServerStream, WorkerProcess, private_directory};
-use crate::transport::{Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error};
-use crate::wire::{
-    BUILD, ClientRequest, ClientResponse, DaemonHello, EVENTS, LogNotice, Opening, SpawnRequest,
-    Status, WorkerHello, WorkerLaunch,
-};
-use meridian_engine::{CleanupOutcome, cleanup_attempt};
-use serde::de::IgnoredAny;
+use crate::limits::refused;
+use crate::platform::{self, ServerStream, private_directory};
+use crate::transport::{Connection, DaemonKey, Home, Listener, error};
+use crate::wire::{ClientResponse, Opening};
+use index::{Found, Index};
+use state::{Fact, ProcessEnd, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use thread::{Fact, Thread};
+use thread::Thread;
 use tokio::sync::Notify;
-use tokio::task::{LocalSet, spawn_blocking, spawn_local};
-use tokio::time::{Instant, sleep};
-
-/// How long a worker has to show itself.
-const CONNECT_LIMIT: Duration = Duration::from_secs(30);
+use tokio::task::{LocalSet, spawn_local};
+use tokio::time::sleep;
 
 type Shared = Rc<RefCell<Thread>>;
+
+/// Of everything under `state/`.
+const STATE_VERSION: u32 = 1;
+
+/// Every thread is in one project until projects are resolved.
+const PROJECT: &str = "default";
 
 struct Daemon {
     home: Home,
     key: DaemonKey,
     /// The program workers are started from, and start a daemon from in turn.
     image: PathBuf,
-    threads_directory: PathBuf,
+    /// Goes first on every CLI's `PATH`: there `meridian` is this build.
+    shims: PathBuf,
+    index: Rc<Index>,
+    /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
     last_number: Cell<u64>,
     stop: Notify,
@@ -47,26 +55,52 @@ pub fn run(home: Home) -> io::Result<()> {
     };
     let state = home.root.join("state");
     private_directory(&state)?;
-    // Every thread is in one project until projects are resolved.
-    let threads_directory = state.join("projects").join("default").join("threads");
-    fs::create_dir_all(&threads_directory)?;
+    check_version(&state)?;
+    let image = std::env::current_exe()?;
+    let shims = home.run("bin");
+    fs::create_dir_all(&shims)?;
+    platform::link_program(&image, &shims, "meridian")?;
+    let (index, empty) = Index::open(&state)?;
+    let index = Rc::new(index);
     let daemon = Rc::new(Daemon {
         key: DaemonKey::load(&home)?,
-        image: std::env::current_exe()?,
-        threads_directory,
+        image,
+        shims,
+        index: index.clone(),
         threads: RefCell::default(),
         last_number: Cell::new(0),
         stop: Notify::new(),
         home,
     });
+    if empty {
+        daemon.index_everything()?;
+    }
+    index.ready()?;
+    daemon.last_number.set(index.last_number()?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         // Workers being started, and dead ones cleaned up after.
         .max_blocking_threads(4)
         .build()?;
-    let result = LocalSet::new().block_on(&runtime, daemon.clone().serve());
+    let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
-    result
+    result.and_then(|()| index.mark_stopped())
+}
+
+fn check_version(state: &Path) -> io::Result<()> {
+    let path = state.join("state-version");
+    match fs::read_to_string(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            thread::write_whole(state, "state-version", STATE_VERSION.to_string().as_bytes())
+        }
+        found => match found?.trim().parse::<u32>() {
+            Ok(..=STATE_VERSION) => Ok(()),
+            _ => {
+                let problem = format!("{} was written by a newer Meridian", state.display());
+                Err(error(io::ErrorKind::Unsupported, problem))
+            }
+        },
+    }
 }
 
 impl Daemon {
@@ -80,7 +114,8 @@ impl Daemon {
                         let daemon = self.clone();
                         spawn_local(async move {
                             // It fails when the other side breaks off, or is a worker that isn't let in.
-                            let _ = daemon.answer(Connection::new(stream)).await;
+                            let _ = daemon.clone().answer(Connection::new(stream)).await;
+                            daemon.forget_closed();
                         });
                     }
                     Err(error) => {
@@ -93,28 +128,41 @@ impl Daemon {
         }
     }
 
-    fn recover(self: &Rc<Self>) -> io::Result<()> {
-        for entry in fs::read_dir(&self.threads_directory)? {
-            let directory = entry?.path();
-            let name = directory.file_name().and_then(|name| name.to_str());
-            let Some(number) = name.and_then(|name| name.strip_prefix('p')?.parse().ok()) else {
-                continue;
-            };
-            // One whose spawn was never answered keeps its number too.
-            self.last_number.set(self.last_number.get().max(number));
-            match Thread::load(directory.clone(), format!("p{number}")) {
-                Ok(Some(thread)) => {
-                    let open = !thread.ended;
-                    let thread = self.add(thread);
-                    if open {
-                        spawn_local(self.clone().supervise(thread, None));
-                    }
+    async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
+        match connection.receive().await {
+            Ok(Some(Opening::Client(hello))) => self.serve_client(connection, *hello).await,
+            Ok(Some(Opening::Worker(hello))) => self.serve_worker(connection, hello).await,
+            Ok(None) => Ok(()),
+            // Perhaps an operation from a newer build.
+            Err(error) => connection.send(&refusal(&error)).await,
+        }
+    }
+
+    fn unread_thread(&self, project: &str, number: u64) -> Thread {
+        let directory = self.home.root.join("state").join("projects").join(project);
+        Thread::new(&directory, project, number, self.index.clone())
+    }
+
+    fn index_everything(&self) -> io::Result<()> {
+        let projects = self.home.root.join("state").join("projects");
+        for project in names_in(&projects)? {
+            for handle in names_in(&projects.join(&project).join("threads"))? {
+                let number = handle.strip_prefix('p').and_then(|it| it.parse().ok());
+                let Some(number) = number else { continue };
+                if let Err(error) = self.unread_thread(&project, number).load(0) {
+                    eprintln!("can't read {handle}: {error}");
                 }
-                Ok(None) => {}
-                Err(error) => eprintln!("can't read {}: {error}", directory.display()),
             }
         }
         Ok(())
+    }
+
+    fn load(&self, found: &Found) -> io::Result<Option<Shared>> {
+        let number = found.handle.trim_start_matches('p').parse();
+        let number = number.map_err(io::Error::other)?;
+        let thread = self.unread_thread(&found.project, number);
+        let thread = thread.load(found.offset)?;
+        Ok(thread.map(|thread| self.add(thread)))
     }
 
     fn add(&self, thread: Thread) -> Shared {
@@ -125,274 +173,184 @@ impl Daemon {
     }
 
     fn thread(&self, handle: &str) -> io::Result<Shared> {
-        let found = self.threads.borrow().get(handle).cloned();
-        found.ok_or_else(|| error(io::ErrorKind::NotFound, format!("no thread {handle}")))
-    }
-
-    async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
-        let request = match connection.receive().await {
-            Ok(Some(Opening::Client(request))) => request,
-            Ok(Some(Opening::Worker(hello))) => return self.serve_worker(connection, hello).await,
-            Ok(None) => return Ok(()),
-            // Perhaps an operation from a newer build.
-            Err(error) => return connection.send(&refusal(&error)).await,
-        };
-        let response = match request {
-            ClientRequest::Ping => ClientResponse::Pong {
-                build: BUILD.to_owned(),
-                pid: std::process::id(),
-            },
-            ClientRequest::Spawn(request) => match self.spawn(request) {
-                Ok(handle) => ClientResponse::Spawned { handle },
-                Err(error) => refusal(&error),
-            },
-            ClientRequest::SpawnShow { handle, wait } => match self.thread(&handle) {
-                Ok(thread) if wait => {
-                    tokio::select! {
-                        () = settled(&thread) => {}
-                        // The caller left.
-                        _ = connection.receive::<IgnoredAny>() => return Ok(()),
-                    }
-                    ClientResponse::Thread(thread.borrow().state())
-                }
-                Ok(thread) => ClientResponse::Thread(thread.borrow().state()),
-                Err(error) => refusal(&error),
-            },
-            ClientRequest::DaemonStop => {
-                connection.send(&ClientResponse::Stopping).await?;
-                self.stop.notify_one();
-                // The caller sees the connection close when this daemon has stopped.
-                return std::future::pending().await;
-            }
-        };
-        connection.send(&response).await
-    }
-
-    /// Answered once it is on disk. The worker is started after.
-    fn spawn(self: &Rc<Self>, request: SpawnRequest) -> io::Result<String> {
-        let number = self.last_number.get() + 1;
-        self.last_number.set(number);
-        let handle = format!("p{number}");
-        let mut env = request.env;
-        // Neither Meridian's secrets nor its own variables, Python Meridian's included.
-        env.retain(|(name, _)| {
-            let name = name.trim_start_matches('_').to_ascii_uppercase();
-            !name.starts_with("MERIDIAN_")
-        });
-        let root = self.home.root.to_str();
-        let root = root.ok_or_else(|| error(io::ErrorKind::InvalidData, "home isn't UTF-8"))?;
-        env.push((HOME_VARIABLE.to_owned(), root.to_owned()));
-        let attempt = Fact::AttemptStarted {
-            proc_num: 1,
-            attempt_id: format!("{}-{handle}-1", self.home.id),
-            prompt: request.prompt,
-            program: request.program.clone(),
-            args: request.args.clone(),
-            cwd: request.cwd.clone(),
-        };
-        let directory = self.threads_directory.join(&handle);
-        let thread = Thread::create(directory, handle.clone(), attempt)?;
-        let launch = WorkerLaunch {
-            attempt_id: thread.attempt_id.clone(),
-            thread_handle: handle.clone(),
-            proc_num: thread.proc_num,
-            record_path: thread.record_path(),
-            log_path: thread.log_path(),
-            program: request.program,
-            args: request.args,
-            cwd: request.cwd,
-            env,
-            worker_key: self.key.worker_key(&handle, thread.proc_num),
-            home: self.home.root.clone(),
-            daemon_image: self.image.clone(),
-        };
-        let thread = self.add(thread);
-        spawn_local(self.clone().supervise(thread, Some(launch)));
-        Ok(handle)
-    }
-
-    async fn serve_worker(
-        &self,
-        mut connection: Connection<ServerStream>,
-        hello: WorkerHello,
-    ) -> io::Result<()> {
-        let refused = || error(io::ErrorKind::PermissionDenied, "not a worker of ours");
-        let WorkerHello {
-            thread_handle,
-            proc_num,
-            worker_key,
-            ..
-        } = hello;
-        if !self
-            .key
-            .is_worker_key(&worker_key, &thread_handle, proc_num)
-        {
-            return Err(refused());
+        if let Some(thread) = self.threads.borrow().get(handle) {
+            return Ok(thread.clone());
         }
-        let thread = self.thread(&thread_handle)?;
-        let this = Rc::new(Notify::new());
+        let found = self.index.find(handle)?;
+        let thread = found.map(|found| self.load(&found)).transpose()?.flatten();
+        thread.ok_or_else(|| error(io::ErrorKind::NotFound, format!("no thread {handle}")))
+    }
+
+    fn in_memory(&self) -> Vec<Shared> {
+        self.threads.borrow().values().cloned().collect()
+    }
+
+    /// Never while someone holds it: a second copy would write the same journal.
+    fn forget_closed(&self) {
+        let mut threads = self.threads.borrow_mut();
+        threads.retain(|_, it| Rc::strong_count(it) > 1 || it.borrow().state.is_open());
+    }
+
+    /// Reads only the threads that a killed or stopped daemon left open.
+    fn recover(self: &Rc<Self>) -> io::Result<()> {
+        for found in self.index.open_threads()? {
+            let loaded = self.load(&found).and_then(|thread| match thread {
+                Some(thread) => thread.borrow_mut().catch_up(),
+                None => Ok(()),
+            });
+            if let Err(error) = loaded {
+                eprintln!("can't read {}: {error}", found.handle);
+            }
+        }
+        // Cancels first, before anyone is answered.
+        let threads = self.in_memory();
+        for thread in &threads {
+            let covers = thread.borrow().state.cancel.clone();
+            self.mark_cancelled(&covers.unwrap_or_default());
+        }
+        for thread in threads {
+            let end = thread.borrow().state.ended.clone();
+            match end {
+                None => drop(spawn_local(self.clone().supervise(thread.clone(), None))),
+                Some(end) if end.unread && !thread.borrow().state.unreadable => {
+                    let end = ProcessEnd {
+                        unread: false,
+                        ..end
+                    };
+                    thread.borrow_mut().end_process(end)?;
+                }
+                Some(_) => {}
+            }
+            self.review(&thread)?;
+        }
+        self.complete_cancels()?;
+        self.forget_closed();
+        Ok(())
+    }
+
+    /// The running spawns whose reports a thread waits for. One that only a newer Meridian can read
+    /// holds nobody up.
+    fn holding(&self, handle: &str) -> Vec<String> {
+        let mut holding = Vec::new();
+        for thread in self.threads.borrow().values() {
+            let thread = thread.borrow();
+            let prompt = thread.state.open_prompt();
+            let holds = prompt.is_some_and(|it| State::owed_to(it).any(|to| to == handle));
+            if holds && !thread.state.unreadable {
+                holding.push(thread.handle.clone());
+            }
+        }
+        holding.sort();
+        holding
+    }
+
+    /// End its prompt if nothing keeps that open, and then those that waited for its report.
+    fn review(&self, thread: &Shared) -> io::Result<()> {
+        let handle = thread.borrow().handle.clone();
+        let holding = self.holding(&handle);
+        let mut askers = Vec::new();
         {
             let mut thread = thread.borrow_mut();
-            // Decided here, with no `await` between: once given up, an attempt never starts.
-            if thread.given_up || thread.proc_num != proc_num {
-                return Err(refused());
-            }
-            thread.read_log()?;
-            if !thread.authorized {
-                thread.record(Fact::CliAuthorized)?;
-            }
-            if let Some(older) = thread.connection.replace(this.clone()) {
-                older.notify_one();
-            }
-        }
-        let served = serve_commands(&thread, &mut connection, &this).await;
-        let mut thread = thread.borrow_mut();
-        if thread.is_connected_by(&this) {
-            thread.connection = None;
-            thread.disconnected.notify_one();
-        }
-        served
-    }
-
-    /// Follows one process from its start, or from this daemon's, until it is cleaned up after.
-    async fn supervise(self: Rc<Self>, thread: Shared, launch: Option<WorkerLaunch>) {
-        let (attempt_id, log_path, record_path, disconnected) = {
-            let thread = thread.borrow();
-            let disconnected = thread.disconnected.clone();
-            let (log, record) = (thread.log_path(), thread.record_path());
-            (thread.attempt_id.clone(), log, record, disconnected)
-        };
-        let mut problem = None;
-        let mut process = None;
-        if let Some(launch) = launch {
-            match self.start_worker(launch).await {
-                Ok(started) => process = Some(started),
-                Err(error) => problem = Some(format!("the worker didn't start: {error}")),
-            }
-        }
-        let deadline = Instant::now() + CONNECT_LIMIT;
-        let mut pause = Duration::from_millis(10);
-        while problem.is_none() {
-            if thread.borrow().connection.is_some() {
-                disconnected.notified().await;
-                pause = Duration::from_millis(10);
-                continue;
-            }
-            let read = thread.borrow_mut().read_log();
-            if process.as_mut().is_some_and(WorkerProcess::exited) {
-                break;
-            }
-            // A log without a first line may be one its worker is only just locking.
-            if thread.borrow().log.begun {
-                if matches!(WorkerLock::is_free(&log_path), Ok(true)) {
-                    break;
-                }
-            } else if Instant::now() >= deadline {
-                problem = Some("the worker didn't connect in 30 seconds".to_owned());
-                break;
-            }
-            if let Err(error) = read {
-                eprintln!("can't take in {}: {error}", log_path.display());
-            }
-            sleep(pause).await;
-            pause = (pause * 2).min(Duration::from_secs(1));
-        }
-        thread.borrow_mut().given_up = true;
-        if let Some(process) = process {
-            process.end();
-        }
-        loop {
-            let (attempt_id, record_path) = (attempt_id.clone(), record_path.clone());
-            let cleanup =
-                move || cleanup_attempt(&attempt_id, &record_path, Duration::from_secs(5));
-            let failure = match spawn_blocking(cleanup).await {
-                Ok(Ok(CleanupOutcome::Blocked(process))) => format!("{process:?}"),
-                Ok(Ok(_)) => {
-                    let mut thread = thread.borrow_mut();
-                    // The worker's last lines may be newer than what was read of them.
-                    let ended = thread.read_log().and_then(|()| {
-                        let unread = thread.log.unreadable;
-                        let error = problem.clone();
-                        thread.record(Fact::AttemptEnded { error, unread })
-                    });
-                    match ended {
-                        Ok(()) => return,
-                        Err(error) => error.to_string(),
-                    }
-                }
-                Ok(Err(error)) => error.to_string(),
-                Err(error) => error.to_string(),
-            };
-            eprintln!("can't clean up after {}: {failure}", log_path.display());
-            sleep(Duration::from_secs(1)).await;
-        }
-    }
-
-    async fn start_worker(&self, launch: WorkerLaunch) -> io::Result<WorkerProcess> {
-        let (image, env) = (self.image.clone(), self.home.environment());
-        let stderr = self.home.run("daemon.log");
-        let start = move || {
-            let input = serde_json::to_vec(&launch)?;
-            let stderr = OpenOptions::new().create(true).append(true).open(stderr)?;
-            WorkerProcess::start(&image, &env, stderr, &input)
-        };
-        spawn_blocking(start).await?
-    }
-}
-
-async fn serve_commands(
-    thread: &Shared,
-    connection: &mut Connection<ServerStream>,
-    this: &Rc<Notify>,
-) -> io::Result<()> {
-    let hello = DaemonHello {
-        build: BUILD.to_owned(),
-        events: EVENTS.map(str::to_owned).into(),
-    };
-    connection.send(&hello).await?;
-    let mut sent = 0;
-    loop {
-        let next = {
-            let thread = thread.borrow();
-            if !thread.is_connected_by(this) {
+            let Some(prompt) = thread.state.open_prompt() else {
                 return Ok(());
+            };
+            let ending = thread.state.ending(&holding);
+            if ending.is_some() || thread.state.unreadable {
+                askers.extend(State::owed_to(prompt).map(str::to_owned));
             }
-            thread.next_command(sent)
-        };
-        if let Some(command) = next {
-            connection.send(&command).await?;
-            sent = command.seq;
-            continue;
+            if let Some((outcome, reason)) = ending {
+                thread.record(vec![Fact::PromptEnded {
+                    outcome,
+                    reason,
+                    running: holding,
+                }])?;
+            }
         }
-        tokio::select! {
-            notice = connection.receive::<LogNotice>() => {
-                if notice?.is_none() {
-                    return Ok(());
-                }
-                thread.borrow_mut().read_log()?;
+        for asker in askers {
+            let asker = self.threads.borrow().get(&asker).cloned();
+            asker.map_or(Ok(()), |asker| self.review(&asker))?;
+        }
+        Ok(())
+    }
+
+    /// Take in what its log gained, and what follows from that.
+    fn take_in(&self, thread: &Shared) -> io::Result<()> {
+        thread.borrow_mut().read_log()?;
+        self.review(thread)
+    }
+
+    /// From here on nothing more is started or sent for these processes.
+    fn mark_cancelled(&self, covers: &[(String, u32)]) {
+        for (handle, proc_num) in covers {
+            let Some(thread) = self.threads.borrow().get(handle).cloned() else {
+                continue;
+            };
+            let mut thread = thread.borrow_mut();
+            if thread.state.proc_num == *proc_num && thread.state.ended.is_none() {
+                thread.state.cancelling = true;
+                // One whose CLI was never let start is simply given up.
+                thread.given_up |= thread.state.authorized.is_none();
+                thread.wake();
             }
-            () = this.notified() => {}
+        }
+    }
+
+    /// A cancel is complete once every CLI it covers is proved gone.
+    fn complete_cancels(&self) -> io::Result<()> {
+        for thread in self.in_memory() {
+            let Some(covers) = thread.borrow().state.cancel.clone() else {
+                continue;
+            };
+            let runs = |(handle, proc_num): &(String, u32)| {
+                let covered = self.threads.borrow().get(handle).cloned();
+                covered.is_some_and(|covered| {
+                    let covered = &covered.borrow().state;
+                    covered.proc_num == *proc_num && covered.ended.is_none()
+                })
+            };
+            if !covers.iter().any(runs) {
+                thread.borrow_mut().record(vec![Fact::CancelCompleted])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `handle` is a spawn of `above`, at any depth.
+    fn is_below(&self, handle: &str, above: &str) -> io::Result<bool> {
+        let mut at = handle.to_owned();
+        loop {
+            let known = self.threads.borrow().get(&at).cloned();
+            let parent = match known {
+                Some(thread) => thread.borrow().state.parent.clone(),
+                None => self.index.parent(&at)?,
+            };
+            match parent {
+                None => return Ok(false),
+                Some(parent) if parent == above => return Ok(true),
+                Some(parent) => at = parent,
+            }
         }
     }
 }
 
-async fn settled(thread: &Shared) {
-    let changed = thread.borrow().changed.clone();
-    loop {
-        // Made before looking, so that no change in between is missed.
-        let change = changed.notified();
-        if !matches!(
-            thread.borrow().state().status,
-            Status::Starting | Status::Running
-        ) {
-            return;
-        }
-        change.await;
-    }
+fn names_in(directory: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let name = |entry: io::Result<fs::DirEntry>| entry.map(|it| it.file_name().into_string().ok());
+    let names: io::Result<Vec<_>> = entries.map(name).collect();
+    Ok(names?.into_iter().flatten().collect())
 }
 
 fn refusal(error: &io::Error) -> ClientResponse {
     ClientResponse::Error {
         message: error.to_string(),
     }
+}
+
+fn runs_an_older_build() -> io::Error {
+    refused(
+        "this spawn runs an older Meridian, which can't do that. It can be cancelled, or continued once it has ended",
+    )
 }

@@ -13,9 +13,18 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
 - **The daemon learns what a CLI did only from the log**, never from the connection, which says no more
   than "read it". So a restarted daemon catches up the same way.
 - **A dropped connection means nothing; a free lock on the log means a dead worker.** After one, the log
-  is read to its end before the thread is declared ended.
-- **Commands are worked out from the journal and the log** (`Thread::next_command`), so that a restarted
-  daemon sends the same IDs. A command made any other way must be journaled first.
+  is read to its end before the process is declared ended.
+- **`daemon/state.rs` decides and does no I/O.** What it says must follow from the journal, the log and,
+  for a cancel, the journal of the thread it was asked of, so that a restarted daemon says the same.
+  `start` and `close` are worked out there; every other command is journaled before it is sent.
+- **One journal line is one step.** Facts that must not be seen apart go in one `record` call, with the
+  client's request key. A turn's text is written to `answers/` before the line that names it.
+- **A thread is marked open in the index before its journal is written**, since a start reads only those.
+  `Thread::append` is the one place that writes a journal, and does both.
+- **A log line that this build doesn't know, marked required, stops only what depends on its meaning.**
+  Closing and cleaning up never wait for it.
+- **Who may do what is checked in `daemon/requests.rs`, with `limits.rs`**, once per request and before
+  anything is journaled. A bad token is refused, never taken for the owner.
 - **The daemon is one thread, and that is its lock.** Deciding and journaling may have no `await` between
   them, and no `RefCell` borrow may be held across one.
 - **No environment is written to disk or to a log.** It goes from the caller to the worker's stdin.
