@@ -241,6 +241,9 @@ def project_codex_spec_to_thread_request(
     resume_thread_id = (spec.continue_session_id or "").strip()
     if resume_thread_id:
         payload["threadId"] = resume_thread_id
+        # The reply otherwise repeats the whole conversation, images included, and only the
+        # thread ID is read from it.
+        payload["excludeTurns"] = True
 
     if method == "thread/fork":
         # Explicitly pin fork behavior to non-ephemeral sessions for parity

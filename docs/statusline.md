@@ -4,6 +4,8 @@ Meridian bundles a customizable statusline for Claude Code and Antigravity CLI
 (`agy`), and a Pi extension that adds the Meridian agent profile and session ID
 (chat ID for interactive sessions, spawn ID for spawned children) to Pi's footer.
 Nothing changes in your harness configs until you run `meridian statusline install`.
+Codex's status line takes only its own items; to show the chat ID there, see
+[Codex](harnesses.md#codex).
 
 ## Install, check, or uninstall
 

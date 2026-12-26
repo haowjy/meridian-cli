@@ -202,6 +202,19 @@ managed observer...`, `Creating fresh Codex thread...`, `Materializing rollout..
 Codex TUI...`). A resume skips the bootstrap. Meridian does not change your Codex model or
 reasoning defaults for it.
 
+**Finding the chat ID.** The session's first line names it: `Meridian started (agent: reviewer,
+chat: c123)`. Give that ID to another agent so it can `meridian message c123 "..."`. To keep it in
+view as the conversation scrolls, add `thread-name` to Codex's status line in
+`~/.codex/config.toml`; it shows that line until you rename the thread:
+
+```toml
+[tui]
+status_line = ["model-with-reasoning", "current-dir", "thread-name", "context-remaining"]
+```
+
+A session you fork keeps the first line of the one it came from. Run `!echo $MERIDIAN_CHAT_ID` in
+the fork for its own ID.
+
 **A managed attach that fails stops the launch.** `meridian codex` does not fall back to a
 black-box Codex, because the hidden instructions and session tracking are the point of the
 command. Find the failing phase (app-server start, observer connection, bootstrap turn, TUI
