@@ -2,17 +2,7 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
-## Next release
-
-### Failed spawns can name an account limit
-
-- **What changed.** A launch that failed on a recognized limit gets a separate
-  `usage-limit.json` file. Meridian reads it when showing or sending the failure.
-- **What to do.** Nothing. There is no migration, and failures recorded before
-  the upgrade keep their original output. Older releases ignore the new file
-  and still show the failed spawn if you roll back.
-
-See [Out of quota or credit](troubleshooting.md#out-of-quota-or-credit).
+## 0.44.0
 
 ### Mars 0.55: one name installs one item
 
@@ -60,6 +50,18 @@ and 0.55 together; an older `mars` on `PATH` than 0.54.0 is refused with an upgr
   warning, keeps those references working.
 
 See [when two packages ship the same name](https://github.com/haowjy/mars-agents/blob/main/docs/packages.md#when-two-packages-ship-the-same-name).
+
+## 0.43.20
+
+### Failed spawns can name an account limit
+
+- **What changed.** A launch that failed on a recognized limit gets a separate
+  `usage-limit.json` file. Meridian reads it when showing or sending the failure.
+- **What to do.** Nothing. There is no migration, and failures recorded before
+  the upgrade keep their original output. Older releases ignore the new file
+  and still show the failed spawn if you roll back.
+
+See [Out of quota or credit](troubleshooting.md#out-of-quota-or-credit).
 
 ## 0.43.17
 
