@@ -99,8 +99,7 @@ and a no's sync removes the half-installed new items but keeps an item Mars had 
 "locally modified", until the next upgrade or `mars repair`. Mars exits 3 for
 any source failure (no network, a refused password, a deleted repository), so none of those prints
 anything; exit 2 (config or resolution) prints one line.
-A name Mars renamed on a
-collision stays its `agent_renamed` error. Syncing commands pass the wheel's bundle as a host layer,
+Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
 and the like where `[settings.native_agents]` asks for copies). `meridian skills` reads from the
 wheel rather than the sync output.

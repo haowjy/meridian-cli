@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from meridian.lib.catalog.mars_cli import (
-    MARS_AGENT_NOT_FOUND_CODES,
+    MARS_AGENT_NOT_FOUND_CODE,
     MARS_MIN_VERSION,
     MarsAgentNotFoundError,
     MarsLocation,
@@ -674,10 +674,8 @@ def _raise_bundle_error(
     payload = json_object(raw_payload)
     if payload is not None and json_object(payload.get("error")) is not None:
         envelope = _MarsErrorEnvelope.model_validate(payload)
-        if envelope.error.code in MARS_AGENT_NOT_FOUND_CODES:
-            raise MarsAgentNotFoundError(
-                str(envelope.error.code), str(envelope.error.message), project=project
-            )
+        if envelope.error.code == MARS_AGENT_NOT_FOUND_CODE:
+            raise MarsAgentNotFoundError(str(envelope.error.message), project=project)
         raise MarsSelectionError(
             str(envelope.error.code),
             _describe_read_only_model_resolution(

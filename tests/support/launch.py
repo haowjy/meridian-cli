@@ -301,7 +301,6 @@ def stub_bundle_request_and_resolve(
             agent_file = request.project_root / ".mars" / "agents" / f"{request.agent}.md"
             if not agent_file.is_file():
                 raise MarsAgentNotFoundError(
-                    "agent_not_found",
                     f"agent `{request.agent}` not found",
                     project=request.project_root,
                 )
