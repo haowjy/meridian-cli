@@ -63,8 +63,10 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 1.0
 
 
-# Measured on 2026-12-25: every resume within 10 minutes hit, one of four did at 25.
-_GEMINI_TTL_SECONDS = 600
+# 2026-12-20..26 audit across 567 real agy sessions (23,493 Gemini calls): non-reminder
+# cache hits stayed 87-90% through 20m and ~79% through 30m (human returns 86-99% through
+# 30m); 600s/warn_minutes=3 triggered premature 7m compact-now compactions.
+_GEMINI_TTL_SECONDS = 1800
 _DEFAULT_TTL_SECONDS = HARNESS_CACHE_SECONDS["agy"]
 
 

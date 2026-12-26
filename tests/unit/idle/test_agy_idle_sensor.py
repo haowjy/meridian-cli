@@ -108,10 +108,10 @@ def test_agy_detect_ttl_reads_latest_planner_model(tmp_path: Path) -> None:
             handle.write(json.dumps(step) + "\n")
 
     append({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-medium"})
-    assert detect("conv-1") == CacheTtl(600, estimated=True)
+    assert detect("conv-1") == CacheTtl(1800, estimated=True)
 
     append({"type": "CHECKPOINT", "content": "summary"})
-    assert detect("conv-1") == CacheTtl(600, estimated=True)
+    assert detect("conv-1") == CacheTtl(1800, estimated=True)
 
     append({"type": "PLANNER_RESPONSE", "model": "claude-opus-5-5-medium"})
     assert detect("conv-1") == CacheTtl(300, estimated=True)

@@ -632,7 +632,7 @@ if it has one, and can offer `compact-now`. To turn off the reminder and its `co
 
 Whether you start with `meridian agy` or plain `agy` with the Meridian plugin, the reminder
 offers `compact-now` only if the latest response's input reaches `compact_min_tokens`
-(100,000 by default). Set `compact_min_tokens = 50000` under `[harness.agy.idle]` to
+(200,000 by default for `agy`; 100,000 globally). Set `compact_min_tokens = 50000` under `[harness.agy.idle]` to
 offer it sooner. Start agy in a herdr terminal or tmux pane and leave it in the foreground
 there so Meridian can verify the terminal. If the model chooses `compact-now`, Meridian types
 `/compact` while the cache is warm. Meridian leaves tmux copy mode, clears the input box,
@@ -651,22 +651,23 @@ wake the session.
 An `agy` session gets the idle push notice and cache warning like other harnesses
 ([notifications.md](notifications.md)). Google publishes no cache window and it varies by model,
 so Meridian reads the latest model from the conversation's transcript at each turn end and
-estimates 10 minutes (`600` s) for Gemini models and 5 minutes (`300` s) for Claude and any
+estimates 30 minutes (`1800` s) for Gemini models and 5 minutes (`300` s) for Claude and any
 other or unknown model. A mid-session model switch takes effect on the next turn.
 
-`agy` defaults `warn_minutes` to `3` instead of the global `10`, so both windows get the cache
-warning, state reminder and keepwarm out of the box (7 minutes into a 10-minute Gemini window,
-2 minutes into a 5-minute one). Setting `[idle] warn_minutes` globally overrides it; set
-`[harness.agy.idle] warn_minutes` to override just `agy`, or set `ttl_seconds` if your model's
-cache lasts longer:
+`agy` defaults `warn_minutes` to `5` instead of the global `10`, so Gemini sessions get the cache
+warning, state reminder and keepwarm out of the box (25 minutes into a 30-minute Gemini window;
+a 5-minute window gets the push only unless you lower `warn_minutes`). Setting `[idle] warn_minutes`
+globally overrides it; set `[harness.agy.idle] warn_minutes` to override just `agy`, or set
+`ttl_seconds` if your model's cache lasts longer:
 
 ```toml
 [harness.agy.idle]
-enabled = true        # false turns off the push and the warning
-warn_minutes = 3      # default for agy (3, not 10); below the cache's lifetime or there is no warning
-state_reminder = true # at the warning, ask the model to update its work item and offer compaction
-keepwarm = false      # true: keep the cache warm with Meridian messages after the warning
-keepwarm_pings = 3    # at most this many per stretch (the reminder takes the first)
+enabled = true              # false turns off the push and the warning
+warn_minutes = 5            # default for agy (5, not 10); below the cache's lifetime or there is no warning
+state_reminder = true       # at the warning, ask the model to update its work item and offer compaction
+compact_min_tokens = 200000 # default for agy (200,000, not 100,000)
+keepwarm = false            # true: keep the cache warm with Meridian messages after the warning
+keepwarm_pings = 3          # at most this many per stretch (the reminder takes the first)
 ```
 
 With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and after the

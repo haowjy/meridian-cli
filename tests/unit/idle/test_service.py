@@ -26,7 +26,9 @@ def test_agy_leaves_config_ttl_unset_for_detection_unless_overridden() -> None:
 
     assert ttl({}) is None
     assert ttl({"harness": {"agy": {"idle": {"ttl_seconds": 400}}}}) == 400
-    assert resolve_policy("agy", MeridianConfig.model_validate({}), {}).warn_minutes == 3
+    policy = resolve_policy("agy", MeridianConfig.model_validate({}), {})
+    assert policy.warn_minutes == 5
+    assert policy.compact_min_tokens == 200_000
     assert (
         resolve_policy(
             "agy", MeridianConfig.model_validate({"idle": {"warn_minutes": 7}}), {}
