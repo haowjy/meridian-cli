@@ -6,7 +6,7 @@ use crate::{
 };
 use std::fs::File;
 use std::io;
-use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{
@@ -21,9 +21,9 @@ use windows_sys::Win32::System::JobObjects::{
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetExitCodeProcess, GetProcessTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
+    TerminateProcess, WaitForSingleObject,
 };
 
 // --- Starting a CLI ---
@@ -145,8 +145,13 @@ pub fn launch(
 
 // --- Ending a CLI ---
 
+pub fn own_birth() -> io::Result<String> {
+    // SAFETY: a constant that names this process and is never closed.
+    birth(&unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) })
+}
+
 /// In 100 ns since 1601.
-fn birth(process: &OwnedHandle) -> io::Result<String> {
+fn birth(process: &impl AsRawHandle) -> io::Result<String> {
     let mut times = [FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,

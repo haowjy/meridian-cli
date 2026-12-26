@@ -117,7 +117,7 @@ pub struct Creation<'a> {
 }
 
 impl Creation<'_> {
-    pub fn create(self) -> io::Result<Created> {
+    pub fn create(&self) -> io::Result<Created> {
         let program = wide(self.program)?;
         let mut line = command_line(self.program, self.args)?;
         let env = environment_block(self.env)?;

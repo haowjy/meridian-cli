@@ -243,7 +243,16 @@ unsafe fn try_become_cli(
         *status = moved[STATUS as usize].unwrap_or(*status);
         for (to, from) in (0..).zip(moved) {
             if let Some(from) = from {
-                check(libc::dup2(from, to))?;
+                loop {
+                    let result = libc::dup2(from, to);
+                    if result == -1
+                        && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+                    {
+                        continue;
+                    }
+                    check(result)?;
+                    break;
+                }
             }
         }
         *status = STATUS;
@@ -271,7 +280,13 @@ unsafe fn try_become_cli(
 
         *step = 1;
         let mut byte = 0u8;
-        let length = libc::read(GO_PIPE, (&raw mut byte).cast(), 1);
+        let length = loop {
+            let n = libc::read(GO_PIPE, (&raw mut byte).cast(), 1);
+            if n == -1 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break n;
+        };
         if check(length as i32)? != 1 || byte != GO {
             libc::_exit(126);
         }
@@ -431,6 +446,11 @@ fn all_running() -> io::Result<Vec<RunningProcess>> {
         .into_iter()
         .filter_map(|pid| os::running(pid).ok()?)
         .collect())
+}
+
+pub fn own_birth() -> io::Result<String> {
+    let own = os::running(std::process::id())?.ok_or(io::ErrorKind::NotFound)?;
+    Ok(format!("{}{}", os::birth_prefix()?, own.started))
 }
 
 /// The start time in a recorded birth. `None` if that was before this boot, which it can't outlive.

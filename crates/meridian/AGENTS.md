@@ -1,0 +1,63 @@
+# meridian
+
+`meridian-next`: Meridian's daemon, its workers and its command line, built beside Python Meridian. It has
+its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never touches Python's: it reads
+`MERIDIAN_HOME` only to refuse a home that is the same directory. Design: `processes.md` and `state.md` in
+the Rust rewrite's design folder.
+
+- **The worker's part of `wire.rs` is frozen from the first release**: what its stdin carries, the greeting,
+  the commands and the log's lines. A worker keeps its build while daemons are replaced, so either side
+  may be the older one. Add a name; never change or reuse one.
+- **The frozen events alone decide every outcome**, so a reader skips one it doesn't know. Every worker
+  takes the five commands; check `WorkerHello::commands` before sending one added later.
+- **A worker is started from the daemon's own running file** (`platform::running_image`), never from the
+  installed path, which may hold another build by then. macOS can't run a file that was replaced, so
+  there it can still happen. The worker is told the installed path only to start a daemon from.
+- **The worker logs that it took a command before it acts on it**, and the daemon journals
+  `cli.authorized` before it sends `start`. Swapping either order lets a crash run something twice, or
+  leaves a CLI nobody knows of.
+- **The worker is the engine's host** (`meridian-engine`'s `core::Engine`): all it adds is the log, the pipes
+  and the connection. A step's events are in the log before its lines go to the CLI, and one step is one
+  write. An event exists once, in the engine's `events.rs`; `LogEvent` adds only what a worker alone knows.
+- **After `harness.exited` a prompt ends only with its process.** Until cleanup is done nobody can say why the
+  CLI died, and the lines just before it look like an ordinary failure.
+- **The daemon leaves by itself once the path it was launched from holds another file** (`image.rs`), and
+  finishes handing out launches first: no other daemon has those environments. It watches that path with its
+  links, never the resolved one, and never takes one from a client.
+- **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced
+  meanwhile, the client asks the next one again, environment included, and nothing is lost. One whose client
+  leaves first is dropped, with nothing journaled.
+- **The daemon learns what a CLI did only from the log**, never from the connection, which says no more
+  than "read it". So a restarted daemon catches up the same way.
+- **A dropped connection means nothing; a free lock on the log means a dead worker.** After one, the log
+  is read to its end before the process is declared ended.
+- **`daemon/state.rs` decides and does no I/O.** What it says must follow from the journal, the log and,
+  for a cancel, the journal of the thread it was asked of, so that a restarted daemon says the same.
+  `start` and `close` are worked out there; every other command is journaled before it is sent.
+- **One journal line is one step.** Facts that must not be seen apart go in one `record` call, with the
+  client's request key. A turn's text is written to `answers/` before the line that names it.
+- **A thread is marked open in the index before its journal is written**, since a start reads only those.
+  `Thread::append` is the one place that writes a journal, and does both.
+- **Clients are answered once the open threads' journals are read; logs come after.** A log is read in
+  pieces of 2 ms, one piece at a time for all threads (`Daemon::take_in`), because one long log would
+  hold up everyone. Until `Thread::behind` is false the state is old: a request about that thread waits
+  (`caught_up`), all but a cancel, and nothing is decided from it (`follow_up`).
+- **What follows from a change is worked out from how things stand** (`Daemon::follow_up`: prompts that end,
+  cancels that are complete), never in the path that saw the change. A write can fail, and that path runs
+  once. Only a process's own end is tried again by its supervisor.
+- **No text from an agent goes on the wire uncut.** A line there has 4 MiB at most, and one that is
+  longer never arrives. `daemon/room.rs` cuts what a reply carries and names the file with all of it.
+- **Who may do what is checked in `daemon/requests.rs`, with `limits.rs`**, after the request's last `await`
+  and before anything is journaled: a cancel, or a link that leads elsewhere, makes an earlier answer old.
+  A bad token is refused, never taken for the owner. A Python session inside one of our processes presents
+  both and gets the narrower of the two.
+- **A note is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it isn't
+  its user speaking.
+- **The daemon is one thread, and that is its lock.** Deciding and journaling may have no `await` between
+  them, and no `RefCell` borrow may be held across one.
+- **No environment is written to disk or to a log.** It goes from the caller to the worker's stdin.
+- **One thread per process, not one per core**, in both runtimes: memory per running agent is what this
+  has to win on.
+- **A file is put in place with `platform::rename`**, never `fs::rename`: on Windows a virus scanner may hold it
+  for a moment.
+- What differs between systems is in `platform/`, and nothing outside asks which one it is on.

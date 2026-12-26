@@ -1,19 +1,37 @@
-name: rust-engine-step1
+name: rust
 
 on:
-  push:
-    branches:
-      - rust-step1-engine
   pull_request:
     paths:
       - Cargo.toml
       - Cargo.lock
       - crates/meridian/**
       - crates/meridian-engine/**
-      - .github/workflows/rust-engine-step1.yml
+      - specs/**
+      - .github/workflows/rust.yml
   workflow_dispatch:
 
 jobs:
+  quint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Check the model's types
+        run: npx --yes @informalsystems/quint@0.35.1 typecheck specs/worker_scenarios.qnt
+
+      - name: Run the model's scenarios
+        run: npx --yes @informalsystems/quint@0.35.1 test specs/worker_scenarios.qnt --max-samples=1
+
   engine:
     strategy:
       fail-fast: false

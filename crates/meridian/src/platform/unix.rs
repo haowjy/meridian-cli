@@ -3,11 +3,13 @@
 mod linux;
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use tokio::net::{UnixListener, UnixStream};
 
 fn check(result: i32) -> io::Result<i32> {
     match result {
@@ -18,6 +20,10 @@ fn check(result: i32) -> io::Result<i32> {
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new().append(true).create(create).open(path)
+}
+
+pub fn open_for_check(path: &Path) -> io::Result<File> {
+    File::open(path)
 }
 
 pub fn try_lock(file: &File) -> io::Result<bool> {
@@ -62,4 +68,182 @@ pub fn detach(
         });
     }
     command.spawn()?.wait().map(drop)
+}
+
+/// A new file only this user can read.
+pub fn create_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600).open(path)
+}
+
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(from, to)
+}
+
+/// Create the directory if needed, and refuse one that another user could read or put things in.
+pub fn private_directory(path: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    let found = fs::symlink_metadata(path)?;
+    // SAFETY: it only reads this process's user.
+    let user = unsafe { libc::geteuid() };
+    if found.is_dir() && found.uid() == user && found.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    let problem = format!("{} must be this user's alone (mode 0700)", path.display());
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+/// Tells a program file from another that takes its place.
+pub type Identity = (u64, u64);
+
+pub fn identity(path: &Path) -> io::Result<Identity> {
+    let found = fs::metadata(path)?;
+    Ok((found.dev(), found.ino()))
+}
+
+/// Leads to the file this process runs, on Linux even when it is no longer where it was.
+pub fn running_image() -> io::Result<PathBuf> {
+    match cfg!(target_os = "linux") {
+        true => Ok("/proc/self/exe".into()),
+        false => std::env::current_exe(),
+    }
+}
+
+/// The daemon has a file open for every worker and client, and macOS allows 256 by default.
+pub fn raise_file_limit() -> io::Result<()> {
+    const WANTED: libc::rlim_t = 8192;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` outlives both calls.
+    unsafe {
+        check(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+        let wanted = limit.rlim_max.min(WANTED);
+        if limit.rlim_cur < wanted {
+            limit.rlim_cur = wanted;
+            check(libc::setrlimit(libc::RLIMIT_NOFILE, &limit))?;
+        }
+    }
+    Ok(())
+}
+
+/// Make `name` in the directory mean this program.
+pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
+    let temporary = directory.join(format!("{name}.tmp"));
+    let _ = fs::remove_file(&temporary);
+    std::os::unix::fs::symlink(image, &temporary)?;
+    fs::rename(&temporary, directory.join(name))
+}
+
+/// Names this boot of the machine.
+#[cfg(target_os = "linux")]
+pub fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned())
+}
+
+/// Not the boot time, which moves when the clock is set.
+#[cfg(target_os = "macos")]
+pub fn boot_id() -> Option<String> {
+    let mut id = [0_u8; 64];
+    let mut length = id.len();
+    let name = c"kern.bootsessionuuid".as_ptr();
+    let (value, none) = (id.as_mut_ptr().cast(), std::ptr::null_mut());
+    // SAFETY: it writes at most `length` bytes to `id`.
+    check(unsafe { libc::sysctlbyname(name, value, &mut length, none, 0) }).ok()?;
+    let text = std::ffi::CStr::from_bytes_until_nul(&id).ok()?;
+    Some(text.to_str().ok()?.to_owned())
+}
+
+pub type ServerStream = UnixStream;
+pub type ClientStream = UnixStream;
+
+/// macOS allows a socket's path 104 bytes, its closing NUL included.
+const LONGEST_SOCKET_PATH: usize = 100;
+
+fn socket(home: &Path, id: &str) -> io::Result<PathBuf> {
+    let mut directory = home.join("s");
+    let name = format!("{id}.sock");
+    if directory.join(&name).as_os_str().len() > LONGEST_SOCKET_PATH {
+        // SAFETY: it only reads this process's user.
+        directory = format!("/tmp/meridian-next-{}", unsafe { libc::geteuid() }).into();
+    }
+    private_directory(&directory)?;
+    Ok(directory.join(name))
+}
+
+pub struct Listener {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Listener {
+    /// Only for the holder of the daemon's lock: a socket that is there already is a dead daemon's.
+    pub fn bind(home: &Path, id: &str) -> io::Result<Self> {
+        let path = socket(home, id)?;
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let listener = UnixListener::bind(&path)?;
+        Ok(Self { listener, path })
+    }
+
+    pub async fn accept(&mut self) -> io::Result<ServerStream> {
+        Ok(self.listener.accept().await?.0)
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+pub async fn connect(home: &Path, id: &str) -> io::Result<ClientStream> {
+    UnixStream::connect(socket(home, id)?).await
+}
+
+/// A worker this program started.
+pub struct WorkerProcess(Child);
+
+impl WorkerProcess {
+    /// In a session of its own, with `input` as its whole stdin.
+    pub fn start(
+        image: &Path,
+        env: &[(OsString, OsString)],
+        stderr: File,
+        input: &[u8],
+    ) -> io::Result<Self> {
+        let mut command = Command::new(image);
+        // In a list of processes, `/proc/self/exe` would say nothing.
+        let name = std::env::args_os().next().unwrap_or_default();
+        command
+            .arg0(name)
+            .arg("worker")
+            .env_clear()
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(stderr);
+        // SAFETY: `setsid` is async-signal-safe.
+        unsafe { command.pre_exec(|| check(libc::setsid()).map(drop)) };
+        let mut child = command.spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            // It fails only when the worker has died, which `exited` shows.
+            let _ = stdin.write_all(input);
+        }
+        Ok(Self(child))
+    }
+
+    pub fn exited(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(Some(_)))
+    }
+
+    /// Kill it if it still runs, and collect it.
+    pub fn end(mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

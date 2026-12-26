@@ -1,0 +1,66 @@
+//! Asking the daemon, for the command line.
+
+use meridian::image::Image;
+use meridian::limits::Claim;
+use meridian::transport::{ClientStream, Connection, Home, error, random_id};
+use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use std::io;
+
+pub fn hello(request: ClientRequest, key: Option<String>) -> io::Result<Opening> {
+    Ok(Opening::Client(Box::new(ClientHello {
+        build: BUILD.to_owned(),
+        claim: Claim::from_environment()?,
+        key,
+        request,
+    })))
+}
+
+fn gone() -> io::Error {
+    let kind = io::ErrorKind::ConnectionReset;
+    error(kind, "the daemon ended before it answered")
+}
+
+/// The answer to one request. When the daemon goes away the next one is asked the same again, which
+/// the key makes safe.
+pub async fn ask(request: ClientRequest) -> io::Result<ClientResponse> {
+    let key = random_id()?;
+    // An upgrade or a crash takes one more; a daemon that keeps dying is a failure to report.
+    for _ in 0..3 {
+        let mut daemon = open(request.clone(), Some(key.clone())).await?;
+        match daemon.receive().await {
+            Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
+            Ok(Some(response)) => return Ok(response),
+            Ok(None) => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+            Err(_) => {}
+        }
+    }
+    Err(gone())
+}
+
+/// Send one request, starting the daemon if need be.
+pub async fn open(
+    request: ClientRequest,
+    key: Option<String>,
+) -> io::Result<Connection<ClientStream>> {
+    let opening = hello(request, key)?;
+    let home = Home::from_environment()?;
+    let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
+    match daemon.send(&opening).await {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
+        // The daemon went away just now, which reading the answer shows.
+        _ => Ok(daemon),
+    }
+}
+
+pub fn unexpected(response: &ClientResponse) -> io::Error {
+    io::Error::other(format!("unexpected answer {response:?}"))
+}
+
+pub async fn show(handle: &str, prompt: Option<String>) -> io::Result<ThreadState> {
+    let handle = handle.to_owned();
+    match ask(ClientRequest::Show { handle, prompt }).await? {
+        ClientResponse::Thread(state) => Ok(*state),
+        other => Err(unexpected(&other)),
+    }
+}

@@ -1,9 +1,16 @@
 //! Starts one coding CLI, records it, contains it, and after a crash proves the old one is gone
 //! before the same conversation opens again. Depends on nothing else of Meridian's.
 //!
+//! [`core`] and the adapters drive a CLI that runs, and do no I/O.
+//!
 //! Two promises: no CLI runs without a record of it, and no conversation is opened while an old CLI
 //! may still write to it.
 
+pub mod adapter;
+pub mod claude;
+pub mod codex;
+pub mod core;
+pub mod events;
 mod platform;
 mod record;
 mod resolve;
@@ -281,8 +288,22 @@ pub fn cleanup_attempt(
     }
     match winner {
         AttemptFile::Claimed(_) => Ok(CleanupOutcome::ClaimedNeverRan),
-        AttemptFile::Started(record) => Ok(platform::cleanup(&record, wait_timeout)?),
+        AttemptFile::Started(record) => cleanup_record(&record, wait_timeout),
     }
+}
+
+/// The same for a process whose record the caller has: it is ended only while it is still the one
+/// recorded.
+pub fn cleanup_record(
+    record: &AttemptRecord,
+    wait_timeout: Duration,
+) -> Result<CleanupOutcome, EngineError> {
+    Ok(platform::cleanup(record, wait_timeout)?)
+}
+
+/// This process's own birth, in the terms of [`AttemptRecord::birth`].
+pub fn own_birth() -> io::Result<String> {
+    platform::own_birth()
 }
 
 fn same_variable(name: &OsStr, wanted: &str) -> bool {

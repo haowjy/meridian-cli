@@ -1,0 +1,200 @@
+//! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one turn,
+//! `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
+//!
+//! `--hold-ms N` keeps each turn open that long, using no CPU. `--alloc-mb N` holds that much memory.
+//! `--permission` asks in the middle of each turn. `--run C` runs a shell command in each turn and adds
+//! what it prints. `--leave-tool` starts a command that outlives this. `--background-ms N` runs work of
+//! its own after the first turn, then says so in a turn of its own. `--lose-messages` never says that it
+//! read one. `--linger-ms N` keeps it running that long after stdin closes.
+
+use meridian_engine::adapter::FakeLine;
+use meridian_engine::events::HarnessEvent;
+use std::collections::VecDeque;
+use std::io::{Write, stdin, stdout};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+fn emit(event: &HarnessEvent) {
+    let line = serde_json::to_string(event).expect("an event is JSON");
+    writeln!(stdout(), "{line}").expect("the worker reads this");
+}
+
+fn say(text: &str) {
+    emit(&HarnessEvent::Stream {
+        text: text.to_owned(),
+        reasoning: false,
+    });
+}
+
+struct Options(Vec<String>);
+
+impl Options {
+    fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|arg| arg == name)
+    }
+
+    fn value(&self, name: &str) -> Option<&str> {
+        let at = self.0.iter().position(|arg| arg == name)?;
+        Some(&self.0[at + 1])
+    }
+
+    fn number(&self, name: &str) -> u64 {
+        let value = self.value(name).map(|value| value.parse());
+        value.map_or(0, |value| value.expect("a number"))
+    }
+}
+
+struct Message {
+    id: String,
+    text: String,
+}
+
+struct Agent {
+    options: Options,
+    lines: Receiver<FakeLine>,
+    waiting: VecDeque<Message>,
+}
+
+/// Its stdin has closed.
+struct Closed;
+
+impl Agent {
+    fn next(&self, until: Option<Instant>) -> Result<Option<FakeLine>, Closed> {
+        let Some(until) = until else {
+            return self.lines.recv().map(Some).map_err(|_| Closed);
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        match self.lines.recv_timeout(left) {
+            Ok(line) => Ok(Some(line)),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Closed),
+        }
+    }
+
+    fn turn(&mut self, message: Option<Message>, background: bool) -> Result<(), Closed> {
+        let mut text = match &message {
+            Some(message) => format!("echo: {}", message.text),
+            None => "the background work is done".to_owned(),
+        };
+        let message_ids = message.into_iter().map(|message| message.id).collect();
+        emit(&HarnessEvent::TurnStarted { message_ids });
+        say(&text);
+        let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
+        if let Some(id) = asking.clone() {
+            emit(&HarnessEvent::PermissionOpened {
+                id,
+                tool: "Write".to_owned(),
+                detail: serde_json::json!({"path": "/etc/hosts"}),
+            });
+        }
+        if let Some(command) = self.options.value("--run") {
+            let output = Command::new("sh").args(["-c", command]).output();
+            let output = output.expect("a shell");
+            for part in [output.stdout, output.stderr] {
+                let part = format!("\n{}", String::from_utf8_lossy(&part).trim());
+                say(&part);
+                text += &part;
+            }
+        }
+        let end = Instant::now() + Duration::from_millis(self.options.number("--hold-ms"));
+        loop {
+            let until = asking.is_none().then_some(end);
+            let part = match self.next(until)? {
+                None => break,
+                Some(FakeLine::Answer { allow, .. }) => {
+                    let id = asking.take().unwrap_or_default();
+                    let decision = if allow { "allow" } else { "deny" }.to_owned();
+                    emit(&HarnessEvent::PermissionClosed { id, decision });
+                    if allow { " [allowed]" } else { " [denied]" }.to_owned()
+                }
+                Some(FakeLine::Stop) => {
+                    let (stop_id, text) = (None, String::new());
+                    emit(&HarnessEvent::TurnCancelled { stop_id, text });
+                    return Ok(());
+                }
+                Some(FakeLine::Message {
+                    id,
+                    text,
+                    join: true,
+                }) => {
+                    let message_ids = vec![id];
+                    emit(&HarnessEvent::TurnJoined { message_ids });
+                    format!(" + {text}")
+                }
+                Some(FakeLine::Message { id, text, .. }) => {
+                    self.waiting.push_back(Message { id, text });
+                    continue;
+                }
+            };
+            say(&part);
+            text += &part;
+        }
+        if background {
+            emit(&HarnessEvent::NativeWorkChanged { running: true });
+        }
+        emit(&HarnessEvent::TurnCompleted { text });
+        Ok(())
+    }
+
+    fn work(&mut self) -> Result<(), Closed> {
+        let native_id = match self.options.value("--resume") {
+            Some(id) => id.to_owned(),
+            None => format!("fake-{}", std::process::id()),
+        };
+        emit(&HarnessEvent::NativeBound { native_id });
+        let mut background = self.options.number("--background-ms");
+        let mut background_until = None;
+        loop {
+            if let Some(message) = self.waiting.pop_front() {
+                self.turn(Some(message), background > 0)?;
+                if background > 0 {
+                    background_until = Some(Instant::now() + Duration::from_millis(background));
+                    background = 0;
+                }
+                continue;
+            }
+            match self.next(background_until)? {
+                Some(FakeLine::Message { .. }) if self.options.has("--lose-messages") => {}
+                Some(FakeLine::Message { id, text, .. }) => {
+                    self.waiting.push_back(Message { id, text });
+                }
+                Some(_) => {}
+                None => {
+                    background_until = None;
+                    self.turn(None, false)?;
+                    emit(&HarnessEvent::NativeWorkChanged { running: false });
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let options = Options(std::env::args().collect());
+    let mut balloon = vec![0_u8; options.number("--alloc-mb") as usize * 1024 * 1024];
+    for page in balloon.chunks_mut(4096) {
+        page[0] = 1;
+    }
+    let _tool = options.has("--leave-tool").then(|| {
+        let mut tool = Command::new("sleep");
+        tool.arg("20").stdout(Stdio::null()).stderr(Stdio::null());
+        tool.spawn().expect("sleep")
+    });
+    let (sender, lines) = channel();
+    std::thread::spawn(move || {
+        for line in stdin().lines() {
+            let line = serde_json::from_str(&line.expect("text")).expect("a line of ours");
+            let _ = sender.send(line);
+        }
+    });
+    let mut agent = Agent {
+        options,
+        lines,
+        waiting: VecDeque::new(),
+    };
+    let _closed = agent.work();
+    let linger = agent.options.number("--linger-ms");
+    std::thread::sleep(Duration::from_millis(linger));
+    drop(balloon);
+}

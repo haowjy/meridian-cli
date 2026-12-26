@@ -1,0 +1,287 @@
+//! A Meridian home, and how programs on this machine reach its daemon.
+
+use crate::WorkerLock;
+use crate::platform;
+use hmac::{Hmac, KeyInit, Mac};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::time::{Instant, sleep};
+
+pub use platform::{ClientStream, Listener};
+
+pub const HOME_VARIABLE: &str = "MERIDIAN_NEXT_HOME";
+
+const LONGEST_LINE: usize = 4 << 20;
+const TOO_LONG: &str = "longer than the 4 MiB that one request or answer may have";
+
+pub fn error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
+    io::Error::new(kind, message.into())
+}
+
+/// For a request key: never the same twice.
+pub fn random_id() -> io::Result<String> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id)?;
+    Ok(hex(id))
+}
+
+pub fn hash(bytes: impl AsRef<[u8]>) -> String {
+    hex(Sha256::digest(bytes))
+}
+
+fn hex(bytes: impl AsRef<[u8]>) -> String {
+    let digits = bytes.as_ref().iter().map(|byte| format!("{byte:02x}"));
+    digits.collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct Home {
+    /// Its real path, so that every way of naming it finds the same daemon.
+    pub root: PathBuf,
+    /// Names the home where its path can't be: in a socket's or pipe's name, and in attempt IDs.
+    pub id: String,
+}
+
+impl Home {
+    pub fn from_environment() -> io::Result<Self> {
+        let set = std::env::var_os(HOME_VARIABLE).filter(|home| !home.is_empty());
+        let root = match set {
+            Some(root) => PathBuf::from(root),
+            None => std::env::home_dir()
+                .ok_or_else(|| error(io::ErrorKind::NotFound, "no home directory"))?
+                .join(".meridian-next"),
+        };
+        let real = resolved(&root)?;
+        let set = std::env::var_os("MERIDIAN_HOME").filter(|home| !home.is_empty());
+        for python in set.map(PathBuf::from).into_iter().chain(python_home()) {
+            if resolved(&python)? == real {
+                let problem = format!(
+                    "{} is Python Meridian's home; set {HOME_VARIABLE} to another directory",
+                    python.display()
+                );
+                return Err(error(io::ErrorKind::InvalidInput, problem));
+            }
+        }
+        Self::open(&root)
+    }
+
+    pub fn open(root: &Path) -> io::Result<Self> {
+        platform::private_directory(&root.join("run"))?;
+        let root = fs::canonicalize(root)?;
+        let mut id = hash(root.as_os_str().as_encoded_bytes());
+        id.truncate(16);
+        Ok(Self { root, id })
+    }
+
+    pub fn run(&self, name: &str) -> PathBuf {
+        self.root.join("run").join(name)
+    }
+
+    /// Goes first on every CLI's `PATH`: there `meridian` is this build.
+    pub fn shims(&self) -> PathBuf {
+        self.run("bin")
+    }
+
+    /// All that the daemon and its workers get of the environment they are started from.
+    pub fn environment(&self) -> Vec<(OsString, OsString)> {
+        // The last two let a worker start a daemon through systemd.
+        const KEPT: [&str; 8] = [
+            "PATH",
+            "HOME",
+            "USERPROFILE",
+            "SystemRoot",
+            "TMPDIR",
+            "TEMP",
+            "XDG_RUNTIME_DIR",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ];
+        let kept = KEPT
+            .iter()
+            .filter_map(|name| Some((OsString::from(name), std::env::var_os(name)?)));
+        kept.chain([(HOME_VARIABLE.into(), self.root.clone().into())])
+            .collect()
+    }
+
+    pub async fn connect(&self) -> io::Result<Connection<ClientStream>> {
+        let stream = platform::connect(&self.root, &self.id).await?;
+        Ok(Connection::new(stream))
+    }
+
+    /// One daemon too many leaves by itself.
+    pub async fn start_daemon(&self, image: &Path) -> io::Result<()> {
+        let (home, image) = (self.clone(), image.to_owned());
+        let start = move || {
+            let log = home.run("daemon.log");
+            crate::detach_daemon(&image, &["daemon".into()], &home.environment(), Some(&log))
+        };
+        tokio::task::spawn_blocking(start).await?
+    }
+
+    pub async fn connect_or_start(&self, image: &Path) -> io::Result<Connection<ClientStream>> {
+        const LIMIT: Duration = Duration::from_secs(5);
+        /// For one that holds the lock: it may be building the index again from a long history.
+        const START_LIMIT: Duration = Duration::from_secs(30);
+        const START_AGAIN: Duration = Duration::from_secs(2);
+        // There, a daemon started from inside a spawn's job would die with it. Its worker, which is
+        // outside, starts one.
+        let inside_a_job =
+            cfg!(windows) && std::env::var_os(meridian_engine::ATTEMPT_VARIABLE).is_some();
+        let begun = Instant::now();
+        let mut next_start = begun;
+        // As far as is known, no daemon has been starting since then.
+        let mut nobody_since = begun;
+        loop {
+            let refused = match self.connect().await {
+                Ok(connection) => return Ok(connection),
+                Err(refused) => refused,
+            };
+            if nobody_since.elapsed() > LIMIT {
+                // Looked at this seldom, since looking takes the lock for an instant.
+                let lock = WorkerLock::is_free(&self.run("daemon.lock"));
+                if matches!(lock, Ok(false)) && begun.elapsed() < START_LIMIT {
+                    nobody_since = Instant::now();
+                    continue;
+                }
+                let log = self.run("daemon.log");
+                let why = format!("no daemon answers ({refused}); see {}", log.display());
+                return Err(error(refused.kind(), why));
+            }
+            if !inside_a_job && Instant::now() >= next_start {
+                self.start_daemon(image).await?;
+                next_start = Instant::now() + START_AGAIN;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+}
+
+/// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise.
+fn python_home() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let local = local.or_else(|| Some(std::env::home_dir()?.join("AppData/Local")));
+        return Some(local?.join("meridian"));
+    }
+    Some(std::env::home_dir()?.join(".meridian"))
+}
+
+/// The real path of a directory that may not exist yet, without creating it.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut existing = path.ancestors();
+    let (parent, real) = existing
+        .find_map(|parent| Some((parent, fs::canonicalize(parent).ok()?)))
+        .ok_or_else(|| error(io::ErrorKind::NotFound, path.display().to_string()))?;
+    let rest = path.strip_prefix(parent).expect("it is an ancestor");
+    Ok(real.join(rest))
+}
+
+/// The daemon's own secret, from which it makes the keys it hands out, so that none has to be stored.
+pub struct DaemonKey(Vec<u8>);
+
+impl DaemonKey {
+    /// Only for the holder of the daemon's lock.
+    pub fn load(home: &Home) -> io::Result<Self> {
+        const LENGTH: usize = 32;
+        let path = home.run("key");
+        if !path.exists() {
+            let temporary = home.run("key.tmp");
+            // One may be left from a daemon killed right here.
+            let _ = fs::remove_file(&temporary);
+            let mut key = [0; LENGTH];
+            getrandom::fill(&mut key)?;
+            let mut file = platform::create_private(&temporary)?;
+            file.write_all(&key)?;
+            file.sync_all()?;
+            platform::rename(&temporary, &path)?;
+        }
+        let key = fs::read(&path)?;
+        if key.len() != LENGTH {
+            let problem = format!("{} isn't a key", path.display());
+            return Err(error(io::ErrorKind::InvalidData, problem));
+        }
+        Ok(Self(key))
+    }
+
+    /// What proves that its holder is this process's worker.
+    pub fn worker_key(&self, thread_handle: &str, proc_num: u32) -> String {
+        self.sign(&format!("worker/{thread_handle}/{proc_num}"))
+    }
+
+    pub fn is_worker_key(&self, given: &str, thread_handle: &str, proc_num: u32) -> bool {
+        is_same(given, &self.worker_key(thread_handle, proc_num))
+    }
+
+    /// What proves that its holder runs inside this process. It names the process, too.
+    pub fn token(&self, thread_handle: &str, proc_num: u32) -> String {
+        let key = self.sign(&format!("thread/{thread_handle}/{proc_num}"));
+        format!("{thread_handle}.{proc_num}.{key}")
+    }
+
+    /// The process a token names. `None` for one that this home's daemon never made.
+    pub fn read_token(&self, token: &str) -> Option<(String, u32)> {
+        let mut parts = token.split('.');
+        let (handle, number) = (parts.next()?, parts.next()?.parse().ok()?);
+        is_same(token, &self.token(handle, number)).then(|| (handle.to_owned(), number))
+    }
+
+    fn sign(&self, what: &str) -> String {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&self.0).expect("any length is a key");
+        mac.update(what.as_bytes());
+        hex(mac.finalize().into_bytes())
+    }
+}
+
+/// How long it takes doesn't say where they differ.
+fn is_same(given: &str, expected: &str) -> bool {
+    let differences = expected.bytes().zip(given.bytes());
+    given.len() == expected.len() && differences.fold(0, |all, (a, b)| all | (a ^ b)) == 0
+}
+
+/// JSON lines, both ways.
+pub struct Connection<S> {
+    stream: BufReader<S>,
+    partial: Vec<u8>,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
+    pub fn new(stream: S) -> Self {
+        Self {
+            stream: BufReader::new(stream),
+            partial: Vec::new(),
+        }
+    }
+
+    pub async fn send(&mut self, message: &impl Serialize) -> io::Result<()> {
+        let mut line = serde_json::to_vec(message)?;
+        line.push(b'\n');
+        if line.len() > LONGEST_LINE {
+            return Err(error(io::ErrorKind::InvalidInput, TOO_LONG));
+        }
+        self.stream.write_all(&line).await?;
+        self.stream.flush().await
+    }
+
+    /// `None` once the other side is gone. Safe in a `select!`: what was read of a line is kept.
+    pub async fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
+        let room = LONGEST_LINE - self.partial.len();
+        let mut limited = (&mut self.stream).take(room as u64);
+        limited.read_until(b'\n', &mut self.partial).await?;
+        if self.partial.last() == Some(&b'\n') {
+            let message = serde_json::from_slice(&self.partial);
+            self.partial.clear();
+            return Ok(Some(message?));
+        }
+        if self.partial.len() == LONGEST_LINE {
+            return Err(error(io::ErrorKind::InvalidData, TOO_LONG));
+        }
+        Ok(None)
+    }
+}

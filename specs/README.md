@@ -1,0 +1,35 @@
+# Rust worker contract model
+
+This model checks Step 2 before the wire is implemented. Run it from the
+repository root with Quint 0.35.1:
+
+```sh
+npx --yes @informalsystems/quint typecheck specs/worker_scenarios.qnt
+npx --yes @informalsystems/quint test specs/worker_scenarios.qnt --max-samples=1
+npx --yes @informalsystems/quint run specs/worker_protocol.qnt \
+  --invariant=safety --max-samples=10000 --max-steps=40
+```
+
+Use `--init=initRunning --step=runningStep` to start the search in an
+open turn, or `--init=initOwed --step=owedStep` to start with an owed
+report. The seeded states are reachable prefixes of the scenario tests.
+
+- `worker_protocol.qnt`: the daemon journal, socket, worker log and lock,
+  native process, cancel coverage, answers and prompt outcomes.
+- `worker_engine.qnt`: message and turn events interpreted by both log
+  writer and log reader.
+- `worker_delivery.qnt`: debt, delivery and keyed wait consumption.
+- `worker_scenarios.qnt`: exact interleavings, including regressions for D48.
+
+D48 makes the journaled delivery intent the reservation, numbers its
+command in the same append, and gives headless push reports
+`may_join = false`. This bit says whether the message can join a running
+turn, not whether later messages can join its turn. Only the
+frozen events decide an outcome, so a reader skips one it doesn't know, in
+the middle of a turn too. A report whose fate is unknown twice releases the
+parent's prompt at that moment and shows as one that may not have arrived
+until someone reads it. A cancelled report becomes ready only after final log
+reconciliation; physical cancellation can complete first.
+
+Simulations check safety for bounded histories, not liveness or the
+OS/filesystem implementation.

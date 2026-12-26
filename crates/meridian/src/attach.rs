@@ -1,0 +1,200 @@
+//! `attach`: a spawn's text as it comes, and lines typed at it.
+
+use crate::client::{ask, open, unexpected};
+use crate::describe;
+use meridian::wire::{
+    ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
+};
+use meridian_engine::events::HarnessEvent;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use tokio::sync::mpsc;
+
+/// Until its input has ended and the spawn has nothing more to do. A person ends it with Ctrl-C.
+pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<ExitCode> {
+    let (sender, mut typed) = mpsc::channel(1);
+    std::thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if sender.blocking_send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut view = View::default();
+    let mut typing = true;
+    // The prompt that was last when a message began another: the spawn isn't over with that one.
+    let mut before = None;
+    loop {
+        let request = ClientRequest::Attach {
+            handle: handle.clone(),
+            after: view.last,
+        };
+        let mut daemon = open(request, None).await?;
+        // The first answer is the thread as it stands; what the view has already isn't shown again.
+        loop {
+            tokio::select! {
+                answer = daemon.receive() => match answer {
+                    Ok(Some(ClientResponse::Thread(state))) => view.show_thread(*state)?,
+                    Ok(Some(ClientResponse::Line { proc_num, line })) => {
+                        view.show_line(proc_num, line)?;
+                    }
+                    Ok(Some(ClientResponse::Error { message })) => {
+                        return Err(io::Error::other(message));
+                    }
+                    Ok(Some(other)) => return Err(unexpected(&other)),
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
+                    // The next daemon goes on from the last line shown.
+                    Ok(None) | Err(_) => break,
+                },
+                line = typed.recv(), if typing && view.state.is_some() => match line {
+                    Some(line) => match act(&handle, &line, &env).await {
+                        Ok(ClientResponse::Accepted(accepted)) => {
+                            let shown = view.state.as_ref().map(|it| it.prompt.clone());
+                            before = shown.filter(|it| *it != accepted.prompt);
+                        }
+                        Ok(_) => {}
+                        Err(error) => eprintln!("[{error}]"),
+                    },
+                    None => typing = false,
+                },
+            }
+            if let (false, Some(state)) = (typing, &view.state)
+                && is_over(state)
+                && before.as_ref() != Some(&state.prompt)
+            {
+                let code = match state.status {
+                    Status::Ok => ExitCode::SUCCESS,
+                    _ => ExitCode::FAILURE,
+                };
+                view.end_line()?;
+                return Ok(code);
+            }
+        }
+    }
+}
+
+fn is_over(state: &ThreadState) -> bool {
+    let settled = matches!(
+        state.status,
+        Status::Ok | Status::Failed | Status::Cancelled
+    );
+    settled && state.ended
+}
+
+async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<ClientResponse> {
+    let handle = handle.to_owned();
+    let answer = |request_id: &str, allow| ClientRequest::Answer {
+        handle: handle.clone(),
+        request_id: request_id.trim().to_owned(),
+        allow,
+        message: None,
+    };
+    let request = match line.trim_end() {
+        "" => return Ok(ClientResponse::Done),
+        "/stop" => ClientRequest::Stop { handle },
+        command if command.starts_with("/allow ") => answer(&command[7..], true),
+        command if command.starts_with("/deny ") => answer(&command[6..], false),
+        command if command.starts_with('/') => {
+            let problem = "the commands are /stop, /allow <id> and /deny <id>";
+            return Err(io::Error::other(problem));
+        }
+        text => ClientRequest::Message {
+            handle,
+            text: text.to_owned(),
+            may_join: true,
+            env: env.to_vec(),
+        },
+    };
+    ask(request).await
+}
+
+/// The agent's text goes to stdout and everything about it to stderr.
+#[derive(Default)]
+struct View {
+    last: Option<Cursor>,
+    state: Option<ThreadState>,
+    /// Text was written since the last line break.
+    in_line: bool,
+}
+
+impl View {
+    fn end_line(&mut self) -> io::Result<()> {
+        match std::mem::take(&mut self.in_line) {
+            true => writeln!(io::stdout()),
+            false => Ok(()),
+        }
+    }
+
+    fn note(&mut self, text: &str) -> io::Result<()> {
+        self.end_line()?;
+        eprintln!("[{text}]");
+        Ok(())
+    }
+
+    fn say(&mut self, text: &str) -> io::Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.in_line = !text.ends_with('\n');
+        let mut out = io::stdout();
+        out.write_all(text.as_bytes())?;
+        out.flush()
+    }
+
+    fn ask(&mut self, id: &str, tool: &str, detail: &serde_json::Value) -> io::Result<()> {
+        self.note(&format!(
+            "it asks to use {tool} {detail}: /allow {id} or /deny {id}"
+        ))
+    }
+
+    fn show_thread(&mut self, state: ThreadState) -> io::Result<()> {
+        if self.last.is_none() {
+            self.last = Some(state.cursor);
+            self.note(&describe(&state))?;
+            self.say(&state.report)?;
+            self.say(&state.unfinished_text)?;
+            for Permission {
+                id, tool, detail, ..
+            } in &state.permissions
+            {
+                self.ask(id, tool, detail)?;
+            }
+        } else if self
+            .state
+            .as_ref()
+            .is_none_or(|it| it.status != state.status)
+        {
+            self.note(&describe(&state))?;
+        }
+        self.state = Some(state);
+        Ok(())
+    }
+
+    fn show_line(&mut self, proc_num: u32, line: serde_json::Value) -> io::Result<()> {
+        let Ok(line) = serde_json::from_value::<LogLine>(line) else {
+            return Ok(());
+        };
+        self.last = Some(Cursor {
+            proc_num,
+            line: line.line,
+        });
+        let LogEvent::Harness(event) = line.event else {
+            return Ok(());
+        };
+        match event {
+            HarnessEvent::Stream {
+                text,
+                reasoning: false,
+            } => self.say(&text),
+            HarnessEvent::ToolStart { name, .. } => self.note(&name),
+            HarnessEvent::PermissionOpened { id, tool, detail } => self.ask(&id, &tool, &detail),
+            HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
+            HarnessEvent::ResponseCompleted { .. } | HarnessEvent::TurnCompleted { .. } => {
+                self.end_line()
+            }
+            HarnessEvent::TurnCancelled { .. } => self.note("stopped"),
+            HarnessEvent::TurnError { reason, .. } => self.note(&reason),
+            _ => Ok(()),
+        }
+    }
+}

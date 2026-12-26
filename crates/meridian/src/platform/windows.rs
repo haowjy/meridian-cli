@@ -1,19 +1,43 @@
 use meridian_engine::windows_process::{Creation, null_stream};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
-use std::path::Path;
-use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::ERROR_LOCK_VIOLATION;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::time::Duration;
+use tokio::net::windows::named_pipe::{
+    ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
+};
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY,
+    ERROR_SHARING_VIOLATION, LocalFree, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
+};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
+    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
+};
+use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
@@ -23,6 +47,10 @@ pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
         .create(create)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(path)
+}
+
+pub fn open_for_check(path: &Path) -> io::Result<File> {
+    open_shared(path, false)
 }
 
 /// Locks one byte far past any content, because Windows keeps others from reading a locked range.
@@ -52,8 +80,6 @@ pub fn try_lock(file: &File) -> io::Result<bool> {
     Err(error)
 }
 
-/// Without asking to leave the caller's job: a worker may be inside one that nothing may leave,
-/// which isn't a spawn's and doesn't end with it.
 pub fn detach(
     image: &Path,
     args: &[OsString],
@@ -64,14 +90,412 @@ pub fn detach(
         Some(log) => open_shared(log, true)?.into(),
         None => null_stream()?,
     };
-    let creation = Creation {
+    start_apart(image, args, env, null_stream()?, log).map(drop)
+}
+
+/// Without this program's console, not holding its directory open, and outside its job: that of an ssh
+/// session or a terminal kills everything in it when it closes. A job may forbid leaving it, and then
+/// the program runs inside.
+fn start_apart(
+    image: &Path,
+    args: &[OsString],
+    env: &[(OsString, OsString)],
+    stdin: OwnedHandle,
+    stderr: OwnedHandle,
+) -> io::Result<OwnedHandle> {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\"));
+    let mut creation = Creation {
         program: image,
         args,
         env,
-        cwd: None,
-        stdio: [null_stream()?, null_stream()?, log],
+        cwd: Some(&root),
+        stdio: [stdin, null_stream()?, stderr],
         job: None,
-        flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+        flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
     };
-    creation.create().map(drop)
+    let created = match creation.create() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            creation.flags &= !CREATE_BREAKAWAY_FROM_JOB;
+            creation.create()?
+        }
+        created => created?,
+    };
+    Ok(created.process)
+}
+
+pub fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// A virus scanner may hold a new file, or the one in its place, for a moment.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    const RETRIES: usize = 5;
+    const PAUSE: Duration = Duration::from_millis(20);
+    for _ in 0..RETRIES {
+        match std::fs::rename(from, to) {
+            Err(error) if is_held(&error) => std::thread::sleep(PAUSE),
+            renamed => return renamed,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+fn is_held(error: &io::Error) -> bool {
+    let held = [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION];
+    held.iter()
+        .any(|code| error.raw_os_error() == Some(*code as i32))
+}
+
+/// Create the directory if needed, open to this user alone with everything made in it, and refuse one
+/// that another account owns or may use.
+pub fn private_directory(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let access = OwnAccess::new()?;
+    let name = wide(path);
+    // SAFETY: the name ends with a NUL, and the attributes live through the call.
+    let created = unsafe { CreateDirectoryW(name.as_ptr(), &access.attributes()) };
+    if created != 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+        return Err(error);
+    }
+    let found = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
+        // The first is needed to open a directory, and with the second a link is no directory.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if found.metadata()?.is_dir() && is_private(&found, SE_FILE_OBJECT)? {
+        return Ok(());
+    }
+    let problem = format!(
+        "{} must be this user's alone: owned by it, with no access for any other account",
+        path.display()
+    );
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+/// Whether this user owns it and its access list lets in nobody else, as [`OwnAccess`] makes things.
+fn is_private(object: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<bool> {
+    let own = own_sid()?;
+    let (mut owner, mut list) = (null_mut(), null_mut());
+    let mut descriptor = Allocated(null_mut());
+    // SAFETY: the object is open. What is filled in points into the descriptor, which outlives its use,
+    // and an entry that allows something has the SID it allows it to at its end.
+    unsafe {
+        check_code(GetSecurityInfo(
+            object.as_raw_handle(),
+            kind,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut list,
+            null_mut(),
+            &mut descriptor.0,
+        ))?;
+        // Without a list everyone is let in.
+        if sid_text(owner)? != own || list.is_null() {
+            return Ok(false);
+        }
+        for at in 0..(*list).AceCount.into() {
+            let mut entry = null_mut();
+            check(GetAce(list, at, &mut entry))?;
+            let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+            let is_own = match u32::from((*entry).Header.AceType) {
+                ACCESS_DENIED_ACE_TYPE => true,
+                ACCESS_ALLOWED_ACE_TYPE => sid_text((&raw mut (*entry).SidStart).cast())? == own,
+                _ => false,
+            };
+            if !is_own {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    text.as_ref().encode_wide().chain([0]).collect()
+}
+
+fn check(result: i32) -> io::Result<()> {
+    match result {
+        0 => Err(io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
+fn check_code(code: u32) -> io::Result<()> {
+    match code {
+        0 => Ok(()),
+        code => Err(io::Error::from_raw_os_error(code as i32)),
+    }
+}
+
+/// Something Windows allocated for its caller to free.
+struct Allocated<T>(*mut T);
+
+impl<T> Drop for Allocated<T> {
+    fn drop(&mut self) {
+        // SAFETY: the function that filled it in says to free it this way.
+        unsafe { LocalFree(self.0.cast()) };
+    }
+}
+
+/// `S-1-5-…`
+fn sid_text(sid: PSID) -> io::Result<String> {
+    let mut text = Allocated(null_mut());
+    // SAFETY: the caller's SID is valid, and the text ends with a NUL.
+    unsafe {
+        check(ConvertSidToStringSidW(sid, &mut text.0))?;
+        let length = (0..).take_while(|at| *text.0.add(*at) != 0).count();
+        Ok(String::from_utf16_lossy(std::slice::from_raw_parts(
+            text.0, length,
+        )))
+    }
+}
+
+/// This process's user.
+fn own_sid() -> io::Result<String> {
+    // The SID follows the structure that points to it, and is at most 68 bytes. Aligned as that is.
+    let mut user = [0_usize; 32];
+    let mut token = null_mut();
+    // SAFETY: the token is open while it is asked, and `user` is as long as is said.
+    unsafe {
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut token,
+        ))?;
+        let token = OwnedHandle::from_raw_handle(token);
+        check(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size_of_val(&user) as u32,
+            &mut 0,
+        ))?;
+        sid_text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)
+    }
+}
+
+/// Owned by this user, and open to nobody else.
+struct OwnAccess(Allocated<std::ffi::c_void>);
+
+impl OwnAccess {
+    fn new() -> io::Result<Self> {
+        let user = own_sid()?;
+        // An elevated process would otherwise make things that the administrators own.
+        let access = wide(format!("O:{user}D:P(A;OICI;GA;;;{user})"));
+        let mut descriptor = Allocated(null_mut());
+        // SAFETY: the text ends with a NUL.
+        check(unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                access.as_ptr(),
+                SDDL_REVISION_1,
+                &mut descriptor.0,
+                null_mut(),
+            )
+        })?;
+        Ok(Self(descriptor))
+    }
+
+    /// Good while `self` is.
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.0,
+            bInheritHandle: 0,
+        }
+    }
+}
+
+/// Tells a program file from another that takes its place. Not by its times: a file renamed to a name
+/// that was just freed gets the old one's.
+pub type Identity = (u64, u64);
+
+pub fn identity(path: &Path) -> io::Result<Identity> {
+    let file = File::open(path)?;
+    // SAFETY: `found` is plain data that the call fills in, and the handle is open.
+    let found = unsafe {
+        let mut found: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+        check(GetFileInformationByHandle(file.as_raw_handle(), &mut found))?;
+        found
+    };
+    let index = u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow);
+    Ok((found.dwVolumeSerialNumber.into(), index))
+}
+
+/// Where the file this process runs is by now: an install moves it aside.
+pub fn running_image() -> io::Result<PathBuf> {
+    let mut name = vec![0_u16; 32 << 10];
+    let mut length = name.len() as u32;
+    // SAFETY: the handle always names this process, and the buffer is as long as is said.
+    check(unsafe {
+        QueryFullProcessImageNameW(GetCurrentProcess(), 0, name.as_mut_ptr(), &mut length)
+    })?;
+    Ok(OsString::from_wide(&name[..length as usize]).into())
+}
+
+/// Windows has no such limit that a daemon would reach.
+pub fn raise_file_limit() -> io::Result<()> {
+    Ok(())
+}
+
+/// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
+pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
+    let link = directory.join(format!("{name}.exe"));
+    let temporary = directory.join(format!("{name}.tmp"));
+    let _ = std::fs::remove_file(&temporary);
+    if std::fs::hard_link(image, &temporary).is_err() {
+        std::fs::copy(image, &temporary)?;
+    }
+    match std::fs::rename(&temporary, &link) {
+        Err(_) if link.exists() => Ok(()),
+        renamed => renamed,
+    }
+}
+
+/// Windows has no name for a boot, so this keeps one where only memory holds it.
+pub fn boot_id() -> Option<String> {
+    let (key_name, value_name) = (wide(r"Software\meridian-next-boot"), wide("id"));
+    let mut key: HKEY = null_mut();
+    // SAFETY: the names end with a NUL, the key is open until it is closed here, and each buffer is
+    // as long as is said.
+    unsafe {
+        let access = KEY_READ | KEY_WRITE;
+        let (options, name) = (REG_OPTION_VOLATILE, key_name.as_ptr());
+        let made = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            name,
+            0,
+            null(),
+            options,
+            access,
+            null(),
+            &mut key,
+            null_mut(),
+        );
+        check_code(made).ok()?;
+        let mut id = [0_u16; 64];
+        let mut size = size_of_val(&id) as u32;
+        let (value, buffer) = (value_name.as_ptr(), id.as_mut_ptr().cast());
+        let none = null_mut();
+        let found = RegGetValueW(key, null(), value, RRF_RT_REG_SZ, none, buffer, &mut size);
+        let id = if found == 0 {
+            let length = id.iter().take_while(|unit| **unit != 0).count();
+            Some(String::from_utf16_lossy(&id[..length]))
+        } else {
+            crate::transport::random_id().ok().filter(|id| {
+                let text = wide(id);
+                let size = size_of_val(&text[..]) as u32;
+                RegSetValueExW(key, value, 0, REG_SZ, text.as_ptr().cast(), size) == 0
+            })
+        };
+        RegCloseKey(key);
+        id
+    }
+}
+
+pub type ServerStream = NamedPipeServer;
+pub type ClientStream = NamedPipeClient;
+
+fn pipe(id: &str) -> String {
+    format!(r"\\.\pipe\meridian-next-{id}")
+}
+
+pub struct Listener {
+    name: String,
+    /// The instance the next client gets. There is always one, or clients would find no daemon.
+    next: NamedPipeServer,
+}
+
+impl Listener {
+    pub fn bind(_home: &Path, id: &str) -> io::Result<Self> {
+        let name = pipe(id);
+        // Fails when another program already serves this name.
+        let next = serve_pipe(&name, true)?;
+        Ok(Self { name, next })
+    }
+
+    pub async fn accept(&mut self) -> io::Result<ServerStream> {
+        self.next.connect().await?;
+        let next = serve_pipe(&self.name, false)?;
+        Ok(std::mem::replace(&mut self.next, next))
+    }
+}
+
+fn serve_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
+    let access = OwnAccess::new()?;
+    let mut attributes = access.attributes();
+    let mut options = ServerOptions::new();
+    options.first_pipe_instance(first);
+    let attributes = (&raw mut attributes).cast();
+    // SAFETY: the attributes and what they point to live through the call.
+    unsafe { options.create_with_security_attributes_raw(name, attributes) }
+}
+
+/// Pipe names are anyone's to take, so a client says nothing before it knows whose this one is.
+fn must_be_own(pipe: &NamedPipeClient) -> io::Result<()> {
+    if is_private(pipe, SE_KERNEL_OBJECT)? {
+        return Ok(());
+    }
+    let problem = "another user serves this home's pipe";
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+pub async fn connect(_home: &Path, id: &str) -> io::Result<ClientStream> {
+    loop {
+        match ClientOptions::new().open(pipe(id)) {
+            // The daemon is between two instances.
+            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            opened => {
+                let pipe = opened?;
+                must_be_own(&pipe)?;
+                return Ok(pipe);
+            }
+        }
+    }
+}
+
+/// A worker this program started.
+pub struct WorkerProcess(OwnedHandle);
+
+impl WorkerProcess {
+    /// With `input` as its whole stdin.
+    pub fn start(
+        image: &Path,
+        env: &[(OsString, OsString)],
+        stderr: File,
+        input: &[u8],
+    ) -> io::Result<Self> {
+        let (reader, mut writer) = io::pipe()?;
+        let args = ["worker".into()];
+        let process = start_apart(image, &args, env, reader.into(), stderr.into())?;
+        // It fails only when the worker has died, which `exited` shows.
+        let _ = writer.write_all(input);
+        Ok(Self(process))
+    }
+
+    pub fn exited(&mut self) -> bool {
+        // SAFETY: the handle is open.
+        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+    }
+
+    /// Kill it if it still runs, and wait until it is gone, its lock included.
+    pub fn end(self) {
+        const LIMIT_MS: u32 = 5000;
+        // SAFETY: the handle is open.
+        unsafe {
+            TerminateProcess(self.0.as_raw_handle(), 1);
+            WaitForSingleObject(self.0.as_raw_handle(), LIMIT_MS);
+        }
+    }
 }

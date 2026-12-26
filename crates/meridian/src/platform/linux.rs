@@ -17,8 +17,10 @@ pub fn start_service(
         "--collect",
         "--working-directory=/",
         "--property=Type=exec",
-        // By default the service's end would kill everything it started, workers included.
+        // By default the service's end would kill everything it started, workers included,
+        // and OOMPolicy=stop would stop the daemon when one agent is OOM-killed.
         "--property=KillMode=process",
+        "--property=OOMPolicy=continue",
     ]);
     if let Some(log) = log {
         let mut property = OsString::from("--property=StandardError=append:");
