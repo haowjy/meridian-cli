@@ -178,11 +178,12 @@ class MarsSync(BaseModel):
 
     command: str
     error: str | None = None
+    left_out: tuple[str, ...] = ()
 
     @property
     def warning(self) -> str | None:
         if self.error is None:
-            return None
+            return "\n".join(self.left_out) or None
         return f"`{self.command}` failed: {self.error}\nFix that and run it to apply the change."
 
 
@@ -261,7 +262,7 @@ def _sync_mars(project_root: Path, key: str) -> MarsSync | None:
     outcome = sync_mars_project(project_root)
     if not outcome.ran:
         return None
-    return MarsSync(command=outcome.command, error=outcome.error)
+    return MarsSync(command=outcome.command, error=outcome.error, left_out=outcome.left_out)
 
 
 def _resolve_project_config_state(project_root: Path) -> ProjectConfigState:

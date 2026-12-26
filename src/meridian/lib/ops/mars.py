@@ -367,6 +367,8 @@ class MarsAgentInventory(BaseModel):
     warnings: tuple[str, ...] = ()
     # Why the sync a launch ran before this listing failed; the launch shows it.
     sync_error: str | None = None
+    # What that sync left out because another item has its name; the launch shows it.
+    sync_left_out: tuple[str, ...] = ()
 
     def installs_natively(self, harness: str) -> bool:
         """Whether the last sync installed at least one agent natively into ``harness``."""
@@ -524,6 +526,27 @@ class MarsSyncOutcome:
     command: str
     ran: bool
     error: str | None = None
+    # Mars's warnings for items another item's name kept out. Mars prints these only when they
+    # change, so dropping them here would lose them; it repeats its other warnings.
+    left_out: tuple[str, ...] = ()
+
+
+def _left_out_warnings(payload: object) -> tuple[str, ...]:
+    if not isinstance(payload, dict):
+        return ()
+    diagnostics = cast("dict[str, object]", payload).get("diagnostics")
+    if not isinstance(diagnostics, list):
+        return ()
+    rows = [
+        cast("dict[str, object]", item)
+        for item in cast("list[object]", diagnostics)
+        if isinstance(item, dict)
+    ]
+    return tuple(
+        str(row.get("message"))
+        for row in rows
+        if row.get("code") == "provided-shadowed" and row.get("level") == "warning"
+    )
 
 
 def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
@@ -549,12 +572,12 @@ def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
     except SystemExit:
         detail = refusal.getvalue().strip().removeprefix("error: ")
         return MarsSyncOutcome(command=command, ran=True, error=detail or "Mars did not run")
-    if result.returncode == 0:
-        return MarsSyncOutcome(command=command, ran=True)
     try:
         payload: object = json.loads(result.stdout_text)
     except ValueError:
         payload = None
+    if result.returncode == 0:
+        return MarsSyncOutcome(command=command, ran=True, left_out=_left_out_warnings(payload))
     if is_project_not_found(payload):
         return MarsSyncOutcome(command=command, ran=False)
     error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
@@ -608,6 +631,7 @@ def try_mars_agent_inventory(
                 except ValueError:
                     _logger.debug("mars agents list unavailable after sync", exc_info=True)
                     return None
+                return inventory.model_copy(update={"sync_left_out": outcome.left_out})
     return inventory
 
 

@@ -30,11 +30,13 @@ and 0.55 together; an older `mars` on `PATH` than 0.54.0 is refused with an upgr
   - **Two old settings stop working.** `settings.agent_emission` and
     `[settings.meridian.agent_copy]` are no longer read; `[settings.native_agents]` replaces them.
 - **What to do.**
-  1. In `mars.toml`, `~/.mars/config.toml` and your agents, replace names like `reviewer__base` with
-     the plain name, and an agent's `name:` with its filename. Settings under a name that no longer
-     exists stop applying.
+  1. Replace names like `reviewer__base` with the plain name, and an agent's `name:` with its
+     filename, wherever you name an agent or skill: `mars.toml`, `mars.local.toml`,
+     `~/.mars/config.toml`, `meridian.toml`, `~/.meridian/config.toml` and your agents. Settings
+     under a name that no longer exists stop applying.
   2. Run `meridian mars sync` once per project and read its warnings: they name each copy left out,
-     and give the line to write for an old setting. Commit `mars.lock`. A `mars sync --frozen` in CI
+     and give the line to write for an old setting. The copies left out are named only once; if you
+     launch Meridian first, that launch shows them. Commit `mars.lock`. A `mars sync --frozen` in CI
      can fail until you do.
   3. To keep both of two same-named items, `rename` one:
 
@@ -45,6 +47,11 @@ and 0.55 together; an older `mars` on `PATH` than 0.54.0 is refused with an upgr
      ```
   4. Update Meridian for everyone who shares the project. Older versions write a different `mars.lock`
      and name some agent files differently, so the files change back and forth.
+- **Sessions from before the upgrade** resume as usual with `--continue`, except in two cases. For an
+  agent that existed only as `<name>__<package>`, and for an `agy` conversation you started outside
+  Meridian with an agent whose `name:` differs from its filename, the agent is no longer found, so its
+  own tool and spawn limits don't apply. Start a new session with the current name. `--fork` of a
+  session whose agent name changed stops and gives the command to use.
 - **Nothing to do** if no two of your packages share a name, each agent's `name:` matches its filename,
   and neither you nor your packages use `rename` or the old settings.
 - **Why.** Generated names broke every agent that asked for the plain one. One winner, with a

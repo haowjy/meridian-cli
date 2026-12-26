@@ -1,6 +1,9 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pathlib import Path
+from typing import Any, cast
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from meridian.lib.core.domain import (
     AppendInstructionPiece,
@@ -67,6 +70,24 @@ class LaunchPolicySnapshot(BaseModel):
     # The per-model block the harness session holds, written only once the harness accepted it.
     # None is unknown: a launch set out to change the block and has not recorded that it did.
     held_append_instructions: str | None = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _name_agent_by_filename(cls, data: Any) -> Any:
+        """Before 0.44 a snapshot named its agent by the profile's ``name:``. Mars finds an
+        agent only by filename, so one that differs would replay without the agent's rules."""
+
+        if not isinstance(data, dict):
+            return cast("object", data)
+        row = cast("dict[str, object]", data)
+        profile = row.get("agent_profile")
+        if not isinstance(profile, dict):
+            return row
+        profile_row = cast("dict[str, object]", profile)
+        stem = Path(str(profile_row.get("path") or "")).stem
+        if not stem or not row.get("agent") or row["agent"] != profile_row.get("name"):
+            return row
+        return {**row, "agent": stem, "agent_profile": {**profile_row, "name": stem}}
 
 
 __all__ = ["LaunchPolicySnapshot"]
