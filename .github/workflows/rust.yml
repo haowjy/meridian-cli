@@ -22,15 +22,15 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Check the model's types
-        run: npx --yes @informalsystems/quint typecheck specs/worker_scenarios.qnt
+        run: npx --yes @informalsystems/quint@0.35.1 typecheck specs/worker_scenarios.qnt
 
       - name: Run the model's scenarios
-        run: npx --yes @informalsystems/quint test specs/worker_scenarios.qnt --max-samples=1
+        run: npx --yes @informalsystems/quint@0.35.1 test specs/worker_scenarios.qnt --max-samples=1
 
   engine:
     strategy:
