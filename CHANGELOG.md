@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.43.22] - 2026-12-26
+
+### Added
+- A new `meridian codex` session names its chat ID in its first line: `Meridian started (agent: reviewer, chat: c123)`. Add `thread-name` to Codex's `status_line` to keep it in view. See [Finding the chat ID](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#codex).
+
+### Fixed
+- `meridian message` keeps reaching a Codex session after large images are pasted into it. One message over 10 MB used to cut Meridian's connection for the rest of the session, so every later send failed with `takes no more messages`.
+- `meridian codex --continue` works on a session with more than 10 MB of history. It crashed with `message too big`.
+
 ## [0.43.21] - 2026-12-25
 
 ### Changed
