@@ -4,17 +4,31 @@
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
 use crate::events::HarnessEvent;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HarnessKind {
     Claude,
     Codex,
-    /// A test program that takes `{id, text}` lines and prints [`HarnessEvent`]s.
+    /// A test program that takes [`FakeLine`]s and prints [`HarnessEvent`]s.
     Fake,
+}
+
+impl HarnessKind {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Fake];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Fake => "fake",
+        }
+    }
 }
 
 /// What this adapter can do with its CLI.
@@ -88,9 +102,6 @@ pub struct LaunchPlan {
     /// Set on top of the environment the host gives the CLI.
     pub env: Vec<(OsString, OsString)>,
     pub env_remove: Vec<OsString>,
-    pub stdin_piped: bool,
-    pub stdout_piped: bool,
-    pub stderr_piped: bool,
     pub cache_lifetime_secs: Option<u64>,
 }
 
@@ -114,11 +125,11 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
         HarnessKind::Claude => crate::claude::capabilities(),
         HarnessKind::Codex => crate::codex::capabilities(),
         HarnessKind::Fake => HarnessCapabilities {
-            can_resume: false,
+            can_resume: true,
             can_fork: false,
-            can_join_mid_turn: false,
-            can_interrupt: false,
-            supports_permissions: false,
+            can_join_mid_turn: true,
+            can_interrupt: true,
+            supports_permissions: true,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "0",
@@ -138,7 +149,7 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, UnsupportedVer
     let (name, args, account_variable) = match request.kind {
         HarnessKind::Claude => ("claude", crate::claude::args(request), "CLAUDE_CONFIG_DIR"),
         HarnessKind::Codex => ("codex", crate::codex::args(request), "CODEX_HOME"),
-        HarnessKind::Fake => ("fake_agent", Vec::new(), "FAKE_HOME"),
+        HarnessKind::Fake => ("fake_agent", fake_args(request), "FAKE_HOME"),
     };
     let mut env = request.extra_env.clone();
     if let Some(dir) = &request.account_dir {
@@ -158,9 +169,6 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, UnsupportedVer
         env,
         // Set in what a Claude session runs, and Claude won't start inside another.
         env_remove: vec!["CLAUDECODE".into()],
-        stdin_piped: true,
-        stdout_piped: true,
-        stderr_piped: true,
         cache_lifetime_secs,
     })
 }
@@ -209,7 +217,37 @@ pub trait StdioAdapter: Send {
     }
 }
 
+fn fake_args(request: &LaunchRequest) -> Vec<OsString> {
+    match &request.mode {
+        SessionMode::Resume(id) => vec!["--resume".into(), id.into()],
+        SessionMode::Fresh => Vec::new(),
+    }
+}
+
+/// What the fake CLI is told.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FakeLine {
+    Message {
+        id: String,
+        text: String,
+        join: bool,
+    },
+    Answer {
+        id: String,
+        allow: bool,
+    },
+    Stop,
+}
+
 struct FakeAdapter;
+
+fn tell_fake(line: &FakeLine) -> AdapterStep {
+    AdapterStep {
+        lines_to_write: vec![json!(line).to_string()],
+        ..Default::default()
+    }
+}
 
 impl StdioAdapter for FakeAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
@@ -225,22 +263,18 @@ impl StdioAdapter for FakeAdapter {
         }
     }
 
-    fn on_send_message(&mut self, id: &str, text: &str, _: bool) -> AdapterStep {
-        AdapterStep {
-            lines_to_write: vec![json!({ "id": id, "text": text }).to_string()],
-            ..Default::default()
-        }
+    fn on_send_message(&mut self, id: &str, text: &str, join: bool) -> AdapterStep {
+        let (id, text) = (id.to_owned(), text.to_owned());
+        tell_fake(&FakeLine::Message { id, text, join })
     }
 
-    fn on_answer_permission(&mut self, _: &str, _: bool, _: Option<&str>) -> AdapterStep {
-        AdapterStep::default()
+    fn on_answer_permission(&mut self, id: &str, allow: bool, _: Option<&str>) -> AdapterStep {
+        let id = id.to_owned();
+        tell_fake(&FakeLine::Answer { id, allow })
     }
 
     fn on_stop(&mut self) -> AdapterStep {
-        AdapterStep {
-            request_signal_stop: true,
-            ..Default::default()
-        }
+        tell_fake(&FakeLine::Stop)
     }
 
     fn on_tick(&mut self, _: u64) -> AdapterStep {

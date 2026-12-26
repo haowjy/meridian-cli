@@ -7,6 +7,7 @@ use super::state::{
 use crate::platform::create_private;
 use crate::transport::error;
 use crate::wire::{Cursor, LogEvent, LogLine, Status, ThreadState, now_ms};
+use meridian_engine::events::HarnessEvent;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -86,12 +87,15 @@ impl Thread {
                 && let Some(line) = log.next()?
             {
                 if let Ok(line) = serde_json::from_slice::<LogLine>(line)
+                    && let LogEvent::Harness(event) = line.event
                     && matches!(
-                        line.event,
-                        LogEvent::Stream { .. } | LogEvent::ToolStart { .. }
+                        event,
+                        HarnessEvent::Stream { .. }
+                            | HarnessEvent::ToolStart { .. }
+                            | HarnessEvent::ResponseCompleted { .. }
                     )
                 {
-                    self.state.see(line.event, line.ts_ms);
+                    self.state.see(event, line.ts_ms);
                 }
             }
         }
@@ -193,7 +197,7 @@ impl Thread {
         let prompt = state.prompts.last();
         let status = prompt.map_or(Status::Failed, |prompt| state.status(prompt));
         let status = serde_json::json!(status);
-        let recipe = state.recipe.as_ref();
+        let (recipe, exit) = (state.recipe.as_ref(), state.exit.as_ref());
         let open = self.journal_length > 0 && state.is_open();
         self.index.update(
             &Summary {
@@ -201,14 +205,14 @@ impl Thread {
                 project: &self.project,
                 parent: state.parent.as_deref(),
                 status: status.as_str().unwrap_or_default(),
-                harness: recipe.map(|it| it.harness.as_str()),
+                harness: recipe.map(|it| it.harness.name()),
                 model: recipe.and_then(|it| it.model.as_deref()),
                 open,
                 journal_offset: self.journal_length,
                 created_ms: state.created_ms,
                 updated_ms: state.updated_ms,
-                exit_code: state.exit.code,
-                exit_signal: state.exit.signal,
+                exit_code: exit.and_then(|it| it.code),
+                exit_signal: exit.and_then(|it| it.signal),
             },
             requests,
         )?;
@@ -229,7 +233,7 @@ impl Thread {
         while let Some(line) = log.next()? {
             let parsed = serde_json::from_slice::<LogLine>(line);
             let known = parsed.ok().filter(|line| {
-                let unknown = matches!(line.event, LogEvent::Unknown);
+                let unknown = matches!(line.event, LogEvent::Unknown(_));
                 !(unknown && line.required)
             });
             let Some(line) = known else {
@@ -241,33 +245,36 @@ impl Thread {
                 offset: log.offset,
                 taken: self.state.read.taken,
             };
-            match line.event {
-                LogEvent::CommandTaken { seq, .. } => {
-                    position.taken = position.taken.max(seq);
-                    self.state.advance(position);
-                }
-                event
-                    if !event.is_required() || matches!(event, LogEvent::WorkerStarted { .. }) =>
-                {
-                    self.state.advance(position);
-                    self.state.see(event, line.ts_ms);
-                }
-                mut event => {
-                    let mut facts = Vec::new();
-                    let (text, unfinished) = match &mut event {
-                        LogEvent::TurnCompleted { text } => (std::mem::take(text), false),
-                        LogEvent::TurnCancelled { text, .. } | LogEvent::TurnError { text, .. } => {
-                            (std::mem::take(text), true)
-                        }
-                        _ => Default::default(),
-                    };
-                    if event.ends_turn() {
-                        facts.extend(self.save_answer(text, unfinished)?.map(Fact::Answer));
+            let mut event = match line.event {
+                LogEvent::Harness(event) => event,
+                event => {
+                    if let LogEvent::CommandTaken { seq, .. } = event {
+                        position.taken = position.taken.max(seq);
                     }
-                    facts.push(Fact::Log { event });
-                    self.append(Some(position), None, facts)?;
+                    self.state.advance(position);
+                    continue;
                 }
+            };
+            if !line.required {
+                self.state.advance(position);
+                self.state.see(event, line.ts_ms);
+                continue;
             }
+            // The text goes to its own file, and the journal only names it.
+            let ended = match &mut event {
+                HarnessEvent::TurnCompleted { text } => Some((text, false)),
+                HarnessEvent::TurnCancelled { text, .. } | HarnessEvent::TurnError { text, .. } => {
+                    Some((text, true))
+                }
+                _ => None,
+            };
+            let mut facts = Vec::new();
+            if let Some((text, unfinished)) = ended {
+                let answer = self.save_answer(std::mem::take(text), unfinished)?;
+                facts.extend(answer.map(Fact::Answer));
+            }
+            facts.push(Fact::Log { event });
+            self.append(Some(position), None, facts)?;
         }
         // Whoever looks because of this looks at the log again, so not when nothing was new.
         if self.state.read != before || self.state.unreadable {
@@ -281,7 +288,11 @@ impl Thread {
         let Some(turn) = &self.state.turn else {
             return Ok(None);
         };
-        let text = if text.is_empty() { &turn.text } else { &text };
+        let text = if text.is_empty() {
+            &turn.said.text
+        } else {
+            &text
+        };
         if text.is_empty() {
             return Ok(None);
         }
@@ -291,7 +302,7 @@ impl Thread {
             file,
             message_ids: self.state.carried(),
             unfinished,
-            worked: self.state.worked,
+            worked: self.state.worked || self.state.native_work,
         }))
     }
 
@@ -338,7 +349,7 @@ impl Thread {
     /// The text of a turn that hasn't finished, or never did.
     fn unfinished_text(&self, prompt: &Prompt) -> io::Result<String> {
         match (&self.state.turn, prompt.answers.last()) {
-            (Some(turn), _) if prompt.outcome.is_none() => Ok(turn.text.clone()),
+            (Some(turn), _) if prompt.outcome.is_none() => Ok(turn.said.text.clone()),
             (_, Some(answer)) if answer.unfinished => self.read_answer(answer),
             _ => Ok(String::new()),
         }
@@ -395,13 +406,14 @@ impl Thread {
             error(io::ErrorKind::NotFound, problem)
         })?;
         let recipe = state.recipe.as_ref();
-        let ended = state.ended.as_ref();
+        let recipe = recipe.ok_or_else(|| error(io::ErrorKind::NotFound, "it never started"))?;
+        let (ended, exit) = (state.ended.as_ref(), state.exit.as_ref());
         let settled = found.outcome.is_some();
         Ok(ThreadState {
             handle: self.handle.clone(),
             parent: state.parent.clone(),
-            harness: recipe.map_or(String::new(), |it| it.harness.clone()),
-            model: recipe.and_then(|it| it.model.clone()),
+            harness: recipe.harness,
+            model: recipe.model.clone(),
             native_id: state.native_id.clone(),
             prompt: found.id.clone(),
             status: state.status(found),
@@ -415,8 +427,8 @@ impl Thread {
             },
             unfinished_text: self.unfinished_text(found)?,
             ended: ended.is_some(),
-            exit_code: state.exit.code,
-            exit_signal: state.exit.signal,
+            exit_code: exit.and_then(|it| it.code),
+            exit_signal: exit.and_then(|it| it.signal),
             permissions: state.permissions.clone(),
             waiting_for: if settled { Vec::new() } else { holding },
             undelivered: State::undelivered(found),

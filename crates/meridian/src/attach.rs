@@ -5,6 +5,7 @@ use crate::describe;
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
 };
+use meridian_engine::events::HarnessEvent;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use tokio::sync::mpsc;
@@ -163,23 +164,29 @@ impl View {
             proc_num,
             line: line.line,
         });
-        match line.event {
-            LogEvent::Stream {
+        let event = match line.event {
+            LogEvent::Harness(event) => event,
+            LogEvent::Unknown(_) if line.required => {
+                return self.note("something only a newer Meridian can read");
+            }
+            _ => return Ok(()),
+        };
+        match event {
+            HarnessEvent::Stream {
                 text,
                 reasoning: false,
             } => self.say(&text),
-            LogEvent::ToolStart { name, .. } => self.note(&name),
-            LogEvent::PermissionOpened { id, tool, detail } => self.ask(&id, &tool, &detail),
-            LogEvent::PermissionClosed { decision, .. } => self.note(&decision),
-            LogEvent::TurnCompleted { .. } if self.in_line => {
+            HarnessEvent::ToolStart { name, .. } => self.note(&name),
+            HarnessEvent::PermissionOpened { id, tool, detail } => self.ask(&id, &tool, &detail),
+            HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
+            HarnessEvent::ResponseCompleted { .. } | HarnessEvent::TurnCompleted { .. }
+                if self.in_line =>
+            {
                 self.in_line = false;
                 writeln!(io::stdout())
             }
-            LogEvent::TurnCancelled { .. } => self.note("stopped"),
-            LogEvent::TurnError { reason, .. } => self.note(&reason),
-            LogEvent::Unknown if line.required => {
-                self.note("something only a newer Meridian can read")
-            }
+            HarnessEvent::TurnCancelled { .. } => self.note("stopped"),
+            HarnessEvent::TurnError { reason, .. } => self.note(&reason),
             _ => Ok(()),
         }
     }

@@ -4,6 +4,8 @@
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
 use crate::limits::Claim;
+use meridian_engine::adapter::HarnessKind;
+use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -25,16 +27,16 @@ pub struct WorkerLaunch {
     pub proc_num: u32,
     pub record_path: PathBuf,
     pub log_path: PathBuf,
-    /// Which driver speaks to the CLI.
-    pub harness: String,
+    pub harness: HarnessKind,
     /// Absent for the harness's own program, looked up on `PATH`.
     pub program: Option<PathBuf>,
+    /// Added to the harness's own.
     pub args: Vec<String>,
     pub model: Option<String>,
     pub cwd: PathBuf,
     /// The native session to continue. One that can't be is an error, never a fresh start.
     pub resume: Option<String>,
-    pub system_prompt: Option<String>,
+    pub system_prompt_file: Option<PathBuf>,
     /// The CLI's environment.
     pub env: Vec<(String, String)>,
     /// Proves to any daemon of this home which attempt the worker runs. The CLI never sees it.
@@ -117,34 +119,7 @@ pub struct LogLine {
     pub event: LogEvent,
 }
 
-/// The names in [`LogEvent`], for the daemon's greeting.
-pub const EVENTS: [&str; 23] = [
-    "worker.started",
-    "command.taken",
-    "native.bound",
-    "turn.started",
-    "turn.joined",
-    "message.sending",
-    "message.refused",
-    "message.failed",
-    "message.unknown",
-    "message.withdrawn",
-    "phase",
-    "stream",
-    "tool.start",
-    "tool.end",
-    "response.completed",
-    "permission.opened",
-    "permission.closed",
-    "native_work.changed",
-    "turn.completed",
-    "turn.cancelled",
-    "turn.error",
-    "unknown.message",
-    "harness.exited",
-];
-
-/// What happened, in the words the design's `names.md` shares with Meridian Flow.
+/// What happened: the engine's events, and what only a worker can say.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum LogEvent {
@@ -157,112 +132,33 @@ pub enum LogEvent {
     /// Written before the command is acted on.
     #[serde(rename = "command.taken")]
     CommandTaken { id: String, seq: u64 },
-    #[serde(rename = "native.bound")]
-    NativeBound { native_id: String },
-    /// Without messages when the CLI started the turn by itself.
-    #[serde(rename = "turn.started")]
-    TurnStarted { message_ids: Vec<String> },
-    #[serde(rename = "turn.joined")]
-    TurnJoined { message_ids: Vec<String> },
-    /// Written before the message is given to the CLI.
-    #[serde(rename = "message.sending")]
-    MessageSending { id: String },
-    /// The CLI had no turn for it, so it waits again.
-    #[serde(rename = "message.refused")]
-    MessageRefused { id: String },
-    #[serde(rename = "message.failed")]
-    MessageFailed { id: String, reason: String },
-    #[serde(rename = "message.unknown")]
-    MessageUnknown { id: String },
-    #[serde(rename = "message.withdrawn")]
-    MessageWithdrawn { id: String },
-    #[serde(rename = "phase")]
-    Phase { phase: String },
-    #[serde(rename = "stream")]
-    Stream {
-        text: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        reasoning: bool,
-    },
-    #[serde(rename = "tool.start")]
-    ToolStart { id: String, name: String },
-    #[serde(rename = "tool.end")]
-    ToolEnd {
-        id: String,
-        name: String,
-        is_error: bool,
-    },
-    #[serde(rename = "response.completed")]
-    ResponseCompleted {
-        input_tokens: u64,
-        output_tokens: u64,
-        cache_read_tokens: u64,
-        cache_write_tokens: u64,
-    },
-    #[serde(rename = "permission.opened")]
-    PermissionOpened {
-        id: String,
-        tool: String,
-        detail: Value,
-    },
-    #[serde(rename = "permission.closed")]
-    PermissionClosed { id: String, decision: String },
-    /// Something the CLI runs on its own after a turn, such as a background command.
-    #[serde(rename = "native_work.changed")]
-    NativeWorkChanged { running: bool },
-    #[serde(rename = "turn.completed")]
-    TurnCompleted { text: String },
-    #[serde(rename = "turn.cancelled")]
-    TurnCancelled {
-        #[serde(default)]
-        stop_id: Option<String>,
-        #[serde(default)]
-        text: String,
-    },
-    #[serde(rename = "turn.error")]
-    TurnError {
-        reason: String,
-        #[serde(default)]
-        detail: Option<String>,
-        #[serde(default)]
-        text: String,
-    },
-    /// Something the CLI said that its adapter doesn't know.
-    #[serde(rename = "unknown.message")]
-    UnknownMessage { kind: String, raw_preview: String },
-    /// Always the last. With `error` the CLI never started.
-    #[serde(rename = "harness.exited")]
-    HarnessExited {
-        code: Option<i32>,
-        signal: Option<i32>,
-        killed: usize,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    /// A name from a newer build. Only ever read.
-    #[serde(other)]
-    Unknown,
+    #[serde(untagged)]
+    Harness(HarnessEvent),
+    /// From a newer build, or not as this one knows it. Only ever read.
+    #[serde(untagged)]
+    Unknown(Value),
 }
 
 impl LogEvent {
-    /// Exactly one of these ends each turn.
-    pub fn ends_turn(&self) -> bool {
-        matches!(
-            self,
-            Self::TurnCompleted { .. } | Self::TurnCancelled { .. } | Self::TurnError { .. }
-        )
+    /// The names of all of them, for the daemon's greeting.
+    pub fn names() -> Vec<String> {
+        let own = ["worker.started", "command.taken"];
+        let names = own.iter().chain(&HarnessEvent::NAMES);
+        names.map(|name| (*name).to_owned()).collect()
     }
 
     /// Whether a reader that doesn't know it would get an outcome wrong by skipping it.
     pub fn is_required(&self) -> bool {
         !matches!(
             self,
-            Self::Phase { .. }
-                | Self::Stream { .. }
-                | Self::ToolStart { .. }
-                | Self::ToolEnd { .. }
-                | Self::ResponseCompleted { .. }
-                | Self::UnknownMessage { .. }
+            Self::Harness(
+                HarnessEvent::Phase { .. }
+                    | HarnessEvent::Stream { .. }
+                    | HarnessEvent::ToolStart { .. }
+                    | HarnessEvent::ToolEnd { .. }
+                    | HarnessEvent::ResponseCompleted { .. }
+                    | HarnessEvent::UnknownMessage { .. }
+            )
         )
     }
 }
@@ -332,7 +228,7 @@ pub struct SpawnRequest {
     pub prompt: String,
     /// Continue this thread, which then becomes the caller's. What else is absent stays as it was.
     pub resume: Option<String>,
-    pub harness: Option<String>,
+    pub harness: Option<HarnessKind>,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
@@ -400,7 +296,7 @@ pub enum WaitEnd {
 pub struct ThreadState {
     pub handle: String,
     pub parent: Option<String>,
-    pub harness: String,
+    pub harness: HarnessKind,
     pub model: Option<String>,
     pub native_id: Option<String>,
     pub prompt: String,

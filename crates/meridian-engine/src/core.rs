@@ -39,16 +39,41 @@ pub struct MessageEntry {
     turned_away: bool,
 }
 
+/// What the CLI has said in a turn so far.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnText {
+    pub text: String,
+    /// A tool call or a new response came since, so what follows is a new paragraph.
+    paragraph_ended: bool,
+}
+
+impl TurnText {
+    pub fn take_in(&mut self, event: &HarnessEvent) {
+        match event {
+            HarnessEvent::Stream {
+                text,
+                reasoning: false,
+            } => {
+                if std::mem::take(&mut self.paragraph_ended) && !self.text.is_empty() {
+                    self.text.push_str("\n\n");
+                }
+                self.text.push_str(text);
+            }
+            HarnessEvent::ToolStart { .. } | HarnessEvent::ResponseCompleted { .. } => {
+                self.paragraph_ended = true;
+            }
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Turn {
     /// Empty for a turn the CLI started itself.
     pub message_ids: Vec<String>,
-    /// What the CLI has said so far.
-    pub text: String,
+    pub said: TurnText,
     pub stopping: bool,
     pub stop_id: Option<String>,
-    /// A tool call or a new response came since, so what follows is a new paragraph.
-    paragraph_ended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,12 +236,12 @@ impl EngineCore {
             HarnessEvent::TurnCancelled { stop_id, text } => {
                 if let Some(turn) = &mut self.turn {
                     *stop_id = turn.stop_id.take();
-                    *text = std::mem::take(&mut turn.text);
+                    *text = std::mem::take(&mut turn.said.text);
                 }
             }
             HarnessEvent::TurnError { text, .. } => {
                 if let Some(turn) = &mut self.turn {
-                    *text = std::mem::take(&mut turn.text);
+                    *text = std::mem::take(&mut turn.said.text);
                 }
             }
             HarnessEvent::HarnessExited { .. } => self.settle_all(out),
@@ -282,6 +307,9 @@ impl EngineCore {
 
     /// The state after an event, as replaying a log does it. Decides nothing.
     pub fn apply(&mut self, event: &HarnessEvent) {
+        if let Some(turn) = &mut self.turn {
+            turn.said.take_in(event);
+        }
         match event {
             HarnessEvent::TurnStarted { message_ids } => {
                 self.turn = Some(Turn::default());
@@ -299,22 +327,6 @@ impl EngineCore {
             HarnessEvent::MessageFailed { id, .. } => self.set(id, MessageState::Failed),
             HarnessEvent::MessageUnknown { id } => self.set(id, MessageState::Unknown),
             HarnessEvent::MessageWithdrawn { id } => self.set(id, MessageState::Withdrawn),
-            HarnessEvent::Stream {
-                text,
-                reasoning: false,
-            } => {
-                if let Some(turn) = &mut self.turn {
-                    if std::mem::take(&mut turn.paragraph_ended) && !turn.text.is_empty() {
-                        turn.text.push_str("\n\n");
-                    }
-                    turn.text.push_str(text);
-                }
-            }
-            HarnessEvent::ToolStart { .. } | HarnessEvent::ResponseCompleted { .. } => {
-                if let Some(turn) = &mut self.turn {
-                    turn.paragraph_ended = true;
-                }
-            }
             HarnessEvent::PermissionOpened { id, .. } => {
                 self.permissions.insert(id.clone());
             }

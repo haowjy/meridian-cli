@@ -71,6 +71,11 @@ impl Home {
         self.root.join("run").join(name)
     }
 
+    /// Goes first on every CLI's `PATH`: there `meridian` is this build.
+    pub fn shims(&self) -> PathBuf {
+        self.run("bin")
+    }
+
     /// All that the daemon and its workers get of the environment they are started from.
     pub fn environment(&self) -> Vec<(OsString, OsString)> {
         // The last two let a worker start a daemon through systemd.

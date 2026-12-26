@@ -9,8 +9,8 @@ use crate::limits::{child_environment, refused};
 use crate::platform::{ServerStream, WorkerProcess};
 use crate::transport::{Connection, error};
 use crate::wire::{
-    BUILD, CommandKind, DaemonHello, EVENTS, LeftoverProcess, LogEvent, LogLine, LogNotice,
-    WorkerHello, WorkerLaunch, now_ms,
+    BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, WorkerHello,
+    WorkerLaunch, now_ms,
 };
 use meridian_engine::{
     AttemptFile, AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, read_attempt,
@@ -63,10 +63,6 @@ impl Daemon {
         start: Start,
     ) -> io::Result<()> {
         let recipe = start.recipe;
-        let system_prompt = recipe.system_prompt.as_ref();
-        let system_prompt = system_prompt
-            .map(|hash| self.read_input(hash))
-            .transpose()?;
         let launch = {
             let thread = thread.borrow();
             let token = self.key.token(&thread.handle, proc_num);
@@ -76,17 +72,17 @@ impl Daemon {
                 proc_num,
                 record_path: thread.process_file(proc_num, "pid"),
                 log_path: thread.process_file(proc_num, "log"),
-                harness: recipe.harness.clone(),
+                harness: recipe.harness,
                 program: recipe.program.clone(),
                 args: recipe.args.clone(),
                 model: recipe.model.clone(),
                 cwd: recipe.cwd.clone(),
                 resume: recipe.resume.clone(),
-                system_prompt,
-                env: child_environment(start.env, &self.home.root, &self.shims, token)?,
+                system_prompt_file: recipe.system_prompt.as_ref().map(|it| self.input(it)),
+                env: child_environment(start.env, &self.home.root, &self.home.shims(), token)?,
                 worker_key: self.key.worker_key(&thread.handle, proc_num),
                 home: self.home.root.clone(),
-                daemon_image: self.image.clone(),
+                daemon_image: self.image.path.clone(),
             }
         };
         let mut facts = start.facts;
@@ -101,6 +97,7 @@ impl Daemon {
             thread.record_request(facts, start.request)?;
             thread.given_up = false;
         }
+        self.starting.update(|count| count + 1);
         spawn_local(self.clone().supervise(thread, Some(launch)));
         Ok(())
     }
@@ -153,7 +150,7 @@ impl Daemon {
     ) -> io::Result<()> {
         let hello = DaemonHello {
             build: BUILD.to_owned(),
-            events: EVENTS.map(str::to_owned).into(),
+            events: LogEvent::names(),
         };
         connection.send(&hello).await?;
         self.take_in(thread)?;
@@ -195,7 +192,9 @@ impl Daemon {
         let mut problem = None;
         let mut process = None;
         if let Some(launch) = launch {
-            match self.start_worker(launch).await {
+            let started = self.start_worker(launch).await;
+            self.starting.update(|count| count - 1);
+            match started {
                 Ok(started) => process = Some(started),
                 Err(error) => problem = Some(format!("the worker didn't start: {error}")),
             }
@@ -320,7 +319,7 @@ impl Daemon {
     }
 
     async fn start_worker(&self, launch: WorkerLaunch) -> io::Result<WorkerProcess> {
-        let (image, env) = (self.image.clone(), self.home.environment());
+        let (image, env) = (self.image.path.clone(), self.home.environment());
         let stderr = self.home.run("daemon.log");
         let start = move || {
             let input = serde_json::to_vec(&launch)?;

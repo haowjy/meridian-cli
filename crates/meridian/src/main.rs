@@ -3,12 +3,13 @@
 mod attach;
 mod client;
 
-use client::{ask, gone, hello, show, unexpected};
+use client::{ask, hello, show, unexpected};
 use meridian::transport::Home;
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, SpawnRequest, Status, ThreadState, WaitEnd,
 };
 use meridian::{daemon, worker};
+use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
 use std::io;
 use std::path::PathBuf;
@@ -287,7 +288,11 @@ fn parse_spawn(mut args: Args, passed: Vec<String>) -> Result<Action, String> {
     };
     let background = args.flag("--bg");
     let resume = args.value("--continue")?;
-    let harness = args.value("--harness")?;
+    let harness = args.value("--harness")?.map(|name| {
+        let known = HarnessKind::ALL.into_iter().find(|it| it.name() == name);
+        known.ok_or_else(|| format!("--harness is claude, codex or fake, not {name}"))
+    });
+    let harness = harness.transpose()?;
     let cwd = args.value("--cwd")?;
     let system_prompt = args.value("--system-prompt-file")?.map(read).transpose()?;
     if resume.is_some() && (harness.is_some() || cwd.is_some() || system_prompt.is_some()) {
@@ -454,7 +459,7 @@ fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io:
     if waited.is_none()
         && let Some(native) = &state.native_id
     {
-        lines.push(format!("{} session {native}", state.harness));
+        lines.push(format!("{} session {native}", state.harness.name()));
     }
     match (state.exit_signal, state.exit_code) {
         (Some(signal), _) => lines.push(format!("Its CLI was ended by signal {signal}")),
@@ -514,10 +519,12 @@ async fn stop_daemon(json: bool) -> io::Result<ExitCode> {
         daemon
             .send(&hello(ClientRequest::DaemonStop, None)?)
             .await?;
-        match daemon.receive().await? {
-            Some(ClientResponse::Stopping) => {}
-            Some(ClientResponse::Error { message }) => return Err(io::Error::other(message)),
-            _ => return Err(gone()),
+        match daemon.receive().await {
+            Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
+            Ok(Some(ClientResponse::Stopping)) => {}
+            Ok(Some(other)) => return Err(unexpected(&other)),
+            // It was just leaving by itself, its program having been replaced.
+            Ok(None) | Err(_) => {}
         }
         // It keeps the connection open until it has stopped.
         while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}

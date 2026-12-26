@@ -8,6 +8,7 @@ mod state;
 mod thread;
 
 use crate::WorkerLock;
+use crate::image::Image;
 use crate::limits::refused;
 use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
@@ -18,13 +19,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 use thread::Thread;
 use tokio::sync::Notify;
 use tokio::task::{LocalSet, spawn_local};
-use tokio::time::sleep;
+use tokio::time::{interval, sleep};
 
 type Shared = Rc<RefCell<Thread>>;
 
@@ -38,9 +39,9 @@ struct Daemon {
     home: Home,
     key: DaemonKey,
     /// The program workers are started from, and start a daemon from in turn.
-    image: PathBuf,
-    /// Goes first on every CLI's `PATH`: there `meridian` is this build.
-    shims: PathBuf,
+    image: Image,
+    /// Workers not yet given their launch, which only this daemon has.
+    starting: Cell<usize>,
     index: Rc<Index>,
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
@@ -48,7 +49,11 @@ struct Daemon {
     stop: Notify,
 }
 
-/// Runs until it is told to stop. Its workers run on.
+/// How often to look whether an install has replaced this program.
+const LOOK_FOR_UPGRADE: Duration = Duration::from_secs(5);
+
+/// Runs until it is told to stop, or its program is replaced: the next one is then started from the
+/// new one. Its workers run on.
 pub fn run(home: Home) -> io::Result<()> {
     let Some(_lock) = WorkerLock::try_acquire(&home.run("daemon.lock"))? else {
         return Ok(());
@@ -56,16 +61,15 @@ pub fn run(home: Home) -> io::Result<()> {
     let state = home.root.join("state");
     private_directory(&state)?;
     check_version(&state)?;
-    let image = std::env::current_exe()?;
-    let shims = home.run("bin");
-    fs::create_dir_all(&shims)?;
-    platform::link_program(&image, &shims, "meridian")?;
+    let image = Image::own(&home)?;
+    fs::create_dir_all(home.shims())?;
+    platform::link_program(&image.path, &home.shims(), "meridian")?;
     let (index, empty) = Index::open(&state)?;
     let index = Rc::new(index);
     let daemon = Rc::new(Daemon {
         key: DaemonKey::load(&home)?,
         image,
-        shims,
+        starting: Cell::new(0),
         index: index.clone(),
         threads: RefCell::default(),
         last_number: Cell::new(0),
@@ -107,9 +111,12 @@ impl Daemon {
     async fn serve(self: Rc<Self>) -> io::Result<()> {
         self.recover()?;
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
+        let mut look = interval(LOOK_FOR_UPGRADE);
         loop {
             tokio::select! {
                 accepted = listener.accept() => match accepted {
+                    // Whoever it is finds the next daemon and asks that.
+                    Ok(_) if self.image.is_replaced() => break,
                     Ok(stream) => {
                         let daemon = self.clone();
                         spawn_local(async move {
@@ -123,9 +130,19 @@ impl Daemon {
                         sleep(Duration::from_millis(100)).await;
                     }
                 },
-                () = self.stop.notified() => return Ok(()),
+                _ = look.tick() => {
+                    if self.image.is_replaced() {
+                        break;
+                    }
+                }
+                () = self.stop.notified() => break,
             }
         }
+        drop(listener);
+        while self.starting.get() > 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
     }
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {

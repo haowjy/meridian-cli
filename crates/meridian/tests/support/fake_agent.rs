@@ -1,26 +1,27 @@
-//! A coding CLI, with the engine's rules for messages in it, that takes the worker's own commands and
-//! speaks in its log events. Each message gets one turn, `echo: <text>`. It ends when stdin closes.
+//! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one turn,
+//! `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
 //!
 //! `--hold-ms N` keeps each turn open that long, using no CPU. `--alloc-mb N` holds that much memory.
 //! `--permission` asks in the middle of each turn. `--run C` runs a shell command in each turn and adds
 //! what it prints. `--leave-tool` starts a command that outlives this. `--background-ms N` runs work of
 //! its own after the first turn, then says so in a turn of its own. `--lose-messages` never says that it
-//! read one.
+//! read one. `--linger-ms N` keeps it running that long after stdin closes.
 
-use meridian::wire::{CommandKind, LogEvent};
+use meridian_engine::adapter::FakeLine;
+use meridian_engine::events::HarnessEvent;
 use std::collections::VecDeque;
 use std::io::{Write, stdin, stdout};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-fn emit(event: &LogEvent) {
+fn emit(event: &HarnessEvent) {
     let line = serde_json::to_string(event).expect("an event is JSON");
     writeln!(stdout(), "{line}").expect("the worker reads this");
 }
 
 fn say(text: &str) {
-    emit(&LogEvent::Stream {
+    emit(&HarnessEvent::Stream {
         text: text.to_owned(),
         reasoning: false,
     });
@@ -51,7 +52,7 @@ struct Message {
 
 struct Agent {
     options: Options,
-    commands: Receiver<(String, CommandKind)>,
+    lines: Receiver<FakeLine>,
     waiting: VecDeque<Message>,
 }
 
@@ -59,50 +60,29 @@ struct Agent {
 struct Closed;
 
 impl Agent {
-    fn next(&self, until: Option<Instant>) -> Result<Option<(String, CommandKind)>, Closed> {
+    fn next(&self, until: Option<Instant>) -> Result<Option<FakeLine>, Closed> {
         let Some(until) = until else {
-            return self.commands.recv().map(Some).map_err(|_| Closed);
+            return self.lines.recv().map(Some).map_err(|_| Closed);
         };
         let left = until.saturating_duration_since(Instant::now());
-        match self.commands.recv_timeout(left) {
-            Ok(command) => Ok(Some(command)),
+        match self.lines.recv_timeout(left) {
+            Ok(line) => Ok(Some(line)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(Closed),
         }
     }
 
-    /// What isn't about the running turn.
-    fn keep(&mut self, id: String, command: CommandKind) {
-        match command {
-            CommandKind::Message { text, .. } => self.waiting.push_back(Message { id, text }),
-            CommandKind::Stop {
-                target_message_id: Some(target),
-            } => {
-                if let Some(at) = self.waiting.iter().position(|it| it.id == target) {
-                    self.waiting.remove(at);
-                    emit(&LogEvent::MessageWithdrawn { id: target });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn turn(&mut self, message: Option<Message>, text: &str) -> Result<(), Closed> {
-        let mut text = text.to_owned();
-        let mut carried: Vec<String> = message.into_iter().map(|message| message.id).collect();
-        for id in carried.clone() {
-            emit(&LogEvent::MessageSending { id });
-        }
-        if self.options.has("--lose-messages") && !carried.is_empty() {
-            return Ok(());
-        }
-        emit(&LogEvent::TurnStarted {
-            message_ids: carried.clone(),
-        });
+    fn turn(&mut self, message: Option<Message>, background: bool) -> Result<(), Closed> {
+        let mut text = match &message {
+            Some(message) => format!("echo: {}", message.text),
+            None => "the background work is done".to_owned(),
+        };
+        let message_ids = message.into_iter().map(|message| message.id).collect();
+        emit(&HarnessEvent::TurnStarted { message_ids });
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
-            emit(&LogEvent::PermissionOpened {
+            emit(&HarnessEvent::PermissionOpened {
                 id,
                 tool: "Write".to_owned(),
                 detail: serde_json::json!({"path": "/etc/hosts"}),
@@ -120,47 +100,40 @@ impl Agent {
         let end = Instant::now() + Duration::from_millis(self.options.number("--hold-ms"));
         loop {
             let until = asking.is_none().then_some(end);
-            match self.next(until)? {
+            let part = match self.next(until)? {
                 None => break,
-                Some((_, CommandKind::Answer { allow, .. })) if asking.is_some() => {
+                Some(FakeLine::Answer { allow, .. }) => {
                     let id = asking.take().unwrap_or_default();
-                    let decision = if allow { "allowed" } else { "denied" };
-                    let decision = decision.to_owned();
-                    let part = format!(" [{decision}]");
-                    emit(&LogEvent::PermissionClosed { id, decision });
-                    say(&part);
-                    text += &part;
+                    let decision = if allow { "allow" } else { "deny" }.to_owned();
+                    emit(&HarnessEvent::PermissionClosed { id, decision });
+                    if allow { " [allowed]" } else { " [denied]" }.to_owned()
                 }
-                Some((id, CommandKind::Stop { target_message_id }))
-                    if target_message_id
-                        .as_ref()
-                        .is_none_or(|it| carried.contains(it)) =>
-                {
-                    emit(&LogEvent::TurnCancelled {
-                        stop_id: Some(id),
-                        text: String::new(),
-                    });
+                Some(FakeLine::Stop) => {
+                    let (stop_id, text) = (None, String::new());
+                    emit(&HarnessEvent::TurnCancelled { stop_id, text });
                     return Ok(());
                 }
-                Some((
+                Some(FakeLine::Message {
                     id,
-                    CommandKind::Message {
-                        text: more,
-                        may_join: true,
-                    },
-                )) => {
-                    emit(&LogEvent::MessageSending { id: id.clone() });
-                    carried.push(id.clone());
+                    text,
+                    join: true,
+                }) => {
                     let message_ids = vec![id];
-                    emit(&LogEvent::TurnJoined { message_ids });
-                    let part = format!(" + {more}");
-                    say(&part);
-                    text += &part;
+                    emit(&HarnessEvent::TurnJoined { message_ids });
+                    format!(" + {text}")
                 }
-                Some((id, command)) => self.keep(id, command),
-            }
+                Some(FakeLine::Message { id, text, .. }) => {
+                    self.waiting.push_back(Message { id, text });
+                    continue;
+                }
+            };
+            say(&part);
+            text += &part;
         }
-        emit(&LogEvent::TurnCompleted { text });
+        if background {
+            emit(&HarnessEvent::NativeWorkChanged { running: true });
+        }
+        emit(&HarnessEvent::TurnCompleted { text });
         Ok(())
     }
 
@@ -169,26 +142,28 @@ impl Agent {
             Some(id) => id.to_owned(),
             None => format!("fake-{}", std::process::id()),
         };
-        emit(&LogEvent::NativeBound { native_id });
+        emit(&HarnessEvent::NativeBound { native_id });
         let mut background = self.options.number("--background-ms");
         let mut background_until = None;
         loop {
             if let Some(message) = self.waiting.pop_front() {
-                let text = format!("echo: {}", message.text);
-                self.turn(Some(message), &text)?;
+                self.turn(Some(message), background > 0)?;
                 if background > 0 {
-                    emit(&LogEvent::NativeWorkChanged { running: true });
                     background_until = Some(Instant::now() + Duration::from_millis(background));
                     background = 0;
                 }
                 continue;
             }
             match self.next(background_until)? {
-                Some((id, command)) => self.keep(id, command),
+                Some(FakeLine::Message { .. }) if self.options.has("--lose-messages") => {}
+                Some(FakeLine::Message { id, text, .. }) => {
+                    self.waiting.push_back(Message { id, text });
+                }
+                Some(_) => {}
                 None => {
                     background_until = None;
-                    self.turn(None, "the background work is done")?;
-                    emit(&LogEvent::NativeWorkChanged { running: false });
+                    self.turn(None, false)?;
+                    emit(&HarnessEvent::NativeWorkChanged { running: false });
                 }
             }
         }
@@ -206,21 +181,20 @@ fn main() {
         tool.arg("20").stdout(Stdio::null()).stderr(Stdio::null());
         tool.spawn().expect("sleep")
     });
-    let (sender, commands) = channel();
+    let (sender, lines) = channel();
     std::thread::spawn(move || {
         for line in stdin().lines() {
-            let line: serde_json::Value =
-                serde_json::from_str(&line.expect("text")).expect("a command");
-            let id = line["id"].as_str().expect("an ID").to_owned();
-            let command = serde_json::from_value(line["command"].clone()).expect("a command");
-            let _ = sender.send((id, command));
+            let line = serde_json::from_str(&line.expect("text")).expect("a line of ours");
+            let _ = sender.send(line);
         }
     });
     let mut agent = Agent {
         options,
-        commands,
+        lines,
         waiting: VecDeque::new(),
     };
     let _closed = agent.work();
+    let linger = agent.options.number("--linger-ms");
+    std::thread::sleep(Duration::from_millis(linger));
     drop(balloon);
 }

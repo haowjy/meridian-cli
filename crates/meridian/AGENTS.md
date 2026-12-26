@@ -10,6 +10,16 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
 - **The worker logs that it took a command before it acts on it**, and the daemon journals
   `cli.authorized` before it sends `start`. Swapping either order lets a crash run something twice, or
   leaves a CLI nobody knows of.
+- **The worker is the engine's host** (`meridian-engine`'s `core::Engine`): all it adds is the log, the pipes
+  and the connection. A step's events are in the log before its lines go to the CLI, and one step is one
+  write. An event exists once, in the engine's `events.rs`; `LogEvent` adds only what a worker alone knows.
+- **After `harness.exited` a prompt ends only with its process.** Until cleanup is done nobody can say why the
+  CLI died, and the lines just before it look like an ordinary failure.
+- **The daemon leaves by itself once the path it was launched from holds another file** (`image.rs`), and
+  finishes handing out launches first: no other daemon has those environments. It watches that path with its
+  links, never the resolved one, and never takes one from a client.
+- **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced
+  meanwhile, the client asks the next one again, environment included, and nothing is lost.
 - **The daemon learns what a CLI did only from the log**, never from the connection, which says no more
   than "read it". So a restarted daemon catches up the same way.
 - **A dropped connection means nothing; a free lock on the log means a dead worker.** After one, the log

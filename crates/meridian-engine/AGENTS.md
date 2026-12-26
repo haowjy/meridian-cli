@@ -24,6 +24,11 @@ use it too. Only `crates/meridian` uses it yet, in its worker. Design: the Rust 
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
 - **An event's preview is scrubbed** of what names the account. Never report a line another way.
 
+- **Claude reports background work as over only after the turn that answers it.** So a turn that ends while
+  `native_work` runs followed work, and a host must count its reply.
+- **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
+  so its spawn tests exercise joining, Stop and permission requests as they are.
+
 `tests/core_and_adapters.rs` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
 one when a CLI's protocol changes instead of editing an old one.
 

@@ -2,9 +2,10 @@
 //! a restarted daemon that reads the same journal and log decides the same.
 
 use crate::limits::Limits;
-use crate::wire::{
-    CommandKind, LeftoverProcess, LogEvent, Permission, Status, Undelivered, WorkerCommand,
-};
+use crate::wire::{CommandKind, LeftoverProcess, Permission, Status, Undelivered, WorkerCommand};
+use meridian_engine::adapter::HarnessKind;
+use meridian_engine::core::TurnText;
+use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -43,7 +44,7 @@ pub struct RequestRecord {
 /// How a process was started. No environment, and nothing secret.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Recipe {
-    pub harness: String,
+    pub harness: HarnessKind,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
     pub model: Option<String>,
@@ -89,7 +90,7 @@ pub enum Fact {
     Command { command: CommandKind },
     /// Copied from the log. Of a turn's text it keeps none: that is in the answer.
     #[serde(rename = "log")]
-    Log { event: LogEvent },
+    Log { event: HarnessEvent },
     #[serde(rename = "answer.saved")]
     Answer(Answer),
     /// Stopped between turns.
@@ -226,10 +227,10 @@ pub struct Turn {
     /// The text is always read again from here: a line in its middle, such as a permission request,
     /// moves the journal's position past text that isn't saved yet.
     pub started: Position,
-    pub text: String,
+    pub said: TurnText,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Exit {
     pub code: Option<i32>,
     pub signal: Option<i32>,
@@ -257,14 +258,15 @@ pub struct State {
     /// Covered by an unfinished cancel, which may be in the journal of a thread above.
     pub cancelling: bool,
     pub ended: Option<ProcessEnd>,
-    pub exit: Exit,
+    pub exit: Option<Exit>,
     /// How far its log was read.
     pub read: Position,
     pub unreadable: bool,
     pub turn: Option<Turn>,
     pub turns: u32,
     pub worked: bool,
-    native_work: bool,
+    /// Until the turn that answers it has ended.
+    pub native_work: bool,
     pub permissions: Vec<Permission>,
     commands: BTreeMap<u64, CommandKind>,
     last_seq: u64,
@@ -406,25 +408,30 @@ impl State {
     }
 
     /// Take in an event of the log.
-    pub fn see(&mut self, event: LogEvent, ts_ms: u64) {
+    pub fn see(&mut self, event: HarnessEvent, ts_ms: u64) {
+        if let Some(turn) = &mut self.turn {
+            turn.said.take_in(&event);
+        }
         match event {
-            LogEvent::NativeBound { native_id } => self.native_id = Some(native_id),
-            LogEvent::TurnStarted { message_ids } => {
+            HarnessEvent::NativeBound { native_id } => self.native_id = Some(native_id),
+            HarnessEvent::TurnStarted { message_ids } => {
                 self.turns += 1;
                 self.turn = Some(Turn {
                     started: self.read,
-                    text: String::new(),
+                    said: TurnText::default(),
                 });
                 self.set(&message_ids, &MessageState::InTurn);
             }
-            LogEvent::TurnJoined { message_ids } => self.set(&message_ids, &MessageState::InTurn),
-            LogEvent::MessageSending { id } => self.set(&[id], &MessageState::Sending),
-            LogEvent::MessageRefused { id } => self.set(&[id], &MessageState::Waiting),
-            LogEvent::MessageFailed { id, reason } => {
+            HarnessEvent::TurnJoined { message_ids } => {
+                self.set(&message_ids, &MessageState::InTurn)
+            }
+            HarnessEvent::MessageSending { id } => self.set(&[id], &MessageState::Sending),
+            HarnessEvent::MessageRefused { id } => self.set(&[id], &MessageState::Waiting),
+            HarnessEvent::MessageFailed { id, reason } => {
                 self.set(&[id], &MessageState::Failed(reason));
             }
-            LogEvent::MessageUnknown { id } => self.set(&[id], &MessageState::Unknown),
-            LogEvent::MessageWithdrawn { id } => {
+            HarnessEvent::MessageUnknown { id } => self.set(&[id], &MessageState::Unknown),
+            HarnessEvent::MessageWithdrawn { id } => {
                 if let Some(message) = self.message(&id) {
                     message.state = match message.stop_asked {
                         true => MessageState::Stopped,
@@ -432,29 +439,20 @@ impl State {
                     };
                 }
             }
-            LogEvent::Stream {
-                text,
-                reasoning: false,
-            } => {
-                if let Some(turn) = &mut self.turn {
-                    turn.text += &text;
-                }
+            HarnessEvent::ToolStart { .. } => self.worked = true,
+            HarnessEvent::NativeWorkChanged { running } => self.native_work = running,
+            HarnessEvent::PermissionOpened { id, tool, detail } => {
+                self.permissions.push(Permission {
+                    id,
+                    tool,
+                    detail,
+                    opened_ms: ts_ms,
+                })
             }
-            LogEvent::ToolStart { .. } => self.worked = true,
-            LogEvent::NativeWorkChanged { running } => {
-                self.native_work = running;
-                self.worked = true;
-            }
-            LogEvent::PermissionOpened { id, tool, detail } => self.permissions.push(Permission {
-                id,
-                tool,
-                detail,
-                opened_ms: ts_ms,
-            }),
-            LogEvent::PermissionClosed { id, .. } => self.permissions.retain(|it| it.id != id),
-            LogEvent::TurnCompleted { .. } => self.end_turn(&MessageState::Answered),
-            LogEvent::TurnCancelled { .. } => self.end_turn(&MessageState::Stopped),
-            LogEvent::TurnError { reason, detail, .. } => {
+            HarnessEvent::PermissionClosed { id, .. } => self.permissions.retain(|it| it.id != id),
+            HarnessEvent::TurnCompleted { .. } => self.end_turn(&MessageState::Answered),
+            HarnessEvent::TurnCancelled { .. } => self.end_turn(&MessageState::Stopped),
+            HarnessEvent::TurnError { reason, detail, .. } => {
                 let reason = match detail {
                     Some(detail) => format!("{reason}: {detail}"),
                     None => reason,
@@ -464,26 +462,23 @@ impl State {
                 }
                 self.end_turn(&MessageState::Failed(reason));
             }
-            LogEvent::HarnessExited {
+            HarnessEvent::HarnessExited {
                 code,
                 signal,
                 error,
                 ..
             } => {
-                self.exit = Exit {
+                self.exit = Some(Exit {
                     code,
                     signal,
                     error,
-                };
+                });
             }
-            LogEvent::WorkerStarted { .. }
-            | LogEvent::CommandTaken { .. }
-            | LogEvent::Phase { .. }
-            | LogEvent::Stream { .. }
-            | LogEvent::ToolEnd { .. }
-            | LogEvent::ResponseCompleted { .. }
-            | LogEvent::UnknownMessage { .. }
-            | LogEvent::Unknown => {}
+            HarnessEvent::Phase { .. }
+            | HarnessEvent::Stream { .. }
+            | HarnessEvent::ToolEnd { .. }
+            | HarnessEvent::ResponseCompleted { .. }
+            | HarnessEvent::UnknownMessage { .. } => {}
         }
     }
 
@@ -631,7 +626,9 @@ impl State {
     pub fn ending(&self, holding: &[String]) -> Option<(Outcome, Option<String>)> {
         let prompt = self.open_prompt()?;
         // What a cancelled CLI still finished belongs in the report, so its log is read out first.
-        if self.unreadable || (self.cancelling && self.ended.is_none()) {
+        // One that exited has a cause of death, known once it is cleaned up after.
+        let ending = self.cancelling || self.exit.is_some();
+        if self.unreadable || (ending && self.ended.is_none()) {
             return None;
         }
         let is = |wanted: fn(&Message) -> bool| prompt.messages.iter().any(wanted);
@@ -688,10 +685,11 @@ impl State {
 
     fn cause_of_death(&self) -> String {
         let end = self.ended.as_ref().and_then(|end| end.error.clone());
-        if let Some(error) = self.exit.error.clone().or(end) {
+        let exit = self.exit.as_ref();
+        if let Some(error) = exit.and_then(|exit| exit.error.clone()).or(end) {
             return error;
         }
-        match (self.exit.signal, self.exit.code) {
+        match exit.map_or((None, None), |exit| (exit.signal, exit.code)) {
             (Some(9), _) => "interrupted: the CLI was killed (signal 9). When nobody did that, the machine often ran out of memory".to_owned(),
             (Some(signal), _) => format!("interrupted: signal {signal} ended the CLI"),
             (None, Some(code)) => format!("interrupted: the CLI exited with code {code}"),

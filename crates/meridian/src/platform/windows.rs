@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -228,6 +228,19 @@ impl OwnAccess {
             bInheritHandle: 0,
         }
     }
+}
+
+/// Tells a program file from another that takes its place: when it was made and written, and its size.
+pub type Identity = (u64, u64, u64);
+
+pub fn identity(path: &Path) -> io::Result<Identity> {
+    let found = std::fs::metadata(path)?;
+    let (made, written) = (found.creation_time(), found.last_write_time());
+    Ok((made, written, found.file_size()))
+}
+
+pub fn running_image() -> io::Result<PathBuf> {
+    std::env::current_exe()
 }
 
 /// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.

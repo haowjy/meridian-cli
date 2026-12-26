@@ -1,5 +1,6 @@
 //! Asking the daemon, for the command line.
 
+use meridian::image::Image;
 use meridian::limits::Claim;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
@@ -14,7 +15,7 @@ pub fn hello(request: ClientRequest, key: Option<String>) -> io::Result<Opening>
     })))
 }
 
-pub fn gone() -> io::Error {
+fn gone() -> io::Error {
     let kind = io::ErrorKind::ConnectionReset;
     error(kind, "the daemon ended before it answered")
 }
@@ -44,7 +45,7 @@ pub async fn open(
 ) -> io::Result<Connection<ClientStream>> {
     let opening = hello(request, key)?;
     let home = Home::from_environment()?;
-    let mut daemon = home.connect_or_start(&std::env::current_exe()?).await?;
+    let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
     match daemon.send(&opening).await {
         Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
         // The daemon went away just now, which reading the answer shows.

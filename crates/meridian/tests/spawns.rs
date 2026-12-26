@@ -4,9 +4,11 @@ use meridian::WorkerLock;
 use meridian::limits::Claim;
 use meridian::transport;
 use meridian::wire::{
-    Accepted, ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Status,
-    ThreadState,
+    Accepted, COMMANDS, ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening,
+    Status, ThreadState,
 };
+use meridian_engine::adapter::HarnessKind;
+use meridian_engine::events::HarnessEvent;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -20,6 +22,7 @@ struct Home {
     root: tempfile::TempDir,
     /// Where commands run.
     work: tempfile::TempDir,
+    program: PathBuf,
 }
 
 impl Home {
@@ -27,12 +30,17 @@ impl Home {
         let root = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         std::fs::create_dir(work.path().join(".git")).unwrap();
-        Self { root, work }
+        let program = env!("CARGO_BIN_EXE_meridian-next").into();
+        Self {
+            root,
+            work,
+            program,
+        }
     }
 
     /// As a person at a shell runs it, though an agent may run these tests.
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_meridian-next"));
+        let mut command = Command::new(&self.program);
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().contains("MERIDIAN_") {
                 command.env_remove(name);
@@ -137,11 +145,44 @@ impl Home {
         })
     }
 
-    fn kill_daemon(&self) {
+    fn daemon(&self) -> u32 {
         match self.ask(Claim::Owner, None, ClientRequest::Ping) {
-            ClientResponse::Pong { pid, .. } => kill(pid),
+            ClientResponse::Pong { pid, .. } => pid,
             other => panic!("{other:?}"),
         }
+    }
+
+    fn kill_daemon(&self) {
+        kill(self.daemon());
+    }
+
+    fn journal(&self, handle: &str) -> PathBuf {
+        self.threads().join(handle).join("journal.jsonl")
+    }
+
+    /// As if the spawn's worker, of another build, had never said that it understands this.
+    fn unlearn(&self, handle: &str, command: &str) {
+        self.kill_daemon();
+        let journal = std::fs::read_to_string(self.journal(handle)).unwrap();
+        let known = serde_json::json!(COMMANDS).to_string();
+        let mut left = COMMANDS.to_vec();
+        left.retain(|it| *it != command);
+        let without = journal.replace(&known, &serde_json::json!(left).to_string());
+        assert_ne!(journal, without);
+        std::fs::write(self.journal(handle), without).unwrap();
+        self.show(handle);
+    }
+
+    /// It is refused before anything of it is kept.
+    fn refused_as_too_new(&self, handle: &str, request: ClientRequest) {
+        let before = std::fs::read(self.journal(handle)).unwrap();
+        match self.ask(Claim::Owner, None, request) {
+            ClientResponse::Error { message } => {
+                assert!(message.contains("older Meridian"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read(self.journal(handle)).unwrap(), before);
     }
 }
 
@@ -386,7 +427,7 @@ fn a_repeated_request_does_nothing_more() {
         ClientRequest::Spawn(meridian::wire::SpawnRequest {
             prompt: prompt.to_owned(),
             resume: None,
-            harness: Some("fake".to_owned()),
+            harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: Vec::new(),
             model: None,
@@ -424,8 +465,11 @@ fn a_cli_that_cannot_start_fails_the_prompt_and_returns_the_message() {
     assert!(!state.undelivered[0].unknown);
     let log = std::fs::read_to_string(home.log("p1")).unwrap();
     let last: LogLine = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    let started = matches!(last.event, LogEvent::HarnessExited { error: None, .. });
-    assert!(!started && !log.contains("turn."), "{log}");
+    let failed = matches!(
+        last.event,
+        LogEvent::Harness(HarnessEvent::HarnessExited { error: Some(_), .. })
+    );
+    assert!(failed && !log.contains("turn."), "{log}");
     let refusal = home.refusal(&["message", "p1", "again"]);
     assert!(refusal.contains("nothing to continue"), "{refusal}");
 }
@@ -467,6 +511,149 @@ fn a_stop_ends_the_reply_and_what_waits_runs_next() {
         handle,
         "still usable"
     );
+}
+
+#[test]
+fn a_worker_of_another_build_is_asked_only_what_it_understands() {
+    let home = Home::new();
+    let handle = home.start("one", &["--permission"]);
+    home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let later = home.run(&["message", &handle, "two", "--may-join=false", "--json"]);
+    let later: Accepted = serde_json::from_str(&later).unwrap();
+    // The request is open and the message on its way while the daemon is replaced.
+    home.unlearn(&handle, "stop");
+    let stop = ClientRequest::Stop {
+        handle: handle.clone(),
+    };
+    home.refused_as_too_new(&handle, stop);
+    let allow = || ClientRequest::Answer {
+        handle: handle.clone(),
+        request_id: "ask-1".to_owned(),
+        allow: true,
+        message: None,
+    };
+    for text in ["echo: one", "echo: two"] {
+        home.wait_until(&handle, |state| {
+            state.unfinished_text == text && !state.permissions.is_empty()
+        });
+        let answer = home.ask(Claim::Owner, None, allow());
+        assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+    }
+    let state = home.end(&handle);
+    assert_eq!(state.status, Status::Ok);
+    assert!(state.report.starts_with("echo: two [allowed]"), "{state:?}");
+    let log = std::fs::read_to_string(home.log(&handle)).unwrap();
+    for id in [&later.prompt, &later.message] {
+        let sending = format!("{{\"type\":\"message.sending\",\"id\":\"{id}\"}}");
+        assert_eq!(log.matches(&sending).count(), 1, "{log}");
+    }
+
+    let handle = home.start("three", &["--permission"]);
+    home.wait_until(&handle, |state| !state.permissions.is_empty());
+    home.unlearn(&handle, "answer");
+    let answer = ClientRequest::Answer {
+        handle: handle.clone(),
+        request_id: "ask-1".to_owned(),
+        allow: true,
+        message: None,
+    };
+    home.refused_as_too_new(&handle, answer);
+    home.run(&["spawn", "cancel", &handle]);
+    assert_eq!(home.end(&handle).status, Status::Cancelled);
+}
+
+#[test]
+fn an_install_mid_turn_replaces_the_daemon_and_nothing_else() {
+    let mut home = Home::new();
+    let installed = home.work.path().join("installed.exe");
+    let next = home.work.path().join("next.exe");
+    std::fs::copy(&home.program, &installed).unwrap();
+    std::fs::copy(&home.program, &next).unwrap();
+    home.program = installed.clone();
+    let (handle, before) = home.start_turn("one", "9000", &[]);
+    let queued = home.run(&["message", &handle, "two", "--may-join=false", "--json"]);
+    let queued: Accepted = serde_json::from_str(&queued).unwrap();
+    let (worker, old) = (home.worker(&handle), home.daemon());
+    // A program that runs can be moved on every system, though not replaced on Windows.
+    std::fs::rename(&installed, home.work.path().join("old.exe")).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(home.daemon(), old, "it goes on while nothing is installed");
+    std::fs::rename(&next, &installed).unwrap();
+    // Asked once more, it leaves instead of answering, and the command starts the next.
+    let joined = home.message(&handle, "three");
+    assert_ne!(home.daemon(), old);
+    let after = home.show(&handle);
+    assert_eq!(after.status, Status::Running);
+    assert_eq!(after.native_id, before.native_id);
+    let state = home.end(&handle);
+    assert_eq!(state.status, Status::Ok);
+    assert!(state.report.starts_with("echo: two"), "{state:?}");
+    assert_eq!(home.worker(&handle), worker);
+    let log = std::fs::read_to_string(home.log(&handle)).unwrap();
+    assert!(log.contains("echo: one + three"), "{log}");
+    for id in [&queued.prompt, &queued.message, &joined.message] {
+        let sending = format!("{{\"type\":\"message.sending\",\"id\":\"{id}\"}}");
+        assert_eq!(log.matches(&sending).count(), 1, "{log}");
+    }
+}
+
+#[test]
+fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
+    let home = Home::new();
+    let (handle, _) = home.start_turn("one", "20000", &[]);
+    let worker = home.worker(&handle);
+    home.kill_daemon();
+    kill(worker);
+    for file in [home.log(&handle), home.journal(&handle)] {
+        let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        file.write_all(br#"{"line":99,"ts_ms":1,"required":true,"ev"#)
+            .unwrap();
+    }
+    let state = home.end(&handle);
+    assert_eq!(state.status, Status::Failed);
+    assert_eq!(state.reason.as_deref(), Some("interrupted"));
+    assert_eq!(state.unfinished_text, "echo: one");
+    let again = ["spawn", "--continue", &handle, "--prompt", "two"];
+    let report = home.run(&[&again[..], &["--arg", "--none"]].concat());
+    assert!(report.ends_with("two"), "{report}");
+    let journal = std::fs::read_to_string(home.journal(&handle)).unwrap();
+    for line in journal.lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap();
+    }
+    home.kill_daemon();
+    assert_eq!(home.show(&handle).report, report);
+}
+
+#[test]
+fn a_message_to_a_closing_cli_starts_the_next_even_across_a_daemon_restart() {
+    let home = Home::new();
+    let handle = home.start("one", &["--linger-ms", "3000"]);
+    let state = home.wait_until(&handle, |state| state.status == Status::Ok);
+    assert!(!state.ended, "it is only closing");
+    let mut message = home.command(&["message", &handle, "two", "--json"]);
+    let message = message.stdout(Stdio::piped()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    home.kill_daemon();
+    let output = message.wait_with_output().unwrap();
+    let accepted: Accepted = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(!accepted.joined);
+    assert_eq!(home.run(&["spawn", "wait", &handle]), "echo: two");
+    let line = |file: PathBuf, last: bool| -> LogLine {
+        let log = std::fs::read_to_string(file).unwrap();
+        let line = if last {
+            log.lines().last()
+        } else {
+            log.lines().next()
+        };
+        serde_json::from_str(line.unwrap()).unwrap()
+    };
+    let ended = line(home.log(&handle), true);
+    assert!(matches!(
+        ended.event,
+        LogEvent::Harness(HarnessEvent::HarnessExited { error: None, .. })
+    ));
+    let begun = line(home.log(&handle).with_file_name("2.log"), false);
+    assert!(begun.ts_ms >= ended.ts_ms, "two CLIs at once");
 }
 
 /// The rest needs a shell or signals.
@@ -679,25 +866,12 @@ mod unix {
     }
 
     #[test]
-    fn a_worker_from_another_build_gets_only_what_it_knows_and_can_always_be_ended() {
+    fn a_line_from_a_newer_build_stops_only_what_depends_on_it() {
         let home = Home::new();
         let (handle, _) = home.start_turn("one", "20000", &[]);
         signal("-STOP", home.worker(&handle));
-        // As if an older worker had said what it understands.
+        // The next daemon, which the worker can't tell of new lines, looks for them itself.
         home.kill_daemon();
-        let journal = home.threads().join("p1/journal.jsonl");
-        let text = std::fs::read_to_string(&journal).unwrap();
-        std::fs::write(&journal, text.replace(",\"stop\"", "")).unwrap();
-        home.show(&handle);
-        let stop = ClientRequest::Stop {
-            handle: handle.clone(),
-        };
-        let refusal = home.ask(Claim::Owner, None, stop);
-        let ClientResponse::Error { message } = refusal else {
-            panic!("{refusal:?}");
-        };
-        assert!(message.contains("older Meridian"), "{message}");
-
         let mut log = std::fs::OpenOptions::new();
         let mut log = log.append(true).open(home.log(&handle)).unwrap();
         let mut write = |line: u64, required: bool| {

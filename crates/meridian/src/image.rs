@@ -1,0 +1,44 @@
+//! The program file this process was started from, and whether an install has put another in its place.
+
+use crate::platform::{self, Identity};
+use crate::transport::Home;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+pub struct Image {
+    /// As it was named, links and all: an install may change where one leads.
+    pub path: PathBuf,
+    /// Of the file that runs.
+    identity: Identity,
+}
+
+impl Image {
+    pub fn own(home: &Home) -> io::Result<Self> {
+        let identity = platform::identity(&platform::running_image()?)?;
+        let runs = |path: &PathBuf| platform::identity(path).is_ok_and(|it| it == identity);
+        let name = PathBuf::from(std::env::args_os().next().unwrap_or_default());
+        let named = if name.components().count() > 1 {
+            // Another file there already has just replaced this one.
+            Some(std::path::absolute(name)?).filter(|path| path.exists())
+        } else {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut found = std::env::split_paths(&path).map(|it| it.join(&name));
+            found.find(runs)
+        };
+        let mut path = named.map_or_else(std::env::current_exe, Ok)?;
+        // An agent's `meridian` is a link that the daemon makes to what is wanted here.
+        let directory = path.parent().map(Path::canonicalize);
+        if matches!(directory, Some(Ok(directory)) if directory == home.shims())
+            && let Ok(target) = fs::read_link(&path)
+        {
+            path = target;
+        }
+        Ok(Self { path, identity })
+    }
+
+    /// Not while nothing is there: an install may be halfway.
+    pub fn is_replaced(&self) -> bool {
+        platform::identity(&self.path).is_ok_and(|found| found != self.identity)
+    }
+}

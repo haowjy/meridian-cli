@@ -12,7 +12,6 @@ use crate::wire::{
     Accepted, BUILD, ClientHello, ClientRequest, ClientResponse, CommandKind, Cursor, SpawnRequest,
     Status, ThreadState, WaitEnd,
 };
-use crate::worker::Driver;
 use serde::de::IgnoredAny;
 use std::cell::RefCell;
 use std::fs;
@@ -261,8 +260,8 @@ impl Daemon {
         Ok(name)
     }
 
-    pub fn read_input(&self, name: &str) -> io::Result<String> {
-        fs::read_to_string(self.inputs().join(name))
+    pub fn input(&self, name: &str) -> PathBuf {
+        self.inputs().join(name)
     }
 
     fn inputs(&self) -> PathBuf {
@@ -272,7 +271,6 @@ impl Daemon {
 
     fn spawn(self: &Rc<Self>, asked: &Asked, request: SpawnRequest) -> io::Result<ClientResponse> {
         let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
-        Driver::for_harness(&harness, request.program.is_some())?;
         let cwd = fs::canonicalize(&request.cwd)?;
         let limits = asked.caller.child_limits(&cwd)?;
         let system_prompt = request.system_prompt.map(|text| self.keep_input(&text));
