@@ -14,6 +14,53 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 See [Out of quota or credit](troubleshooting.md#out-of-quota-or-credit).
 
+### Mars 0.55: one name installs one item
+
+Meridian requires `mars-agents==0.55.0`, installed automatically with Meridian. This brings Mars 0.54
+and 0.55 together; an older `mars` on `PATH` than 0.54.0 is refused with an upgrade error.
+
+- **What changed.**
+  - **Two packages with the same agent or skill.** Mars installs one under its plain name and warns
+    about the other. Before, it installed both as `<name>__<package>`. Yours in `.mars-src/` wins, then
+    a package in your `mars.toml` over one only another package needs, then the one listed first.
+  - **An agent's name is its filename.** `reviewer.md` is `reviewer` for `meridian spawn -a` and in
+    every harness, whatever its `name:` says.
+  - **A package can rename what it depends on.** A `rename` in a package's own `mars.toml` now takes
+    effect in your project; Mars used to ignore it. Your project's own `rename` wins.
+  - **Two old settings stop working.** `settings.agent_emission` and
+    `[settings.meridian.agent_copy]` are no longer read; `[settings.native_agents]` replaces them.
+- **What to do.**
+  1. Replace names like `reviewer__base` with the plain name, and an agent's `name:` with its
+     filename, wherever you name an agent or skill: `mars.toml`, `mars.local.toml`,
+     `~/.mars/config.toml`, `meridian.toml`, `~/.meridian/config.toml` and your agents. Settings
+     under a name that no longer exists stop applying.
+  2. Run `meridian mars sync` once per project and read its warnings: they name each copy left out,
+     and give the line to write for an old setting. The copies left out are named only once; if you
+     launch Meridian first, that launch shows them. Commit `mars.lock`. A `mars sync --frozen` in CI
+     can fail until you do.
+  3. To keep both of two same-named items, `rename` one:
+
+     ```toml
+     # mars.toml
+     [dependencies.base.rename]
+     "skills/planning" = "skills/base-planning"
+     ```
+  4. Update Meridian for everyone who shares the project. Older versions write a different `mars.lock`
+     and name some agent files differently, so the files change back and forth.
+- **Sessions from before the upgrade** resume as usual with `--continue`, except in two cases, where
+  Meridian no longer finds the agent. Start a new session with the current name instead:
+  - The agent existed only as `<name>__<package>`: its own tool and spawn limits no longer apply.
+  - An `agy` conversation started with `custom_agent = false`, with an agent whose `name:` differs
+    from its filename: Meridian can't give it the agent's instructions or spawn limits again.
+
+  `--fork` of a session whose agent name changed stops and gives the command to use.
+- **Nothing to do** if no two of your packages share a name, each agent's `name:` matches its filename,
+  and neither you nor your packages use `rename` or the old settings.
+- **Why.** Generated names broke every agent that asked for the plain one. One winner, with a
+  warning, keeps those references working.
+
+See [when two packages ship the same name](https://github.com/haowjy/mars-agents/blob/main/docs/packages.md#when-two-packages-ship-the-same-name).
+
 ## 0.43.17
 
 ### A message wakes a finished spawn

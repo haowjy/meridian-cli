@@ -79,6 +79,8 @@ when the `[dependencies._provided-meridian]` row is missing, unparseable, points
 the Mars root the sync runs at, which is the config that sync reads). Every launch but a `--dry-run`
 checks, a spawn's read-only preview included, since a foreground spawn launches what the preview
 composed. A failed sync never stops the launch: it shows as the `mars_sync_failed` launch warning.
+An item that sync left out for another of the same name shows as `mars_sync_left_out`: Mars says so
+only when it changes, so the next `meridian mars sync` would not repeat it.
 A launch a person makes at a terminal first runs `update_packages` (`cli/package_update.py`), as
 `primary.auto_update` says in the config of the Mars root it changes, with Mars's output on stderr.
 In `upgrade` mode one `mars upgrade --diff --json` decides: an upgrade they agree to, a sync when
@@ -99,8 +101,7 @@ and a no's sync removes the half-installed new items but keeps an item Mars had 
 "locally modified", until the next upgrade or `mars repair`. Mars exits 3 for
 any source failure (no network, a refused password, a deleted repository), so none of those prints
 anything; exit 2 (config or resolution) prints one line.
-A name Mars renamed on a
-collision stays its `agent_renamed` error. Syncing commands pass the wheel's bundle as a host layer,
+Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
 and the like where `[settings.native_agents]` asks for copies). `meridian skills` reads from the
 wheel rather than the sync output.

@@ -29,7 +29,7 @@ def mars_calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str
 
     def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         if "--version" in command:
-            return subprocess.CompletedProcess(command, 0, "mars 0.50.0\n", "")
+            return subprocess.CompletedProcess(command, 0, "mars 0.54.0\n", "")
         calls.append(command)
         subject = (
             "agents_list"

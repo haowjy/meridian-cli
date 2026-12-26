@@ -301,6 +301,11 @@ lookup and in the native agent files `meridian mars sync` writes (`.agy/agents/`
 4. the project's installed packages
 5. your user-level (`~/.mars`) packages
 
+When two packages at one of those levels ship the same name, Mars installs one and warns about the
+other. The package in your `mars.toml` beats one only another package needs, then the first listed
+wins. To keep both, `rename` one: see
+[when two packages ship the same name](https://github.com/haowjy/mars-agents/blob/main/docs/packages.md#when-two-packages-ship-the-same-name).
+
 A file you committed in a target folder
 (`.claude/agents/session-miner.md`) is left alone by sync, but `meridian spawn` never reads target
 folders: it runs the first match in the list above. To make Claude's agent tool and

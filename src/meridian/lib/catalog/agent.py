@@ -103,20 +103,20 @@ def parse_agent_profile(path: Path) -> AgentProfile:
     markdown = path.read_text(encoding="utf-8")
     frontmatter, body = _split_markdown_frontmatter(markdown)
 
-    name_value = frontmatter.get("name")
     description_value = frontmatter.get("description")
     mode_value = frontmatter.get("mode")
     model_invocable_value = frontmatter.get("model-invocable")
     meridian_overrides = _meridian_overrides(frontmatter)
     resident_rearm_budget_value = meridian_overrides.get("resident-rearm-budget")
 
-    profile_name = str(name_value).strip() if name_value is not None else path.stem
     load_skills, available_skills = _parse_skills(frontmatter.get("skills"))
     model_invocable = model_invocable_value if isinstance(model_invocable_value, bool) else True
     mode = str(mode_value).strip() if mode_value is not None else None
 
     return AgentProfile(
-        name=profile_name,
+        # Mars names an agent, and every native file it writes for it, by filename. A `name:`
+        # that differs would launch a name no harness has.
+        name=path.stem,
         description=str(description_value).strip() if description_value is not None else "",
         mode=mode if mode == "primary" or mode == "subagent" else None,
         subagents=_normalize_string_list(frontmatter.get("subagents")),

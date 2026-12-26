@@ -1324,6 +1324,14 @@ def prepare_launch_surface(
             *composition_warnings,
             CompositionWarning(code="mars_sync_failed", message=mars_agents.sync_error),
         )
+    if mars_agents is not None:
+        composition_warnings = (
+            *composition_warnings,
+            *(
+                CompositionWarning(code="mars_sync_left_out", message=message)
+                for message in mars_agents.sync_left_out
+            ),
+        )
     warning = summarize_composition_warnings(composition_warnings)
 
     agent_metadata = dict(request.agent_metadata)

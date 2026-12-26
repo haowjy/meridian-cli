@@ -44,7 +44,7 @@ You summarize documents. Be concise. Return only the summary.
 
 | Field | Type | Default | Purpose |
 |---|---|---|---|
-| `name` | str | filename stem | Profile identifier used with `-a NAME` |
+| `name` | str | filename stem | A label only. The filename is the agent's name everywhere, including `-a NAME`: `reviewer.md` is `reviewer`. Keep the two the same |
 | `description` | str | `""` | One-line description shown in `mars list` and `spawn subagents` |
 | `models` | list | none | The models the agent runs on: the first is the default, later entries are backups, and an entry with `no-fallback: true` runs only when a caller asks with `-m`. See [`models`](#models) |
 | `cross-family` | str or list[str] | `[]` | Family categories in which a fresh spawn avoids matching its spawner's model. Today's category is `lab` (`cross-family: lab`, or a list for several categories): skip a same-lab default for the first eligible backup from another lab. Requires Mars `>= 0.46.0`. See [`cross-family`](#cross-family) |

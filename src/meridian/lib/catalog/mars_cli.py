@@ -28,7 +28,7 @@ from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.platform import get_home_path
 
 # 0.41.0 added the user level: Mars chooses the root, takes ``--user`` and
-# ``mars sync --provided-root``, and reports ``agent_not_found`` and ``agent_renamed``.
+# ``mars sync --provided-root``, and reports ``agent_not_found``.
 # 0.41.1 is the first whose ``validate`` takes ``--provided-root``. 0.41.3 is the first that
 # honours ``MERIDIAN_DELIVERS_AGENTS``; an older one ignores it, so a sync with agy's custom
 # agent off still writes ``.agy/agents/`` and no error says why. 0.42.0 is the first whose
@@ -45,8 +45,9 @@ from meridian.lib.platform import get_home_path
 # a sync writes native agents into, not only ``.agy``. 0.50.0 unifies the layer order across
 # every kind, makes launch lookups read the winner sync recorded (with host winners read from
 # ``--provided-root`` in place), adds ``[settings.native_agents]``, and writes ``.mars/.gitignore``
-# itself.
-MARS_MIN_VERSION = "0.50.0"
+# itself. 0.54.0 is the first that installs one item per name, so a missing agent is only ever
+# ``agent_not_found``, and names an agent by its filename; an older one renames its files back.
+MARS_MIN_VERSION = "0.54.0"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."
@@ -198,29 +199,23 @@ def parse_mars_root(payload: object) -> MarsRoot | None:
         return None
 
 
-# Mars's error codes for an agent no content layer resolves. ``agent_renamed``: only the
-# ``<name>__<source>`` copies of a name collision exist, and the message names them.
-MARS_AGENT_NOT_FOUND_CODES = frozenset({"agent_not_found", "agent_renamed"})
+# Mars's error code for an agent no content layer resolves.
+MARS_AGENT_NOT_FOUND_CODE = "agent_not_found"
 
 
 class MarsAgentNotFoundError(FileNotFoundError):
-    """No content layer Mars reads has the agent, or only its renamed copies."""
+    """No content layer Mars reads has the agent."""
 
-    def __init__(
-        self, code: str, message: str, *, project: Path, warnings: Sequence[str] = ()
-    ) -> None:
-        if code == "agent_not_found":
-            # Mars's warnings cover the whole project (a skipped file may be unrelated), so
-            # they follow the standard hints instead of replacing them.
-            message = (
-                f"{message}\nList the agents Mars finds: "
-                f"{command_for_reader('meridian spawn subagents --all', project=project)}\n"
-                "Install one for every project: "
-                f"{command_for_reader('meridian mars --user add <source>', project=project)}"
-            )
-            if warnings:
-                message = "\n".join((message, *warnings))
-        super().__init__(message)
+    def __init__(self, message: str, *, project: Path, warnings: Sequence[str] = ()) -> None:
+        # Mars's warnings cover the whole project (a skipped file may be unrelated), so
+        # they follow the standard hints instead of replacing them.
+        message = (
+            f"{message}\nList the agents Mars finds: "
+            f"{command_for_reader('meridian spawn subagents --all', project=project)}\n"
+            "Install one for every project: "
+            f"{command_for_reader('meridian mars --user add <source>', project=project)}"
+        )
+        super().__init__("\n".join((message, *warnings)))
 
 
 def provided_dir() -> Path:
@@ -343,7 +338,7 @@ def mars_content_args(*, builtin_agents: bool) -> tuple[str, ...]:
 
 
 __all__ = [
-    "MARS_AGENT_NOT_FOUND_CODES",
+    "MARS_AGENT_NOT_FOUND_CODE",
     "MARS_MIN_VERSION",
     "MARS_SYNCING_COMMANDS",
     "MARS_UPGRADE_HINT",
