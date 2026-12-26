@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.2] - 2026-12-26
+
+### Fixed
+- Raised `agy`'s default Gemini prompt-cache TTL estimate from 600 s (10 m) to 1800 s (30 m), `warn_minutes` from 3 to 5 (warning at 25 m idle), and `compact_min_tokens` from 100,000 to 200,000 so active Gemini sessions stop receiving premature 7-minute `compact-now` compactions.
+
 ## [0.44.1] - 2026-12-26
 
 ### Fixed
