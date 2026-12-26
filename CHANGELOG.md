@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.1] - 2026-12-26
+
+### Fixed
+- If `meridian mars sync` is killed while it installs a skill your config renames, run it again and it finishes. Before, every later sync of that project failed until you deleted the skill's folder in `.mars/skills` (Mars 0.55.2).
+
 ## [0.44.0] - 2026-12-26
 
 ### Upgrade notes
