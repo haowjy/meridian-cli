@@ -47,11 +47,13 @@ and 0.55 together; an older `mars` on `PATH` than 0.54.0 is refused with an upgr
      ```
   4. Update Meridian for everyone who shares the project. Older versions write a different `mars.lock`
      and name some agent files differently, so the files change back and forth.
-- **Sessions from before the upgrade** resume as usual with `--continue`, except in two cases. For an
-  agent that existed only as `<name>__<package>`, and for an `agy` conversation you started outside
-  Meridian with an agent whose `name:` differs from its filename, the agent is no longer found, so its
-  own tool and spawn limits don't apply. Start a new session with the current name. `--fork` of a
-  session whose agent name changed stops and gives the command to use.
+- **Sessions from before the upgrade** resume as usual with `--continue`, except in two cases, where
+  Meridian no longer finds the agent. Start a new session with the current name instead:
+  - The agent existed only as `<name>__<package>`: its own tool and spawn limits no longer apply.
+  - An `agy` conversation started with `custom_agent = false`, with an agent whose `name:` differs
+    from its filename: Meridian can't give it the agent's instructions or spawn limits again.
+
+  `--fork` of a session whose agent name changed stops and gives the command to use.
 - **Nothing to do** if no two of your packages share a name, each agent's `name:` matches its filename,
   and neither you nor your packages use `rename` or the old settings.
 - **Why.** Generated names broke every agent that asked for the plain one. One winner, with a
