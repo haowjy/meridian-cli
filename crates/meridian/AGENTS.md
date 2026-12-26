@@ -40,11 +40,18 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
 - **Clients are answered once the open threads' journals are read; logs come after.** A log is read in
   pieces of 2 ms, one piece at a time for all threads (`Daemon::take_in`), because one long log would
   hold up everyone. Until `Thread::behind` is false the state is old: a request about that thread waits
-  (`caught_up`), all but a cancel, and nothing is decided from it (`review`).
+  (`caught_up`), all but a cancel, and nothing is decided from it (`follow_up`).
+- **What follows from a change is worked out from how things stand** (`Daemon::follow_up`: prompts that end,
+  cancels that are complete), never in the path that saw the change. A write can fail, and that path runs
+  once. Only a process's own end is tried again by its supervisor.
 - **No text from an agent goes on the wire uncut.** A line there has 4 MiB at most, and one that is
   longer never arrives. `daemon/room.rs` cuts what a reply carries and names the file with all of it.
-- **Who may do what is checked in `daemon/requests.rs`, with `limits.rs`**, once per request and before
-  anything is journaled. A bad token is refused, never taken for the owner.
+- **Who may do what is checked in `daemon/requests.rs`, with `limits.rs`**, after the request's last `await`
+  and before anything is journaled: a cancel, or a link that leads elsewhere, makes an earlier answer old.
+  A bad token is refused, never taken for the owner. A Python session inside one of our processes presents
+  both and gets the narrower of the two.
+- **A note is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it isn't
+  its user speaking.
 - **The daemon is one thread, and that is its lock.** Deciding and journaling may have no `await` between
   them, and no `RefCell` borrow may be held across one.
 - **No environment is written to disk or to a log.** It goes from the caller to the worker's stdin.

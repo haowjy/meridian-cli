@@ -30,6 +30,8 @@ pub struct Thread {
     pub state: State,
     /// Its log is known to have more than was taken in.
     pub behind: bool,
+    /// The last try to take that in failed.
+    pub stuck: bool,
     /// How far a restarted daemon is with reading the running turn's text again, which only the log
     /// has. Until it has got to where the journal ends, the text is short.
     rereading: Option<u64>,
@@ -55,6 +57,7 @@ impl Thread {
             journal_length: 0,
             state: State::default(),
             behind: false,
+            stuck: false,
             rereading: None,
             given_up: false,
             connection: None,
@@ -79,7 +82,12 @@ impl Thread {
         }
         let mut requests = Vec::new();
         for line in journal[..whole].split_inclusive(|byte| *byte == b'\n') {
-            let entry: Entry = serde_json::from_slice(line)?;
+            let entry: Entry = serde_json::from_slice(line).map_err(|problem| {
+                let (handle, path) = (&self.handle, path.display());
+                let problem =
+                    format!("{handle} can't be read, its journal is damaged: {path}: {problem}");
+                error(io::ErrorKind::InvalidData, problem)
+            })?;
             if self.journal_length >= indexed {
                 requests.extend(entry.request.clone());
             }
@@ -107,6 +115,11 @@ impl Thread {
     pub fn process_file(&self, proc_num: u32, extension: &str) -> PathBuf {
         let name = format!("{proc_num}.{extension}");
         self.directory.join("procs").join(name)
+    }
+
+    /// Perhaps with a journal that can't be read, or none yet.
+    pub fn is_on_disk(&self) -> bool {
+        self.directory.exists()
     }
 
     /// Never one that a power loss left a file of.
@@ -150,10 +163,7 @@ impl Thread {
         }
         if self.journal_length == 0 {
             fs::create_dir_all(self.directory.join("procs"))?;
-            match create_private(&self.journal_path()) {
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-                _ => {}
-            }
+            create_private(&self.journal_path())?;
         }
         let entry = Entry {
             ts_ms: now_ms(),
@@ -161,7 +171,7 @@ impl Thread {
             request,
             facts,
         };
-        self.journal_length = append_line(&self.journal_path(), &entry)?;
+        self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
         let requests: Vec<_> = entry.request.clone().into_iter().collect();
         self.state.apply(entry);
         if let Err(error) = self.summarize(&requests) {
@@ -211,14 +221,17 @@ impl Thread {
     /// Take in whole lines the log has gained, and copy to the journal what it should keep. It stops
     /// after a while, and `behind` then says that there is more.
     pub fn read_log(&mut self) -> io::Result<()> {
-        let was_behind = std::mem::take(&mut self.behind);
+        let (was_behind, was_stuck) = (self.behind, self.stuck);
         let before = self.state.process.read;
-        self.behind = self.read_piece()?;
+        let read = self.read_piece();
+        self.behind = *read.as_ref().unwrap_or(&true);
+        self.stuck = read.is_err();
         // Whoever looks because of this looks at the log again, so not when nothing was new.
-        if self.state.process.read != before || (was_behind && !self.behind) {
+        let settled = was_behind && !self.behind || !was_stuck && self.stuck;
+        if self.state.process.read != before || settled {
             self.changed.notify_waiters();
         }
-        Ok(())
+        read.map(drop)
     }
 
     /// Whether there is more.
@@ -353,7 +366,11 @@ impl Thread {
             }
         }
         let declined = prompt.declined.iter();
-        others.extend(declined.map(|what| format!("(Permission declined: {what})")));
+        let journal = self.journal_path();
+        others.extend(declined.map(|what| {
+            let what = room.fit(what, &journal);
+            format!("(Permission declined: {what})")
+        }));
         let running = prompt.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
@@ -440,6 +457,8 @@ impl Thread {
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
         let settled = found.outcome.is_some();
         let mut room = Room::new(Room::REPLY);
+        let reason = found.outcome.as_ref().and_then(|(_, it)| it.as_ref());
+        let reason = reason.map(|reason| room.fit(reason, &self.journal_path()));
         let report = match settled {
             true => self.report(found, &mut room)?,
             false => String::new(),
@@ -461,10 +480,7 @@ impl Thread {
             native_id: state.native_id.clone(),
             prompt: found.id.clone(),
             status: state.status(found),
-            reason: found
-                .outcome
-                .as_ref()
-                .and_then(|(_, reason)| reason.clone()),
+            reason,
             report,
             unfinished_text,
             ended: ended.is_some(),
@@ -535,14 +551,16 @@ pub fn write_whole(directory: &Path, name: &str, contents: &[u8]) -> io::Result<
     fs::rename(&temporary, directory.join(name))
 }
 
-/// Whole or not at all: half a line on a full disk is cut off again. Returns the file's new length.
-fn append_line(path: &Path, value: &impl serde::Serialize) -> io::Result<u64> {
+/// `length` is that of the lines before it. Anything after them is what a failed write left, which the
+/// next line replaces and a restarted daemon cuts off. Returns the new length.
+fn append_line(path: &Path, length: u64, value: &impl serde::Serialize) -> io::Result<u64> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
     let mut file = OpenOptions::new().write(true).open(path)?;
-    let end = file.seek(SeekFrom::End(0))?;
-    file.write_all(&line).inspect_err(|_| {
-        let _ = file.set_len(end);
-    })?;
-    Ok(end + line.len() as u64)
+    if file.seek(SeekFrom::End(0))? > length {
+        file.set_len(length)?;
+        file.seek(SeekFrom::Start(length))?;
+    }
+    file.write_all(&line)?;
+    Ok(length + line.len() as u64)
 }

@@ -257,10 +257,12 @@ impl Daemon {
             let now = Instant::now();
             let connected = thread.borrow().connection.is_some();
             let mut next = None;
+            let mut taken_in = Ok(());
             if connected {
                 pause = SHORTEST;
             } else {
-                if let Err(error) = self.take_in(thread).await {
+                taken_in = self.take_in(thread).await;
+                if let Err(error) = &taken_in {
                     eprintln!("can't take in {}: {error}", thread.borrow().handle);
                 }
                 if process.as_mut().is_some_and(|it| it.exited()) {
@@ -299,7 +301,7 @@ impl Daemon {
                 }
                 next = Some(next.map_or(limit, |next| next.min(limit)));
             }
-            if !connected && thread.borrow().behind {
+            if !connected && taken_in.is_ok() && thread.borrow().behind {
                 pause = SHORTEST;
                 continue;
             }
@@ -325,8 +327,8 @@ impl Daemon {
             };
             thread.end_process(end)?;
         }
-        self.review(thread)?;
-        self.complete_cancels()
+        self.follow_up();
+        Ok(())
     }
 
     async fn start_worker(&self, launch: WorkerLaunch) -> io::Result<WorkerProcess> {

@@ -1,9 +1,10 @@
-//! What clients ask for. Who asks is settled once, in `identify`; each request then checks what it
-//! needs of its caller before anything is journaled.
+//! What clients ask for. `identify` settles who asks, and does so again after every wait: a cancel may
+//! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
+//! between those checks and the journal.
 
 use super::process::Start;
 use super::room::Room;
-use super::state::{Fact, Message, Recipe, RequestRecord};
+use super::state::{Fact, Message, ProcessEnd, Recipe, RequestRecord};
 use super::thread::{LogReader, PIECE, Thread, write_whole};
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Claim, refused};
@@ -16,7 +17,6 @@ use crate::wire::{
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
-use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -29,6 +29,8 @@ const LONGEST_MESSAGE: usize = 3 << 20;
 
 /// Who asks, and the key that makes asking again safe.
 struct Asked {
+    claim: Claim,
+    /// As of the last wait.
     caller: Caller,
     key: Option<String>,
     input_hash: String,
@@ -83,8 +85,9 @@ impl Daemon {
         mut connection: Connection<ServerStream>,
         hello: ClientHello,
     ) -> io::Result<()> {
-        let asked = match self.identify(hello.claim) {
+        let mut asked = match self.identify(&hello.claim) {
             Ok(caller) => Asked {
+                claim: hello.claim,
                 caller,
                 key: hello.key,
                 input_hash: input_hash(&hello.request)?,
@@ -99,18 +102,17 @@ impl Daemon {
                 return std::future::pending().await;
             }
             ClientRequest::Attach { handle, after } => {
-                self.caught_up(&handle).await;
-                match self.may_attach(&asked.caller, &handle) {
-                    Ok(thread) => match self.follow(&thread, after, &mut connection).await {
-                        Ok(()) => return Ok(()),
-                        Err(error) => Err(error),
-                    },
+                match self
+                    .attach(&mut asked, &handle, after, &mut connection)
+                    .await
+                {
+                    Ok(()) => return Ok(()),
                     Err(error) => Err(error),
                 }
             }
             // Whoever leaves before the answer has asked for nothing, unless it is on disk by then.
             request => tokio::select! {
-                response = self.perform(&asked, request) => response,
+                response = self.perform(&mut asked, request) => response,
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             },
         };
@@ -125,28 +127,45 @@ impl Daemon {
     }
 
     /// Returns once what the thread's log has is taken in. It holds up only who asks about this one.
-    async fn caught_up(&self, handle: &str) {
-        let Ok(thread) = self.thread(handle) else {
-            return;
-        };
+    async fn caught_up(&self, asked: &mut Asked, handle: &str) -> io::Result<()> {
+        let thread = self.thread(handle)?;
         let changed = thread.borrow().changed.clone();
         loop {
             let change = changed.notified();
-            if !thread.borrow().behind {
-                return;
+            let (behind, stuck) = {
+                let thread = thread.borrow();
+                (thread.behind, thread.stuck)
+            };
+            if !behind {
+                break;
             }
-            change.await;
+            if stuck {
+                // Whoever asks is told why, unless it works by now.
+                self.take_in(&thread).await.map_err(|problem| {
+                    let what = format!("can't take in what {handle} did: {problem}");
+                    error(problem.kind(), what)
+                })?;
+            } else {
+                change.await;
+            }
+        }
+        asked.caller = self.identify(&asked.claim)?;
+        Ok(())
+    }
+
+    fn identify(&self, claim: &Claim) -> io::Result<Caller> {
+        match claim {
+            Claim::Owner => Ok(Caller::owner()),
+            Claim::Python(session) => Ok(Caller::python(session.clone())),
+            Claim::Token(token) => self.holder(token),
+            Claim::PythonWithin { token, session } => self.holder(token)?.within(session),
         }
     }
 
-    fn identify(&self, claim: Claim) -> io::Result<Caller> {
-        let token = match claim {
-            Claim::Owner => return Ok(Caller::owner()),
-            Claim::Python(caller) => return Ok(Caller::python(caller)),
-            Claim::Token(token) => token,
-        };
+    /// The process that a token was given to.
+    fn holder(&self, token: &str) -> io::Result<Caller> {
         let unknown = || refused("this session's token isn't one of this Meridian's");
-        let (handle, proc_num) = self.key.read_token(&token).ok_or_else(unknown)?;
+        let (handle, proc_num) = self.key.read_token(token).ok_or_else(unknown)?;
         let thread = self.threads.borrow().get(&handle).cloned();
         let ended = || refused("this session's process has ended, and its token with it");
         let thread = thread.ok_or_else(ended)?;
@@ -180,11 +199,11 @@ impl Daemon {
 
     async fn perform(
         self: &Rc<Self>,
-        asked: &Asked,
+        asked: &mut Asked,
         request: ClientRequest,
     ) -> io::Result<ClientResponse> {
         if let Some(handle) = depends_on(&request) {
-            self.caught_up(handle).await;
+            self.caught_up(asked, handle).await?;
         }
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
@@ -326,12 +345,14 @@ impl Daemon {
 
     fn spawn(self: &Rc<Self>, asked: &Asked, request: SpawnRequest) -> io::Result<ClientResponse> {
         let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
-        let cwd = fs::canonicalize(&request.cwd)?;
-        let limits = asked.caller.child_limits(&cwd)?;
+        let (cwd, limits) = asked.caller.child_limits(&request.cwd)?;
         let system_prompt = request.system_prompt.map(|text| self.keep_input(&text));
-        let number = self.last_number.get() + 1;
-        self.last_number.set(number);
-        let thread = self.unread_thread(super::PROJECT, number);
+        // The index may have lost sight of one.
+        let mut threads = (self.last_number.get() + 1..)
+            .map(|number| self.unread_thread(super::PROJECT, number))
+            .filter(|thread| !thread.is_on_disk());
+        let thread = threads.next().expect("there is a next one");
+        self.last_number.set(thread.number);
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
@@ -381,20 +402,19 @@ impl Daemon {
     /// starts its CLI again. `takeover` makes the caller its parent, and wakes a cancelled one.
     async fn converse(
         self: &Rc<Self>,
-        asked: &Asked,
+        asked: &mut Asked,
         request: SpawnRequest,
         may_join: bool,
         takeover: bool,
     ) -> io::Result<ClientResponse> {
-        let caller = &asked.caller;
         let handle = request.resume.as_deref().unwrap_or_default();
         let thread = self.thread(handle)?;
-        let note = !takeover && !self.is_own(caller, handle)?;
-        let owed = !note && !caller.is_owner();
         let changed = thread.borrow().changed.clone();
         loop {
             let change = changed.notified();
             {
+                let caller = &asked.caller;
+                let note = !takeover && !self.is_own(caller, handle)?;
                 let mut thread = thread.borrow_mut();
                 let state = &thread.state;
                 if state.process.cancelling {
@@ -416,8 +436,14 @@ impl Daemon {
                         joined: true,
                         note,
                     });
-                    let name = caller.name.clone();
-                    let message = Message::new(id, name, owed, request.prompt, None, may_join);
+                    let message = Message::new(
+                        id,
+                        caller.name.clone(),
+                        !note && !caller.is_owner(),
+                        request.prompt,
+                        note.then(|| caller.introduction()),
+                        may_join,
+                    );
                     let request = asked.record(&response)?;
                     thread.record_request(vec![Fact::Message(message)], request)?;
                     return Ok(response);
@@ -428,8 +454,35 @@ impl Daemon {
             }
             // Its CLI is just closing.
             change.await;
+            asked.caller = self.identify(&asked.claim)?;
         }
-        let (proc_num, mut recipe) = {
+        let proc_num = thread.borrow().state.process.proc_num;
+        // Looked at again now: some may have ended since, and it is what the agent is told.
+        let leftovers = self.leftovers(&thread).await?;
+        asked.caller = self.identify(&asked.claim)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
+        }
+        if thread.borrow().state.process.proc_num != proc_num {
+            return Err(invalid(format!("{handle} was just woken by someone else")));
+        }
+        self.wake(asked, thread, request, &leftovers, may_join, takeover)
+    }
+
+    /// Start an ended thread's CLI again.
+    fn wake(
+        self: &Rc<Self>,
+        asked: &Asked,
+        thread: Shared,
+        request: SpawnRequest,
+        leftovers: &ProcessEnd,
+        may_join: bool,
+        takeover: bool,
+    ) -> io::Result<ClientResponse> {
+        let caller = &asked.caller;
+        let handle = &thread.borrow().handle.clone();
+        let note = !takeover && !self.is_own(caller, handle)?;
+        let mut recipe = {
             let thread = thread.borrow();
             let state = &thread.state;
             if takeover && caller.name != "owner" && self.is_below(&caller.name, handle)? {
@@ -456,18 +509,10 @@ impl Daemon {
                 .clone()
                 .ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
-            recipe.limits = caller.waking_limits(granted, &recipe.cwd, note)?;
+            (recipe.cwd, recipe.limits) = caller.waking_limits(granted, &recipe.cwd, note)?;
             recipe.resume = Some(native_id);
-            (state.process.proc_num, recipe)
+            recipe
         };
-        // Looked at again now: some may have ended since, and it is what the agent is told.
-        let leftovers = self.leftovers(&thread).await?;
-        if let Some(answer) = self.repeated(asked)? {
-            return Ok(answer);
-        }
-        if thread.borrow().state.process.proc_num != proc_num {
-            return Err(invalid(format!("{handle} was just woken by someone else")));
-        }
         recipe.program = request.program.or(recipe.program);
         recipe.model = request.model.or(recipe.model);
         if !request.args.is_empty() {
@@ -482,6 +527,11 @@ impl Daemon {
             note,
         });
         let parent = caller.parent_name();
+        let notice = [
+            thread.borrow().notice(leftovers)?,
+            note.then(|| caller.introduction()),
+        ];
+        let notice: Vec<_> = notice.into_iter().flatten().collect();
         let start = Start {
             facts: match takeover {
                 true => vec![Fact::ThreadAdopted { parent }],
@@ -491,9 +541,9 @@ impl Daemon {
             message: Message::new(
                 attempt.2.clone(),
                 caller.name.clone(),
-                owed,
+                !note && !caller.is_owner(),
                 request.prompt,
-                thread.borrow().notice(&leftovers)?,
+                (!notice.is_empty()).then(|| notice.join("\n\n")),
                 may_join,
             ),
             request: asked.record(&response)?,
@@ -517,7 +567,7 @@ impl Daemon {
             };
             thread.record_request(vec![fact], asked.record(&done)?)?;
         }
-        self.review(&thread)?;
+        self.follow_up();
         Ok(done)
     }
 
@@ -565,7 +615,7 @@ impl Daemon {
         thread
             .borrow_mut()
             .record_request(vec![Fact::PromptWaived], record)?;
-        self.review(&thread)?;
+        self.follow_up();
         Ok(done)
     }
 
@@ -609,6 +659,18 @@ impl Daemon {
                 () = &mut timeout => timed_out = true,
             }
         }
+    }
+
+    async fn attach(
+        &self,
+        asked: &mut Asked,
+        handle: &str,
+        after: Option<Cursor>,
+        connection: &mut Connection<ServerStream>,
+    ) -> io::Result<()> {
+        self.caught_up(asked, handle).await?;
+        let thread = self.may_attach(&asked.caller, handle)?;
+        self.follow(&thread, after, connection).await
     }
 
     /// The thread as of a line, then every line after it, and the thread again whenever it changes.

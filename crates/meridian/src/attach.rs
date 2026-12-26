@@ -22,6 +22,8 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
     });
     let mut view = View::default();
     let mut typing = true;
+    // The prompt that was last when a message began another: the spawn isn't over with that one.
+    let mut before = None;
     loop {
         let request = ClientRequest::Attach {
             handle: handle.clone(),
@@ -44,17 +46,21 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
                     // The next daemon goes on from the last line shown.
                     Ok(None) | Err(_) => break,
                 },
-                line = typed.recv(), if typing => match line {
-                    Some(line) => {
-                        if let Err(error) = act(&handle, &line, &env).await {
-                            eprintln!("[{error}]");
+                line = typed.recv(), if typing && view.state.is_some() => match line {
+                    Some(line) => match act(&handle, &line, &env).await {
+                        Ok(ClientResponse::Accepted(accepted)) => {
+                            let shown = view.state.as_ref().map(|it| it.prompt.clone());
+                            before = shown.filter(|it| *it != accepted.prompt);
                         }
-                    }
+                        Ok(_) => {}
+                        Err(error) => eprintln!("[{error}]"),
+                    },
                     None => typing = false,
                 },
             }
             if let (false, Some(state)) = (typing, &view.state)
                 && is_over(state)
+                && before.as_ref() != Some(&state.prompt)
             {
                 let code = match state.status {
                     Status::Ok => ExitCode::SUCCESS,
@@ -75,7 +81,7 @@ fn is_over(state: &ThreadState) -> bool {
     settled && state.ended
 }
 
-async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<()> {
+async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<ClientResponse> {
     let handle = handle.to_owned();
     let answer = |request_id: &str, allow| ClientRequest::Answer {
         handle: handle.clone(),
@@ -84,7 +90,7 @@ async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<(
         message: None,
     };
     let request = match line.trim_end() {
-        "" => return Ok(()),
+        "" => return Ok(ClientResponse::Done),
         "/stop" => ClientRequest::Stop { handle },
         command if command.starts_with("/allow ") => answer(&command[7..], true),
         command if command.starts_with("/deny ") => answer(&command[6..], false),
@@ -99,7 +105,7 @@ async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<(
             env: env.to_vec(),
         },
     };
-    ask(request).await.map(drop)
+    ask(request).await
 }
 
 /// The agent's text goes to stdout and everything about it to stderr.

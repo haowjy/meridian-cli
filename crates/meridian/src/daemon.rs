@@ -48,11 +48,14 @@ struct Daemon {
     last_number: Cell<u64>,
     /// Held by whoever reads a piece of a log, until everyone else has had a turn.
     reading: Mutex<()>,
+    /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
+    unwritten: Cell<bool>,
     stop: Notify,
 }
 
-/// How often to look whether an install has replaced this program.
-const LOOK_FOR_UPGRADE: Duration = Duration::from_secs(5);
+/// How often to look whether an install has replaced this program, and to try again what couldn't be
+/// written.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
 /// new one. Its workers run on.
@@ -79,6 +82,7 @@ pub fn run(home: Home) -> io::Result<()> {
         threads: RefCell::default(),
         last_number: Cell::new(0),
         reading: Mutex::default(),
+        unwritten: Cell::new(false),
         stop: Notify::new(),
         home,
     });
@@ -117,7 +121,7 @@ impl Daemon {
     async fn serve(self: Rc<Self>) -> io::Result<()> {
         self.recover()?;
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
-        let mut look = interval(LOOK_FOR_UPGRADE);
+        let mut look = interval(LOOK_AGAIN);
         loop {
             tokio::select! {
                 accepted = listener.accept() => match accepted {
@@ -139,6 +143,10 @@ impl Daemon {
                 _ = look.tick() => {
                     if self.image.is_replaced() {
                         break;
+                    }
+                    if self.unwritten.get() {
+                        self.follow_up();
+                        self.forget_closed();
                     }
                 }
                 () = self.stop.notified() => break,
@@ -173,7 +181,9 @@ impl Daemon {
                 let number = handle.strip_prefix('p').and_then(|it| it.parse().ok());
                 let Some(number) = number else { continue };
                 if let Err(error) = self.unread_thread(&project, number).load(0) {
-                    eprintln!("can't read {handle}: {error}");
+                    eprintln!("{error}");
+                    // So that its number stays taken, and whoever asks for it is told.
+                    self.index.add_unreadable(number, &project)?;
                 }
             }
         }
@@ -219,7 +229,7 @@ impl Daemon {
     fn recover(self: &Rc<Self>) -> io::Result<()> {
         for found in self.index.open_threads()? {
             if let Err(error) = self.load(&found) {
-                eprintln!("can't read {}: {error}", found.handle);
+                eprintln!("{error}");
             }
         }
         // Cancels first, before anyone is answered.
@@ -232,55 +242,88 @@ impl Daemon {
             if thread.borrow().state.process.ended.is_none() {
                 thread.borrow_mut().behind = true;
                 spawn_local(self.clone().supervise(thread, None));
-            } else {
-                self.review(&thread)?;
             }
         }
-        self.complete_cancels()?;
+        self.follow_up();
         self.forget_closed();
         Ok(())
     }
 
-    /// The running spawns whose reports a thread waits for.
-    fn holding(&self, handle: &str) -> Vec<String> {
-        let mut holding = Vec::new();
+    /// For each thread that waits for reports, the running spawns they come from.
+    fn waits(&self) -> HashMap<String, Vec<String>> {
+        let mut waits: HashMap<_, Vec<_>> = HashMap::new();
         for thread in self.threads.borrow().values() {
             let thread = thread.borrow();
-            let prompt = thread.state.open_prompt();
-            let holds = prompt.is_some_and(|it| State::owed_to(it).any(|to| to == handle));
-            if holds {
-                holding.push(thread.handle.clone());
+            for asker in thread
+                .state
+                .open_prompt()
+                .into_iter()
+                .flat_map(State::owed_to)
+            {
+                let holding = waits.entry(asker.to_owned()).or_default();
+                if !holding.contains(&thread.handle) {
+                    holding.push(thread.handle.clone());
+                }
             }
         }
-        holding.sort();
-        holding
+        waits.values_mut().for_each(|holding| holding.sort());
+        waits
     }
 
-    /// End its prompt if nothing keeps that open, and then those that waited for its report.
-    fn review(&self, thread: &Shared) -> io::Result<()> {
-        let handle = thread.borrow().handle.clone();
-        let holding = self.holding(&handle);
-        let mut askers = Vec::new();
-        {
-            let mut thread = thread.borrow_mut();
-            let Some(prompt) = thread.state.open_prompt() else {
-                return Ok(());
-            };
-            let ending = thread.state.ending(&holding);
-            if let Some((outcome, reason)) = ending {
-                askers.extend(State::owed_to(prompt).map(str::to_owned));
-                thread.record(vec![Fact::PromptEnded {
-                    outcome,
-                    reason,
-                    running: holding,
-                }])?;
+    /// The running spawns whose reports a thread waits for.
+    fn holding(&self, handle: &str) -> Vec<String> {
+        self.waits().remove(handle).unwrap_or_default()
+    }
+
+    /// End every prompt that nothing keeps open, then complete every cancel whose CLIs are gone. Called
+    /// after any change. It goes by how things stand, not by what changed, so the next call also does
+    /// what an earlier one couldn't write.
+    fn follow_up(&self) {
+        let failed = Cell::new(false);
+        let record = |thread: &mut Thread, fact| {
+            let written = thread.record(vec![fact]);
+            if let Err(error) = &written {
+                failed.set(true);
+                if !self.unwritten.get() {
+                    eprintln!("can't write {}'s journal: {error}", thread.handle);
+                }
+            }
+            written.is_ok()
+        };
+        // The end of one may be what another waits for.
+        let mut more = true;
+        while std::mem::take(&mut more) {
+            let mut waits = self.waits();
+            for thread in self.in_memory() {
+                let mut thread = thread.borrow_mut();
+                if thread.behind {
+                    continue;
+                }
+                let running = waits.remove(&thread.handle).unwrap_or_default();
+                if let Some((outcome, reason)) = thread.state.ending(&running) {
+                    let ended = Fact::PromptEnded {
+                        outcome,
+                        reason,
+                        running,
+                    };
+                    more |= record(&mut thread, ended);
+                }
             }
         }
-        for asker in askers {
-            let asker = self.threads.borrow().get(&asker).cloned();
-            asker.map_or(Ok(()), |asker| self.review(&asker))?;
+        for thread in self.in_memory() {
+            let covers = thread.borrow().state.cancel.clone();
+            if covers.is_some_and(|covers| !covers.iter().any(|it| self.runs(it))) {
+                record(&mut thread.borrow_mut(), Fact::CancelCompleted);
+            }
         }
-        Ok(())
+        self.unwritten.set(failed.get());
+    }
+
+    fn runs(&self, (handle, proc_num): &(String, u32)) -> bool {
+        self.threads.borrow().get(handle).is_some_and(|thread| {
+            let process = &thread.borrow().state.process;
+            process.proc_num == *proc_num && process.ended.is_none()
+        })
     }
 
     /// Take in a piece of what its log gained and, once there is no more, what follows from it.
@@ -291,7 +334,8 @@ impl Daemon {
             yield_now().await;
             return Ok(());
         }
-        self.review(thread)
+        self.follow_up();
+        Ok(())
     }
 
     /// From here on nothing more is started or sent for these processes.
@@ -308,26 +352,6 @@ impl Daemon {
                 thread.wake();
             }
         }
-    }
-
-    /// A cancel is complete once every CLI it covers is proved gone.
-    fn complete_cancels(&self) -> io::Result<()> {
-        for thread in self.in_memory() {
-            let Some(covers) = thread.borrow().state.cancel.clone() else {
-                continue;
-            };
-            let runs = |(handle, proc_num): &(String, u32)| {
-                let covered = self.threads.borrow().get(handle).cloned();
-                covered.is_some_and(|covered| {
-                    let covered = &covered.borrow().state;
-                    covered.process.proc_num == *proc_num && covered.process.ended.is_none()
-                })
-            };
-            if !covers.iter().any(runs) {
-                thread.borrow_mut().record(vec![Fact::CancelCompleted])?;
-            }
-        }
-        Ok(())
     }
 
     /// Whether `handle` is a spawn of `above`, at any depth.

@@ -22,13 +22,16 @@ use std::sync::{Arc, mpsc as blocking};
 use std::thread;
 use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
-use tokio::time::{Instant, interval, sleep, sleep_until, timeout};
+use tokio::time::{Instant, interval, sleep, sleep_until, timeout_at};
 
 /// Without a daemon, how long a CLI may do nothing before it is closed.
 const ALONE_LIMIT: Duration = Duration::from_secs(60);
 
 /// Text of a turn is logged at most this long after it came.
 const TEXT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How much is kept of what the CLI wrote to stderr: its end.
+const LONGEST_COMPLAINT: usize = 4 << 10;
 
 pub fn run() -> io::Result<()> {
     let launch: WorkerLaunch = serde_json::from_reader(io::stdin().lock())?;
@@ -79,6 +82,8 @@ pub fn run() -> io::Result<()> {
             begun: Instant::now(),
             log,
             text: Text::default(),
+            complaint: Vec::new(),
+            open_streams: 2,
             logged,
             sender,
             taken: HashSet::new(),
@@ -156,6 +161,9 @@ enum Event {
     /// A line the CLI wrote.
     Output(Vec<u8>),
     OutputEnded,
+    /// The same on stderr.
+    Complaint(Vec<u8>),
+    ComplaintsEnded,
     Ended(Result<ExitOutcome, EngineError>),
 }
 
@@ -206,6 +214,9 @@ struct Worker {
     begun: Instant,
     log: Log,
     text: Text,
+    complaint: Vec<u8>,
+    /// Of its stdout and stderr.
+    open_streams: u8,
     logged: Arc<Notify>,
     sender: mpsc::Sender<Event>,
     taken: HashSet<String>,
@@ -224,7 +235,6 @@ enum Next {
 impl Worker {
     async fn work(mut self, mut events: mpsc::Receiver<Event>) {
         let mut tick = interval(Duration::from_secs(1));
-        let mut output_ended = false;
         loop {
             let due = self.text.due;
             let event = tokio::select! {
@@ -252,18 +262,12 @@ impl Worker {
                     Next::Continue
                 }
                 Event::Command(command) => self.take(command),
-                Event::Output(line) => {
-                    self.read_output(&line);
-                    Next::Continue
-                }
                 Event::OutputEnded => {
-                    output_ended = true;
+                    self.open_streams -= 1;
                     self.close()
                 }
                 Event::Ended(outcome) => {
-                    if !output_ended {
-                        self.drain(&mut events).await;
-                    }
+                    self.drain(&mut events).await;
                     // One that couldn't be ended isn't said to have; the daemon's cleanup tries again.
                     if let Ok(exit) = outcome {
                         let ExitOutcome {
@@ -271,10 +275,15 @@ impl Worker {
                             signal,
                             killed,
                         } = exit;
-                        let step = self.engine.exited(code, signal, killed, None);
+                        let error = self.why_it_failed(code);
+                        let step = self.engine.exited(code, signal, killed, error);
                         self.carry_out(step);
                     }
                     Next::Leave
+                }
+                written => {
+                    self.read(written);
+                    Next::Continue
                 }
             };
             if next == Next::Leave {
@@ -283,16 +292,39 @@ impl Worker {
         }
     }
 
-    /// What the CLI wrote before it ended. A tool it left may hold the pipe open, hence the limit.
+    /// What the CLI wrote before it ended. A tool it left may hold a pipe open and even go on writing to
+    /// it, hence one limit for all of it.
     async fn drain(&mut self, events: &mut mpsc::Receiver<Event>) {
-        const LIMIT: Duration = Duration::from_secs(1);
-        while let Ok(Some(event)) = timeout(LIMIT, events.recv()).await {
-            match event {
-                Event::Output(line) => self.read_output(&line),
-                Event::OutputEnded => return,
-                _ => {}
-            }
+        let limit = Instant::now() + Duration::from_secs(1);
+        while self.open_streams > 0
+            && let Ok(Some(event)) = timeout_at(limit, events.recv()).await
+        {
+            self.read(event);
         }
+    }
+
+    fn read(&mut self, event: Event) {
+        match event {
+            Event::Output(line) => {
+                let step = self.engine.stdout_line(&String::from_utf8_lossy(&line));
+                self.carry_out(step);
+            }
+            Event::Complaint(line) => {
+                self.complaint.extend(line);
+                let excess = self.complaint.len().saturating_sub(LONGEST_COMPLAINT);
+                self.complaint.drain(..excess);
+            }
+            Event::OutputEnded | Event::ComplaintsEnded => self.open_streams -= 1,
+            _ => {}
+        }
+    }
+
+    /// What the CLI said on stderr, when it failed in the middle of something and so nothing else tells why.
+    fn why_it_failed(&self, code: Option<i32>) -> Option<String> {
+        let code = code.filter(|code| *code != 0 && !self.engine.core.is_idle())?;
+        let complaint = String::from_utf8_lossy(&self.complaint);
+        let complaint = complaint.trim();
+        (!complaint.is_empty()).then(|| format!("the CLI exited with code {code}: {complaint}"))
     }
 
     fn write_text(&mut self) {
@@ -305,11 +337,6 @@ impl Worker {
             self.log.append(events);
             self.logged.notify_one();
         }
-    }
-
-    fn read_output(&mut self, line: &[u8]) {
-        let step = self.engine.stdout_line(&String::from_utf8_lossy(line));
-        self.carry_out(step);
     }
 
     /// Everything is in the log before the CLI hears of it, and text before the event that follows it.
@@ -444,10 +471,11 @@ impl Worker {
             mode: LaunchMode::Contained,
             stdin_piped: true,
             stdout_piped: true,
-            stderr_piped: false,
+            stderr_piped: true,
         })?;
         let stdin = stdio.stdin.expect("it is piped");
         let stdout = stdio.stdout.expect("it is piped");
+        let stderr = stdio.stderr.expect("it is piped");
         let mut writer = stdin.try_clone()?;
         let (input, lines) = blocking::channel::<String>();
         thread::spawn(move || {
@@ -458,7 +486,11 @@ impl Worker {
             }
         });
         let sender = self.sender.clone();
-        thread::spawn(move || read_output(stdout, &sender));
+        thread::spawn(move || read_lines(stdout, &sender, Event::Output, Event::OutputEnded));
+        let sender = self.sender.clone();
+        thread::spawn(move || {
+            read_lines(stderr, &sender, Event::Complaint, Event::ComplaintsEnded);
+        });
         Ok(Cli::Running { cli, input, stdin })
     }
 
@@ -485,18 +517,23 @@ impl Worker {
     }
 }
 
-fn read_output(stdout: File, sender: &mpsc::Sender<Event>) {
-    let mut stdout = BufReader::new(stdout);
+fn read_lines(
+    stream: File,
+    sender: &mpsc::Sender<Event>,
+    written: fn(Vec<u8>) -> Event,
+    ended: Event,
+) {
+    let mut stream = BufReader::new(stream);
     loop {
         let mut line = Vec::new();
-        if !matches!(stdout.read_until(b'\n', &mut line), Ok(1..)) {
+        if !matches!(stream.read_until(b'\n', &mut line), Ok(1..)) {
             break;
         }
-        if sender.blocking_send(Event::Output(line)).is_err() {
+        if sender.blocking_send(written(line)).is_err() {
             return;
         }
     }
-    let _ = sender.blocking_send(Event::OutputEnded);
+    let _ = sender.blocking_send(ended);
 }
 
 /// Reach a daemon, starting one if need be, and pass on its commands, again and again.

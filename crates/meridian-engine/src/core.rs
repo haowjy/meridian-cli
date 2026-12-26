@@ -239,8 +239,11 @@ impl EngineCore {
                     *text = std::mem::take(&mut turn.said.text);
                 }
             }
+            // Without any that arrived, what the adapter has stays.
             HarnessEvent::TurnError { text, .. } => {
-                if let Some(turn) = &mut self.turn {
+                if let Some(turn) = &mut self.turn
+                    && !turn.said.text.is_empty()
+                {
                     *text = std::mem::take(&mut turn.said.text);
                 }
             }

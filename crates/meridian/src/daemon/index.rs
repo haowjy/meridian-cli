@@ -216,6 +216,15 @@ impl Index {
         done.map(drop).map_err(failed)
     }
 
+    /// One whose journal can't be read, found while everything is indexed again.
+    pub fn add_unreadable(&self, number: u64, project: &str) -> io::Result<()> {
+        let statement = "INSERT INTO threads
+            (number, handle, project, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, 'p' || ?1, ?2, 'unreadable', 0, 0, 0, 0)";
+        let done = self.database.execute(statement, params![number, project]);
+        done.map(drop).map_err(failed)
+    }
+
     /// The thread as its journal has it up to `journal_offset`, and the requests found on the way.
     pub fn update(&self, thread: &Summary, requests: &[RequestRecord]) -> io::Result<()> {
         // Within a rebuild there is a transaction already.

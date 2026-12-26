@@ -91,6 +91,11 @@ pub enum Claim {
     Owner,
     Token(String),
     Python(PythonCaller),
+    /// A session that Python Meridian started inside a process of this build's.
+    PythonWithin {
+        token: String,
+        session: PythonCaller,
+    },
 }
 
 /// A session that Python Meridian started.
@@ -116,11 +121,25 @@ impl Claim {
     }
 
     pub fn read(variable: impl Fn(&str) -> Option<OsString>, directory: &Path) -> io::Result<Self> {
-        if let Some(token) = variable(TOKEN_VARIABLE) {
-            return Ok(Self::Token(token.to_string_lossy().into_owned()));
-        }
+        let token = variable(TOKEN_VARIABLE).map(|token| token.to_string_lossy().into_owned());
+        let session = PythonCaller::read(variable, directory)?;
+        Ok(match (token, session) {
+            (None, None) => Self::Owner,
+            (Some(token), None) => Self::Token(token),
+            (None, Some(session)) => Self::Python(session),
+            // A CLI of ours is started without Python's variables, so the Python session is the inner one.
+            (Some(token), Some(session)) => Self::PythonWithin { token, session },
+        })
+    }
+}
+
+impl PythonCaller {
+    fn read(
+        variable: impl Fn(&str) -> Option<OsString>,
+        directory: &Path,
+    ) -> io::Result<Option<Self>> {
         let Some(record) = variable(PYTHON_BOUNDARY) else {
-            return Ok(Self::Owner);
+            return Ok(None);
         };
         let unreadable =
             |what: &str| refused(format!("this session's {what} from Python can't be read"));
@@ -165,7 +184,7 @@ impl Claim {
             return Err(refused("this command runs inside its session's sandbox"));
         }
         let id = text("MERIDIAN_SPAWN_ID").or_else(|| text("MERIDIAN_CHAT_ID"));
-        Ok(Self::Python(PythonCaller {
+        Ok(Some(Self {
             id: id.ok_or_else(|| unreadable("identity"))?,
             limits: Limits {
                 may_spawn: !refuses,
@@ -175,6 +194,15 @@ impl Claim {
             },
         }))
     }
+}
+
+const PYTHON_NAME: &str = "python/";
+
+/// The real path of a working directory. Looked up for every process, since a link in it may lead
+/// elsewhere by then.
+fn real_directory(path: &Path) -> io::Result<PathBuf> {
+    let real = path.canonicalize();
+    real.map_err(|problem| error(problem.kind(), format!("{}: {problem}", path.display())))
 }
 
 /// A checked [`Claim`].
@@ -196,9 +224,33 @@ impl Caller {
 
     pub fn python(caller: PythonCaller) -> Self {
         Self {
-            name: format!("python/{}", caller.id),
+            name: format!("{PYTHON_NAME}{}", caller.id),
             limits: Some(caller.limits),
         }
+    }
+
+    /// Still the same caller, held to the session's limits as well.
+    pub fn within(self, session: &PythonCaller) -> io::Result<Self> {
+        let limits = match &self.limits {
+            Some(own) => session.limits.and(own)?,
+            None => session.limits.clone(),
+        };
+        Ok(Self {
+            limits: Some(limits),
+            ..self
+        })
+    }
+
+    /// What tells an agent that a note isn't from its user.
+    pub fn introduction(&self) -> String {
+        let name = &self.name;
+        let mut text =
+            format!("[Meridian] Message from {name}. That is another agent, not your user.");
+        // One of Python Meridian's can't be reached from here.
+        if !name.starts_with(PYTHON_NAME) {
+            text += &format!(" To answer it: meridian message {name} <text>");
+        }
+        text
     }
 
     pub fn is_owner(&self) -> bool {
@@ -209,8 +261,14 @@ impl Caller {
         (!self.is_owner()).then(|| self.name.clone())
     }
 
-    /// What a spawn of the caller's gets, in this working directory.
-    pub fn child_limits(&self, cwd: &Path) -> io::Result<Limits> {
+    /// Where a spawn of the caller's works, and what it gets there.
+    pub fn child_limits(&self, cwd: &Path) -> io::Result<(PathBuf, Limits)> {
+        let cwd = real_directory(cwd)?;
+        let limits = self.limits_in(&cwd)?;
+        Ok((cwd, limits))
+    }
+
+    fn limits_in(&self, cwd: &Path) -> io::Result<Limits> {
         let within = match &self.limits {
             Some(limits) => {
                 limits.may_start()?;
@@ -241,17 +299,30 @@ impl Caller {
         .enforceable()
     }
 
-    /// What a dormant thread runs under when the caller wakes it: never more than it was given at
-    /// birth, nor, when the caller asks for work, more than the caller could give a new spawn.
-    pub fn waking_limits(&self, granted: &Limits, cwd: &Path, note: bool) -> io::Result<Limits> {
-        match &self.limits {
+    /// Where a dormant thread runs when the caller wakes it, and under what: never more than it was
+    /// given at birth, nor, when the caller asks for work, more than the caller could give a new spawn.
+    pub fn waking_limits(
+        &self,
+        granted: &Limits,
+        cwd: &Path,
+        note: bool,
+    ) -> io::Result<(PathBuf, Limits)> {
+        let cwd = real_directory(cwd)?;
+        if !cwd.starts_with(&granted.workspace) {
+            let (cwd, workspace) = (cwd.display(), granted.workspace.display());
+            return Err(refused(format!(
+                "its directory is now {cwd}, outside its workspace, {workspace}"
+            )));
+        }
+        let limits = match &self.limits {
             Some(limits) if note => {
                 limits.may_start()?;
-                granted.clone().enforceable()
+                granted.clone()
             }
-            Some(_) => granted.and(&self.child_limits(cwd)?)?.enforceable(),
-            None => granted.clone().enforceable(),
-        }
+            Some(_) => granted.and(&self.limits_in(&cwd)?)?,
+            None => granted.clone(),
+        };
+        Ok((cwd, limits.enforceable()?))
     }
 
     /// A running process can't be narrowed, so one with wider limits than the caller's is out of its

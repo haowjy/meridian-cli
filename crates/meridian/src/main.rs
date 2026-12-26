@@ -496,8 +496,10 @@ fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io:
             "Still running and may change files: {name} (PID {pid})"
         ));
     }
-    // A report that went well stays alone: on macOS nobody can ever be sure.
-    if state.leftovers_may_be_incomplete && (waited.is_none() || state.status != Status::Ok) {
+    // Not after a spawn that went well and left nothing known: on macOS nobody can ever be sure.
+    if state.leftovers_may_be_incomplete
+        && (!state.leftovers.is_empty() || state.status != Status::Ok)
+    {
         lines.push(
             match state.leftovers.is_empty() {
                 true => "Commands it had started may still run: not every process could be checked",

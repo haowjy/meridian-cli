@@ -697,6 +697,121 @@ mod unix {
         }
     }
 
+    #[test]
+    fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
+        let home = Home::new();
+        let namespace = std::fs::read_link("/proc/self/ns/pid").ok();
+        let inside = |sandbox: &str, may_spawn: bool| {
+            let boundary = serde_json::json!({
+                "pid_namespace": namespace, "primary": false, "sandbox": sandbox, "spawn": may_spawn,
+            });
+            let project = home.work.path().display();
+            let session = format!(
+                "_MERIDIAN_CALLER_BOUNDARY='{boundary}' MERIDIAN_SPAWN_ID=p7 MERIDIAN_PROJECT_DIR='{project}'"
+            );
+            let run = format!("{session} {}", nested("two", ""));
+            let mut args = spawn("one", &["--run", &run]);
+            args.remove(1);
+            text(&home.output(&args).stdout)
+        };
+        let refused = inside("danger-full-access", false);
+        assert!(refused.contains("may not spawn"), "{refused}");
+        let refused = inside("read-only", true);
+        assert!(refused.contains("read-only"), "{refused}");
+        assert_eq!(inside("danger-full-access", true), "echo: one\np4");
+        assert_eq!(home.end("p4").parent.as_deref(), Some("p3"));
+    }
+
+    fn count(home: &Home, handle: &str, fact: &str) -> usize {
+        let journal = std::fs::read_to_string(home.journal(handle)).unwrap();
+        journal.matches(&format!("\"type\":\"{fact}\"")).count()
+    }
+
+    #[test]
+    fn a_spawn_cancelled_while_it_waits_to_continue_another_starts_nothing() {
+        let home = Home::new();
+        home.start("one", &["--linger-ms", "4000"]);
+        home.wait_until("p1", |state| state.status == Status::Ok);
+        // It waits for p1's CLI to close, and its own takes longer than that to be ended.
+        let take_over = "meridian spawn --bg --continue p1 --prompt again; sleep 20";
+        home.start("two", &["--run", take_over]);
+        home.wait_until("p2", |state| !state.unfinished_text.is_empty());
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!home.show("p1").ended, "too slow to show anything");
+        home.run(&["spawn", "cancel", "p2"]);
+        home.end("p1");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(count(&home, "p1", "process.started"), 1);
+        assert_eq!(home.show("p1").parent, None);
+    }
+
+    #[test]
+    fn a_continued_spawn_cannot_leave_its_workspace_through_a_link() {
+        let home = Home::new();
+        let directory = home.work.path().join("sub");
+        std::fs::create_dir(&directory).unwrap();
+        let mut args = spawn("one", &[]);
+        args.extend(["--cwd", "sub"]);
+        home.run(&args);
+        home.end("p1");
+        std::fs::remove_dir(&directory).unwrap();
+        std::os::unix::fs::symlink("/", &directory).unwrap();
+        let again = ["spawn", "--bg", "--continue", "p1", "--prompt", "two"];
+        let refusal = home.refusal(&again);
+        assert!(refusal.contains("outside"), "{refusal}");
+        let agents = "meridian spawn --bg --continue p1 --prompt two";
+        let mut args = spawn("two", &["--run", agents]);
+        args.remove(1);
+        let answer = text(&home.output(&args).stdout);
+        assert!(answer.contains("outside"), "{answer}");
+        assert_eq!(count(&home, "p1", "process.started"), 1);
+    }
+
+    /// As on a full disk: nothing can be added to it.
+    fn block(journal: &Path, blocked: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if blocked { 0o400 } else { 0o600 };
+        std::fs::set_permissions(journal, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_prompt_whose_end_could_not_be_written_ends_once_it_can_be() {
+        let home = Home::new();
+        let child = nested("two", "--arg --hold-ms --arg 2000");
+        home.start("one", &["--run", &child]);
+        home.wait_until("p1", |state| state.status == Status::Waiting);
+        block(&home.journal("p1"), true);
+        assert_eq!(home.end("p2").status, Status::Ok);
+        assert_eq!(home.show("p1").status, Status::Waiting);
+        block(&home.journal("p1"), false);
+        assert_eq!(home.end("p1").status, Status::Ok);
+    }
+
+    #[test]
+    fn a_failed_write_after_a_process_ended_does_not_end_the_next_one() {
+        let home = Home::new();
+        let child = nested(
+            "two",
+            "--arg --hold-ms --arg 20000 --arg --linger-ms --arg 2000",
+        );
+        home.start("one", &["--run", &child, "--hold-ms", "20000"]);
+        home.wait_until("p1", |state| state.unfinished_text.contains("p2"));
+        home.wait_until("p2", |state| !state.unfinished_text.is_empty());
+        let handle = "p1".to_owned();
+        home.ask(Claim::Owner, None, ClientRequest::Cancel { handle });
+        home.end("p1");
+        block(&home.journal("p1"), true);
+        assert_eq!(home.end("p2").status, Status::Cancelled);
+        let again = ["spawn", "--continue", "p2", "--prompt", "again"];
+        let report = home.run(&[&again[..], &["--arg", "--hold-ms", "--arg", "3000"]].concat());
+        assert!(report.ends_with("again"), "{report}");
+        home.end("p2");
+        assert_eq!(count(&home, "p2", "process.ended"), 2);
+        assert_eq!(home.show("p1").status, Status::Cancelling);
+        block(&home.journal("p1"), false);
+        home.wait_until("p1", |state| state.status == Status::Cancelled);
+    }
+
     /// p1 has p2, which has p3, and all of them work.
     fn three_levels(home: &Home) {
         let agent = "--arg --hold-ms --arg 20000";

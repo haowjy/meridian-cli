@@ -597,14 +597,20 @@ fn outcome(line: &Value, turn: Option<&Turn>, out: &mut AdapterStep) -> HarnessE
         }
         out.report("result/is_error", line);
     }
+    // The answer isn't the reason: it is what the turn had said by then.
+    let cut_off = |reason: &str| HarnessEvent::TurnError {
+        reason: reason.into(),
+        detail: None,
+        text: answer.into(),
+    };
     match (ended, stop_reason) {
-        (Some(reason), _) if reason != "completed" => failed(reason, Some(answer.into())),
+        (Some(reason), _) if reason != "completed" => cut_off(reason),
         (_, None | Some("end_turn" | "stop_sequence" | "tool_use")) => {
             let text = answer.into();
             HarnessEvent::TurnCompleted { text }
         }
         (_, Some(reason @ ("refusal" | "max_tokens" | "model_context_window_exceeded"))) => {
-            failed(reason, Some(answer.into()))
+            cut_off(reason)
         }
         (_, Some(reason)) => changed(&format!("with the unknown stop_reason {reason}")),
     }
