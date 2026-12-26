@@ -434,7 +434,12 @@ async def test_child_result_wake_after_acted_warning_starts_new_cycle(
         "<SYSTEM_MESSAGE>\nThe following system message was injected by a PreInvocation hook:\n"
         f"{injected_text}\n</SYSTEM_MESSAGE>",
     )
-    session.write(type="PLANNER_RESPONSE", source="MODEL", content="Saw p9 finished.")
+    session.write(
+        type="PLANNER_RESPONSE",
+        source="MODEL",
+        model="gemini-4-neon-medium",
+        content="Saw p9 finished.",
+    )
 
     async with asyncio.TaskGroup() as group:
         task = group.create_task(session.hold(reattach=True))
