@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-26
+
+### Upgrade notes
+- When two packages ship an agent or skill with the same name, one is installed under its plain name, instead of both as `<name>__<package>`. Replace the old names in your config and agents, then run `meridian mars sync` once per project. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-055-one-name-installs-one-item).
+- An agent's name is its filename, whatever its `name:` says. If they differ, use the filename in your config. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-055-one-name-installs-one-item).
+- `settings.agent_emission` and `[settings.meridian.agent_copy]` are no longer read; use `[settings.native_agents]`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-055-one-name-installs-one-item).
+- Update Meridian for everyone who shares a project: older versions write a different `mars.lock`. See [what changed](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#mars-055-one-name-installs-one-item).
+
+### Changed
+- Meridian uses Mars 0.55.0. Two packages with the same agent or skill name no longer break agents that ask for the plain name: one is installed, with a warning, and `rename` keeps both. A package can also `rename` what it depends on, for every project that installs it.
+- An agent is launched and recorded under its filename. Its `name:` is only a label.
+- A separate `mars` on `PATH` must be 0.54.0 or newer.
+- When Meridian syncs a project by itself before a launch or after `config set spawn.builtin_agents`, it shows which agents and skills were left out because another has the same name.
+
 ## [0.43.22] - 2026-12-26
 
 ### Added
