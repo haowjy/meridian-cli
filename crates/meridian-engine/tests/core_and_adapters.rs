@@ -176,6 +176,23 @@ fn a_stop_names_its_turn_and_a_late_one_does_nothing() {
 }
 
 #[test]
+fn a_stop_ends_a_turn_the_cli_began_even_when_a_message_has_just_joined_it() {
+    let mut core = open_core();
+    core.step(started(&[]));
+    core.step(message("a", true));
+    core.step(Input::Events(vec![Event::TurnJoined {
+        message_ids: vec!["a".into()],
+    }]));
+    assert_eq!(core.step(stop(None)).actions, [Action::Stop]);
+    let ended = core.step(Input::Events(vec![Event::TurnCancelled {
+        stop_id: None,
+        text: String::new(),
+    }]));
+    assert_eq!(briefs(&ended.events), ["cancelled the-stop"]);
+    assert_eq!(state(&core, "a"), MessageState::Ended);
+}
+
+#[test]
 fn a_dead_cli_settles_everything() {
     let mut core = open_core();
     core.step(message("a", true));

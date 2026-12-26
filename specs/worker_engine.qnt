@@ -28,11 +28,12 @@ module worker_engine {
   type Mail = { message: Message, status: Status, stopped: bool, answered: bool }
   type Engine = {
     mail: int -> Mail, active: bool, members: Set[int],
+    beganAlone: bool, // the CLI started the turn, though a message may have joined it since
     stopping: bool, permission: bool, nativeWork: bool, checkWorked: bool,
     closing: bool, exited: bool
   }
   pure val emptyEngine: Engine = {
-    mail: Map(), active: false, members: Set(),
+    mail: Map(), active: false, members: Set(), beganAlone: false,
     stopping: false, permission: false, nativeWork: false, checkWorked: false,
     closing: false, exited: false
   }
@@ -49,7 +50,7 @@ module worker_engine {
 
   pure def stop(e: Engine, id: int): Engine =
     if (id == -1)
-      { ...e, stopping: e.stopping or (e.active and e.members == Set()) }
+      { ...e, stopping: e.stopping or e.beganAlone }
     else if (not(e.mail.keys().contains(id))) e
     else {
       val m = e.mail.get(id)
@@ -77,7 +78,7 @@ module worker_engine {
       | MessageUnknown(id) => withStatus(e, id, Unknown)
       | MessageWithdrawn(id) => withStatus(e, id, Withdrawn)
       | TurnStarted(id) => if (id == -1)
-          { ...e, active: true, members: Set() }
+          { ...e, active: true, members: Set(), beganAlone: true }
         else {
           val m = e.mail.get(id)
           { ...withStatus(e, id, Started), active: true, members: Set(id),
@@ -89,7 +90,7 @@ module worker_engine {
       | TurnEnded(outcome) => {
         val mail = e.members.fold(e.mail, (m, id) =>
           m.set(id, { ...m.get(id), status: Ended, answered: outcome == Completed, stopped: outcome == Cancelled }))
-        { ...e, mail: mail, active: false, members: Set(),
+        { ...e, mail: mail, active: false, members: Set(), beganAlone: false,
           stopping: false, permission: false }
       }
       | PermissionOpened => { ...e, permission: true }

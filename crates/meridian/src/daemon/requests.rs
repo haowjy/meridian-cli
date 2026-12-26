@@ -95,6 +95,9 @@ impl Daemon {
             Err(error) => return connection.send(&refusal(&error)).await,
         };
         let response = match hello.request {
+            ClientRequest::DaemonStop if !asked.caller.is_owner() => {
+                Err(refused("only a person may stop the daemon"))
+            }
             ClientRequest::DaemonStop => {
                 connection.send(&ClientResponse::Stopping).await?;
                 self.stop.notify_one();

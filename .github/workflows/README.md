@@ -26,7 +26,8 @@ nightly schedule.
   and builds packages; releases use it too. The compatibility job remains
   dispatch/nightly only.
 - `rust.yml` lints and tests `crates/meridian-engine` and `crates/meridian`
-  on Linux, macOS and Windows, for pull requests that touch them. Its `[GATE <os>]` log lines record what each
+  on Linux, macOS and Windows, and runs the scenarios of the Quint model in `specs/`,
+  for pull requests that touch any of them. Its `[GATE <os>]` log lines record what each
   system did.
 - Both gates clear inherited pytest selection filters. Focused developer test
   commands remain available separately.

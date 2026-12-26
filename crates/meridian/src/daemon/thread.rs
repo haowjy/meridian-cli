@@ -5,7 +5,7 @@ use super::room::Room;
 use super::state::{
     Answer, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, Prompt, RequestRecord, State,
 };
-use crate::platform::create_private;
+use crate::platform::{create_private, rename};
 use crate::transport::error;
 use crate::wire::{Cursor, LogEvent, LogLine, Status, ThreadState, now_ms};
 use meridian_engine::events::HarnessEvent;
@@ -548,7 +548,7 @@ pub fn write_whole(directory: &Path, name: &str, contents: &[u8]) -> io::Result<
     // One may be left from a daemon killed right here.
     let _ = fs::remove_file(&temporary);
     create_private(&temporary)?.write_all(contents)?;
-    fs::rename(&temporary, directory.join(name))
+    rename(&temporary, &directory.join(name))
 }
 
 /// `length` is that of the lines before it. Anything after them is what a failed write left, which the

@@ -69,8 +69,9 @@ impl TurnText {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Turn {
-    /// Empty for a turn the CLI started itself.
     pub message_ids: Vec<String>,
+    /// The CLI started it itself, though a message may have joined it since.
+    pub began_alone: bool,
     pub said: TurnText,
     pub stopping: bool,
     pub stop_id: Option<String>,
@@ -88,7 +89,7 @@ pub enum Input {
     },
     Stop {
         stop_id: String,
-        /// Absent for a turn the CLI started itself.
+        /// Absent for a turn the CLI started itself and, as far as is known, no message has joined.
         target_message_id: Option<String>,
     },
     Answer {
@@ -200,11 +201,8 @@ impl EngineCore {
 
     fn stop(&mut self, stop_id: String, target: Option<String>, out: &mut CoreStep) {
         let Some(id) = target else {
-            if self
-                .turn
-                .as_ref()
-                .is_some_and(|it| it.message_ids.is_empty())
-            {
+            // Whoever asked may not have known yet of a message that joined it.
+            if self.turn.as_ref().is_some_and(|it| it.began_alone) {
                 self.stop_turn(stop_id, out);
             }
             return;
@@ -315,7 +313,10 @@ impl EngineCore {
         }
         match event {
             HarnessEvent::TurnStarted { message_ids } => {
-                self.turn = Some(Turn::default());
+                self.turn = Some(Turn {
+                    began_alone: message_ids.is_empty(),
+                    ..Turn::default()
+                });
                 self.carry(message_ids);
             }
             HarnessEvent::TurnJoined { message_ids } => self.carry(message_ids),

@@ -136,6 +136,13 @@ module worker_scenarios {
       .then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 3)).then(starts(1, 3))
       .expect(at(1).view.members == Set(2, 3) and safety)
 
+  run stopWithoutATargetEndsTheTurnAMessageJustJoinedTest =
+    followA(Claude, false).then(autonomous(1)).then(read(1))
+      .then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 2))
+      .then(enqueue(1, Stop(-1))).then(starts(1, 2))
+      .expect(at(1).engine.members == Set(2) and not(at(1).engine.stopping))
+      .then(receive(1, 3)).expect(at(1).engine.stopping and safety)
+
   run stoppedNoteDoesNotCancelAnsweredRequestTest =
     followA(Claude, false).then(enqueue(1, Give(ordinary(Note)))).then(receive(1, 2))
       .then(enqueue(1, Stop(2))).then(receive(1, 3)).then(finishPrompt(1))

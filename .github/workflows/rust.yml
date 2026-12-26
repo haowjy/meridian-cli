@@ -7,10 +7,31 @@ on:
       - Cargo.lock
       - crates/meridian/**
       - crates/meridian-engine/**
+      - specs/**
       - .github/workflows/rust.yml
   workflow_dispatch:
 
 jobs:
+  quint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check the model's types
+        run: npx --yes @informalsystems/quint typecheck specs/worker_scenarios.qnt
+
+      - name: Run the model's scenarios
+        run: npx --yes @informalsystems/quint test specs/worker_scenarios.qnt --max-samples=1
+
   engine:
     strategy:
       fail-fast: false

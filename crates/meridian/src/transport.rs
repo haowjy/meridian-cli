@@ -58,6 +58,17 @@ impl Home {
                 .ok_or_else(|| error(io::ErrorKind::NotFound, "no home directory"))?
                 .join(".meridian-next"),
         };
+        let real = resolved(&root)?;
+        let set = std::env::var_os("MERIDIAN_HOME").filter(|home| !home.is_empty());
+        for python in set.map(PathBuf::from).into_iter().chain(python_home()) {
+            if resolved(&python)? == real {
+                let problem = format!(
+                    "{} is Python Meridian's home; set {HOME_VARIABLE} to another directory",
+                    python.display()
+                );
+                return Err(error(io::ErrorKind::InvalidInput, problem));
+            }
+        }
         Self::open(&root)
     }
 
@@ -151,6 +162,27 @@ impl Home {
     }
 }
 
+/// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise.
+fn python_home() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        let local = local.or_else(|| Some(std::env::home_dir()?.join("AppData/Local")));
+        return Some(local?.join("meridian"));
+    }
+    Some(std::env::home_dir()?.join(".meridian"))
+}
+
+/// The real path of a directory that may not exist yet, without creating it.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut existing = path.ancestors();
+    let (parent, real) = existing
+        .find_map(|parent| Some((parent, fs::canonicalize(parent).ok()?)))
+        .ok_or_else(|| error(io::ErrorKind::NotFound, path.display().to_string()))?;
+    let rest = path.strip_prefix(parent).expect("it is an ancestor");
+    Ok(real.join(rest))
+}
+
 /// The daemon's own secret, from which it makes the keys it hands out, so that none has to be stored.
 pub struct DaemonKey(Vec<u8>);
 
@@ -168,7 +200,7 @@ impl DaemonKey {
             let mut file = platform::create_private(&temporary)?;
             file.write_all(&key)?;
             file.sync_all()?;
-            fs::rename(&temporary, &path)?;
+            platform::rename(&temporary, &path)?;
         }
         let key = fs::read(&path)?;
         if key.len() != LENGTH {

@@ -156,6 +156,18 @@ impl Home {
         kill(self.daemon());
     }
 
+    /// Only while no daemon runs. Returns where it was.
+    fn delete_index(&self) -> PathBuf {
+        let index = self.state().join("index-v1.sqlite3");
+        for suffix in ["-wal", "-shm"] {
+            let mut file = index.clone().into_os_string();
+            file.push(suffix);
+            let _ = std::fs::remove_file(file);
+        }
+        std::fs::remove_file(&index).unwrap();
+        index
+    }
+
     fn journal(&self, handle: &str) -> PathBuf {
         self.threads().join(handle).join("journal.jsonl")
     }
@@ -288,7 +300,7 @@ fn a_spawn_outlives_its_daemon_and_a_dead_worker_is_cleaned_up_after() {
 }
 
 #[test]
-fn attach_shows_the_whole_reply_late_and_across_a_daemon_restart() {
+fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon_restart() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "500"]);
     home.wait_until(&handle, |state| !state.permissions.is_empty());
@@ -299,11 +311,16 @@ fn attach_shows_the_whole_reply_late_and_across_a_daemon_restart() {
     let state = home.show(&handle);
     assert_eq!(state.unfinished_text, "echo: one");
     assert_eq!(state.permissions.len(), 1);
+    let mut later = Attached::new(&home, &handle);
+    later.wait_for("/allow ask-1");
     late.type_line("/allow ask-1");
-    let (succeeded, seen) = late.finish();
-    assert!(succeeded, "{seen}");
-    assert_eq!(seen.matches("echo: one").count(), 1, "{seen}");
-    assert_eq!(seen.matches(" [allowed]").count(), 1, "{seen}");
+    for attached in [late, later] {
+        let (succeeded, seen) = attached.finish();
+        assert!(succeeded, "{seen}");
+        for part in ["echo: one", "/allow ask-1", " [allowed]"] {
+            assert_eq!(seen.matches(part).count(), 1, "{part:?} in {seen}");
+        }
+    }
     assert_eq!(home.show(&handle).report, "echo: one [allowed]");
 }
 
@@ -374,24 +391,202 @@ fn starting_reads_open_threads_only_and_a_lost_index_is_built_again() {
 
     for damage in [None, Some("not a database")] {
         home.kill_daemon();
-        let index = home.state().join("index-v1.sqlite3");
-        for suffix in ["-wal", "-shm"] {
-            let mut file = index.clone().into_os_string();
-            file.push(suffix);
-            let _ = std::fs::remove_file(file);
-        }
-        match damage {
-            Some(text) => std::fs::write(&index, text).unwrap(),
-            None => std::fs::remove_file(&index).unwrap(),
+        let index = home.delete_index();
+        if let Some(text) = damage {
+            std::fs::write(&index, text).unwrap();
         }
         assert_eq!(home.show("p1").report, "echo: closed");
         assert_eq!(home.show(&running).report, "echo: open");
     }
-    // The log has nothing that the report needs.
-    std::fs::remove_file(home.log("p1")).unwrap();
-    assert_eq!(home.show("p1").report, "echo: closed");
     assert_eq!(home.start("next", &[]), "p3", "no number is used twice");
     home.end("p3");
+}
+
+#[test]
+fn a_saved_report_needs_neither_the_index_nor_the_log() {
+    let home = Home::new();
+    home.start("finished", &[]);
+    home.end("p1");
+    for (handle, prompt) in [("p2", "killed"), ("p3", "recovered")] {
+        home.start_turn(prompt, "20000", &[]);
+        kill(home.worker(handle));
+        assert_eq!(home.end(handle).status, Status::Failed);
+    }
+    let again = ["spawn", "--continue", "p3", "--prompt", "again"];
+    home.run(&[&again[..], &["--arg", "--none"]].concat());
+    home.end("p3");
+
+    let handles = ["p1", "p2", "p3"];
+    let answers = || {
+        handles.map(|handle| {
+            let wait = home.output(&["spawn", "wait", handle, "--json"]);
+            let show = home.run(&["spawn", "show", handle, "--json"]);
+            (wait.status.code(), text(&wait.stdout), show)
+        })
+    };
+    let before = answers();
+    home.kill_daemon();
+    home.delete_index();
+    for handle in handles {
+        for file in std::fs::read_dir(home.log(handle).parent().unwrap()).unwrap() {
+            let file = file.unwrap().path();
+            if file.extension().is_some_and(|it| it == "log") {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        assert!(!home.log(handle).exists());
+    }
+    assert_eq!(answers(), before);
+    assert_eq!(home.show("p1").report, "echo: finished");
+    assert_eq!(home.show("p2").unfinished_text, "echo: killed");
+    assert!(home.show("p3").report.ends_with("again"));
+}
+
+/// This test is the worker, of a build that names fewer commands and writes its lines by hand. It takes
+/// over from a real one, whose log and conversation it goes on with.
+#[test]
+fn an_older_worker_with_a_question_and_a_message_open_finishes_both_with_a_new_daemon() {
+    let home = Home::new();
+    let handle = home.start("one", &["--permission"]);
+    home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let queue = |words: &str| -> String {
+        let sent = home.run(&["message", &handle, words, "--may-join=false", "--json"]);
+        serde_json::from_str::<Accepted>(&sent).unwrap().message
+    };
+    let taken = || {
+        let log = std::fs::read_to_string(home.log(&handle)).unwrap();
+        log.matches("command.taken").count()
+    };
+    // One message waits in the worker, and later another in the daemon.
+    let two = queue("two");
+    let start = Instant::now();
+    while taken() < 3 {
+        assert!(start.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let real = home.worker(&handle);
+    home.kill_daemon();
+    kill(real);
+    let lock = loop {
+        if let Some(lock) = WorkerLock::try_acquire(&home.log(&handle)).unwrap() {
+            break lock;
+        }
+        assert!(start.elapsed() < LIMIT);
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let three = queue("three");
+
+    let mut line = std::fs::read_to_string(home.log(&handle))
+        .unwrap()
+        .lines()
+        .count();
+    let mut write = |event: serde_json::Value| {
+        line += 1;
+        let entry = serde_json::json!({"line": line, "ts_ms": 0, "event": event});
+        writeln!(lock.file(), "{entry}").unwrap();
+    };
+    let place = transport::Home::open(home.root.path()).unwrap();
+    let key = transport::DaemonKey::load(&place).unwrap();
+    let hello = serde_json::json!({"worker": {
+        "thread_handle": handle,
+        "proc_num": 1,
+        "worker_key": key.worker_key(&handle, 1),
+        "build": "0.0.0-older",
+        "commands": ["message", "answer", "close"],
+    }});
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut daemon = runtime.block_on(place.connect()).unwrap();
+    runtime.block_on(daemon.send(&hello)).unwrap();
+    let mut receive = || -> serde_json::Value {
+        let received =
+            runtime.block_on(async { tokio::time::timeout(LIMIT, daemon.receive()).await });
+        received.expect("in time").unwrap().unwrap()
+    };
+    assert!(receive()["build"].is_string());
+    let mut take = |write: &mut dyn FnMut(serde_json::Value)| {
+        let command = receive();
+        write(serde_json::json!({
+            "type": "command.taken", "id": command["id"], "seq": command["seq"],
+        }));
+        command["kind"].clone()
+    };
+    let command = take(&mut write);
+    assert_eq!(command["type"], "message");
+    assert_eq!(command["text"], "three", "the other was taken already");
+    let state = home.show(&handle);
+    assert_eq!(state.status, Status::Running);
+    assert_eq!(state.permissions.len(), 1);
+
+    let allow = ClientRequest::Answer {
+        handle: handle.clone(),
+        request_id: "ask-1".to_owned(),
+        allow: true,
+        message: None,
+    };
+    let answered = home.ask(Claim::Owner, None, allow);
+    assert!(matches!(answered, ClientResponse::Done), "{answered:?}");
+    let command = take(&mut write);
+    assert_eq!(command["type"], "answer");
+    assert_eq!(command["request_id"], "ask-1");
+    write(serde_json::json!({"type": "permission.closed", "id": "ask-1", "decision": "allow"}));
+    write(serde_json::json!({"type": "turn.completed", "text": "one, allowed"}));
+    for (id, text) in [(&two, "the second"), (&three, "the third")] {
+        write(serde_json::json!({"type": "message.sending", "id": id}));
+        write(serde_json::json!({"type": "turn.started", "message_ids": [id]}));
+        write(serde_json::json!({"type": "turn.completed", "text": text}));
+    }
+    drop(take);
+    drop(receive);
+    let notice = serde_json::json!({"notify": "log"});
+    runtime.block_on(daemon.send(&notice)).unwrap();
+    let close: serde_json::Value = runtime.block_on(daemon.receive()).unwrap().unwrap();
+    assert_eq!(close["kind"]["type"], "close");
+    write(serde_json::json!({"type": "harness.exited", "code": 0, "killed": 0}));
+    drop(lock);
+    let state = home.end(&handle);
+    assert_eq!(state.status, Status::Ok, "{state:?}");
+    assert!(state.report.starts_with("the third"), "{}", state.report);
+    assert!(state.permissions.is_empty() && state.undelivered.is_empty());
+}
+
+#[test]
+fn a_home_that_is_python_meridians_is_refused_and_left_alone() {
+    let user = tempfile::tempdir().unwrap();
+    let python = match cfg!(windows) {
+        true => user.path().join("local/meridian"),
+        false => user.path().join(".meridian"),
+    };
+    let other = user.path().join("other");
+    std::fs::create_dir(user.path().join("sub")).unwrap();
+    let refused = |next: &Path| {
+        let mut command = Home::new().command(&["spawn", "show", "p1"]);
+        command
+            .env("HOME", user.path())
+            .env("USERPROFILE", user.path())
+            .env("LOCALAPPDATA", user.path().join("local"))
+            .env("MERIDIAN_HOME", &other)
+            .env("MERIDIAN_NEXT_HOME", next);
+        let output = command.current_dir(user.path()).output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let problem = text(&output.stderr);
+        assert!(problem.contains("Python Meridian's home"), "{problem}");
+    };
+    // Before it exists, and then by another name.
+    refused(&python);
+    refused(&other);
+    assert!(!python.exists() && !other.exists());
+    std::fs::create_dir_all(&python).unwrap();
+    refused(&python);
+    refused(
+        &user
+            .path()
+            .join("sub/..")
+            .join(python.strip_prefix(user.path()).unwrap()),
+    );
+    assert_eq!(std::fs::read_dir(&python).unwrap().count(), 0);
 }
 
 #[test]
@@ -861,6 +1056,42 @@ mod unix {
     }
 
     #[test]
+    fn a_cancel_is_completed_though_the_daemon_and_workers_are_killed_during_it() {
+        let handles = ["p1", "p2", "p3"];
+        for victims in [&["p2"][..], &["p1", "p3"], &handles] {
+            let home = Home::new();
+            three_levels(&home);
+            let clis = handles.map(|handle| cli(&home.show(handle)));
+            // Until it goes on, or is dead, the cancel can't be complete.
+            let last = home.worker("p3");
+            signal("-STOP", last);
+            let handle = "p1".to_owned();
+            let answer = home.ask(Claim::Owner, None, ClientRequest::Cancel { handle });
+            assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+            home.kill_daemon();
+            for victim in victims {
+                kill(home.worker(victim));
+            }
+            let status = home.show("p1").status;
+            assert!(matches!(status, Status::Cancelling | Status::Cancelled));
+            home.kill_daemon();
+            if !victims.contains(&"p3") {
+                assert_eq!(home.show("p1").status, Status::Cancelling);
+                signal("-CONT", last);
+            }
+            home.wait_until("p1", |state| state.status == Status::Cancelled);
+            for (handle, cli) in handles.into_iter().zip(clis) {
+                let state = home.show(handle);
+                assert_eq!(state.status, Status::Cancelled, "{victims:?}: {state:?}");
+                assert!(state.ended && is_free(&home.log(handle)));
+                assert!(!is_alive(cli), "{victims:?}: {handle}'s CLI still runs");
+                assert_eq!(count(&home, handle, "process.started"), 1);
+                assert_eq!(count(&home, handle, "process.ended"), 1);
+            }
+        }
+    }
+
+    #[test]
     fn a_prompt_waits_for_its_spawns_until_it_is_told_to_finish() {
         let home = Home::new();
         let child = nested("two", "--arg --hold-ms --arg 20000");
@@ -929,6 +1160,11 @@ mod unix {
     fn cli(state: &ThreadState) -> u32 {
         let native_id = state.native_id.as_ref().unwrap();
         native_id.strip_prefix("fake-").unwrap().parse().unwrap()
+    }
+
+    fn is_alive(pid: u32) -> bool {
+        let asked = Command::new("kill").args(["-0", &pid.to_string()]).output();
+        asked.unwrap().status.success()
     }
 
     fn signal(name: &str, pid: u32) {

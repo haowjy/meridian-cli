@@ -1,8 +1,9 @@
 # meridian
 
 `meridian-next`: Meridian's daemon, its workers and its command line, built beside Python Meridian. It has
-its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERIDIAN_HOME` or touches
-`~/.meridian`. Design: `processes.md` and `state.md` in the Rust rewrite's design folder.
+its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never touches Python's: it reads
+`MERIDIAN_HOME` only to refuse a home that is the same directory. Design: `processes.md` and `state.md` in
+the Rust rewrite's design folder.
 
 - **The worker's part of `wire.rs` is frozen from the first release**: what its stdin carries, the greeting,
   the commands and the log's lines. A worker keeps its build while daemons are replaced, so either side
@@ -57,4 +58,6 @@ its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never reads `MERI
 - **No environment is written to disk or to a log.** It goes from the caller to the worker's stdin.
 - **One thread per process, not one per core**, in both runtimes: memory per running agent is what this
   has to win on.
+- **A file is put in place with `platform::rename`**, never `fs::rename`: on Windows a virus scanner may hold it
+  for a moment.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

@@ -12,31 +12,32 @@ use tokio::net::windows::named_pipe::{
     ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY, LocalFree,
-    WAIT_OBJECT_0,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_LOCK_VIOLATION, ERROR_PIPE_BUSY,
+    ERROR_SHARING_VIOLATION, LocalFree, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
-    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
 };
+use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
-    GetCurrentProcess, OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
+    OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
@@ -112,10 +113,7 @@ fn start_apart(
         cwd: Some(&root),
         stdio: [stdin, null_stream()?, stderr],
         job: None,
-        flags: DETACHED_PROCESS
-            | CREATE_NEW_PROCESS_GROUP
-            | CREATE_NO_WINDOW
-            | CREATE_BREAKAWAY_FROM_JOB,
+        flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
     };
     let created = match creation.create() {
         Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
@@ -131,7 +129,27 @@ pub fn create_private(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
-/// Open to this user alone, with everything made in it, when it is this that creates it.
+/// A virus scanner may hold a new file, or the one in its place, for a moment.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    const RETRIES: usize = 5;
+    const PAUSE: Duration = Duration::from_millis(20);
+    for _ in 0..RETRIES {
+        match std::fs::rename(from, to) {
+            Err(error) if is_held(&error) => std::thread::sleep(PAUSE),
+            renamed => return renamed,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
+fn is_held(error: &io::Error) -> bool {
+    let held = [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION];
+    held.iter()
+        .any(|code| error.raw_os_error() == Some(*code as i32))
+}
+
+/// Create the directory if needed, open to this user alone with everything made in it, and refuse one
+/// that another account owns or may use.
 pub fn private_directory(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -140,11 +158,65 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
     let name = wide(path);
     // SAFETY: the name ends with a NUL, and the attributes live through the call.
     let created = unsafe { CreateDirectoryW(name.as_ptr(), &access.attributes()) };
+    if created != 0 {
+        return Ok(());
+    }
     let error = io::Error::last_os_error();
-    if created == 0 && error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
+    if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
         return Err(error);
     }
-    Ok(())
+    let found = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
+        // The first is needed to open a directory, and with the second a link is no directory.
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    if found.metadata()?.is_dir() && is_private(&found, SE_FILE_OBJECT)? {
+        return Ok(());
+    }
+    let problem = format!(
+        "{} must be this user's alone: owned by it, with no access for any other account",
+        path.display()
+    );
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+/// Whether this user owns it and its access list lets in nobody else, as [`OwnAccess`] makes things.
+fn is_private(object: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<bool> {
+    let own = own_sid()?;
+    let (mut owner, mut list) = (null_mut(), null_mut());
+    let mut descriptor = Allocated(null_mut());
+    // SAFETY: the object is open. What is filled in points into the descriptor, which outlives its use,
+    // and an entry that allows something has the SID it allows it to at its end.
+    unsafe {
+        check_code(GetSecurityInfo(
+            object.as_raw_handle(),
+            kind,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            &mut list,
+            null_mut(),
+            &mut descriptor.0,
+        ))?;
+        // Without a list everyone is let in.
+        if sid_text(owner)? != own || list.is_null() {
+            return Ok(false);
+        }
+        for at in 0..(*list).AceCount.into() {
+            let mut entry = null_mut();
+            check(GetAce(list, at, &mut entry))?;
+            let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+            let is_own = match u32::from((*entry).Header.AceType) {
+                ACCESS_DENIED_ACE_TYPE => true,
+                ACCESS_ALLOWED_ACE_TYPE => sid_text((&raw mut (*entry).SidStart).cast())? == own,
+                _ => false,
+            };
+            if !is_own {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
 }
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -370,23 +442,7 @@ fn serve_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
 
 /// Pipe names are anyone's to take, so a client says nothing before it knows whose this one is.
 fn must_be_own(pipe: &NamedPipeClient) -> io::Result<()> {
-    let mut owner = null_mut();
-    let mut descriptor = Allocated(null_mut());
-    // SAFETY: the pipe is open, and `owner` points into the descriptor, which outlives its use.
-    let owner = unsafe {
-        check_code(GetSecurityInfo(
-            pipe.as_raw_handle(),
-            SE_KERNEL_OBJECT,
-            OWNER_SECURITY_INFORMATION,
-            &mut owner,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            &mut descriptor.0,
-        ))?;
-        sid_text(owner)?
-    };
-    if owner == own_sid()? {
+    if is_private(pipe, SE_KERNEL_OBJECT)? {
         return Ok(());
     }
     let problem = "another user serves this home's pipe";
