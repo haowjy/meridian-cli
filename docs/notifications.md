@@ -167,14 +167,14 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `push_seconds` | `60` | `MERIDIAN_IDLE_PUSH_SECONDS` | Delay of the push after a long wait |
 | `long_turn_seconds` | `120` | `MERIDIAN_IDLE_LONG_TURN_SECONDS` | Wait that counts as long; `0` uses `push_seconds` after every turn |
 | `quick_turn_push_seconds` | `600` | `MERIDIAN_IDLE_QUICK_TURN_PUSH_SECONDS` | Delay after a quick or unknown-length turn |
-| `warn_minutes` | `10` (`3` for `agy`) | `MERIDIAN_IDLE_WARN_MINUTES` | Minutes before expiry to warn; `1` or less sends no prompt |
+| `warn_minutes` | `10` (`5` for `agy`) | `MERIDIAN_IDLE_WARN_MINUTES` | Minutes before expiry to warn; `1` or less sends no prompt |
 | `warn_email` | `true` | `MERIDIAN_IDLE_WARN_EMAIL` | Let the warning reach email |
 | `late_fire_tolerance_seconds` | `120` | `MERIDIAN_IDLE_LATE_FIRE_TOLERANCE_SECONDS` | Skip a timer that fires this late |
 | `wake` | `"warm"` | `MERIDIAN_IDLE_WAKE` | Whether a message wakes a finished spawn or a cold session: `"warm"`, `"always"` or `"never"`. See [Choose when a message wakes a session](messaging.md#choose-when-a-message-wakes-a-session) |
 | `keepwarm` | `false` | `MERIDIAN_IDLE_KEEPWARM` | Start an interactive primary with keepwarm on |
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
 | `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction (Claude and agy) |
-| `compact_min_tokens` | `100000` | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
+| `compact_min_tokens` | `100000` (`200000` for `agy`) | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
 
 Per harness, eight keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
 `agy`): `enabled`, `ttl_seconds`, `wake`, `warn_minutes`, `keepwarm`, `keepwarm_pings`,
@@ -198,7 +198,7 @@ keepwarm = true
 | Codex | Against `ttl_seconds`, 1800 by default |
 | OpenCode | 2.x `openai`: estimated 30-minute TTL. Other providers, and 1.x: push only |
 | Pi | `anthropic`, `openai-codex`, `openai` (long retention). Other providers: push only. Meridian sets `PI_CACHE_RETENTION=long` for interactive primaries unless you do |
-| agy | Estimated from the transcript's latest model: 600 s (Gemini), 300 s (any other or unknown); `[harness.agy.idle] ttl_seconds` overrides. Defaults `warn_minutes` to `3` |
+| agy | Estimated from the transcript's latest model: 1800 s (Gemini), 300 s (any other or unknown); `[harness.agy.idle] ttl_seconds` overrides. Defaults `warn_minutes` to `5` and `compact_min_tokens` to `200000` |
 
 The OpenAI estimates are per provider, assume GPT-5.6 or later, and need `ttl_seconds` set
 for an older model. To get the same notices in a Claude TUI Meridian didn't start:
@@ -231,14 +231,14 @@ ttl_seconds = 3600
 ```
 
 A cache that lasts no longer than `warn_minutes` gets the push and nothing else: no warning, state
-reminder or keepwarm, because the warning would be due as the turn ends. `agy` defaults
-`warn_minutes` to `3` so its 10- and 5-minute estimates still warn and keep warm by default; if
+reminder or keepwarm, because the warning would be due as the turn ends. `agy` defaults `warn_minutes` to `5` so its 30-minute Gemini estimate warns and keeps warm at
+25 minutes by default (a 5-minute model gets the push only unless you lower `warn_minutes`); if
 you set `[idle] warn_minutes` to `10` or higher globally, your value wins unless you also set it
 under `[harness.agy.idle]`:
 
 ```toml
 [harness.agy.idle]
-warn_minutes = 3
+warn_minutes = 5
 ```
 
 ### Keepwarm and the state reminder

@@ -521,7 +521,7 @@ def test_compaction_not_offered_and_skip_reach_debug_log() -> None:
     _run(sensor, [TYPED, WARN, _COMPACT_REPLY], keepwarm_on=False, reminder=True)
 
     assert sensor.compaction_notes == [
-        "compaction not offered: context 1200 tokens below compact_min_tokens 100000",
+        "compaction not offered: context 1200 tokens below compact_min_tokens 200000",
     ]
     assert sensor.compactions == 0
 
