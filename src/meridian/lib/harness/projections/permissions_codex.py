@@ -101,7 +101,10 @@ class CodexPermissions:
     tool_hook: ExtensionPolicy | None
 
 
-_SWITCH_CAPABILITIES = {"web_search": ("web", "web_search"), "view_image": ("image",)}
+_SWITCH_CAPABILITIES = {
+    "web_search": ("web", "web_search"),
+    "view_image": ("image", "view_image"),
+}
 _SWITCH_BY_CAPABILITY = {
     capability: switch
     for switch, capabilities in _SWITCH_CAPABILITIES.items()
@@ -361,7 +364,7 @@ def _codex_report(
             )
         elif switch is not None:
             lines.append(ReportLine(rule_element(rule), "native", switch[2]))
-        elif rule.pattern is not None and rule.capability in {"bash", "web", "web_search", "image"}:
+        elif rule.pattern is not None and rule.capability in {"bash", *_SWITCH_BY_CAPABILITY}:
             lines.append(
                 ReportLine(
                     rule_element(rule),
