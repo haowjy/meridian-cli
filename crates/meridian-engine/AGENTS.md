@@ -8,12 +8,16 @@ command line plan a chat's TUI. Design: the Rust rewrite's
 
 ## Driving it
 
-`core.rs` decides, each CLI's module (`claude.rs`, `codex.rs`) translates, and neither does I/O: the host
+`core.rs` decides, each CLI's module (`claude.rs`, `codex.rs`, `opencode.rs`) translates, and neither does I/O: the host
 feeds `core::Engine` lines, commands and a clock, and carries out what each step returns.
 
 `contract.rs` holds what a CLI's module implements (`Harness`, `StdioAdapter`) and the helpers they share, and
 knows no CLI. `adapter.rs`, above them all, registers the CLIs and re-exports what a host uses. `tui.rs` and
 `tui/` hold what only a person's TUI needs, which a CLI without one leaves alone.
+
+`LaunchPlan::connection` says what carries the lines. For a CLI that is a server the host adds a random password to its
+environment and gives its stdout and the lines to `http::run`, which turns each line into a request and back. The
+adapter still only reads and writes lines (`HttpRequest`, `HttpLine`), and the CLI still ends when its stdin closes.
 
 **To add a CLI**, write its module and implement `Harness` in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
@@ -60,6 +64,23 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
+- **An OpenCode status says little.** A path that isn't a route answers 200 with a web page, and withdrawing a message
+  answers 204 whatever became of it. `opencode.rs` checks what a reply holds, and believes only
+  `session.inbox.cancelled` or a look at the inbox and the transcript.
+- **OpenCode repeats no event after its stream was lost**, and a piece of text doesn't say where it belongs. The
+  adapter then holds what comes and reads how things stand (`Look`), and every event and every part of the transcript
+  is told by its ID, so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
+- **An OpenCode request that failed is never repeated by `http.rs`.** `unsent` means that the server can't have it all,
+  `unanswered` that it may have acted on it.
+- **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
+  The adapter withdraws its own (`msg_meridian_`) and leaves the rest: a fork's notice is one of them.
+- **OpenCode's system prompt is an instruction entry of the session** (`…/instructions/entries/meridian`), so the
+  conversation keeps it in the bare CLI, a resume and a fork, as with Codex. A config agent would be missing in the bare
+  CLI, and the `instructions` of a config are declared void there, after which the model distrusts them.
+- **A lockdown of OpenCode is a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
+  user's `deny` rules. A session's own `permissions` would override those, and stay. A project's or the user's config can
+  lift it with an `experimental.tool.auto` policy of its own; no setting prevents that without dropping their
+  `deny` rules too. A host that has the variable in the environment loses what is in it.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

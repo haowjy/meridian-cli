@@ -13,6 +13,8 @@ mod contract;
 pub mod core;
 pub mod events;
 mod fake;
+pub mod http;
+mod opencode;
 mod platform;
 mod record;
 mod resolve;

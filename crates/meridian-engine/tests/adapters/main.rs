@@ -3,6 +3,7 @@
 
 mod claude;
 mod codex;
+mod opencode;
 mod replay;
 
 use meridian_engine::adapter::{
@@ -25,6 +26,7 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
             "codex/bad-resume.txt",
             "aaaaaaaa-2222-4111-8111-111111111111",
         ),
+        (HarnessKind::OpenCode, "opencode/bad-resume.txt", "a"),
     ] {
         for (mode, expected) in [
             (SessionMode::Resume("gone".into()), "resume_failed: "),
@@ -33,7 +35,8 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
             let mut run = Run::new(kind, mode, false, recording);
             run.input(message(id, true));
             run.rest();
-            let started = |line: &Value| line["method"] == "thread/start";
+            let started =
+                |line: &Value| line["method"] == "thread/start" || line["path"] == "/api/session";
             assert!(!run.written().iter().any(started));
             let failure = run.events.last().unwrap();
             assert!(
@@ -62,10 +65,16 @@ fn a_fork_that_is_its_parent_is_never_bound() {
     run.feed(json!({ "type": "system", "subtype": "init", "session_id": "parent" }));
     run.expect(&["sending a", "started a", "error fork_failed"]);
 
-    let mut run = Run::new(HarnessKind::Codex, mode, false, "");
+    let mut run = Run::new(HarnessKind::Codex, mode.clone(), false, "");
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
     run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": "parent" } } }));
+    run.expect(&["sending a", "failed a"]);
+
+    let mut run = Run::new(HarnessKind::OpenCode, mode, false, "");
+    run.input(message("a", true));
+    run.feed(json!({ "event": { "type": "server.connected" } }));
+    run.feed(json!({ "reply": "open", "status": 200, "body": { "data": { "id": "parent" } } }));
     run.expect(&["sending a", "failed a"]);
 }
 
@@ -126,6 +135,7 @@ fn a_launch_that_cannot_be_as_asked_says_which_cli_and_what() {
     for (kind, cli) in [
         (HarnessKind::Claude, "claude"),
         (HarnessKind::Codex, "codex"),
+        (HarnessKind::OpenCode, "opencode"),
         (HarnessKind::Fake, "fake"),
     ] {
         let skills = refusal(kind, &|it| it.skills.push("/a/skill".into()));

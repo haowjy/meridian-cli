@@ -1,8 +1,8 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, AdapterStep, HarnessCapabilities, HarnessKind, LaunchError, LaunchPlan,
-    LaunchRequest, SessionMode, StdioAdapter,
+    AcpProgram, AdapterStep, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError,
+    LaunchPlan, LaunchRequest, SessionMode, StdioAdapter,
 };
 pub use crate::fake::FakeLine;
 pub use crate::tui::{
@@ -30,6 +30,7 @@ macro_rules! register {
 register! {
     Claude => crate::claude::Claude,
     Codex => crate::codex::Codex,
+    OpenCode => crate::opencode::OpenCode,
     Fake => crate::fake::Fake,
 }
 

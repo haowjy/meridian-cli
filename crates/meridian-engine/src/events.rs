@@ -118,9 +118,16 @@ fn scrub(value: &mut Value) {
         Value::Object(fields) => {
             fields.retain(|name, _| {
                 let name = name.to_ascii_lowercase();
-                !["account", "email", "organization", "org_", "orgid"]
-                    .iter()
-                    .any(|private| name.contains(private))
+                ![
+                    "account",
+                    "credential",
+                    "email",
+                    "organization",
+                    "org_",
+                    "orgid",
+                ]
+                .iter()
+                .any(|private| name.contains(private))
             });
             fields.values_mut().for_each(scrub);
         }
