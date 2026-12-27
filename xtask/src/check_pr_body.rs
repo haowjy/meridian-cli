@@ -186,18 +186,27 @@ fn changelog_problems(root: &Path, body: &str) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     let printed = String::from_utf8_lossy(&done.stderr);
-    let problems = printed.lines().map(|line| {
-        let problem = line.strip_prefix("error: ").unwrap_or(line);
-        let problem = match problem.strip_prefix("stdin:") {
-            Some(at_line) if at_line.starts_with(|it: char| it.is_ascii_digit()) => {
-                format!("line {at_line}")
-            }
-            Some(whole) => whole.trim_start().to_owned(),
-            None => problem.to_owned(),
-        };
-        format!("{CHANGELOG}: {problem}")
-    });
-    Ok(problems.collect())
+    let problems: Vec<String> = printed
+        .lines()
+        .map(|line| {
+            let problem = line.strip_prefix("error: ").unwrap_or(line);
+            let problem = match problem.strip_prefix("stdin:") {
+                Some(at_line) if at_line.starts_with(|it: char| it.is_ascii_digit()) => {
+                    format!("line {at_line}")
+                }
+                Some(whole) => whole.trim_start().to_owned(),
+                None => problem.to_owned(),
+            };
+            format!("{CHANGELOG}: {problem}")
+        })
+        .collect();
+    if problems.is_empty() {
+        return Err(format!(
+            "python3 scripts/changelog-notes.py exited with {}",
+            done.status
+        ));
+    }
+    Ok(problems)
 }
 
 /// Everything but the changelog, whose script also says when it is missing or unfilled.
@@ -247,7 +256,9 @@ fn body_problems(template: &str, body: &str, base: &str, specs: &[String]) -> Ve
                     )
                 }));
             }
-            "## References" if base == "main" => problems.extend(spawn_problems(heading, &lines)),
+            "## References" => {
+                problems.extend(references_problems(heading, &lines, base == "main"));
+            }
             _ => {}
         }
     }
@@ -344,21 +355,27 @@ fn table_problems(heading: &str, table: &[&str]) -> Vec<String> {
     problems
 }
 
-fn spawn_problems(heading: &str, lines: &[&str]) -> Vec<String> {
-    let is_spawn_table = |table: &&[&str]| {
+fn references_problems(heading: &str, lines: &[&str], needs_spawns: bool) -> Vec<String> {
+    let is_spawn_table = |table: &[&str]| {
         let header = cells(table[0]).into_iter().map(without_marks);
         header.map(|it| it.to_lowercase()).eq(SPAWN_COLUMNS)
     };
     let mut names_a_spawn = lines.iter().any(|line| says_no_spawns(line));
     let mut problems = Vec::new();
-    for table in tables(lines).filter(is_spawn_table) {
-        problems.extend(table_problems(heading, table));
-        names_a_spawn |= table.iter().skip(2).any(|row| {
-            let cells = cells(row);
-            has_spawn_id(cells[0]) && cells.iter().all(|it| has_words(it))
-        });
+    for table in tables(lines) {
+        let found = table_problems(heading, table);
+        let valid = found.is_empty();
+        problems.extend(found);
+        if valid && is_spawn_table(table) {
+            names_a_spawn |= table.iter().skip(2).any(|row| {
+                let cells = cells(row);
+                cells.len() == SPAWN_COLUMNS.len()
+                    && has_spawn_id(cells[0])
+                    && cells.iter().all(|it| has_words(it))
+            });
+        }
     }
-    if !names_a_spawn && problems.is_empty() {
+    if needs_spawns && !names_a_spawn && problems.is_empty() {
         problems.push(format!(
             "{heading} of a PR into main needs a `| Spawn | Agent | Model | Role |` table with a \
              filled `p<digits>` row, or a line `Spawns: none — <reason>`"
@@ -527,6 +544,9 @@ None.
         assert!(problem_with("| `p12` |", "| c2 |").contains("needs a `| Spawn |"));
         assert!(problem_with("| wrote it |", "| - |").contains("needs a `| Spawn |"));
         assert!(problem_with("| wrote it |", "| <role> |").contains("placeholders"));
+        assert!(
+            problem_with("| `p12` | coder | m | wrote it |", "|").contains("has 0 cells for 4")
+        );
         let other_base = body_problems(
             TEMPLATE_TEXT,
             &BODY.replace(SPAWN_TABLE, ""),
@@ -534,6 +554,17 @@ None.
             &[],
         );
         assert_eq!(other_base, [""; 0]);
+        let placeholder_on_other_base = body_problems(
+            TEMPLATE_TEXT,
+            &BODY.replace(
+                "| `p12` | coder | m | wrote it |",
+                "| <id> | <agent> | <model> | <role> |",
+            ),
+            "release/v1.0.0",
+            &[],
+        );
+        assert_eq!(placeholder_on_other_base.len(), 1);
+        assert!(placeholder_on_other_base[0].contains("placeholders"));
     }
 
     #[test]
