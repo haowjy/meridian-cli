@@ -129,6 +129,8 @@ struct Prompt {
     id: String,
     started: bool,
     interrupting: bool,
+    /// A permission was refused, and the agent has said nothing since.
+    denied: bool,
     /// The last whole message.
     answer: String,
     answer_id: Option<String>,
@@ -418,11 +420,17 @@ impl AcpAdapter {
         out.respond(usage);
         out.events
             .push(match (text(result, "/stopReason"), prompt.changed) {
+                // Agents differ in which of the two they call an execution that ends with the refusal.
+                (Some("end_turn" | "cancelled"), None) if prompt.denied && !prompt.interrupting => {
+                    failed(
+                        "permission_denied",
+                        "it stopped when a permission was refused",
+                    )
+                }
                 (Some("end_turn"), None) => HarnessEvent::ExecutionCompleted {
                     text: prompt.answer,
                 },
                 (Some("end_turn"), Some(what)) => failed("protocol_changed", what),
-                // Also without an interrupt, of a prompt whose permission was refused.
                 (Some("cancelled"), _) => HarnessEvent::ExecutionCancelled {
                     interrupt_id: None,
                     text: String::new(),
@@ -546,6 +554,7 @@ impl Prompt {
                 self.answer.clear();
             }
             self.answer_ended = false;
+            self.denied = false;
             self.answer_id = id.map(str::to_owned);
             self.answer.push_str(piece);
         }
@@ -639,6 +648,9 @@ impl StdioAdapter for AcpAdapter {
         };
         let allowed = pick("allow_once").filter(|_| allow);
         let decision = if allowed.is_some() { "allow" } else { "deny" };
+        if let Some(prompt) = &mut self.prompt {
+            prompt.denied = allowed.is_none();
+        }
         let result = match allowed.or_else(|| pick("reject_once")) {
             Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
             None => cancelled(),

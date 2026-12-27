@@ -173,7 +173,7 @@ fn drive(agent: &Agent) {
     }
 
     // A refusal, after which the conversation goes on. The command must not have run.
-    cli.allows = false;
+    cli.grants = Some(false);
     let refused = cli.ask(
         "Run the shell command `echo x > refused.txt`. If you may not, answer with REFUSED alone.",
     );

@@ -153,7 +153,7 @@ fn acp_drives_agents_that_differ_by_what_they_say_of_themselves() {
 }
 
 #[test]
-fn acp_permission_refused_may_cancel_an_execution_nobody_interrupted() {
+fn acp_execution_that_ends_with_a_refused_permission_is_no_success() {
     let mut run = start(&request(SessionMode::Fresh), "acp/opencode-refused.txt");
     run.input(message("a", true));
     run.until("session/request_permission");
@@ -171,8 +171,24 @@ fn acp_permission_refused_may_cancel_an_execution_nobody_interrupted() {
         "started a",
         "asks write",
         "closed deny",
-        "cancelled by itself",
+        "error permission_denied",
     ]);
+
+    // Another agent calls it finished. One that says something after the refusal is.
+    for (goes_on, ending) in [(false, "error permission_denied"), (true, "completed done")] {
+        let mut run = working();
+        run.feed(update(
+            "s",
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "t" }),
+        ));
+        run.feed(asks(json!(0), &["allow_once", "reject_once"]));
+        run.answer(false);
+        if goes_on {
+            run.feed(update("s", said("done")));
+        }
+        run.feed(ends("end_turn"));
+        run.expect(&["asks shell", "closed deny", ending]);
+    }
 }
 
 #[test]
