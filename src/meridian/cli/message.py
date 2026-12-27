@@ -37,7 +37,8 @@ MESSAGE_WAKE_HELP: Final = (
     "expiry, or continue a finished spawn in the background, even a cancelled one. Waking a cold "
     "session re-reads the whole conversation. Without it the `[idle] wake` setting decides: by "
     "default a finished spawn is woken only while its cache is warm, and an idle cold session is "
-    "held (kind `cold`). A finished primary is never woken. "
+    "held (kind `cold`); one whose context is under `[idle] min_warm_tokens` (default 100,000) "
+    "is woken or reached either way. A finished primary is never woken. "
     "Best effort: a session that reports no idle state is "
     "never held. Not valid with an `@` address or with `inbox`."
 )

@@ -303,7 +303,7 @@ def test_wake_after_acted_warning_starts_a_new_cycle_but_skipped_or_failed_does_
     clock.value = first.warn_at
     fired = idle.fire("warn", harness="claude", session="s1", stretch=1, anchor=1)
     assert fired.decision == "act"
-    claimed = idle.claim_prompt(harness="claude", session="s1", stretch=1, context_tokens=50_000)
+    claimed = idle.claim_prompt(harness="claude", session="s1", stretch=1)
     assert claimed.action == "send" and claimed.compact_offered is False
     stopped = idle.arm(
         harness="claude",

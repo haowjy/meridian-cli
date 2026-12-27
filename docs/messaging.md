@@ -136,13 +136,15 @@ its earlier reply, so `spawn wait` prints what the spawn said to you last.
 
 By default this happens only while the spawn's prompt cache is
 [still warm](notifications.md#how-long-a-cache-is-assumed-to-last): 5 minutes after it finished
-for Claude, OpenCode, Pi and agy, and 30 for Codex, unless Meridian knows better. After
-that, continuing re-reads the whole conversation at full price, so nothing is sent and
+for Claude, OpenCode, Pi and agy, and 30 for Codex, unless Meridian knows better. A
+[small spawn](notifications.md#small-sessions-may-go-cold), under 100,000 tokens of context by
+default, is woken however long ago it finished. For a larger one, continuing after that
+re-reads the whole conversation at full price, so nothing is sent and
 Meridian saves your text and prints the commands that use it, the cheaper one first:
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
-Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation. Add `--wake` to wake it anyway.
+Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation. Its context is 216,910 tokens, not under `min_warm_tokens` (100,000). Add `--wake` to wake it anyway.
 Use the saved text:
   meridian spawn --from p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
 Or:
@@ -172,11 +174,13 @@ in a running session that is idle with an expired cache:
 
 | `wake` | Finished, cache warm | Finished, cache expired | Running, idle, cache expired |
 | --- | --- | --- | --- |
-| `"warm"` (default) | Woken | Held | Held |
+| `"warm"` (default) | Woken | Woken if small, else held | Delivered if small, else held |
 | `"always"` | Woken | Woken | Delivered |
 | `"never"` | Held | Held | Held |
 
-Held means nothing is sent and your text is saved. A running session whose cache is warm, or
+Small means its context is under
+[`min_warm_tokens`](notifications.md#small-sessions-may-go-cold), 100,000 by default: re-reading it
+costs little. Held means nothing is sent and your text is saved. A running session whose cache is warm, or
 that is in a turn, gets the message under every value.
 
 For example, to wake Codex spawns however long ago they finished, and never start any other
@@ -252,8 +256,9 @@ the second command is printed.
 
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
 `spawn list --json` is in the past). Waking it re-reads the whole conversation at full
-price, so unless [`wake`](#choose-when-a-message-wakes-a-session) is `"always"`,
-`meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model and what it has cost. It saves the text as above and
+price, so unless [`wake`](#choose-when-a-message-wakes-a-session) is `"always"` or the session
+is [small](notifications.md#small-sessions-may-go-cold), `meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model, what it has cost, the
+`min_warm_tokens` setting and its context size (or that the size is unknown). It saves the text as above and
 prints two commands. Run the first to start fresh from the old context, or the
 second to deliver to the running session despite the cost:
 
@@ -330,7 +335,7 @@ command includes `--machine`.
 | `usage` | The address or an option is wrong, including `--wake` with `@` |
 | `not_found` | No such session, chat, machine or inbox message |
 | `ambiguous` | The ID names more than one session, or a project has two clones |
-| `cold` | Idle with an expired cache; start fresh or resend with `--wake` |
+| `cold` | Idle with an expired cache and not small; start fresh or resend with `--wake` |
 | `not_running` | The session or chat has ended and was not woken, or is no longer reachable; use the saved message if one was written |
 | `no_route` | The session is running but its control socket stayed missing or refused connections, or the session took no more messages without finishing, for 30 seconds (saves the unsent text; see the harness notes), or no `[message] people` program |
 | `too_large` | The text is over the size limit |

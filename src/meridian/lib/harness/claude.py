@@ -74,6 +74,7 @@ from meridian.lib.harness.claude_settings import (
     read_claude_settings_permissions,
 )
 from meridian.lib.harness.claude_version import claude_version
+from meridian.lib.harness.common import summed_tokens
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.connections.claude_ws import ClaudeConnection
 from meridian.lib.harness.extractors.claude import CLAUDE_EXTRACTOR
@@ -132,11 +133,16 @@ from meridian.lib.state.native_identity import (
 )
 from meridian.lib.state.paths import LAUNCH_FILE_NAMES, LaunchPaths
 from meridian.lib.utils.json_shapes import json_object, loads_json_object
+from meridian.lib.utils.jsonl import reverse_json_objects
 
 if TYPE_CHECKING:
     from meridian.lib.harness.transcript import TranscriptEventParser
 
 logger = structlog.get_logger(__name__)
+
+# Claude's `postTokens` counts a compacted conversation low: over 394 compactions (2.1.33x to
+# 2.1.358) the next response read about 2.5 times as much.
+_COMPACTED_READ_RATIO = 2.5
 
 _BOUNDARY_PLUGIN = "meridian-session-boundary"
 _IDLE_PLUGIN = "meridian-idle"
@@ -818,6 +824,28 @@ class ClaudeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             if payload.get("type") == "assistant":
                 last = nested_str(payload, "message", "model") or last
         return last
+
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        _ = session_id
+        with native.open("rb") as handle:
+            for row in reverse_json_objects(handle):
+                if row.get("isSidechain") is True:
+                    continue
+                if row.get("subtype") == "compact_boundary":
+                    compacted = json_object(row.get("compactMetadata")) or {}
+                    counted = summed_tokens(compacted, "postTokens")
+                    return round(counted * _COMPACTED_READ_RATIO) if counted is not None else None
+                message = json_object(row.get("message")) or {}
+                usage = json_object(message.get("usage")) or {}
+                tokens = summed_tokens(
+                    usage,
+                    "input_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                )
+                if row.get("type") == "assistant" and tokens is not None:
+                    return tokens
+        return None
 
     def native_session_evidence(
         self, path: Path, *, recorded_session_id: str | None

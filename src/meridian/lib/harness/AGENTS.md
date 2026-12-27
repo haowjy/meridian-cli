@@ -339,10 +339,11 @@ same transcript reader as interactive sessions.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
   runs, no `busy` mark exists, and no turn end is unreported; the watcher never exits for a
-  running turn or an Esc's leftover mark) and, for reminders, reads the latest response's context
-  tokens and verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
+  running turn or an Esc's leftover mark), reads the latest response's context tokens and, for
+  reminders, verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
   and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc).
+  Core skips a context under `min_warm_tokens`, leaving the prompt owed.
   Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
   context tokens against `compact_min_tokens`, renders the prompt text, and calls
   `AgyIdleSensor.send(nonce=..., text=..., expires_at=...)`, which queues the text through

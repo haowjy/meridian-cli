@@ -6,7 +6,7 @@ import type { ClassicHookInputs, EngineInterface, Register, Timer } from 'claude
 //   idle    a main-loop turn finished        -> `idle arm` with the work still running, then one timer per stage
 //   return  the user typed or sent something -> `idle return`, timers cancelled
 //   permission  Claude still awaits approval -> `idle needs-permission`, with no state change
-//   prompts   state reminder & keepwarm pings -> core owns state, wording, reply parsing, and `compact_min_tokens`
+//   prompts   state reminder & keepwarm pings -> core owns state, wording, reply parsing, `min_warm_tokens` and `compact_min_tokens`
 //   activity  a main-loop turn started or ended, or the session started -> `idle activity`, or the turn end's `idle arm`; also with idle off
 //   waiting   a permission or AskUserQuestion dialog is open, in any loop -> `idle activity waiting`, and back once the last one closes
 // Notifications and prompt policy belong to core; this file never sends a notification, reads
@@ -542,21 +542,19 @@ async function runPrompt(
         deadline,
         () => s.compactions === compactions && (kind === 'reminder' || s.keepwarmOn),
       )
-      if (held === COLD) {
-        await enqueue(s, () => endPromptsTask($, s, armed, COLD))
-        return
-      }
-      if (held !== undefined) {
+      if (held !== undefined && held !== COLD) {
         note($, s, `${kind} skipped: ${held}`)
         return
       }
       const activity = s.lastActivity
-      tokens = kind === 'reminder' ? await readContextTokens($) : undefined
+      tokens = await readContextTokens($)
       // A draft edit or turn end while the host looked up usage invalidates the quiet check.
-      if (s.lastActivity === activity) break
+      // Too late to send, core still decides: it ends the stretch's prompts, or leaves a small session's owed.
+      if (held === COLD || s.lastActivity === activity) break
     }
     const claimReply = await enqueue(s, async () => {
-      if (s.epoch !== epoch || s.running || s.compacting || s.compactions !== compactions) return undefined
+      // A newer arm moved core's deadline and set its own timer, so this claim would answer for that prompt.
+      if (s.armed !== armed || s.epoch !== epoch || s.running || s.compacting || s.compactions !== compactions) return undefined
       const args = ['keepwarm', 'claim', ...who(armed), '--can-compact']
       if (tokens !== undefined) args.push('--context-tokens', String(Math.floor(tokens)))
       return cli($, s, args)
@@ -574,7 +572,10 @@ async function runPrompt(
       if (typeof claimReply.reason === 'string') note($, s, `this stretch's prompts are over: ${claimReply.reason}`)
       return
     }
-    if (claimReply.action !== 'send') return
+    if (claimReply.action !== 'send') {
+      if (typeof claimReply.reason === 'string') note($, s, `${kind} skipped: ${claimReply.reason}`)
+      return
+    }
     if (typeof claimReply.nonce !== 'string' || typeof claimReply.text !== 'string') {
       note($, s, `${kind} claim returned incomplete payload`)
       return
