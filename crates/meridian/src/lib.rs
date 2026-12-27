@@ -83,11 +83,10 @@ pub fn detach_daemon(
 pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
-        return path
-            .to_str()
+        path.to_str()
             .and_then(strip_verbatim_str)
             .map(PathBuf::from)
-            .unwrap_or_else(|| path.to_path_buf());
+            .unwrap_or_else(|| path.to_path_buf())
     }
     #[cfg(not(windows))]
     {

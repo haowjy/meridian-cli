@@ -1696,6 +1696,7 @@ pub fn place_context(
         (Ok(_), None) => return Err("starts with `~`, but there is no home directory".into()),
         (Err(_), _) => PathBuf::from(path),
     };
+    let path = normalize_verbatim_separators(path);
     if is_in_clone {
         let is_below = |path: &PathBuf| {
             let mut parts = path.components();
@@ -1709,10 +1710,19 @@ pub fn place_context(
         return Ok(ContextPlace::Anywhere(path));
     }
     let root = project_root.ok_or("there is no project here")?;
-    match normal(&root.join(path)) {
+    match normal(&normalize_verbatim_separators(root.join(path))) {
         Some(path) if path.starts_with(root) => Ok(ContextPlace::InProject(path)),
         Some(path) if is_users => Ok(ContextPlace::Anywhere(path)),
         _ => Err(format!("{written} leads out of {}", root.display())),
+    }
+}
+
+/// Windows verbatim paths (`\\?\...`) reject forward slashes (`os error 123`); normalize any `/`
+/// introduced by config strings (e.g. `{user_home}/context/{project}/work`) after expansion.
+fn normalize_verbatim_separators(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(s) if s.starts_with(r"\\?\") && s.contains('/') => PathBuf::from(s.replace('/', r"\")),
+        _ => path,
     }
 }
 
