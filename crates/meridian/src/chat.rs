@@ -33,14 +33,20 @@ pub async fn chat(
         }
         None => request.harness,
     };
-    if harness.is_some_and(|harness| capabilities(harness).tui_has_server) {
-        // What the agent runs is the server's, which the daemon starts.
+    let has_server = harness.is_some_and(|harness| capabilities(harness).tui_has_server);
+    // With another model too, an agent's profile is worked out again.
+    let asks_mars = request.agent.is_some() || request.resume.is_some() && request.model.is_some();
+    if has_server || asks_mars {
+        // What the agent runs is the server's, which the daemon starts, as it does Mars.
         request.env = env.clone();
     }
     let launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
         other => return Err(unexpected(&other)),
     };
+    for warning in &launch.warnings {
+        eprintln!("Warning: {warning}");
+    }
     let (handle, proc_num) = (launch.handle.clone(), launch.proc_num);
     let exited = |code, signal| ClientRequest::ChatExited {
         handle: handle.clone(),

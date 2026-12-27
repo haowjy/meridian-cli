@@ -1,1 +1,392 @@
-//! Operation registry: typed operations, caller policies, remote scopes, and JSON schemas.
+//! Every operation a client can ask the daemon for: its names, who may ask, and what goes in and comes out.
+//! Adding one means a variant of [`ClientRequest`] and a row here, and a test holds the two together.
+
+use crate::limits::{Caller, Limits, refused};
+use crate::wire::{
+    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope,
+};
+use schemars::JsonSchema;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+use std::io;
+
+/// Who may ask. The daemon holds a request to it before anything is done, as only it knows whose spawns are
+/// whose; what follows from the limits of a running process is checked by the operation itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerPolicy {
+    Anyone,
+    /// A person. Everyone else is told this.
+    Owner(&'static str),
+    /// One who may start spawns.
+    MaySpawn,
+    /// Whoever the target is a spawn of, at any depth.
+    OwnSpawns,
+    /// The target itself too.
+    OwnSpawnsOrSelf,
+    /// Only the TUI that Meridian started, which the operation itself makes sure of.
+    ChatTui,
+}
+
+impl CallerPolicy {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Anyone => "anyone",
+            Self::Owner(_) => "owner",
+            Self::MaySpawn => "may_spawn",
+            Self::OwnSpawns => "own_spawns",
+            Self::OwnSpawnsOrSelf => "own_spawns_or_self",
+            Self::ChatTui => "chat_tui",
+        }
+    }
+
+    /// `is_own` says whether the target is a spawn of the caller's. A person's are all of them.
+    pub fn check(
+        self,
+        caller: &Caller,
+        target: Option<&str>,
+        is_own: impl FnOnce(&str) -> io::Result<bool>,
+    ) -> io::Result<()> {
+        let target = target.unwrap_or_default();
+        match self {
+            Self::Anyone | Self::ChatTui => Ok(()),
+            _ if caller.is_owner() => Ok(()),
+            Self::Owner(why) => Err(refused(why)),
+            Self::MaySpawn => caller.limits.as_ref().map_or(Ok(()), Limits::may_start),
+            Self::OwnSpawnsOrSelf if caller.name == target => Ok(()),
+            Self::OwnSpawns | Self::OwnSpawnsOrSelf => match is_own(target)? {
+                true => Ok(()),
+                false => Err(refused(format!("{target} isn't one of your spawns"))),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OperationSpec {
+    /// What it is called everywhere, and on the wire too.
+    pub name: &'static str,
+    /// What `op` is when this build asks. Older ones know those from before the registry by no other name.
+    pub wire_op: &'static str,
+    /// The words that ask for it on the command line. An internal one has none.
+    pub cli_command: Option<&'static str>,
+    /// Only Meridian's own programs ask for it.
+    pub internal: bool,
+    pub remote_scope: RemoteScope,
+    pub caller_policy: CallerPolicy,
+    /// Asking again without a request key does nothing more.
+    pub idempotent: bool,
+    /// The variants of [`ClientResponse`] that answer it, besides `error`.
+    answers: &'static [&'static str],
+}
+
+const fn asked_for_by(
+    cli_command: &'static str,
+    name: &'static str,
+    wire_op: &'static str,
+    answers: &'static [&'static str],
+) -> OperationSpec {
+    OperationSpec {
+        name,
+        wire_op,
+        cli_command: Some(cli_command),
+        internal: false,
+        remote_scope: RemoteScope::None,
+        caller_policy: CallerPolicy::Anyone,
+        idempotent: false,
+        answers,
+    }
+}
+
+const fn internal(
+    name: &'static str,
+    wire_op: &'static str,
+    answers: &'static [&'static str],
+) -> OperationSpec {
+    OperationSpec {
+        cli_command: None,
+        internal: true,
+        ..asked_for_by("", name, wire_op, answers)
+    }
+}
+
+const PERSON_STARTS_CHATS: CallerPolicy = CallerPolicy::Owner("only a person may start a chat");
+
+pub static OPERATIONS: &[OperationSpec] = &[
+    internal("daemon.ping", "ping", &["pong"]).repeatable(),
+    asked_for_by("daemon stop", "daemon.stop", "daemon_stop", &["stopping"])
+        .by(CallerPolicy::Owner("only a person may stop the daemon"))
+        .repeatable(),
+    asked_for_by("spawn", "spawn.create", "spawn", &["accepted"])
+        .by(CallerPolicy::MaySpawn)
+        .remotely(RemoteScope::Spawn),
+    asked_for_by("spawn show", "spawn.show", "show", &["thread"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    asked_for_by("spawn wait", "spawn.wait", "wait", &["waited"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    asked_for_by("spawn list", "spawn.list", "spawn.list", &["threads"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    asked_for_by("spawn cancel", "spawn.cancel", "cancel", &["done"])
+        .by(CallerPolicy::OwnSpawns)
+        .remotely(RemoteScope::Control)
+        .repeatable(),
+    asked_for_by("spawn done", "spawn.done", "done", &["done"])
+        .by(CallerPolicy::OwnSpawnsOrSelf)
+        .remotely(RemoteScope::Control),
+    // To one of the caller's own spawns it is more than a note, which needs `Control`.
+    asked_for_by("message", "thread.message", "message", &["accepted"]).remotely(RemoteScope::Note),
+    asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
+        .by(CallerPolicy::OwnSpawns)
+        .repeatable(),
+    asked_for_by("attach", "thread.answer", "answer", &["done"])
+        .by(CallerPolicy::OwnSpawns)
+        .remotely(RemoteScope::Control),
+    asked_for_by("attach", "thread.interrupt", "interrupt", &["done"])
+        .by(CallerPolicy::OwnSpawns)
+        .remotely(RemoteScope::Control),
+    asked_for_by("live", "thread.live", "thread.live", &["threads"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    internal("thread.list_summary", "thread.list_summary", &["threads"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    asked_for_by("chat", "chat.start", "chat_start", &["chat_launch"]).by(PERSON_STARTS_CHATS),
+    internal("chat.started", "chat_started", &["done"])
+        .by(PERSON_STARTS_CHATS)
+        .repeatable(),
+    internal("chat.exited", "chat_exited", &["chat_exited"])
+        .by(PERSON_STARTS_CHATS)
+        .repeatable(),
+    internal(
+        "chat.report_conversation",
+        "report_conversation",
+        &["conversation_reported"],
+    )
+    .by(CallerPolicy::ChatTui)
+    .repeatable(),
+    asked_for_by("work list", "work.list", "work.list", &["work"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    asked_for_by("standing", "standing.show", "standing.show", &["standing"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
+    asked_for_by(
+        "config reload",
+        "config.reload",
+        "config.reload",
+        &["config_reloaded"],
+    )
+    .repeatable(),
+    asked_for_by(
+        "config show",
+        "config.show",
+        "config.show",
+        &["config_shown"],
+    )
+    .repeatable(),
+    asked_for_by(
+        "config get",
+        "config.get",
+        "config.get",
+        &["config_setting"],
+    )
+    .repeatable(),
+    asked_for_by("schema", "schema.show", "schema.show", &["schemas"]).repeatable(),
+];
+
+/// By any of its names.
+pub fn lookup(name: &str) -> Option<&'static OperationSpec> {
+    OPERATIONS
+        .iter()
+        .find(|it| it.name == name || it.wire_op == name)
+}
+
+/// All of them, or the one with this name.
+pub fn describe(name: Option<&str>) -> Option<OperationSchemas> {
+    let operations = match name {
+        None => OPERATIONS.iter().map(OperationSpec::describe).collect(),
+        Some(name) => vec![lookup(name)?.describe()],
+    };
+    Some(OperationSchemas {
+        build: BUILD.to_owned(),
+        operations,
+    })
+}
+
+impl OperationSpec {
+    const fn by(self, caller_policy: CallerPolicy) -> Self {
+        Self {
+            caller_policy,
+            ..self
+        }
+    }
+
+    const fn remotely(self, remote_scope: RemoteScope) -> Self {
+        Self {
+            remote_scope,
+            ..self
+        }
+    }
+
+    const fn repeatable(self) -> Self {
+        Self {
+            idempotent: true,
+            ..self
+        }
+    }
+
+    pub fn input_schema(&self) -> Value {
+        variants_of::<ClientRequest>(|it| it["properties"]["op"]["const"] == self.wire_op)
+    }
+
+    pub fn output_schema(&self) -> Value {
+        variants_of::<ClientResponse>(|it| {
+            // One without fields is only its name.
+            let name = it["const"].as_str();
+            let fields = it["properties"].as_object();
+            let name = name.or_else(|| fields?.keys().next().map(String::as_str));
+            name.is_some_and(|name| self.answers.contains(&name) || name == "error")
+        })
+    }
+
+    fn describe(&self) -> OperationSchema {
+        OperationSchema {
+            name: self.name.to_owned(),
+            wire_op: self.wire_op.to_owned(),
+            cli_command: self.cli_command.map(str::to_owned),
+            internal: self.internal,
+            remote_scope: self.remote_scope,
+            caller_policy: self.caller_policy.name().to_owned(),
+            idempotent: self.idempotent,
+            input: self.input_schema(),
+            output: self.output_schema(),
+        }
+    }
+}
+
+/// The schema of an enum with only these of its variants, and the definitions that those use.
+fn variants_of<T: JsonSchema>(is_wanted: impl Fn(&Value) -> bool) -> Value {
+    let mut schema = schemars::schema_for!(T).to_value();
+    let definitions = schema["$defs"].take();
+    let Value::Array(variants) = schema["oneOf"].take() else {
+        return Value::Null;
+    };
+    // All that are only a name come as one.
+    let mut variants: Vec<_> = variants
+        .into_iter()
+        .flat_map(|variant| match variant["enum"].as_array() {
+            Some(names) => names.iter().map(|name| json!({ "const": name })).collect(),
+            None => vec![variant],
+        })
+        .collect();
+    variants.retain(is_wanted);
+    let mut schema = match variants.len() {
+        1 => variants.remove(0),
+        _ => json!({ "oneOf": variants }),
+    };
+    let mut used = BTreeSet::new();
+    let mut unread = vec![schema.clone()];
+    while let Some(part) = unread.pop() {
+        for name in references(&part) {
+            // Only the first time, as two may use each other.
+            if used.insert(name.clone()) {
+                unread.push(definitions[&name].clone());
+            }
+        }
+    }
+    if !used.is_empty() {
+        let used = used.into_iter().map(|name| {
+            let definition = definitions[&name].clone();
+            (name, definition)
+        });
+        schema["$defs"] = Value::Object(used.collect::<Map<_, _>>());
+    }
+    schema["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+    schema
+}
+
+fn references(schema: &Value) -> Vec<String> {
+    match schema {
+        Value::Object(fields) => {
+            let own = fields.get("$ref").and_then(Value::as_str);
+            let own = own.and_then(|it| it.strip_prefix("#/$defs/"));
+            let below = fields.values().flat_map(references);
+            own.map(str::to_owned).into_iter().chain(below).collect()
+        }
+        Value::Array(items) => items.iter().flat_map(references).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_but_the_internal_has_a_command() {
+        for spec in OPERATIONS {
+            assert_eq!(spec.cli_command.is_none(), spec.internal, "{}", spec.name);
+        }
+    }
+
+    /// Every variant of the request has its row and every row its variant, and each is read by both names
+    /// and says the same again.
+    #[test]
+    fn every_request_has_its_operation() {
+        let schema = schemars::schema_for!(ClientRequest).to_value();
+        let variants = schema["oneOf"].as_array().unwrap();
+        let ops = variants.iter().map(|it| &it["properties"]["op"]["const"]);
+        let mut ops: Vec<_> = ops.map(|it| it.as_str().unwrap()).collect();
+        let mut rows: Vec<_> = OPERATIONS.iter().map(|it| it.wire_op).collect();
+        ops.sort();
+        rows.sort();
+        assert_eq!(ops, rows);
+
+        let samples = json!([
+            {"op": "ping"},
+            {"op": "spawn", "prompt": "x", "args": [], "cwd": "/", "env": [], "harness": "claude"},
+            {"op": "chat_start", "args": [], "cwd": "/", "terminal": {"kind": "plain"}},
+            {"op": "chat_started", "handle": "c1", "proc_num": 1},
+            {"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": 0},
+            {"op": "report_conversation", "native_id": "x", "shown": true},
+            {"op": "show", "handle": "p1"},
+            {"op": "wait", "handle": "p1", "assignment": "x"},
+            {"op": "attach", "handle": "p1"},
+            {"op": "message", "handle": "p1", "text": "x", "may_join": true, "env": []},
+            {"op": "answer", "handle": "p1", "request_id": "x", "allow": true},
+            {"op": "interrupt", "handle": "p1"},
+            {"op": "cancel", "handle": "p1"},
+            {"op": "done", "handle": "p1"},
+            {"op": "daemon_stop"},
+            {"op": "thread.live"},
+            {"op": "spawn.list", "view": "active", "limit": 5},
+            {"op": "thread.list_summary", "global": true},
+            {"op": "work.list", "done": true},
+            {"op": "standing.show", "work": "x"},
+            {"op": "config.reload", "force": true},
+            {"op": "config.show", "all": true},
+            {"op": "config.get", "key": "x"},
+            {"op": "schema.show", "op_name": "x"},
+        ]);
+        let samples = samples.as_array().unwrap();
+        assert_eq!(samples.len(), OPERATIONS.len());
+        for sample in samples {
+            let mut sample = sample.clone();
+            let request: ClientRequest = serde_json::from_value(sample.clone()).unwrap();
+            let spec = lookup(request.wire_op()).unwrap();
+            assert_eq!(sample["op"], spec.wire_op);
+            let written = serde_json::to_value(&request).unwrap();
+            for (field, value) in sample.as_object().unwrap() {
+                assert_eq!(&written[field], value, "{}", spec.name);
+            }
+            sample["op"] = json!(spec.name);
+            let renamed: ClientRequest = serde_json::from_value(sample).unwrap();
+            assert_eq!(serde_json::to_value(renamed).unwrap(), written);
+            assert!(spec.input_schema().is_object(), "{}", spec.name);
+            let outputs = spec.output_schema()["oneOf"].as_array().map_or(1, Vec::len);
+            assert_eq!(outputs, spec.answers.len() + 1, "{}", spec.name);
+        }
+    }
+}

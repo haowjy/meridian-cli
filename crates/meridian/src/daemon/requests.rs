@@ -3,20 +3,26 @@
 //! between those checks and the journal.
 
 use super::index::ToolCall;
+use super::launch::{
+    Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,
+};
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::room::Room;
+use super::settings::Project;
 use super::state::{
     Conversation, Created, Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server,
     server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
+use super::views::Listing;
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Claim, Origin, PROXY_SECRET_VARIABLE, refused};
 use crate::platform::{ServerStream, client_pid};
+use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, random_uuid};
 use crate::wire::{
     Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
-    CommandKind, Cursor, SpawnRequest, Status, ThreadState, WaitEnd, now_ms,
+    CommandKind, Cursor, OperationSchemas, SpawnRequest, Status, ThreadState, WaitEnd, now_ms,
 };
 use meridian_engine::adapter::{
     HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui, refuses_message,
@@ -31,16 +37,19 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::task::{spawn_local, yield_now};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
 const LONGEST_MESSAGE: usize = 3 << 20;
 
 /// Who asks, and the key that makes asking again safe.
-struct Asked {
-    origin: Origin,
+pub struct Asked {
+    pub origin: Origin,
     /// As of the last wait.
-    caller: Caller,
+    pub caller: Caller,
+    /// What is asked for, and of which thread.
+    operation: &'static OperationSpec,
+    target: Option<String>,
     key: Option<String>,
     input_hash: String,
 }
@@ -75,6 +84,7 @@ struct Takeover {
     program: Option<PathBuf>,
     args: Vec<String>,
     model: Option<String>,
+    work: Option<String>,
 }
 
 /// Of the request without its environment, which may be secret and may differ when it is repeated.
@@ -86,7 +96,7 @@ fn input_hash(request: &ClientRequest) -> io::Result<String> {
     Ok(hash(request.to_string()))
 }
 
-fn invalid(problem: impl Into<String>) -> io::Error {
+pub fn invalid(problem: impl Into<String>) -> io::Error {
     error(io::ErrorKind::InvalidInput, problem)
 }
 
@@ -107,8 +117,18 @@ fn depends_on(request: &ClientRequest) -> Option<&str> {
         | ClientRequest::ChatExited { .. }
         | ClientRequest::ReportConversation { .. }
         | ClientRequest::Cancel { .. }
+        // About none, or about all as they were last indexed.
         | ClientRequest::Ping
-        | ClientRequest::DaemonStop => None,
+        | ClientRequest::DaemonStop
+        | ClientRequest::Live { .. }
+        | ClientRequest::SpawnList { .. }
+        | ClientRequest::ThreadListSummary { .. }
+        | ClientRequest::WorkList { .. }
+        | ClientRequest::Standing { .. }
+        | ClientRequest::ConfigReload { .. }
+        | ClientRequest::ConfigShow { .. }
+        | ClientRequest::ConfigGet { .. }
+        | ClientRequest::Schema { .. } => None,
     }
 }
 
@@ -116,7 +136,7 @@ impl Daemon {
     pub async fn serve_client(
         self: Rc<Self>,
         mut connection: Connection<ServerStream>,
-        hello: ClientHello,
+        mut hello: ClientHello,
     ) -> io::Result<()> {
         if let ClientRequest::ReportConversation {
             native_id,
@@ -136,16 +156,22 @@ impl Daemon {
             Ok(caller) => Asked {
                 origin: hello.origin,
                 caller,
+                operation: lookup(hello.request.wire_op()).expect("every request has a row"),
+                target: None,
                 key: hello.key,
                 input_hash: input_hash(&hello.request)?,
             },
             Err(error) => return connection.send(&refusal(&error)).await,
         };
-        let response = match hello.request {
-            ClientRequest::DaemonStop if !asked.caller.is_owner() => {
-                Err(refused("only a person may stop the daemon"))
+        // Whatever Python Meridian called a thread still means it.
+        if let Some(target) = hello.request.target_mut() {
+            if let Some(handle) = self.index.resolve_handle(target)? {
+                *target = handle;
             }
-            ClientRequest::DaemonStop => {
+            asked.target = Some(target.clone());
+        }
+        let response = match hello.request {
+            ClientRequest::DaemonStop if self.permit(&asked).is_ok() => {
                 connection.send(&ClientResponse::Stopping).await?;
                 self.stop.notify_one();
                 // The caller sees the connection close when this daemon has stopped.
@@ -166,13 +192,40 @@ impl Daemon {
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             },
         };
-        let response = response.unwrap_or_else(|error| refusal(&error));
+        let response = response.unwrap_or_else(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                self.note_refusal(&asked, &error);
+            }
+            refusal(&error)
+        });
         match connection.send(&response).await {
             // Said rather than broken off, or the client would ask again and again.
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
                 connection.send(&refusal(&error)).await
             }
             sent => sent,
+        }
+    }
+
+    /// Whether the caller may ask for this at all, by the registry. Nothing may `await` between this and what
+    /// it allows.
+    fn permit(&self, asked: &Asked) -> io::Result<()> {
+        let is_own = |handle: &str| self.is_below(handle, &asked.caller.name);
+        let policy = asked.operation.caller_policy;
+        policy.check(&asked.caller, asked.target.as_deref(), is_own)
+    }
+
+    /// In the journal of the thread that asked, for its person to see.
+    fn note_refusal(&self, asked: &Asked, why: &io::Error) {
+        let caller = self.threads.borrow().get(&asked.caller.name).cloned();
+        let Some(caller) = caller else {
+            return;
+        };
+        let target = asked.target.as_deref();
+        let mut caller = caller.borrow_mut();
+        let noted = caller.refuse(asked.operation.name, target, &why.to_string());
+        if let Err(error) = noted {
+            eprintln!("can't write {}'s journal: {error}", caller.handle);
         }
     }
 
@@ -217,7 +270,7 @@ impl Daemon {
     }
 
     /// The thread and the number of the running process that a token was given to.
-    fn token_process(&self, token: &str) -> io::Result<(Shared, u32)> {
+    pub fn token_process(&self, token: &str) -> io::Result<(Shared, u32)> {
         let unknown = || refused("this session's token isn't one of this Meridian's");
         let (handle, proc_num) = self.key.read_token(token).ok_or_else(unknown)?;
         let thread = self.threads.borrow().get(&handle).cloned();
@@ -420,7 +473,7 @@ impl Daemon {
                     native_id,
                 }
             }
-            None => self.conversation(native_id.to_owned(), recipe)?,
+            None => self.conversation(thread, native_id.to_owned(), recipe)?,
         };
         let handle = conversation.thread.clone();
         match (shown && !is_shown, is_held) {
@@ -432,7 +485,12 @@ impl Daemon {
     }
 
     /// The thread of a conversation that a TUI with this recipe is in: a new one, unless it has one.
-    fn conversation(&self, native_id: String, mut recipe: Recipe) -> io::Result<Conversation> {
+    fn conversation(
+        &self,
+        shown_by: &Thread,
+        native_id: String,
+        mut recipe: Recipe,
+    ) -> io::Result<Conversation> {
         let found = self
             .index
             .find_by_native(recipe.harness.name(), &native_id)?;
@@ -440,13 +498,19 @@ impl Daemon {
             let thread = found.handle;
             return Ok(Conversation { thread, native_id });
         }
-        let mut thread = self.next_thread(super::PROJECT, 'c');
+        // Its program works there, so it is in the same project.
+        let beside = &shown_by.state;
+        let mut thread = self.next_thread(&beside.project, 'c')?;
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
-        let project = super::PROJECT.to_owned();
+        let project = beside.project.clone();
         let created = Created::new(handle.clone(), project, recipe.limits.clone());
         let created = Fact::ThreadCreated(Box::new(Created {
             recipe: Some(recipe),
+            project_shared: beside.project_shared,
+            project_root: beside.project_root.clone(),
+            task_dir: beside.task_dir.clone(),
+            asked_by: beside.asked_by.clone(),
             ..created
         }));
         let event = HarnessEvent::NativeBound {
@@ -501,20 +565,9 @@ impl Daemon {
                 "a message may have 3 MiB at most. Put it in a file and name that",
             ));
         }
-        if matches!(
-            request,
-            ClientRequest::ChatStart(_)
-                | ClientRequest::ChatStarted { .. }
-                | ClientRequest::ChatExited { .. }
-        ) && !asked.caller.is_owner()
-        {
-            return Err(refused("only a person may start a chat"));
-        }
+        self.permit(asked)?;
         match request {
-            ClientRequest::ChatStart(request) => {
-                let launch = self.start_chat(asked, request)?;
-                self.complete(launch).await
-            }
+            ClientRequest::ChatStart(request) => self.chat(asked, request).await,
             ClientRequest::ChatStarted { handle, .. } => {
                 self.thread(&handle)?.borrow().wake();
                 Ok(ClientResponse::Done)
@@ -526,7 +579,7 @@ impl Daemon {
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
             ClientRequest::Spawn(request) => match request.resume.clone() {
-                None => self.spawn(asked, request),
+                None => self.new_spawn(asked, request).await,
                 Some(handle) => {
                     let delivery = Delivery {
                         text: request.prompt,
@@ -536,6 +589,7 @@ impl Daemon {
                             program: request.program,
                             args: request.args,
                             model: request.model,
+                            work: request.work,
                         }),
                     };
                     self.converse(asked, &handle, delivery).await
@@ -599,7 +653,6 @@ impl Daemon {
             }
             ClientRequest::Interrupt { handle } => self.interrupt(asked, &handle),
             ClientRequest::Cancel { handle } => {
-                self.must_be_own(&asked.caller, &handle)?;
                 if self.thread(&handle)?.borrow().state.is_chat() {
                     return Err(invalid(format!(
                         "{handle} is a person's chat, which they end in its terminal"
@@ -613,6 +666,68 @@ impl Daemon {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
             }),
+            ClientRequest::Live {
+                project,
+                project_root,
+                global,
+                // All there is so far is this machine's, with everything that is known of it.
+                local: _,
+                details: _,
+            } => {
+                let scope = self.scope(project, project_root, global)?;
+                Ok(ClientResponse::Threads(self.list_live(scope)?))
+            }
+            ClientRequest::ThreadListSummary { project, global } => {
+                let scope = self.scope(project, None, global)?;
+                Ok(ClientResponse::Threads(self.list_live(scope)?))
+            }
+            ClientRequest::SpawnList {
+                project,
+                project_root,
+                view,
+                limit,
+                global,
+                work,
+                status,
+            } => {
+                let scope = self.scope(project, project_root, global)?;
+                let listing = Listing {
+                    view,
+                    limit,
+                    global,
+                    work,
+                    status,
+                };
+                let threads = self.list_spawns(scope, listing)?;
+                Ok(ClientResponse::Threads(threads))
+            }
+            ClientRequest::WorkList { project_root, done } => {
+                let list = self.list_work(asked, project_root, done).await?;
+                Ok(ClientResponse::Work(list))
+            }
+            ClientRequest::Standing { project_root, work } => {
+                let orders = self.standing(asked, project_root, work).await?;
+                Ok(ClientResponse::Standing(orders))
+            }
+            ClientRequest::ConfigReload {
+                project_root,
+                force,
+                dry_run,
+            } => {
+                self.reload_configuration(asked, project_root, force, dry_run)
+                    .await
+            }
+            ClientRequest::ConfigShow { project_root, all } => {
+                let shown = self.show_configuration(&asked.caller, project_root, all)?;
+                Ok(ClientResponse::ConfigShown(shown))
+            }
+            ClientRequest::ConfigGet { project_root, key } => {
+                let setting = self.show_setting(&asked.caller, project_root, &key)?;
+                Ok(ClientResponse::ConfigSetting(setting))
+            }
+            ClientRequest::Schema { op_name } => {
+                Ok(ClientResponse::Schemas(schemas(op_name.as_deref())?))
+            }
             ClientRequest::Attach { .. }
             | ClientRequest::DaemonStop
             | ClientRequest::ReportConversation { .. } => {
@@ -686,36 +801,81 @@ impl Daemon {
         Ok(caller.is_owner() || self.is_below(handle, &caller.name)?)
     }
 
-    fn must_be_own(&self, caller: &Caller, handle: &str) -> io::Result<()> {
-        match self.is_own(caller, handle)? {
-            true => Ok(()),
-            false => Err(refused(format!("{handle} isn't one of your spawns"))),
-        }
-    }
-
-    /// A running spawn of the caller's, within the caller's limits.
+    /// A running thread, within the caller's limits.
     fn controlled(&self, asked: &Asked, handle: &str) -> io::Result<Shared> {
-        let thread = self.may_attach(&asked.caller, handle)?;
+        let thread = self.thread(handle)?;
+        may_control(&asked.caller, &thread)?;
         if thread.borrow().state.process.ended.is_some() {
             return Err(invalid(format!("{handle} isn't running")));
         }
         Ok(thread)
     }
 
-    fn may_attach(&self, caller: &Caller, handle: &str) -> io::Result<Shared> {
-        let thread = self.thread(handle)?;
-        self.must_be_own(caller, handle)?;
-        may_control(caller, &thread)?;
-        Ok(thread)
+    async fn new_spawn(
+        self: &Rc<Self>,
+        asked: &mut Asked,
+        mut request: SpawnRequest,
+    ) -> io::Result<ClientResponse> {
+        let project = self.project_at(&request.cwd)?;
+        // Before Mars runs anywhere.
+        let max_depth = project.config.effective_config.spawn.max_depth;
+        let (cwd, _) = asked.caller.child_limits(&request.cwd, max_depth)?;
+        let mut profile = None;
+        if let Some(agent) = request.agent.take() {
+            if request.system_prompt.is_some() {
+                return Err(invalid("an agent brings its own instructions"));
+            }
+            let wanted = Wanted {
+                agent,
+                harness: request.harness,
+                model: request.model.take(),
+                mode: LaunchMode::Contained,
+            };
+            profile = Some(self.profile(&project, &cwd, wanted, &request.env).await?);
+            asked.caller = self.identify(&asked.origin)?;
+            if let Some(answer) = self.repeated(asked)? {
+                return Ok(answer);
+            }
+        }
+        self.spawn(asked, request, &project, profile)
     }
 
-    fn spawn(self: &Rc<Self>, asked: &Asked, request: SpawnRequest) -> io::Result<ClientResponse> {
-        let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
+    fn spawn(
+        self: &Rc<Self>,
+        asked: &Asked,
+        request: SpawnRequest,
+        project: &Project,
+        profile: Option<Profile>,
+    ) -> io::Result<ClientResponse> {
+        let config = &project.config.effective_config;
+        let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
+        let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+        check_headless(config, harness)?;
         must_be_takeable(harness, &request.prompt)?;
-        let (cwd, limits) = asked.caller.child_limits(&request.cwd)?;
-        let thread = self.next_thread(super::PROJECT, 'p');
-        let system_prompt = request.system_prompt.map(|text| thread.keep_input(&text));
-        let system_prompt_hash = system_prompt.transpose()?;
+        if let Some(text) = &request.description {
+            check_description(text)?;
+        }
+        let work = self.work_of(asked, request.work)?;
+        let (cwd, limits) = asked
+            .caller
+            .child_limits(&request.cwd, config.spawn.max_depth)?;
+        let mut recipe = Recipe {
+            program: request.program,
+            args: request.args,
+            model: request.model,
+            ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+        };
+        if let Some(profile) = &profile {
+            recipe.limits = profile.narrow(recipe.limits)?;
+        }
+        let thread = self.next_thread(&project.id, 'p')?;
+        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
+        if let Some(profile) = profile {
+            profile.apply(&mut recipe, &thread)?;
+        }
+        if let Some(text) = request.system_prompt {
+            recipe.system_prompt_hash = Some(thread.keep_input(&text)?);
+        }
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
@@ -725,22 +885,22 @@ impl Daemon {
             assignment: attempt.2.clone(),
             joined: false,
             note: false,
+            warnings,
         };
         let response = ClientResponse::Accepted(accepted);
-        let project = super::PROJECT.to_owned();
         let created = Created {
             parent: asked.caller.parent_name(),
-            ..Created::new(handle.clone(), project, limits.clone())
+            task_dir: Some(recipe.cwd.clone()),
+            cwd: Some(recipe.cwd.clone()),
+            agent: recipe.agent.clone(),
+            work,
+            description: request.description.filter(|it| !it.is_empty()),
+            asked_by: Some(self.caller_record(asked)),
+            ..project.created(handle.clone(), recipe.limits.clone())
         };
         let start = Start {
             facts: vec![Fact::ThreadCreated(Box::new(created))],
-            recipe: Recipe {
-                program: request.program,
-                args: request.args,
-                model: request.model,
-                system_prompt_hash,
-                ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
-            },
+            recipe,
             message: Message::new(
                 attempt.2.clone(),
                 asked.caller.name.clone(),
@@ -757,37 +917,87 @@ impl Daemon {
         Ok(response)
     }
 
+    /// A chat's launch, once its profile and the server behind its TUI are there.
+    async fn chat(
+        self: &Rc<Self>,
+        asked: &mut Asked,
+        mut request: ChatStartRequest,
+    ) -> io::Result<ClientResponse> {
+        let (project, profile) = match request.resume.clone() {
+            None => {
+                let project = self.project_at(&request.cwd)?;
+                let profile = match request.agent.take() {
+                    None => None,
+                    Some(agent) => {
+                        let wanted = Wanted {
+                            agent,
+                            harness: request.harness,
+                            model: request.model.take(),
+                            mode: LaunchMode::NativeTui,
+                        };
+                        let cwd = request.cwd.clone();
+                        Some(self.profile(&project, &cwd, wanted, &request.env).await?)
+                    }
+                };
+                (project, profile)
+            }
+            Some(handle) => {
+                let thread = self.thread(&handle)?;
+                let root = thread.borrow().state.project_root.clone();
+                let project = self.project_at(root.as_deref().unwrap_or(&request.cwd))?;
+                let model = request.model.as_deref();
+                let profile = self.profile_again(&thread, model, &request.env).await?;
+                (project, profile)
+            }
+        };
+        if profile.is_some() {
+            if request.resume.is_some() {
+                self.catch_up_chats().await?;
+            }
+            asked.caller = self.identify(&asked.origin)?;
+            match self.repeated(asked)? {
+                Some(ClientResponse::ChatLaunch(launch)) => return self.complete(launch).await,
+                Some(answer) => return Ok(answer),
+                None => {}
+            }
+        }
+        let launch = self.start_chat(asked, request, &project, profile)?;
+        self.complete(launch).await
+    }
+
     /// Journal a process that the client then starts, as nobody but it can: the CLI needs its terminal. The
     /// server behind it, if it has one, is started here.
     fn start_chat(
         self: &Rc<Self>,
         asked: &Asked,
         request: ChatStartRequest,
+        project: &Project,
+        profile: Option<Profile>,
     ) -> io::Result<ChatLaunch> {
-        let mut created = None;
+        let max_depth = project.config.effective_config.spawn.max_depth;
         let (native_id, mut recipe) = match &request.resume {
-            Some(handle) => self.continued_chat(asked, handle, request.begin_again)?,
+            Some(handle) => self.continued_chat(asked, handle, request.begin_again, max_depth)?,
             None => {
-                let (cwd, limits) = asked.caller.chat_limits(&request.cwd)?;
-                created = Some(limits.clone());
-                let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
+                let (cwd, limits) = asked.caller.chat_limits(&request.cwd, max_depth)?;
+                let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
+                let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
                 let recipe = Recipe::new(harness, LaunchMode::NativeTui, cwd, limits);
                 let is_named_here = !capabilities(harness).tui_has_server;
                 (is_named_here.then(random_uuid).transpose()?, recipe)
             }
         };
         recipe.program = request.program.or(recipe.program);
-        recipe.model = request.model.or(recipe.model);
         if !request.args.is_empty() {
             recipe.args = request.args;
         }
         recipe.terminal = Some(request.terminal);
-        let plan = self.plan_chat(&recipe, native_id.as_deref(), None)?;
-
         let thread = match &request.resume {
             Some(handle) => self.thread(handle)?,
-            None => Rc::new(RefCell::new(self.next_thread(super::PROJECT, 'c'))),
+            None => Rc::new(RefCell::new(self.next_thread(&project.id, 'c')?)),
         };
+        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
+        change_model(&mut recipe, request.model, profile, &thread.borrow())?;
+        let plan = self.plan_chat(&thread.borrow(), &recipe, native_id.as_deref(), None)?;
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let process = ProcessState::new(proc_num, attempt_id.clone(), recipe.clone());
@@ -804,6 +1014,7 @@ impl Daemon {
             args: plan.args,
             env_remove: plan.env_remove,
             cwd: recipe.cwd.clone(),
+            warnings,
         };
         let server = match has_server {
             true => {
@@ -814,8 +1025,14 @@ impl Daemon {
         };
         let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
         let mut facts = Vec::new();
-        if let Some(limits) = created {
-            let created = Created::new(handle.clone(), super::PROJECT.to_owned(), limits);
+        if request.resume.is_none() {
+            let created = Created {
+                task_dir: Some(recipe.cwd.clone()),
+                cwd: Some(recipe.cwd.clone()),
+                agent: recipe.agent.clone(),
+                asked_by: Some(self.caller_record(asked)),
+                ..project.created(handle.clone(), recipe.limits.clone())
+            };
             facts.push(Fact::ThreadCreated(Box::new(created)));
             // The CLI is told it, so it is known from the start.
             let bound = native_id.map(|native_id| HarnessEvent::NativeBound { native_id });
@@ -841,20 +1058,28 @@ impl Daemon {
 
     fn plan_chat(
         &self,
+        thread: &Thread,
         recipe: &Recipe,
         native_id: Option<&str>,
         server: Option<TuiServer>,
     ) -> io::Result<TuiPlan> {
         let meridian = self.image.path.to_str();
         let meridian = meridian.ok_or_else(|| invalid("this program's path isn't UTF-8"))?;
+        let instructions = recipe.system_prompt_hash.as_ref();
+        let instructions = instructions.map(|hash| {
+            let file = thread.input_path(hash);
+            tui_instructions(recipe.harness, &file)
+        });
+        let mut passed = instructions.transpose()?.unwrap_or_default();
+        passed.extend_from_slice(&recipe.args);
         let plan = plan_tui(&TuiRequest {
             kind: recipe.harness,
             native_id,
             is_resume: recipe.resume.is_some(),
-            model: recipe.model.as_deref(),
+            model: recipe.model_there(),
             meridian,
             server,
-            passed: &recipe.args,
+            passed: &passed,
         });
         plan.map_err(invalid)
     }
@@ -863,6 +1088,10 @@ impl Daemon {
     async fn complete(&self, mut launch: ChatLaunch) -> io::Result<ClientResponse> {
         let thread = self.thread(&launch.handle)?;
         let changed = thread.borrow().changed.clone();
+        let root = thread.borrow().state.project_root.clone();
+        let config = self.configuration(root.as_deref())?;
+        let limit = config.effective_config.timeouts.startup_seconds;
+        let start_by = Instant::now() + Duration::from_secs(limit);
         loop {
             let change = changed.notified();
             {
@@ -888,14 +1117,20 @@ impl Daemon {
                             secret_variable: PROXY_SECRET_VARIABLE,
                         };
                         let native_id = recipe.resume.as_deref();
-                        launch.args = self.plan_chat(recipe, native_id, Some(server))?.args;
+                        launch.args = self
+                            .plan_chat(&thread, recipe, native_id, Some(server))?
+                            .args;
                         let secret = self.key.proxy_secret(&launch.handle, launch.proc_num);
                         launch.proxy_secret = Some(secret);
                         break;
                     }
                 }
             }
-            change.await;
+            let left = start_by.saturating_duration_since(Instant::now());
+            timeout(left, change).await.map_err(|_| {
+                let problem = format!("the server behind the TUI wasn't ready in {limit} seconds");
+                error(io::ErrorKind::TimedOut, problem)
+            })?;
         }
         launch.token = self.key.token(&launch.handle, launch.proc_num);
         Ok(ClientResponse::ChatLaunch(launch))
@@ -908,6 +1143,7 @@ impl Daemon {
         asked: &Asked,
         handle: &str,
         begin_again: bool,
+        max_depth: u32,
     ) -> io::Result<(Option<String>, Recipe)> {
         let thread = self.thread(handle)?;
         let thread = thread.borrow();
@@ -923,9 +1159,12 @@ impl Daemon {
         // Absent when its TUI never got as far as one, where the harness names it.
         let native_id = state.native_id.clone();
         let mut recipe = recipe.clone();
-        (recipe.cwd, recipe.limits) = asked.caller.waking_limits(granted, &recipe.cwd, false)?;
+        (recipe.cwd, recipe.limits) =
+            asked
+                .caller
+                .waking_limits(granted, &recipe.cwd, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| !begin_again);
-        recipe.model = state.model.clone();
+        follow_model(&mut recipe, state.model.clone());
         Ok((native_id, recipe))
     }
 
@@ -1027,6 +1266,7 @@ impl Daemon {
                         assignment: assignment.unwrap_or_default(),
                         joined: true,
                         note,
+                        warnings: Vec::new(),
                     });
                     let message = Message::new(
                         id,
@@ -1051,6 +1291,9 @@ impl Daemon {
         let proc_num = thread.borrow().state.process.proc_num;
         // Looked at again now: some may have ended since, and it is what the agent is told.
         let leftovers = self.leftovers(&thread).await?;
+        let model = delivery.takeover.as_ref().and_then(|it| it.model.clone());
+        let profile = self.profile_again(&thread, model.as_deref(), &delivery.env);
+        let profile = profile.await?;
         asked.caller = self.identify(&asked.origin)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
@@ -1058,7 +1301,7 @@ impl Daemon {
         if thread.borrow().state.process.proc_num != proc_num {
             return Err(invalid(format!("{handle} was just woken by someone else")));
         }
-        self.wake(asked, thread, delivery, &leftovers)
+        self.wake(asked, thread, delivery, profile, &leftovers)
     }
 
     /// Start an ended thread's CLI again.
@@ -1067,6 +1310,7 @@ impl Daemon {
         asked: &Asked,
         thread: Shared,
         delivery: Delivery,
+        profile: Option<Profile>,
         leftovers: &ProcessEnd,
     ) -> io::Result<ClientResponse> {
         let takeover = delivery.takeover.is_some();
@@ -1074,6 +1318,9 @@ impl Daemon {
         let handle = &thread.borrow().handle.clone();
         self.must_be_free(handle)?;
         let note = !takeover && !self.is_own(caller, handle)?;
+        let root = thread.borrow().state.project_root.clone();
+        let config = self.configuration(root.as_deref())?;
+        let config = &config.effective_config;
         let mut recipe = {
             let thread = thread.borrow();
             let state = &thread.state;
@@ -1101,18 +1348,30 @@ impl Daemon {
                 .clone()
                 .ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
-            (recipe.cwd, recipe.limits) = caller.waking_limits(granted, &recipe.cwd, note)?;
+            check_headless(config, recipe.harness)?;
+            (recipe.cwd, recipe.limits) =
+                caller.waking_limits(granted, &recipe.cwd, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
-            recipe.model = state.model.clone();
+            follow_model(&mut recipe, state.model.clone());
             recipe
         };
+        let parent = caller.parent_name();
+        let mut facts = Vec::new();
+        let mut model = None;
         if let Some(changes) = delivery.takeover {
+            facts.push(Fact::ThreadAdopted { parent });
+            if changes.work.is_some() {
+                let work = self.work_of(asked, changes.work)?;
+                facts.push(Fact::WorkChanged { work });
+            }
             recipe.program = changes.program.or(recipe.program);
-            recipe.model = changes.model.or(recipe.model);
+            model = changes.model;
             if !changes.args.is_empty() {
                 recipe.args = changes.args;
             }
         }
+        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
+        change_model(&mut recipe, model, profile, &thread.borrow())?;
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
@@ -1120,18 +1379,15 @@ impl Daemon {
             assignment: attempt.2.clone(),
             joined: false,
             note,
+            warnings,
         });
-        let parent = caller.parent_name();
         let notice = [
             thread.borrow().notice(leftovers)?,
             note.then(|| caller.introduction()),
         ];
         let notice: Vec<_> = notice.into_iter().flatten().collect();
         let start = Start {
-            facts: match takeover {
-                true => vec![Fact::ThreadAdopted { parent }],
-                false => Vec::new(),
-            },
+            facts,
             recipe,
             message: Message::new(
                 attempt.2.clone(),
@@ -1196,9 +1452,6 @@ impl Daemon {
 
     /// `spawn done`: a thread may say it of itself.
     fn waive(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
-        if asked.caller.name != handle {
-            self.must_be_own(&asked.caller, handle)?;
-        }
         let thread = self.thread(handle)?;
         may_control(&asked.caller, &thread)?;
         if thread.borrow().state.open_assignment().is_none() {
@@ -1266,7 +1519,9 @@ impl Daemon {
         connection: &mut Connection<ServerStream>,
     ) -> io::Result<()> {
         self.caught_up(asked, handle).await?;
-        let thread = self.may_attach(&asked.caller, handle)?;
+        let thread = self.thread(handle)?;
+        self.permit(asked)?;
+        may_control(&asked.caller, &thread)?;
         self.follow(&thread, after, connection).await
     }
 
@@ -1351,6 +1606,40 @@ impl Daemon {
             }
         }
     }
+}
+
+/// The model as last heard of. What its harness calls another one, nobody has said.
+fn follow_model(recipe: &mut Recipe, model: Option<String>) {
+    if recipe.model != model {
+        recipe.model = model;
+        recipe.harness_model = None;
+    }
+}
+
+/// Go on by a new profile, or with another model where the thread has none. A model by another of its names
+/// changes nothing.
+fn change_model(
+    recipe: &mut Recipe,
+    model: Option<String>,
+    profile: Option<Profile>,
+    thread: &Thread,
+) -> io::Result<()> {
+    if let Some(profile) = profile {
+        recipe.limits = profile.narrow(recipe.limits.clone())?;
+        return profile.apply(recipe, thread);
+    }
+    if let Some(model) = model.filter(|it| !is_model_of(recipe, it)) {
+        recipe.model = Some(model);
+        recipe.harness_model = None;
+    }
+    Ok(())
+}
+
+fn schemas(name: Option<&str>) -> io::Result<OperationSchemas> {
+    crate::registry::describe(name).ok_or_else(|| {
+        let problem = format!("there is no operation {}", name.unwrap_or_default());
+        error(io::ErrorKind::NotFound, problem)
+    })
 }
 
 /// What a watcher is told of when it changes. The lines say the rest.

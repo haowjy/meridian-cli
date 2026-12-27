@@ -4,6 +4,7 @@
 
 use super::state::RequestRecord;
 use crate::platform;
+use crate::wire::SpawnView;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::fs;
 use std::io;
@@ -154,7 +155,6 @@ pub struct Summary<'a> {
 }
 
 /// A thread in a list.
-#[allow(dead_code, reason = "for the list commands, which come next")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadRow {
     pub handle: String,
@@ -191,27 +191,13 @@ pub struct ThreadRow {
     pub terminal_label: Option<String>,
 }
 
-#[allow(dead_code, reason = "for the list commands, which come next")]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SpawnView {
-    /// Whatever their status, and only the last [`RECENT`] unless a limit says otherwise.
-    #[default]
-    Recent,
-    /// Those that may still change by themselves.
-    Active,
-    All,
-}
-
-const RECENT: usize = 20;
-
-#[allow(dead_code, reason = "for the list commands, which come next")]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct SpawnListFilter<'a> {
     pub project: Option<&'a str>,
     pub view: SpawnView,
     pub status: Option<&'a str>,
     pub work: Option<&'a str>,
-    pub limit: Option<usize>,
+    pub limit: usize,
 }
 
 /// Those of earlier versions, which nothing reads any more. Only once this version's is ready.
@@ -505,7 +491,6 @@ impl Index {
 }
 
 /// Lists, from the index alone: none reads a journal. The latest come first.
-#[allow(dead_code, reason = "for the list commands, which come next")]
 impl Index {
     fn row(row: &Row) -> rusqlite::Result<ThreadRow> {
         Ok(ThreadRow {
@@ -575,7 +560,8 @@ impl Index {
         self.list(&conditions, values, None)
     }
 
-    pub fn list_spawns(&self, filter: SpawnListFilter) -> io::Result<Vec<ThreadRow>> {
+    /// Also says how many there are without the limit.
+    pub fn list_spawns(&self, filter: SpawnListFilter) -> io::Result<(Vec<ThreadRow>, usize)> {
         let mut conditions = vec!["kind = 'spawn'"];
         let mut values: Vec<&dyn ToSql> = Vec::new();
         if filter.view == SpawnView::Active {
@@ -592,8 +578,18 @@ impl Index {
                 values.push(value);
             }
         }
-        let recent = (filter.view == SpawnView::Recent).then_some(RECENT);
-        self.list(&conditions, values, filter.limit.or(recent))
+        let rows = self.list(&conditions, values.clone(), Some(filter.limit))?;
+        if rows.len() < filter.limit {
+            let count = rows.len();
+            return Ok((rows, count));
+        }
+        let query = format!(
+            "SELECT count(*) FROM listed WHERE {}",
+            conditions.join(" AND ")
+        );
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let count = query.query_row(params_from_iter(values), |row| row.get(0));
+        Ok((rows, count.map_err(failed)?))
     }
 
     /// The spawns for which [`State::is_warm_or_live`](super::state::State::is_warm_or_live) holds.

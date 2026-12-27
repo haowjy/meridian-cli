@@ -54,7 +54,14 @@ pub struct Recipe {
     pub harness: HarnessKind,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
+    /// By the name that is the same in every harness.
     pub model: Option<String>,
+    /// What the harness itself calls it, where that is another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_model: Option<String>,
+    /// The model that was asked for, when the agent's own wasn't to be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
     pub cwd: PathBuf,
     pub limits: Limits,
     /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
@@ -81,6 +88,11 @@ pub struct Recipe {
 }
 
 impl Recipe {
+    /// What to tell the harness.
+    pub fn model_there(&self) -> Option<&str> {
+        self.harness_model.as_deref().or(self.model.as_deref())
+    }
+
     /// Everything else is left to the harness.
     pub fn new(harness: HarnessKind, mode: LaunchMode, cwd: PathBuf, limits: Limits) -> Self {
         Self {
@@ -88,6 +100,8 @@ impl Recipe {
             program: None,
             args: Vec::new(),
             model: None,
+            harness_model: None,
+            model_override: None,
             cwd,
             limits,
             system_prompt_hash: None,

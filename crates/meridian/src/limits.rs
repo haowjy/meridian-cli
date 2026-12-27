@@ -16,8 +16,8 @@ pub const TOKEN_VARIABLE: &str = "MERIDIAN_NEXT_TOKEN";
 /// a file, and what the agent runs could open the server with it.
 pub const PROXY_SECRET_VARIABLE: &str = "MERIDIAN_NEXT_PROXY_SECRET";
 const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
-/// How many spawns deep a person's own can go, as in Python Meridian.
-const MAX_DEPTH: u32 = 3;
+/// How many spawns deep a person's own go in Python Meridian, unless its session says otherwise.
+const PYTHON_MAX_DEPTH: u32 = 3;
 
 pub fn refused(message: impl Into<String>) -> io::Error {
     error(io::ErrorKind::PermissionDenied, message)
@@ -45,7 +45,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    fn may_start(&self) -> io::Result<()> {
+    pub fn may_start(&self) -> io::Result<()> {
         if !self.may_spawn {
             return Err(refused("this session may not spawn"));
         }
@@ -74,6 +74,12 @@ impl Limits {
             workspace: workspace.clone(),
             sandbox: self.sandbox.min(other.sandbox),
         })
+    }
+
+    /// Also kept to what the agent's own profile gives it.
+    pub fn in_sandbox(mut self, sandbox: Sandbox) -> io::Result<Self> {
+        self.sandbox = self.sandbox.min(sandbox);
+        self.enforceable()
     }
 
     /// No adapter can yet be shown to hold its CLI to a sandbox.
@@ -208,7 +214,7 @@ impl PythonCaller {
             None => Ok(None),
         };
         let depth: u32 = number("_MERIDIAN_DEPTH")?.unwrap_or(0);
-        let deepest = number("_MERIDIAN_CALLER_MAX_DEPTH")?.unwrap_or(MAX_DEPTH);
+        let deepest = number("_MERIDIAN_CALLER_MAX_DEPTH")?.unwrap_or(PYTHON_MAX_DEPTH);
         // It was given both, and may work in either.
         let given = ["MERIDIAN_TASK_DIR", "MERIDIAN_PROJECT_DIR"];
         let given: Vec<PathBuf> = given
@@ -236,7 +242,7 @@ impl PythonCaller {
             id: id.ok_or_else(|| unreadable("identity"))?,
             limits: Limits {
                 may_spawn: !refuses,
-                remaining_depth: deepest.min(MAX_DEPTH).saturating_sub(depth),
+                remaining_depth: deepest.min(PYTHON_MAX_DEPTH).saturating_sub(depth),
                 workspace,
                 sandbox: boundary.sandbox,
             },
@@ -309,25 +315,20 @@ impl Caller {
         (!self.is_owner()).then(|| self.name.clone())
     }
 
-    /// Where a spawn of the caller's works, and what it gets there.
-    pub fn child_limits(&self, cwd: &Path) -> io::Result<(PathBuf, Limits)> {
+    /// Where a spawn of the caller's works, and what it gets there. `max_depth` is how many spawns deep a
+    /// person's own can go.
+    pub fn child_limits(&self, cwd: &Path, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
         let cwd = real_directory(cwd)?;
-        let limits = self.limits_in(&cwd)?;
+        let limits = self.limits_in(&cwd, max_depth)?;
         Ok((cwd, limits))
     }
 
     /// Where a person's chat works, and what it gets there. Every level of spawns fits below it.
-    pub fn chat_limits(&self, cwd: &Path) -> io::Result<(PathBuf, Limits)> {
-        let (cwd, limits) = self.child_limits(cwd)?;
-        let remaining_depth = limits.remaining_depth + 1;
-        let limits = Limits {
-            remaining_depth,
-            ..limits
-        };
-        Ok((cwd, limits))
+    pub fn chat_limits(&self, cwd: &Path, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
+        self.child_limits(cwd, max_depth.saturating_add(1))
     }
 
-    fn limits_in(&self, cwd: &Path) -> io::Result<Limits> {
+    fn limits_in(&self, cwd: &Path, max_depth: u32) -> io::Result<Limits> {
         let within = match &self.limits {
             Some(limits) => {
                 limits.may_start()?;
@@ -349,9 +350,11 @@ impl Caller {
             Some(limits) if !project.starts_with(&limits.workspace) => &limits.workspace,
             _ => project,
         };
+        let levels = within.map_or(max_depth, |it| it.remaining_depth.min(max_depth));
+        let none = || refused("`spawn.max_depth` is 0 here, so there are no spawns");
         Limits {
             may_spawn: true,
-            remaining_depth: within.map_or(MAX_DEPTH, |limits| limits.remaining_depth) - 1,
+            remaining_depth: levels.checked_sub(1).ok_or_else(none)?,
             workspace: workspace.to_owned(),
             sandbox: within.map_or(Sandbox::Default, |limits| limits.sandbox),
         }
@@ -365,6 +368,7 @@ impl Caller {
         granted: &Limits,
         cwd: &Path,
         note: bool,
+        max_depth: u32,
     ) -> io::Result<(PathBuf, Limits)> {
         let cwd = real_directory(cwd)?;
         if !cwd.starts_with(&granted.workspace) {
@@ -378,7 +382,7 @@ impl Caller {
                 limits.may_start()?;
                 granted.clone()
             }
-            Some(_) => granted.and(&self.limits_in(&cwd)?)?,
+            Some(_) => granted.and(&self.limits_in(&cwd, max_depth)?)?,
             None => granted.clone(),
         };
         Ok((cwd, limits.enforceable()?))

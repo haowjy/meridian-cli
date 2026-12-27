@@ -1,14 +1,79 @@
 //! Asking the daemon, for the command line, the hooks and the MCP server.
 
+use meridian::config::load::{load, resolve_project_root};
+use meridian::config::schema::OutputFormat;
 use meridian::image::Image;
 use meridian::limits::Origin;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use std::fmt;
 use std::io;
+use std::time::Duration;
 
 /// Whoever asks, for as long as that stays the same.
 pub struct Client {
     pub origin: Origin,
+}
+
+/// What the daemon said no to, with its word for why that a program can go by.
+#[derive(Debug)]
+struct Refusal {
+    code: String,
+    message: String,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
+pub fn refusal(message: String, code: Option<String>) -> io::Error {
+    let code = code.unwrap_or_else(|| "failed".to_owned());
+    io::Error::other(Refusal { code, message })
+}
+
+/// The daemon's word for it, where the daemon said it.
+pub fn code_of(error: &io::Error) -> &str {
+    let refusal = error.get_ref().and_then(|it| it.downcast_ref::<Refusal>());
+    match error.kind() {
+        _ if refusal.is_some() => refusal.map_or("failed", |it| &it.code),
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::TimedOut => "daemon_unreachable",
+        _ => "failed",
+    }
+}
+
+/// The settings that apply to a command itself, as an option of its own overrules them.
+pub struct Preferences {
+    pub json: bool,
+    pub wait: Duration,
+}
+
+impl Preferences {
+    /// Of the project here. A mistake in its files is for the daemon to tell of.
+    pub fn here() -> Self {
+        let variable = |name: &str| std::env::var(name).ok().filter(|it| !it.is_empty());
+        let read = || {
+            let home = Home::from_environment().ok()?;
+            let project = resolve_project_root(&std::env::current_dir().ok()?);
+            let config = load(&home.root, project.as_deref(), None).ok()?;
+            let config = config.effective_config;
+            let is_json = config.output.format == OutputFormat::Json;
+            Some((is_json, config.timeouts.wait_seconds))
+        };
+        let (is_json, wait) = read().unwrap_or((false, 1800));
+        let format = variable("MERIDIAN_FORMAT");
+        let own_wait = variable("MERIDIAN_WAIT_SECONDS").and_then(|it| it.parse().ok());
+        Self {
+            json: format.map_or(is_json, |it| it == "json"),
+            wait: Duration::from_secs(own_wait.unwrap_or(wait)),
+        }
+    }
 }
 
 fn gone() -> io::Error {
@@ -44,8 +109,8 @@ impl Client {
         for _ in 0..3 {
             let mut daemon = self.open(request.clone(), Some(key.clone())).await?;
             match daemon.receive().await {
-                Ok(Some(ClientResponse::Error { message })) => {
-                    return Err(io::Error::other(message));
+                Ok(Some(ClientResponse::Error { message, code })) => {
+                    return Err(refusal(message, code));
                 }
                 Ok(Some(response)) => return Ok(response),
                 Ok(None) => {}

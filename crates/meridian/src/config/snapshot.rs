@@ -62,6 +62,12 @@ impl ConfigStore {
         self.snapshot(project_root)?.current.as_ref()
     }
 
+    /// Every project's, and the user's own.
+    pub fn all_current(&self) -> Vec<Arc<CompiledConfig>> {
+        let snapshots = self.snapshots.values();
+        snapshots.filter_map(|it| it.current.clone()).collect()
+    }
+
     /// Why the files as they are now aren't in use.
     pub fn last_reload_error(&self, project_root: Option<&Path>) -> Option<&ReloadError> {
         self.snapshot(project_root)?.last_reload_error.as_ref()
@@ -76,6 +82,37 @@ impl ConfigStore {
     pub fn check_changed(&self, project_root: Option<&Path>) -> bool {
         let snapshot = self.snapshot(project_root);
         snapshot.is_none_or(|snapshot| snapshot.files.have_changed())
+    }
+
+    /// The configuration as the files have it now, read again only if they changed. While they are wrong it
+    /// stays the last valid one, and it is an error only where there never was one.
+    pub fn fresh(
+        &mut self,
+        project_root: Option<&Path>,
+    ) -> Result<Arc<CompiledConfig>, ReloadError> {
+        for root in [None, project_root] {
+            if self.check_changed(root) {
+                // Kept in the snapshot, where whoever asks for the configuration is told.
+                let _ = self.reload_one(root.map(canonical));
+            }
+        }
+        let snapshot = self.snapshot(project_root);
+        let current = snapshot.and_then(|it| it.current.clone());
+        current.ok_or_else(|| {
+            let error = snapshot.and_then(|it| it.last_reload_error.clone());
+            error.unwrap_or(ReloadError {
+                problems: Vec::new(),
+            })
+        })
+    }
+
+    /// Read again whichever of the files in use have changed, and return what is wrong with them.
+    pub fn refresh(&mut self) -> Vec<ReloadError> {
+        let snapshots = self.snapshots.iter();
+        let changed = snapshots.filter(|(_, it)| it.files.have_changed());
+        let changed: Vec<_> = changed.map(|(root, _)| root.clone()).collect();
+        let read = changed.into_iter().map(|root| self.reload_one(root));
+        read.filter_map(Result::err).collect()
     }
 
     /// Read the files again. The user's own configuration is always renewed too, and stays so when

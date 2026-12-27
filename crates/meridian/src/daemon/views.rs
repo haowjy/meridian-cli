@@ -1,0 +1,205 @@
+//! Lists of threads, from the index alone: none reads a journal, so they take no longer for a long history.
+
+use super::Daemon;
+use super::index::{SpawnListFilter, ThreadRow};
+use super::requests::invalid;
+use super::settings::cache_ttl_ms;
+use crate::config::load::CompiledConfig;
+use crate::platform::host_name;
+use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// The one project to list, or all of them.
+pub struct Scope {
+    id: Option<String>,
+    name: Option<String>,
+}
+
+/// What `spawn list` asks for.
+pub struct Listing {
+    pub view: Option<SpawnView>,
+    pub limit: usize,
+    pub global: bool,
+    pub work: Option<String>,
+    pub status: Option<String>,
+}
+
+fn name_of(root: &Path) -> Option<String> {
+    Some(root.file_name()?.to_string_lossy().into_owned())
+}
+
+impl Daemon {
+    /// An ID names it, else a directory in it. Outside of any project all are listed.
+    pub fn scope(
+        &self,
+        project: Option<String>,
+        directory: Option<PathBuf>,
+        global: bool,
+    ) -> io::Result<Scope> {
+        let all = Scope {
+            id: None,
+            name: None,
+        };
+        if global {
+            return Ok(all);
+        }
+        if project.is_some() {
+            return Ok(Scope { id: project, ..all });
+        }
+        let Some(directory) = directory else {
+            return Ok(all);
+        };
+        let project = self.project_at(&directory)?;
+        Ok(match project.root {
+            Some(root) => Scope {
+                id: Some(project.id),
+                name: name_of(&root),
+            },
+            None => all,
+        })
+    }
+
+    pub fn list_live(&self, scope: Scope) -> io::Result<ThreadList> {
+        let rows = self.index.list_live(scope.id.as_deref())?;
+        Ok(self.thread_list(scope, rows, None))
+    }
+
+    pub fn list_spawns(&self, scope: Scope, listing: Listing) -> io::Result<ThreadList> {
+        let Listing {
+            view,
+            limit,
+            global,
+            work,
+            status,
+        } = listing;
+        if global && view == Some(SpawnView::Recent) {
+            return Err(invalid(
+                "the recent view is of one project; --global goes with --view active or --view all",
+            ));
+        }
+        if limit == 0 {
+            return Err(invalid("--limit is at least 1"));
+        }
+        // Python Meridian's word for it.
+        let status = status.map(|it| match it.as_str() {
+            "succeeded" => "ok".to_owned(),
+            _ => it,
+        });
+        let is_known = |it: &String| serde_json::from_value::<Status>(json!(it)).is_ok();
+        if let Some(status) = status.as_ref().filter(|it| !is_known(it)) {
+            return Err(invalid(format!(
+                "no spawn has the status {status:?}; it is starting, running, waiting, cancelling, ok, \
+                 failed or cancelled"
+            )));
+        }
+        let view = view.unwrap_or(match global && status.is_none() {
+            true => SpawnView::Active,
+            false => SpawnView::Recent,
+        });
+        let (rows, count) = self.index.list_spawns(SpawnListFilter {
+            project: scope.id.as_deref(),
+            view,
+            status: status.as_deref(),
+            work: work.as_deref(),
+            limit,
+        })?;
+        Ok(self.thread_list(scope, rows, Some(count)))
+    }
+
+    fn thread_list(&self, scope: Scope, rows: Vec<ThreadRow>, count: Option<usize>) -> ThreadList {
+        let now = now_ms();
+        let configs = self.config.borrow();
+        let mut known: HashMap<Option<String>, Option<&Arc<CompiledConfig>>> = HashMap::new();
+        let count = count.unwrap_or(rows.len());
+        let truncated = count > rows.len();
+        let threads = rows.into_iter().map(|row| {
+            // As last read: a list looks at no project's files.
+            let config = known.entry(row.project_root.clone()).or_insert_with(|| {
+                let root = row.project_root.as_deref().map(Path::new);
+                configs.current(root).or_else(|| configs.current(None))
+            });
+            let config = config.map(|it| &it.effective_config);
+            let ttl_ms = cache_ttl_ms(config, row.harness.as_deref().unwrap_or_default());
+            summarize(row, ttl_ms, now)
+        });
+        ThreadList {
+            threads: threads.collect(),
+            machine: self.machine_name(),
+            project_id: scope.id,
+            project_name: scope.name,
+            total_count: truncated.then_some(count),
+            truncated,
+        }
+    }
+
+    /// As its person named it, or else as it calls itself.
+    fn machine_name(&self) -> String {
+        #[derive(Deserialize)]
+        struct Machine {
+            name: String,
+        }
+        let named = fs::read(self.home.root.join("machine.json")).ok();
+        let named = named.and_then(|it| serde_json::from_slice::<Machine>(&it).ok());
+        let named = named.map(|it| it.name).filter(|it| !it.trim().is_empty());
+        named
+            .or_else(host_name)
+            .unwrap_or_else(|| "this machine".to_owned())
+    }
+}
+
+fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
+    let seconds = |ms: u64| ms as f64 / 1000.0;
+    let is_chat = row.kind == "chat";
+    let took = |end: Option<u64>| Some(end?.saturating_sub(row.started_at?));
+    let is_at_rest = !row.waiting_permission
+        && (row.status == "waiting" || !row.open && !is_chat && row.ended_at.is_some());
+    let resting = is_at_rest.then(|| row.ended_at.unwrap_or(row.updated_at));
+    let idle = row.idle_since_ms.or(resting).map(|since| {
+        let until = row
+            .cache_deadline_ms
+            .unwrap_or(since.saturating_add(ttl_ms));
+        IdleSummary {
+            since: utc(since),
+            seconds: now.saturating_sub(since) / 1000,
+            warm_until: utc(until),
+            warm: until > now,
+            ttl_estimated: row.cache_deadline_ms.is_none(),
+        }
+    });
+    let root = row.project_root.as_deref().map(Path::new);
+    ThreadSummary {
+        spawn_id: (!is_chat).then(|| row.handle.clone()),
+        chat_id: is_chat.then(|| row.handle.clone()),
+        kind: row.kind,
+        idle,
+        waiting_permission: row.waiting_permission,
+        harness: row.harness,
+        agent: row.agent,
+        model: row.model,
+        work_id: row.work,
+        desc: row.description,
+        parent: row.parent,
+        forked_from: row.forked_from,
+        project_name: root.and_then(name_of),
+        project_id: row.project,
+        project_shared: row.project_shared,
+        duration_secs: took(row.ended_at).map(seconds),
+        elapsed_secs: took(row.ended_at.or(Some(now))).map(seconds),
+        project_root: row.project_root.map(Into::into),
+        task_dir: row.task_dir.map(Into::into),
+        cwd: row.cwd.map(Into::into),
+        terminal: row.terminal_label,
+        created_at: utc(row.created_at),
+        updated_at: utc(row.updated_at),
+        handle: row.handle,
+        status: row.status,
+        machine: None,
+        cache_age_seconds: None,
+    }
+}

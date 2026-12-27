@@ -463,6 +463,9 @@ fn a_repeated_request_does_nothing_more() {
             system_prompt: Some("Be brief.".to_owned()),
             cwd: home.work.path().into(),
             env: vec![("PATH".to_owned(), String::new())],
+            agent: None,
+            work: None,
+            description: None,
         })
     };
     let handle = |response| match response {
@@ -476,7 +479,7 @@ fn a_repeated_request_does_nothing_more() {
     assert_eq!(first, again);
     let other = home.ask(Claim::Owner, Some("key"), request("three"));
     assert!(matches!(other, ClientResponse::Error { .. }), "{other:?}");
-    let inputs = home.state().join("projects/default/inputs");
+    let inputs = home.project().join("inputs");
     let inputs: Vec<_> = std::fs::read_dir(inputs).unwrap().collect();
     assert_eq!(inputs.len(), 1);
 }

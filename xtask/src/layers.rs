@@ -99,7 +99,7 @@ pub const RULES: Rules = Rules {
                     "terminal, hooks and tool",
                     &["attach", "chat", "hook", "mcp"],
                 ),
-                ("commands", &["command"]),
+                ("commands", &["command", "listing"]),
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
                 ("operation registry", &["registry"]),

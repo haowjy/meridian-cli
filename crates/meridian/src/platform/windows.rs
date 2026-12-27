@@ -394,6 +394,11 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
     }
 }
 
+/// What the machine calls itself.
+pub fn host_name() -> Option<String> {
+    std::env::var("COMPUTERNAME").ok()
+}
+
 /// Windows has no name for a boot, so this keeps one where only memory holds it.
 pub fn boot_id() -> Option<String> {
     let (key_name, value_name) = (wide(r"Software\meridian-next-boot"), wide("id"));

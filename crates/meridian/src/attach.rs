@@ -1,6 +1,6 @@
 //! `attach`: a spawn's text as it comes, and lines typed at it.
 
-use crate::client::{Client, unexpected};
+use crate::client::{Client, refusal, unexpected};
 use crate::command::describe;
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
@@ -42,8 +42,8 @@ pub async fn attach(
                     Ok(Some(ClientResponse::Line { proc_num, line })) => {
                         view.show_line(proc_num, line)?;
                     }
-                    Ok(Some(ClientResponse::Error { message })) => {
-                        return Err(io::Error::other(message));
+                    Ok(Some(ClientResponse::Error { message, code })) => {
+                        return Err(refusal(message, code));
                     }
                     Ok(Some(other)) => return Err(unexpected(&other)),
                     Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),

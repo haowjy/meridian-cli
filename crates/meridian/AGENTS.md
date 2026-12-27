@@ -118,5 +118,26 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   its harness names are its own and not ours.
 - **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system
   about. So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
-- **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
+- **`command.rs` prints no answer**: it returns it, because the `meridian` tool's stdout is a protocol.
+  `listing.rs` lays out the lists.
+- **An operation is a variant of `ClientRequest` and a row in `registry.rs`**, and its tests hold the two
+  together. The row says who may ask, and `Daemon::permit` holds the caller to that right before the operation
+  acts: don't check it again in a handler, which adds only what follows from the limits of a running process.
+  Operations from before the registry keep their old `op` on the wire, since an older client knows no other.
+- **A refused request is journaled in the thread that asked** (`Daemon::note_refusal`), once and then each time
+  its count has doubled. For that its error has to be `PermissionDenied`, as `limits::refused` makes it.
+- **A list never reads a journal** (`daemon/views.rs`): what it shows has to be a column of the index first.
+- **Configuration comes from `Daemon::project_at` or `Daemon::configuration`**, which look at the files' times
+  and give the last valid reading. Take it once for each request, and never keep it across one: that is how a
+  setting applies live. Where there never was a valid one, launches are refused, and `config show` still works.
+- **What only narrows (`[spawn]`) counts from the project's files for everyone**, and so do `[timeouts]`. A
+  sandboxed agent can edit those files, so its `[context]` comes from the user's alone (`daemon/context.rs`).
+- **A setting that holds a secret belongs in `settings::PRIVATE`**, or `config show` gives it to every agent.
+- **Mars is asked only for a thread with an agent**, in the caller's environment and never the daemon's
+  (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked
+  for, again. What it answers is kept in `inputs/` and stays the same until the model changes or
+  `config reload --force` has asked for a new one, so that the prompt cache survives. The harness and the
+  conversation never change with it.
+- **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
+  profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

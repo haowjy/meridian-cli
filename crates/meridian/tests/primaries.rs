@@ -288,7 +288,7 @@ fn only_the_tui_itself_says_where_it_is() {
             tool_use_id: None,
         };
         match home.ask_as(origin, None, request) {
-            ClientResponse::Error { message } => message,
+            ClientResponse::Error { message, .. } => message,
             other => panic!("{other:?}"),
         }
     };
@@ -724,7 +724,8 @@ mod unix {
         /// End the TUI with this code, which `meridian-next` passes on to the shell.
         fn finish(&mut self, handle: &str, code: i32) {
             self.enter(&format!("exit {code}"));
-            self.wait_for(&format!("To continue: meridian-next --continue {handle}"));
+            self.wait_for("To continue with meridian:");
+            self.wait_for(&format!("meridian-next --continue {handle}"));
             self.enter("echo code-$?");
             self.wait_for(&format!("code-{code}"));
         }

@@ -1,5 +1,6 @@
 //! A Meridian home for one test, and commands run in it as a person at a shell runs them.
 
+use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
@@ -101,8 +102,14 @@ impl Home {
         self.root.path().join("state")
     }
 
+    /// Of the directory where commands run.
+    pub fn project(&self) -> PathBuf {
+        let id = resolve_project_identity(self.work.path(), None).id;
+        self.state().join("projects").join(id)
+    }
+
     pub fn threads(&self) -> PathBuf {
-        self.state().join("projects/default/threads")
+        self.project().join("threads")
     }
 
     pub fn journal(&self, handle: &str) -> PathBuf {

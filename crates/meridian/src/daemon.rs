@@ -1,14 +1,19 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod context;
 mod index;
+mod launch;
 mod process;
 mod requests;
 mod room;
+mod settings;
 pub mod state;
 mod thread;
+mod views;
 
 use crate::ShimLock;
+use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
@@ -32,7 +37,7 @@ type Shared = Rc<RefCell<Thread>>;
 /// Of everything under `state/`.
 const STATE_VERSION: u32 = 1;
 
-/// Every thread is in one project until projects are resolved.
+/// Of a thread outside of any project.
 const PROJECT: &str = "default";
 
 struct Daemon {
@@ -43,6 +48,7 @@ struct Daemon {
     /// Shims not yet given their launch, which only this daemon has.
     starting: Cell<usize>,
     index: Rc<Index>,
+    config: RefCell<ConfigStore>,
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
     last_spawn: Cell<u64>,
@@ -82,12 +88,17 @@ pub fn run(home: Home) -> io::Result<()> {
     if let Err(error) = index::delete_older(&state) {
         eprintln!("can't delete the index of an older version: {error}");
     }
+    let mut config = ConfigStore::new(&home.root);
+    if let Err(problem) = config.reload(None) {
+        eprintln!("the user's configuration can't be used: {problem}");
+    }
     let open = index.open_threads()?.into_iter().map(|it| it.handle);
     let daemon = Rc::new(Daemon {
         key: DaemonKey::load(&home, &open.collect::<Vec<_>>())?,
         image,
         starting: Cell::new(0),
         index: index.clone(),
+        config: RefCell::new(config),
         threads: RefCell::default(),
         last_spawn: Cell::new(index.last_number('p')?),
         last_chat: Cell::new(index.last_number('c')?),
@@ -98,8 +109,8 @@ pub fn run(home: Home) -> io::Result<()> {
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        // Shims being started, and dead ones cleaned up after.
-        .max_blocking_threads(4)
+        // Shims being started, dead ones cleaned up after, and Mars, which may take seconds.
+        .max_blocking_threads(16)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -149,6 +160,7 @@ impl Daemon {
                     if self.image.is_replaced() {
                         break;
                     }
+                    self.refresh_configuration();
                     if self.unwritten.get() {
                         self.follow_up();
                         self.forget_closed();
@@ -174,19 +186,23 @@ impl Daemon {
         }
     }
 
-    fn next_thread(&self, project: &str, prefix: char) -> Thread {
+    fn next_thread(&self, project: &str, prefix: char) -> io::Result<Thread> {
         let last = match prefix {
             'p' => &self.last_spawn,
             'c' => &self.last_chat,
             other => panic!("unexpected thread handle prefix: {other}"),
         };
-        // The index may have lost sight of one.
+        // The index may have lost sight of one, and a handle means one thread in all projects.
+        let mut projects = names_in(&projects(&self.home))?;
+        projects.push(project.to_owned());
         let mut next = last.get() + 1;
         loop {
-            let thread = unread_thread(&self.home, &self.index, project, format!("{prefix}{next}"));
-            if !thread.is_on_disk() {
+            let handle = format!("{prefix}{next}");
+            let thread =
+                |project: &String| unread_thread(&self.home, &self.index, project, handle.clone());
+            if !projects.iter().any(|it| thread(it).is_on_disk()) {
                 last.set(next);
-                return thread;
+                return Ok(thread(&project.to_owned()));
             }
             next += 1;
         }
@@ -490,7 +506,15 @@ fn names_in(directory: &Path) -> io::Result<Vec<String>> {
 }
 
 fn refusal(error: &io::Error) -> ClientResponse {
+    let code = match error.kind() {
+        io::ErrorKind::PermissionDenied => "refused",
+        io::ErrorKind::NotFound => "not_found",
+        io::ErrorKind::InvalidInput => "invalid_request",
+        io::ErrorKind::InvalidData => "invalid_data",
+        _ => "failed",
+    };
     ClientResponse::Error {
         message: error.to_string(),
+        code: Some(code.to_owned()),
     }
 }

@@ -131,13 +131,6 @@ impl Thread {
         self.inputs.join(hash)
     }
 
-    #[allow(dead_code, reason = "for a recipe's policy, which comes next")]
-    pub fn read_input(&self, hash: &str) -> io::Result<String> {
-        let path = self.input_path(hash);
-        let text = fs::read_to_string(&path);
-        text.map_err(|it| error(it.kind(), format!("{}: {it}", path.display())))
-    }
-
     fn journal_path(&self) -> PathBuf {
         self.directory.join("journal.jsonl")
     }
@@ -184,6 +177,12 @@ impl Thread {
     /// The number, unless it is the last process's, for which none is written.
     fn earlier(&self, proc_num: u32) -> Option<u32> {
         (proc_num != self.state.process.proc_num).then_some(proc_num)
+    }
+
+    /// This thread asked for something it may not have.
+    pub fn refuse(&mut self, op: &str, target: Option<&str>, reason: &str) -> io::Result<()> {
+        let refusal = self.state.refuse(op, target, reason);
+        refusal.map_or(Ok(()), |fact| self.record(vec![fact]))
     }
 
     /// The effect of a client's request, which its answer is kept with.
@@ -618,6 +617,15 @@ impl Thread {
             cursor: self.cursor(),
             moved_to: None,
             conflicted_with: Vec::new(),
+            forked_from: state.forked_from.clone(),
+            agent: state.agent.clone(),
+            work: state.work.clone(),
+            description: state.description.clone(),
+            project: self.project.clone(),
+            project_shared: state.project_shared,
+            project_root: state.project_root.clone(),
+            task_dir: state.task_dir.clone(),
+            cwd: state.cwd.clone(),
         })
     }
 }

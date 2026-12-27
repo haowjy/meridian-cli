@@ -12,6 +12,15 @@ pub use mars_schema::launch_bundle::{
     LaunchBundleError, Notice, PromptSurface, Routing, Skills, SupplementalDoc, ToolsSpec,
 };
 
+/// The harnesses that Mars routes to. It takes no other name.
+const HARNESSES: [&str; 5] = ["claude", "codex", "pi", "opencode", "agy"];
+
+/// Those of Mars's that this holds for.
+pub fn harnesses_that(is_so: impl Fn(&str) -> bool) -> Vec<String> {
+    let found = HARNESSES.into_iter().filter(|it| is_so(it));
+    found.map(str::to_owned).collect()
+}
+
 /// Exit code `mars sync` and syncing commands return when a file cannot be written (`#670`).
 pub const EXIT_WRITE_FAILED: i32 = 3;
 
@@ -43,7 +52,15 @@ impl fmt::Display for MarsError {
         match self {
             Self::NotInstalled => write!(f, "mars is not installed"),
             Self::Bundle(err) => write!(f, "{err}"),
-            Self::WriteFailed { message, .. } => write!(f, "mars write failed: {message}"),
+            // Mars also exits so when it knows no such agent.
+            Self::WriteFailed { message, .. } => {
+                let message = message.trim();
+                write!(
+                    f,
+                    "mars failed: {}",
+                    message.strip_prefix("error: ").unwrap_or(message)
+                )
+            }
             Self::CommandFailed {
                 command,
                 code,
