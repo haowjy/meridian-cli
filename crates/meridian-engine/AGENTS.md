@@ -68,8 +68,6 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   it, and a resume gets no system prompt.
 - **`agy` lists a denied action in every later `result` of the process**, once for each kind. So only a new entry, or
   an execution that ends on a tool the model never answered, was denied.
-- **A host sets `_MERIDIAN_AGY_RUNNER` for `agy`**, or the Python Meridian's plugin, where a person has it, takes
-  the conversation for one of theirs.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

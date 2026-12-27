@@ -61,7 +61,10 @@ impl Harness for Agy {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        LaunchPlan::new(self, request, "agy", args(request), None)
+        let mut plan = LaunchPlan::new(self, request, "agy", args(request), None)?;
+        // Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
+        plan.env.push(("_MERIDIAN_AGY_RUNNER".into(), "1".into()));
+        Ok(plan)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {

@@ -48,7 +48,6 @@ impl Drop for Conversations {
 fn request(mode: SessionMode, cwd: &Path) -> LaunchRequest {
     let mut request = LaunchRequest::new(HarnessKind::Agy, mode, cwd.into());
     request.model = Some(MODEL.into());
-    request.extra_env = vec![(RUNNER.0.into(), RUNNER.1.into())];
     request
 }
 
