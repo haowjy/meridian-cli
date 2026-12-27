@@ -555,7 +555,10 @@ fn rows_show_what_is_set_and_expand_a_harness() {
 fn min_warm_tokens_defaults_and_overrides_per_harness() {
     let base = Files::new().valid();
     assert_eq!(base.effective_config.idle.min_warm_tokens, 100_000);
-    assert_eq!(base.effective_config.idle_for("claude").min_warm_tokens, 100_000);
+    assert_eq!(
+        base.effective_config.idle_for("claude").min_warm_tokens,
+        100_000
+    );
 
     let files = Files::new();
     files
@@ -576,7 +579,10 @@ fn min_warm_tokens_defaults_and_overrides_per_harness() {
     assert_eq!(row.value.as_ref().unwrap().as_integer(), Some(250_000));
     assert_eq!(row.source, "user");
     let harness_row = config_row(&config, "harness.codex.idle.min_warm_tokens").unwrap();
-    assert_eq!(harness_row.value.as_ref().unwrap().as_integer(), Some(50_000));
+    assert_eq!(
+        harness_row.value.as_ref().unwrap().as_integer(),
+        Some(50_000)
+    );
     assert_eq!(harness_row.source, "project");
     assert!(base.diff(&config).idle_changed);
 }

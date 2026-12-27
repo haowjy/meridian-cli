@@ -5,7 +5,7 @@ pub mod config;
 pub mod daemon;
 pub mod image;
 pub mod limits;
-pub mod mars;
+mod mars;
 pub mod registry;
 pub mod shim;
 pub mod transport;
@@ -103,7 +103,10 @@ fn strip_verbatim_str(s: &str) -> Option<String> {
         format!(r"\\{unc}")
     } else {
         let bytes = rest.as_bytes();
-        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
         {
             rest.to_owned()
         } else {

@@ -73,78 +73,113 @@ const UNFINISHED: u8 = 3;
 const CANCEL_WAIT: Duration = Duration::from_secs(60);
 const LISTED: usize = 20;
 
-/// Where the arguments that are nobody's options begin, and whether one of those before is `is_it`. What
-/// follows `--arg` belongs to another program.
-fn scan(args: &[String], is_it: impl Fn(&str) -> bool) -> (usize, bool) {
-    let mut found = false;
-    let mut at = 0;
-    while at < args.len() && args[at] != "--" {
-        found |= is_it(&args[at]);
-        at += if args[at] == "--arg" { 2 } else { 1 };
-    }
-    (at.min(args.len()), found)
-}
+/// The options that take what follows them, whatever that looks like. An option that is added has to be here too.
+const WITH_VALUE: &[&str] = &[
+    "--agent",
+    "--arg",
+    "--continue",
+    "--cwd",
+    "--desc",
+    "--harness",
+    "--limit",
+    "--may-join",
+    "--model",
+    "--program",
+    "--prompt",
+    "--prompt-file",
+    "--status",
+    "--system-prompt-file",
+    "--timeout",
+    "--view",
+    "--work",
+];
 
 pub fn asks_for_help(args: &[String]) -> bool {
-    scan(args, |arg| arg == "-h" || arg == "--help").1
+    let mut args = Args::new(args.to_vec());
+    args.flag("--help") || args.has_short_help()
 }
 
 /// Looked for before anything else is, so that a mistake in the rest is told as JSON too.
 pub fn asks_for_json(args: &[String]) -> bool {
-    scan(args, |arg| arg == "--json").1
+    Args::new(args.to_vec()).flag("--json")
 }
 
 pub fn error_json(code: &str, message: &str) -> String {
     json!({ "error": { "code": code, "message": message } }).to_string()
 }
 
+enum Arg {
+    Word(String),
+    Option { name: String, value: Option<String> },
+}
+
 /// Arguments, from which options are taken out one by one. What is left at the end is a mistake.
 pub struct Args {
-    options: Vec<String>,
+    args: Vec<Arg>,
     /// After a lone `--`.
     rest: Vec<String>,
 }
 
 impl Args {
-    pub fn new(mut args: Vec<String>) -> Self {
-        let mut rest = args.split_off(scan(&args, |_| false).0);
-        if !rest.is_empty() {
-            rest.remove(0);
+    pub fn new(args: Vec<String>) -> Self {
+        let mut left = args.into_iter();
+        let mut args = Vec::new();
+        while let Some(arg) = left.next() {
+            if arg == "--" {
+                break;
+            }
+            args.push(match arg.split_once('=') {
+                _ if !arg.starts_with("--") => Arg::Word(arg),
+                Some((name, value)) => Arg::Option {
+                    name: name.to_owned(),
+                    value: Some(value.to_owned()),
+                },
+                None => Arg::Option {
+                    value: match WITH_VALUE.contains(&arg.as_str()) {
+                        true => left.next(),
+                        false => None,
+                    },
+                    name: arg,
+                },
+            });
         }
         Self {
-            options: args,
-            rest,
+            args,
+            rest: left.collect(),
         }
     }
 
-    pub fn flag(&mut self, name: &str) -> bool {
-        let at = self.options.iter().position(|arg| arg == name);
-        at.map(|at| self.options.remove(at)).is_some()
+    fn take(&mut self, wanted: &str) -> Option<Option<String>> {
+        let is_it = |arg: &Arg| matches!(arg, Arg::Option { name, .. } if name == wanted);
+        let at = self.args.iter().position(is_it)?;
+        match self.args.remove(at) {
+            Arg::Option { value, .. } => Some(value),
+            Arg::Word(_) => None,
+        }
+    }
+
+    fn has_short_help(&self) -> bool {
+        let mut args = self.args.iter();
+        args.any(|arg| matches!(arg, Arg::Word(word) if word == "-h"))
+    }
+
+    /// One with a value is left, as a mistake.
+    pub fn flag(&mut self, wanted: &str) -> bool {
+        let is_it = |arg: &Arg| matches!(arg, Arg::Option { name, value: None } if name == wanted);
+        let at = self.args.iter().position(is_it);
+        at.map(|at| self.args.remove(at)).is_some()
     }
 
     pub fn value(&mut self, name: &str) -> Result<Option<String>, String> {
-        let with_equals = format!("{name}=");
-        let is_it = |arg: &String| arg == name || arg.starts_with(&with_equals);
-        let Some(at) = self.options.iter().position(is_it) else {
-            return Ok(None);
-        };
-        let arg = self.options.remove(at);
-        if let Some(value) = arg.strip_prefix(&with_equals) {
-            return Ok(Some(value.to_owned()));
-        }
-        match at < self.options.len() {
-            true => Ok(Some(self.options.remove(at))),
-            false => Err(format!("{name} needs a value")),
-        }
+        debug_assert!(WITH_VALUE.contains(&name), "{name}");
+        let taken = self.take(name);
+        let value = taken.map(|value| value.ok_or_else(|| format!("{name} needs a value")));
+        value.transpose()
     }
 
-    /// Each `--arg`. It takes whatever follows it, so those go before any other option is looked for.
-    pub fn passed(&mut self) -> Result<Vec<String>, String> {
-        let mut passed = Vec::new();
-        while let Some(arg) = self.value("--arg")? {
-            passed.push(arg);
-        }
-        Ok(passed)
+    /// Of one that may be there more than once.
+    pub fn values(&mut self, name: &str) -> Result<Vec<String>, String> {
+        std::iter::from_fn(|| self.value(name).transpose()).collect()
     }
 
     pub fn positional<const N: usize>(self, what: &str) -> Result<[String; N], String> {
@@ -153,10 +188,11 @@ impl Args {
     }
 
     pub fn words(self) -> Result<Vec<String>, String> {
-        if let Some(option) = self.options.iter().find(|arg| arg.starts_with("--")) {
-            return Err(format!("unknown option {option}"));
-        }
-        Ok([self.options, self.rest].concat())
+        let words = self.args.into_iter().map(|arg| match arg {
+            Arg::Word(word) => Ok(word),
+            Arg::Option { name, .. } => Err(format!("unknown option {name}")),
+        });
+        words.chain(self.rest.into_iter().map(Ok)).collect()
     }
 }
 
@@ -222,13 +258,9 @@ impl Command {
         };
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
-        let passed = match name.as_str() {
-            "spawn" => args.passed()?,
-            _ => Vec::new(),
-        };
         let json = args.flag("--json") || preferences.json;
         let action = match name.as_str() {
-            "spawn" => parse_spawn(args, passed, may_read_stdin)?,
+            "spawn" => parse_spawn(args, may_read_stdin)?,
             "wait" => {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
                 let timeout = timeout.transpose();
@@ -355,11 +387,8 @@ pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn parse_spawn(
-    mut args: Args,
-    passed: Vec<String>,
-    may_read_stdin: bool,
-) -> Result<Action, String> {
+fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
+    let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
             "-" if !may_read_stdin => return Err("there is no stdin to read here".to_owned()),

@@ -75,6 +75,34 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     assert_eq!(ended.status, Status::Ok, "nobody knows how it went");
 }
 
+/// A thread's project is the one it began in, or none, and never that of where its person stands.
+#[test]
+fn what_began_outside_any_project_goes_on_from_one_whose_configuration_is_broken() {
+    let home = Home::new();
+    // Not a temporary one: a machine may have a repository above those.
+    let outside = home.work.path().ancestors().last().unwrap();
+    std::fs::write(home.work.path().join("meridian.toml"), "broken").unwrap();
+    let run = |args: &[&str], directory: &std::path::Path| {
+        let output = home.command(args).current_dir(directory).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+        text(&output.stdout)
+    };
+    run(&TUI, outside);
+    run(&["--continue", "c1"], home.work.path());
+    assert_eq!(home.show("c1").project, "default");
+
+    let spawn = ["spawn", "--harness", "fake", "--prompt", "one"];
+    assert_eq!(run(&spawn, outside), "echo: one");
+    let again = ["spawn", "--continue", "p1", "--prompt", "two"];
+    assert_eq!(run(&again, home.work.path()), "echo: two");
+    let refused = home.refusal(&spawn);
+    assert!(refused.contains("can't be used"), "{refused}");
+}
+
 #[test]
 fn a_tui_that_cannot_start_ends_its_chat_at_once() {
     let home = Home::new();

@@ -6,11 +6,15 @@ use super::requests::{Asked, invalid};
 use super::room::Room;
 use super::settings::Project;
 use super::{Daemon, Shared};
-use crate::config::schema::{ContextConfig, ContextSource, MeridianConfig};
+use crate::config::schema::{
+    ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig, PathWords,
+    place_context,
+};
 use crate::limits::Sandbox;
 use crate::transport::error;
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -49,49 +53,74 @@ fn plain_remote(remote: &str) -> &str {
     remote.strip_suffix(".git").unwrap_or(remote)
 }
 
-/// Where contexts are looked up.
-struct Places {
-    clones: Vec<PathBuf>,
+/// The contexts that count for whoever asks, and what finding them takes.
+struct Contexts {
+    config: MeridianConfig,
+    /// The layer of each setting. Absent where all of them are the user's.
+    provenance: Option<BTreeMap<String, Vec<FileSource>>>,
+    /// Meridian's home.
+    home: PathBuf,
     /// The project's.
     root: Option<PathBuf>,
+    project_id: String,
 }
 
-impl Places {
-    /// The real directory that a context's path leads to. `Err` says why there is none.
-    fn find(
-        &self,
-        config: &MeridianConfig,
-        context: &ContextConfig,
-        path: &str,
-    ) -> Result<PathBuf, String> {
-        let base = match (&context.remote, context.source) {
-            (Some(remote), _) => self.clone_of(config, remote)?,
-            (None, ContextSource::Git) => return Err("it has no `remote`".to_owned()),
-            (None, ContextSource::Local) => {
-                let root = self.root.clone();
-                root.ok_or_else(|| "there is no project here".to_owned())?
-            }
+impl Contexts {
+    /// The real directory that a context's path leads to. `field` is the setting that says so. `Err` says why
+    /// there is none.
+    fn find(&self, context: &ContextConfig, field: &str, written: &str) -> Result<PathBuf, String> {
+        let remote = context.clone_remote();
+        if remote.is_none() && context.source == ContextSource::Git {
+            return Err("it has no `remote`".to_owned());
+        }
+        let is_users = self.provenance.as_ref().is_none_or(|it| {
+            let sources = it.get(field).into_iter().flatten();
+            sources.last().is_some_and(|it| it.layer == Layer::User)
+        });
+        let os_home = std::env::home_dir();
+        let words = PathWords {
+            project_id: Some(&self.project_id),
+            meridian_home: Some(&self.home),
+            os_home: os_home.as_deref(),
         };
-        let full = base.join(path);
+        let root = self.root.as_deref();
+        let place = place_context(written, remote.is_some(), is_users, root, &words)?;
+        let (base, full) = match (place, remote) {
+            (ContextPlace::InClone(below), Some(remote)) => {
+                let clone = self.clone_of(remote)?;
+                let full = clone.join(below);
+                (Some(clone), full)
+            }
+            (ContextPlace::InClone(path) | ContextPlace::InProject(path), _) => {
+                (self.root.clone(), path)
+            }
+            (ContextPlace::Anywhere(path), _) => (None, path),
+        };
         let real = |it: &Path| {
             let real = it.canonicalize();
             real.map_err(|problem| format!("{}: {problem}", it.display()))
         };
-        let (base, found) = (real(&base)?, real(&full)?);
-        match found.starts_with(&base) {
-            true => Ok(found),
-            false => Err(format!("{path} leads out of {}", base.display())),
+        let found = real(&full)?;
+        match base {
+            Some(base) if !found.starts_with(real(&base)?) => {
+                Err(format!("{written} leads out of {}", base.display()))
+            }
+            _ => Ok(found),
         }
     }
 
-    fn clone_of(&self, config: &MeridianConfig, remote: &str) -> Result<PathBuf, String> {
-        let mut own = config.git.iter();
+    fn clone_of(&self, remote: &str) -> Result<PathBuf, String> {
+        let mut own = self.config.git.iter();
         let is_it = |url: &str| plain_remote(url).eq_ignore_ascii_case(plain_remote(remote));
         if let Some((_, path)) = own.find(|(url, _)| is_it(url)) {
             return Ok(path.clone());
         }
         let name = clone_name(remote);
-        let mut places = self.clones.iter().map(|it| it.join(&name));
+        // It would be the directory of all clones.
+        if name.is_empty() {
+            return Err(format!("{remote:?} is no repository"));
+        }
+        let mut places = clones(&self.home).into_iter().map(|it| it.join(&name));
         let found = places.find(|it| it.is_dir());
         found.ok_or_else(|| format!("{name} isn't cloned on this machine"))
     }
@@ -129,19 +158,19 @@ fn read_work(directory: &Path) -> io::Result<Option<WorkItem>> {
     }))
 }
 
-fn list_work(places: &Places, config: &MeridianConfig, done: bool) -> WorkList {
+fn list_work(contexts: &Contexts, done: bool) -> WorkList {
     let mut list = WorkList::default();
-    let Some(context) = config.context.get("work") else {
+    let Some(context) = contexts.config.context.get("work") else {
         return list;
     };
-    let path = match done {
-        true => context.archive.as_deref(),
-        false => context.path.as_deref(),
+    let (field, path) = match done {
+        true => ("context.work.archive", &context.archive),
+        false => ("context.work.path", &context.path),
     };
     let Some(path) = path else {
         return list;
     };
-    let entries = places.find(config, context, path).and_then(|directory| {
+    let entries = contexts.find(context, field, path).and_then(|directory| {
         let entries = fs::read_dir(&directory);
         entries.map_err(|problem| format!("{}: {problem}", directory.display()))
     });
@@ -172,11 +201,18 @@ fn list_work(places: &Places, config: &MeridianConfig, done: bool) -> WorkList {
     list
 }
 
-fn find_work(places: &Places, config: &MeridianConfig, name: &str) -> Result<WorkItem, String> {
-    let context = config.context.get("work");
+fn find_work(contexts: &Contexts, name: &str) -> Result<WorkItem, String> {
+    let context = contexts.config.context.get("work");
     let context = context.ok_or("this project has no [context.work]")?;
-    for path in [&context.path, &context.archive].into_iter().flatten() {
-        let Ok(directory) = places.find(config, context, path) else {
+    let places = [
+        ("context.work.path", &context.path),
+        ("context.work.archive", &context.archive),
+    ];
+    for (field, path) in places {
+        let Some(path) = path else {
+            continue;
+        };
+        let Ok(directory) = contexts.find(context, field, path) else {
             continue;
         };
         let directory = directory.join(name);
@@ -194,16 +230,12 @@ fn find_work(places: &Places, config: &MeridianConfig, name: &str) -> Result<Wor
     Err("nothing is known of it".to_owned())
 }
 
-fn read_standing(
-    places: &Places,
-    config: &MeridianConfig,
-    agent: Option<&str>,
-    orders: &mut StandingOrders,
-) {
-    let Some(context) = config.context.get("standing") else {
+fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut StandingOrders) {
+    let Some(context) = contexts.config.context.get("standing") else {
         return;
     };
-    let root = match places.find(config, context, context.path.as_deref().unwrap_or(".")) {
+    let path = context.path.as_deref().unwrap_or(".");
+    let root = match contexts.find(context, "context.standing.path", path) {
         Ok(root) => root,
         Err(problem) => {
             let problem = format!("[context.standing]: {problem}");
@@ -241,21 +273,22 @@ fn read_standing(
 }
 
 impl Daemon {
-    fn places(&self, root: Option<PathBuf>) -> Places {
-        Places {
-            clones: clones(&self.home.root),
-            root,
-        }
-    }
-
     /// A sandboxed agent could name any repository in its project's own files, so for one only the user's
     /// count.
-    fn contexts(asked: &Asked, project: &Project) -> MeridianConfig {
+    fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
         let limits = asked.caller.limits.as_ref();
         let is_sandboxed = limits.is_some_and(|it| it.sandbox <= Sandbox::WorkspaceWrite);
-        match is_sandboxed {
-            true => project.config.user_config.clone(),
-            false => project.config.effective_config.clone(),
+        let config = &project.config;
+        let (config, provenance) = match is_sandboxed {
+            true => (&config.user_config, None),
+            false => (&config.effective_config, Some(config.provenance.clone())),
+        };
+        Contexts {
+            config: config.clone(),
+            provenance,
+            home: self.home.root.clone(),
+            root: project.root,
+            project_id: project.id,
         }
     }
 
@@ -267,9 +300,8 @@ impl Daemon {
     ) -> io::Result<WorkList> {
         let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
         let project = self.project_at(&directory)?;
-        let config = Self::contexts(asked, &project);
-        let places = self.places(project.root);
-        let list = move || list_work(&places, &config, done);
+        let contexts = self.contexts(asked, project);
+        let list = move || list_work(&contexts, done);
         Ok(spawn_blocking(list).await?)
     }
 
@@ -283,46 +315,39 @@ impl Daemon {
             check_work(work)?;
         }
         let caller = self.threads.borrow().get(&asked.caller.name).cloned();
-        let own = |thread: &Shared| {
+        let is_thread = caller.is_some();
+        // An agent's orders are its project's, wherever it works.
+        let project = match (&caller, directory) {
+            (Some(thread), _) => self.project_of(thread)?,
+            (None, Some(directory)) => self.project_at(&directory)?,
+            (None, None) => return Err(invalid("no directory says which project")),
+        };
+        let own = |thread: Shared| {
             let thread = thread.borrow();
             let state = &thread.state;
-            (
-                state.agent.clone(),
-                state.work.clone(),
-                state.project_root.clone(),
-                state.is_chat(),
-            )
+            (state.agent.clone(), state.work.clone(), state.is_chat())
         };
-        let caller = caller.as_ref().map(own);
-        let (agent, own_work, own_root, is_chat) = caller.unwrap_or_default();
-        // An agent's orders are its project's, wherever it works.
-        let directory = own_root
-            .or(directory)
-            .ok_or_else(|| invalid("no directory says which project"))?;
-        let project = self.project_at(&directory)?;
+        let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
         let name = Some(asked.caller.name.clone());
-        let is_thread = self.threads.borrow().contains_key(&asked.caller.name);
-        let config = Self::contexts(asked, &project);
         let limits = asked.caller.limits.as_ref();
         let root = project.root.as_ref();
         let mut orders = StandingOrders {
             project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
-            project_id: root.map(|_| project.id),
+            project_id: root.map(|_| project.id.clone()),
             may_spawn: limits.map(|it| it.may_start().is_ok()),
             spawn_id: name.clone().filter(|_| is_thread && !is_chat),
             chat_id: name.filter(|_| is_thread && is_chat),
             agent,
             ..StandingOrders::default()
         };
-        let places = self.places(project.root);
+        let contexts = self.contexts(asked, project);
         let is_asked_for = work.is_some();
         let work = work.or(own_work);
         let read = move || {
-            let config = &config;
             let agent = orders.agent.clone();
-            read_standing(&places, config, agent.as_deref(), &mut orders);
+            read_standing(&contexts, agent.as_deref(), &mut orders);
             if let Some(name) = work {
-                match find_work(&places, config, &name) {
+                match find_work(&contexts, &name) {
                     Ok(work) => orders.work = Some(work),
                     Err(problem) if is_asked_for => {
                         let problem = format!("work item {name}: {problem}");

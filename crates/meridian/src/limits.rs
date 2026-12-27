@@ -29,6 +29,8 @@ pub fn refused(message: impl Into<String>) -> io::Error {
 pub enum Sandbox {
     ReadOnly,
     WorkspaceWrite,
+    /// Also as config files and Mars's profiles have it.
+    #[serde(alias = "full-access")]
     DangerFullAccess,
     Default,
 }
@@ -407,6 +409,30 @@ impl Caller {
     }
 }
 
+/// Whether an environment's variable is this one. On Windows it is in any case.
+pub fn is_variable(name: &str, wanted: &str) -> bool {
+    name == wanted || cfg!(windows) && name.eq_ignore_ascii_case(wanted)
+}
+
+/// Either build's own.
+pub fn is_meridians(name: &str) -> bool {
+    let name = name.trim_start_matches('_').to_ascii_uppercase();
+    name.starts_with("MERIDIAN_")
+}
+
+/// The caller's environment with the `[env]` of its configuration, for what the caller hasn't set itself.
+pub fn with_configured<'a>(
+    mut env: Vec<(String, String)>,
+    configured: impl IntoIterator<Item = (&'a String, &'a String)>,
+) -> Vec<(String, String)> {
+    for (name, value) in configured {
+        if !env.iter().any(|(it, _)| is_variable(it, name)) {
+            env.push((name.clone(), value.clone()));
+        }
+    }
+    env
+}
+
 /// The environment a CLI gets: its caller's, without Meridian's secrets and either build's own
 /// variables, and with `meridian` meaning this build.
 pub fn child_environment(
@@ -415,18 +441,12 @@ pub fn child_environment(
     launchers: &Path,
     token: String,
 ) -> io::Result<Vec<(String, String)>> {
-    let is = |name: &str, wanted: &str| {
-        name == wanted || cfg!(windows) && name.eq_ignore_ascii_case(wanted)
-    };
-    env.retain(|(name, _)| {
-        let name = name.trim_start_matches('_').to_ascii_uppercase();
-        !name.starts_with("MERIDIAN_")
-    });
+    env.retain(|(name, _)| !is_meridians(name));
     let utf8 = |path: OsString| {
         let problem = |_| error(io::ErrorKind::InvalidData, "a path isn't UTF-8");
         path.into_string().map_err(problem)
     };
-    let at = env.iter().position(|(name, _)| is(name, "PATH"));
+    let at = env.iter().position(|(name, _)| is_variable(name, "PATH"));
     let (name, path) = match at {
         Some(at) => env.swap_remove(at),
         None => ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),

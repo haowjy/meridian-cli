@@ -389,8 +389,11 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
         std::fs::copy(image, &temporary)?;
     }
     match std::fs::rename(&temporary, &link) {
-        Err(_) if link.exists() => Ok(()),
-        renamed => renamed,
+        Err(problem) => {
+            let _ = std::fs::remove_file(&temporary);
+            if link.exists() { Ok(()) } else { Err(problem) }
+        }
+        Ok(()) => Ok(()),
     }
 }
 

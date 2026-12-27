@@ -132,9 +132,10 @@ async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool
     if asks_for_help(&args) {
         return (USAGE.to_owned(), false);
     }
-    let preferences = Preferences::here();
-    let json = asks_for_json(&args) || preferences.json;
-    let command = match Command::parse(args, false, &preferences) {
+    let mut json = asks_for_json(&args);
+    let preferences = Preferences::here().inspect(|it| json |= it.json);
+    let command = preferences.and_then(|it| Command::parse(args, false, &it));
+    let command = match command {
         Ok(command) => command,
         Err(problem) if json => return (error_json("usage", &problem), true),
         Err(problem) => {

@@ -3,14 +3,11 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
-pub use mars_schema::append_instructions::AppendInstructionPiece;
-pub use mars_schema::launch_bundle::{
-    ExecutionNetworkPolicy, ExecutionPolicy, LAUNCH_BUNDLE_VERSION, LaunchBundle,
-    LaunchBundleError, Notice, PromptSurface, Routing, Skills, SupplementalDoc, ToolsSpec,
-};
+pub use mars_schema::launch_bundle::LaunchBundle;
+use mars_schema::launch_bundle::LaunchBundleError;
 
 /// The harnesses that Mars routes to. It takes no other name.
 const HARNESSES: [&str; 5] = ["claude", "codex", "pi", "opencode", "agy"];
@@ -21,29 +18,22 @@ pub fn harnesses_that(is_so: impl Fn(&str) -> bool) -> Vec<String> {
     found.map(str::to_owned).collect()
 }
 
-/// Exit code `mars sync` and syncing commands return when a file cannot be written (`#670`).
-pub const EXIT_WRITE_FAILED: i32 = 3;
+/// Mars couldn't write a file, or knows no such agent. Its JSON says which.
+const EXIT_REFUSED: i32 = 3;
 
-/// Errors produced when parsing a launch bundle or invoking `mars`.
+/// Why there is no launch bundle.
 #[derive(Debug)]
 pub enum MarsError {
-    /// The `mars` binary was not found on disk or `PATH`.
     NotInstalled,
-    /// `mars_schema::launch_bundle::read` rejected the JSON or its wire version.
+    /// It isn't one, or of a version that this build can't read.
     Bundle(LaunchBundleError),
-    /// `mars` exited with status `3` (`ok: false`) because a file could not be written (`#670`).
-    WriteFailed {
-        message: String,
-        diagnostics: Vec<serde_json::Value>,
-    },
-    /// `mars` exited with a non-zero status other than `3`.
+    /// `EXIT_REFUSED`, with what Mars says of it.
+    Refused(String),
     CommandFailed {
-        command: String,
         code: Option<i32>,
         stdout: String,
         stderr: String,
     },
-    /// Spawning `mars` failed for a reason other than `NotFound`.
     Io(io::Error),
 }
 
@@ -52,8 +42,7 @@ impl fmt::Display for MarsError {
         match self {
             Self::NotInstalled => write!(f, "mars is not installed"),
             Self::Bundle(err) => write!(f, "{err}"),
-            // Mars also exits so when it knows no such agent.
-            Self::WriteFailed { message, .. } => {
+            Self::Refused(message) => {
                 let message = message.trim();
                 write!(
                     f,
@@ -62,7 +51,6 @@ impl fmt::Display for MarsError {
                 )
             }
             Self::CommandFailed {
-                command,
                 code,
                 stderr,
                 stdout,
@@ -76,9 +64,12 @@ impl fmt::Display for MarsError {
                     stdout.trim()
                 };
                 if detail.is_empty() {
-                    write!(f, "mars {command} failed with exit code {status}")
+                    write!(f, "mars build launch-bundle failed with exit code {status}")
                 } else {
-                    write!(f, "mars {command} failed with exit code {status}: {detail}")
+                    write!(
+                        f,
+                        "mars build launch-bundle failed with exit code {status}: {detail}"
+                    )
                 }
             }
             Self::Io(err) => write!(f, "mars subprocess error: {err}"),
@@ -96,76 +87,9 @@ impl std::error::Error for MarsError {
     }
 }
 
-impl From<LaunchBundleError> for MarsError {
-    fn from(err: LaunchBundleError) -> Self {
-        Self::Bundle(err)
-    }
-}
-
-/// Strictly parse a v4 `LaunchBundle` via `mars_schema::launch_bundle::read`.
-pub fn parse_launch_bundle(json: &str) -> Result<LaunchBundle, MarsError> {
-    mars_schema::launch_bundle::read(json).map_err(MarsError::Bundle)
-}
-
-/// Flattened, launch-ready view derived directly from a verified v4 [`LaunchBundle`].
-#[derive(Debug, Clone)]
-pub struct ResolvedLaunchBundle {
-    pub system_prompt: String,
-    /// Provider-prefix-stripped canonical model ID (`routing.model`, `#666`).
-    pub canonical_model: String,
-    /// Verbatim model slug to pass to the harness CLI (`routing.harness_model`, `#666`).
-    pub harness_model: String,
-    pub harness: String,
-    pub effort: Option<String>,
-    pub approval: Option<String>,
-    pub sandbox: Option<String>,
-    pub autocompact: Option<u32>,
-    pub autocompact_pct: Option<u8>,
-    pub network: ExecutionNetworkPolicy,
-    pub warnings: Vec<String>,
-    pub diagnostics: Vec<Notice>,
-    pub bundle: LaunchBundle,
-}
-
-impl ResolvedLaunchBundle {
-    /// Extract launch fields and compose `system_prompt` from `bundle`.
-    ///
-    /// `append_instructions` are always appended in their exact wire order.
-    /// `prompt_surface.supplemental_documents` are appended only when
-    /// `skill_delivery == "inline"`.
-    pub fn from_bundle(bundle: LaunchBundle, skill_delivery: &str) -> Self {
-        let system_prompt = compose_system_prompt(&bundle, skill_delivery);
-        let canonical_model = bundle.routing.model.clone();
-        let harness_model = bundle.routing.harness_model.clone();
-        let harness = bundle.routing.harness.clone();
-        let effort = bundle.execution_policy.effort.clone();
-        let approval = bundle.execution_policy.approval.clone();
-        let sandbox = bundle.execution_policy.sandbox.clone();
-        let autocompact = bundle.execution_policy.autocompact;
-        let autocompact_pct = bundle.execution_policy.autocompact_pct;
-        let network = bundle.execution_policy.network.clone();
-        let warnings = bundle.warnings.clone();
-        let diagnostics = bundle.diagnostics.clone();
-
-        Self {
-            system_prompt,
-            canonical_model,
-            harness_model,
-            harness,
-            effort,
-            approval,
-            sandbox,
-            autocompact,
-            autocompact_pct,
-            network,
-            warnings,
-            diagnostics,
-            bundle,
-        }
-    }
-}
-
-fn compose_system_prompt(bundle: &LaunchBundle, skill_delivery: &str) -> String {
+/// Mars's instructions, then what is to be appended, in its order, and then the texts of the skills where they are
+/// to be `inline`.
+pub fn compose_system_prompt(bundle: &LaunchBundle, inline: bool) -> String {
     let mut sections = Vec::new();
 
     let base = bundle.prompt_surface.system_instruction.trim();
@@ -180,7 +104,7 @@ fn compose_system_prompt(bundle: &LaunchBundle, skill_delivery: &str) -> String 
         }
     }
 
-    if skill_delivery == "inline" {
+    if inline {
         for doc in &bundle.prompt_surface.supplemental_documents {
             let content = doc.content.trim();
             if content.is_empty() {
@@ -215,104 +139,33 @@ pub fn models_equivalent(recorded: &str, requested: &str) -> bool {
         .eq_ignore_ascii_case(normalize_model_for_comparison(requested))
 }
 
-/// Arguments forwarded to `mars build launch-bundle`.
-#[derive(Debug, Clone, Default)]
+/// Arguments of `mars build launch-bundle`.
+#[derive(Debug, Clone)]
 pub struct LaunchBundleArgs {
-    pub agent: Option<String>,
+    pub agent: String,
     pub model: Option<String>,
-    pub literal_model: bool,
     pub harness: Option<String>,
     pub excluded_harnesses: Vec<String>,
-    pub effort: Option<String>,
-    pub config_effort: Option<String>,
-    pub approval: Option<String>,
-    pub sandbox: Option<String>,
-    pub network: Option<String>,
-    pub network_allow: Vec<String>,
-    pub network_deny: Vec<String>,
-    pub extra_skills: Vec<String>,
-    pub spawner_model: Option<String>,
-    pub provided_root: Option<PathBuf>,
-    pub exclude_provided: Vec<String>,
-    pub refresh_models: bool,
-    pub no_refresh_models: bool,
-    pub agent_tool_rules: Option<PathBuf>,
 }
 
 impl LaunchBundleArgs {
     fn to_cli_args(&self, project_root: &Path) -> Vec<OsString> {
-        let mut argv: Vec<OsString> = vec![
+        let mut args: Vec<OsString> = vec![
             "--root".into(),
-            project_root.as_os_str().to_owned(),
+            project_root.into(),
             "build".into(),
             "launch-bundle".into(),
         ];
-
-        let push_opt = |argv: &mut Vec<OsString>, flag: &str, value: &Option<String>| {
-            if let Some(value) = value {
-                argv.push(flag.into());
-                argv.push(value.into());
-            }
-        };
-
-        push_opt(&mut argv, "--agent", &self.agent);
-        push_opt(&mut argv, "--model", &self.model);
-        if self.literal_model && self.model.is_some() {
-            argv.push("--literal-model".into());
+        let agent = std::iter::once(("--agent", &self.agent));
+        let model = self.model.iter().map(|it| ("--model", it));
+        let harness = self.harness.iter().map(|it| ("--harness", it));
+        let excluded = self.excluded_harnesses.iter();
+        let excluded = excluded.map(|it| ("--exclude-harness", it));
+        for (option, value) in agent.chain(model).chain(harness).chain(excluded) {
+            args.extend([option.into(), value.into()]);
         }
-        push_opt(&mut argv, "--harness", &self.harness);
-        for excluded in &self.excluded_harnesses {
-            argv.push("--exclude-harness".into());
-            argv.push(excluded.into());
-        }
-        push_opt(&mut argv, "--effort", &self.effort);
-        push_opt(&mut argv, "--config-effort", &self.config_effort);
-        push_opt(&mut argv, "--approval", &self.approval);
-        push_opt(&mut argv, "--sandbox", &self.sandbox);
-        push_opt(&mut argv, "--network", &self.network);
-        for host in &self.network_allow {
-            argv.push("--network-allow".into());
-            argv.push(host.into());
-        }
-        for host in &self.network_deny {
-            argv.push("--network-deny".into());
-            argv.push(host.into());
-        }
-        for skill in &self.extra_skills {
-            argv.push("--skill".into());
-            argv.push(skill.into());
-        }
-        push_opt(&mut argv, "--spawner-model", &self.spawner_model);
-        if let Some(root) = &self.provided_root {
-            argv.push("--provided-root".into());
-            argv.push(root.as_os_str().to_owned());
-            for name in &self.exclude_provided {
-                argv.push("--exclude-provided".into());
-                argv.push(name.into());
-            }
-        }
-        if let Some(path) = &self.agent_tool_rules {
-            argv.push("--agent-tool-rules".into());
-            argv.push(path.as_os_str().to_owned());
-        }
-        if self.refresh_models {
-            argv.push("--refresh-models".into());
-        } else if self.no_refresh_models {
-            argv.push("--no-refresh-models".into());
-        }
-
-        argv
+        args
     }
-}
-
-/// Outcome of a `mars sync --json` invocation.
-#[derive(Debug, Clone)]
-pub struct MarsSyncOutcome {
-    pub ok: bool,
-    pub dry_run: bool,
-    pub has_changes: bool,
-    pub diagnostics: Vec<serde_json::Value>,
-    pub raw: Option<serde_json::Value>,
 }
 
 /// Run `mars build launch-bundle` using `caller_env` (never the daemon's own environment)
@@ -329,44 +182,9 @@ pub fn run_launch_bundle(
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     match output.status.code() {
-        Some(0) => parse_launch_bundle(&stdout),
-        Some(EXIT_WRITE_FAILED) => Err(parse_exit_3_output(&stdout, &stderr)),
+        Some(0) => mars_schema::launch_bundle::read(&stdout).map_err(MarsError::Bundle),
+        Some(EXIT_REFUSED) => Err(MarsError::Refused(refusal(&stdout, &stderr))),
         code => Err(MarsError::CommandFailed {
-            command: "build launch-bundle".to_owned(),
-            code,
-            stdout: stdout.into_owned(),
-            stderr: stderr.into_owned(),
-        }),
-    }
-}
-
-/// Run `mars sync --json` using `caller_env` (never the daemon's own environment).
-/// Exit code `3` (`#670`) is returned as [`MarsError::WriteFailed`] with parsed diagnostics.
-pub fn run_mars_sync(
-    mars_program: &Path,
-    project_root: &Path,
-    dry_run: bool,
-    caller_env: &[(String, String)],
-) -> Result<MarsSyncOutcome, MarsError> {
-    let mut argv: Vec<OsString> = vec![
-        "--root".into(),
-        project_root.as_os_str().to_owned(),
-        "--json".into(),
-        "sync".into(),
-    ];
-    if dry_run {
-        argv.push("--dry-run".into());
-    }
-
-    let output = run_mars_command(mars_program, &argv, project_root, caller_env)?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    match output.status.code() {
-        Some(0) => Ok(parse_sync_outcome(&stdout, dry_run)),
-        Some(EXIT_WRITE_FAILED) => Err(parse_exit_3_output(&stdout, &stderr)),
-        code => Err(MarsError::CommandFailed {
-            command: "sync".to_owned(),
             code,
             stdout: stdout.into_owned(),
             stderr: stderr.into_owned(),
@@ -395,94 +213,34 @@ fn run_mars_command(
         })
 }
 
-fn parse_sync_outcome(stdout: &str, dry_run: bool) -> MarsSyncOutcome {
-    let raw = serde_json::from_str::<serde_json::Value>(stdout).ok();
-    let ok = raw
-        .as_ref()
-        .and_then(|v| v.get("ok"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
-    let has_changes = raw
-        .as_ref()
-        .and_then(|v| v.get("has_changes"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let diagnostics = raw
-        .as_ref()
-        .and_then(|v| v.get("diagnostics"))
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    MarsSyncOutcome {
-        ok,
-        dry_run,
-        has_changes,
-        diagnostics,
-        raw,
-    }
-}
-
-/// Interpret exit code `3` output (`#670`: `ok: false` when a file cannot be written).
-fn parse_exit_3_output(stdout: &str, stderr: &str) -> MarsError {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(stdout) {
-        let diagnostics = value
-            .get("diagnostics")
-            .and_then(serde_json::Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-
-        let message = diagnostics
-            .iter()
-            .find_map(|diag| {
-                let is_error = diag
-                    .get("severity")
-                    .or_else(|| diag.get("level"))
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|level| level.eq_ignore_ascii_case("error"));
-                is_error
-                    .then(|| diag.get("message").and_then(serde_json::Value::as_str))
-                    .flatten()
-            })
-            .or_else(|| {
-                diagnostics
-                    .iter()
-                    .find_map(|diag| diag.get("message").and_then(serde_json::Value::as_str))
-            })
-            .or_else(|| value.get("error").and_then(serde_json::Value::as_str))
-            .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                if !stderr.trim().is_empty() {
-                    stderr.trim().to_owned()
-                } else {
-                    "one or more files could not be written".to_owned()
-                }
-            });
-
-        return MarsError::WriteFailed {
-            message,
-            diagnostics,
-        };
-    }
-
-    let message = if !stderr.trim().is_empty() {
-        stderr.trim().to_owned()
-    } else if !stdout.trim().is_empty() {
-        stdout.trim().to_owned()
-    } else {
-        "one or more files could not be written".to_owned()
+/// The first error in what it printed, else whatever it said.
+fn refusal(stdout: &str, stderr: &str) -> String {
+    let printed: serde_json::Value = serde_json::from_str(stdout).unwrap_or_default();
+    let diagnostics = printed["diagnostics"].as_array();
+    let said = |it: &serde_json::Value| it["message"].as_str().map(str::to_owned);
+    let is_error = |it: &&serde_json::Value| {
+        let level = it.get("severity").or(it.get("level"));
+        let level = level.and_then(serde_json::Value::as_str);
+        level.is_some_and(|level| level.eq_ignore_ascii_case("error"))
     };
-
-    MarsError::WriteFailed {
-        message,
-        diagnostics: Vec::new(),
-    }
+    let mut errors = diagnostics.into_iter().flatten().filter(is_error);
+    let mut all = diagnostics.into_iter().flatten();
+    let text = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
+    let plain = || text(stdout).filter(|_| printed.is_null());
+    errors
+        .find_map(said)
+        .or_else(|| all.find_map(said))
+        .or_else(|| printed["error"].as_str().map(str::to_owned))
+        .or_else(|| said(&printed))
+        .or_else(|| text(stderr))
+        .or_else(plain)
+        .unwrap_or_else(|| "it gave no reason".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mars_schema::launch_bundle::{LAUNCH_BUNDLE_VERSION, read};
 
     fn valid_v4_bundle_json() -> String {
         serde_json::json!({
@@ -608,26 +366,15 @@ mod tests {
 
     #[test]
     fn parses_valid_v4_bundle_and_composes_prompt_in_order() {
-        let bundle = parse_launch_bundle(&valid_v4_bundle_json()).expect("valid v4 bundle");
+        let bundle = read(&valid_v4_bundle_json()).expect("valid v4 bundle");
         assert_eq!(bundle.version, LAUNCH_BUNDLE_VERSION);
         assert_eq!(bundle.append_instructions.len(), 3);
         assert_eq!(bundle.tools.allowed, vec!["Read", "Edit"]);
         assert_eq!(bundle.skills.loaded.len(), 1);
         assert_eq!(bundle.diagnostics.len(), 1);
 
-        let inline = ResolvedLaunchBundle::from_bundle(bundle.clone(), "inline");
-        assert_eq!(inline.canonical_model, "claude-sonnet-4-6");
-        assert_eq!(inline.harness_model, "anthropic/claude-sonnet-4-6");
-        assert_eq!(inline.harness, "claude");
-        assert_eq!(inline.effort.as_deref(), Some("high"));
-        assert_eq!(inline.approval.as_deref(), Some("default"));
-        assert_eq!(inline.sandbox.as_deref(), Some("workspace-write"));
-        assert_eq!(inline.autocompact, Some(120000));
-        assert_eq!(inline.autocompact_pct, Some(80));
-        assert_eq!(inline.warnings, vec!["example warning"]);
-        assert_eq!(inline.diagnostics[0].code, "config.legacy");
         assert_eq!(
-            inline.system_prompt,
+            compose_system_prompt(&bundle, true),
             "Base system prompt.\n\n\
              First appended instruction.\n\n\
              Second appended instruction.\n\n\
@@ -636,9 +383,8 @@ mod tests {
              # Git Rules\n\nKeep commits small."
         );
 
-        let non_inline = ResolvedLaunchBundle::from_bundle(bundle, "file");
         assert_eq!(
-            non_inline.system_prompt,
+            compose_system_prompt(&bundle, false),
             "Base system prompt.\n\n\
              First appended instruction.\n\n\
              Second appended instruction.\n\n\
@@ -652,11 +398,11 @@ mod tests {
             let mut value: serde_json::Value =
                 serde_json::from_str(&valid_v4_bundle_json()).unwrap();
             value["version"] = serde_json::json!(version);
-            let err = parse_launch_bundle(&value.to_string()).unwrap_err();
+            let err = read(&value.to_string()).unwrap_err();
             assert!(
                 matches!(
                     err,
-                    MarsError::Bundle(LaunchBundleError::UnsupportedVersion { found, supported })
+                    LaunchBundleError::UnsupportedVersion { found, supported }
                         if found == version && supported == LAUNCH_BUNDLE_VERSION
                 ),
                 "unexpected error for version {version}: {err:?}"
@@ -666,16 +412,16 @@ mod tests {
         let mut missing: serde_json::Value = serde_json::from_str(&valid_v4_bundle_json()).unwrap();
         missing.as_object_mut().unwrap().remove("version");
         assert!(matches!(
-            parse_launch_bundle(&missing.to_string()).unwrap_err(),
-            MarsError::Bundle(LaunchBundleError::MissingVersion)
+            read(&missing.to_string()).unwrap_err(),
+            LaunchBundleError::MissingVersion
         ));
 
         let mut non_numeric: serde_json::Value =
             serde_json::from_str(&valid_v4_bundle_json()).unwrap();
         non_numeric["version"] = serde_json::json!("4");
         assert!(matches!(
-            parse_launch_bundle(&non_numeric.to_string()).unwrap_err(),
-            MarsError::Bundle(LaunchBundleError::InvalidVersion { .. })
+            read(&non_numeric.to_string()).unwrap_err(),
+            LaunchBundleError::InvalidVersion { .. }
         ));
     }
 
@@ -703,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_exit_3_write_failed_json_and_fallback() {
+    fn a_refusal_says_the_first_error_or_whatever_was_printed() {
         let json = serde_json::json!({
             "ok": false,
             "diagnostics": [
@@ -721,52 +467,37 @@ mod tests {
         })
         .to_string();
 
-        let err = parse_exit_3_output(&json, "");
-        match err {
-            MarsError::WriteFailed {
-                message,
-                diagnostics,
-            } => {
-                assert_eq!(
-                    message,
-                    "failed to write .claude/agents/coder.md: permission denied"
-                );
-                assert_eq!(diagnostics.len(), 2);
-            }
-            other => panic!("expected WriteFailed, got {other:?}"),
-        }
-
-        let plain = parse_exit_3_output("", "read-only filesystem\n");
-        assert!(matches!(
-            plain,
-            MarsError::WriteFailed { message, diagnostics }
-                if message == "read-only filesystem" && diagnostics.is_empty()
-        ));
+        assert_eq!(
+            refusal(&json, ""),
+            "failed to write .claude/agents/coder.md: permission denied"
+        );
+        assert_eq!(
+            refusal("", "read-only filesystem\n"),
+            "read-only filesystem"
+        );
     }
 
     #[test]
     fn missing_mars_binary_returns_not_installed() {
         let missing = Path::new("/nonexistent/meridian-test-mars-binary");
         let root = Path::new(".");
-        let err = run_launch_bundle(missing, root, &LaunchBundleArgs::default(), &[]).unwrap_err();
-        assert!(matches!(err, MarsError::NotInstalled));
-
-        let err = run_mars_sync(missing, root, true, &[]).unwrap_err();
+        let args = LaunchBundleArgs {
+            agent: "coder".to_owned(),
+            model: None,
+            harness: None,
+            excluded_harnesses: Vec::new(),
+        };
+        let err = run_launch_bundle(missing, root, &args, &[]).unwrap_err();
         assert!(matches!(err, MarsError::NotInstalled));
     }
 
     #[test]
     fn launch_bundle_cli_args_encode_expected_flags() {
         let args = LaunchBundleArgs {
-            agent: Some("coder".to_owned()),
+            agent: "coder".to_owned(),
             model: Some("sonnet".to_owned()),
-            literal_model: true,
             harness: Some("claude".to_owned()),
             excluded_harnesses: vec!["codex".to_owned()],
-            effort: Some("high".to_owned()),
-            no_refresh_models: true,
-            extra_skills: vec!["testing".to_owned()],
-            ..LaunchBundleArgs::default()
         };
         let argv: Vec<String> = args
             .to_cli_args(Path::new("/tmp/project"))
@@ -785,16 +516,10 @@ mod tests {
                 "coder",
                 "--model",
                 "sonnet",
-                "--literal-model",
                 "--harness",
                 "claude",
                 "--exclude-harness",
                 "codex",
-                "--effort",
-                "high",
-                "--skill",
-                "testing",
-                "--no-refresh-models",
             ]
         );
     }

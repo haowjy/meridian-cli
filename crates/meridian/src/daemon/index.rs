@@ -38,8 +38,6 @@ CREATE TABLE threads (
     ended_at INTEGER,
     idle_since_ms INTEGER,
     cache_deadline_ms INTEGER,
-    exit_code INTEGER,
-    exit_signal INTEGER,
     native_id TEXT,
     waiting_permission INTEGER NOT NULL DEFAULT 0,
     terminal_label TEXT
@@ -66,11 +64,8 @@ CREATE VIEW listed AS SELECT
         WHEN open THEN 'ok'
         ELSE status
     END AS status,
-    harness, agent, model, work, description, project_root, task_dir, cwd, open, journal_offset,
-    created_at, updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, exit_code,
-    exit_signal, native_id,
-    (SELECT min(shown_by) FROM screens WHERE screens.handle = threads.handle) AS shown_by,
-    waiting_permission, terminal_label
+    harness, agent, model, work, description, project_root, task_dir, cwd, open, created_at,
+    updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label
 -- Without a line in its journal there was never such a thread.
 FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
 CREATE TABLE requests (
@@ -144,8 +139,6 @@ pub struct Summary<'a> {
     pub ended_ms: Option<u64>,
     pub idle_since_ms: Option<u64>,
     pub cache_deadline_ms: Option<u64>,
-    pub exit_code: Option<i32>,
-    pub exit_signal: Option<i32>,
     pub native_id: Option<&'a str>,
     pub waiting_permission: bool,
     pub terminal_label: Option<&'a str>,
@@ -174,7 +167,6 @@ pub struct ThreadRow {
     pub task_dir: Option<String>,
     pub cwd: Option<String>,
     pub open: bool,
-    pub journal_offset: u64,
     pub created_at: u64,
     pub updated_at: u64,
     /// Of its last process.
@@ -182,11 +174,6 @@ pub struct ThreadRow {
     pub ended_at: Option<u64>,
     pub idle_since_ms: Option<u64>,
     pub cache_deadline_ms: Option<u64>,
-    pub exit_code: Option<i32>,
-    pub exit_signal: Option<i32>,
-    pub native_id: Option<String>,
-    /// Of a chat: the thread whose TUI has it on the screen.
-    pub shown_by: Option<String>,
     pub waiting_permission: bool,
     pub terminal_label: Option<String>,
 }
@@ -437,9 +424,9 @@ impl Index {
         let statement = "INSERT OR REPLACE INTO threads
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
              description, project_root, task_dir, cwd, open, journal_offset, created_at, updated_at,
-             started_at, ended_at, idle_since_ms, cache_deadline_ms, exit_code, exit_signal, native_id,
+             started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
              waiting_permission, terminal_label)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -464,8 +451,6 @@ impl Index {
             thread.ended_ms,
             thread.idle_since_ms,
             thread.cache_deadline_ms,
-            thread.exit_code,
-            thread.exit_signal,
             thread.native_id,
             thread.waiting_permission,
             thread.terminal_label,
@@ -510,17 +495,12 @@ impl Index {
             task_dir: row.get("task_dir")?,
             cwd: row.get("cwd")?,
             open: row.get("open")?,
-            journal_offset: row.get("journal_offset")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             started_at: row.get("started_at")?,
             ended_at: row.get("ended_at")?,
             idle_since_ms: row.get("idle_since_ms")?,
             cache_deadline_ms: row.get("cache_deadline_ms")?,
-            exit_code: row.get("exit_code")?,
-            exit_signal: row.get("exit_signal")?,
-            native_id: row.get("native_id")?,
-            shown_by: row.get("shown_by")?,
             waiting_permission: row.get("waiting_permission")?,
             terminal_label: row.get("terminal_label")?,
         })
@@ -643,8 +623,6 @@ mod tests {
             ended_ms: None,
             idle_since_ms: None,
             cache_deadline_ms: None,
-            exit_code: None,
-            exit_signal: None,
             native_id: None,
             waiting_permission: false,
             terminal_label: None,

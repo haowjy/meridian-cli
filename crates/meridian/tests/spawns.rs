@@ -5,6 +5,7 @@ mod home;
 
 use home::{Home, LIMIT, kill, text};
 use meridian::ShimLock;
+use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
 use meridian::transport::{self, ClientStream, Connection};
 use meridian::wire::{
@@ -1384,4 +1385,79 @@ fn a_reply_longer_than_a_line_on_the_wire_is_cut_and_says_where_all_of_it_is() {
     let whole = std::fs::read(whole.trim_end_matches(']')).unwrap();
     assert_eq!(whole.iter().filter(|it| **it == b'a').count(), LENGTH);
     assert!(report.len() < 2 << 20);
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A repository's own file must not get at the user's other clones, whatever it calls its remote.
+#[test]
+fn a_projects_context_reaches_no_other_clone() {
+    let home = Home::new();
+    let clones = home.root.path().join("git");
+    write(&clones.join("me-private/work/secret/__status.json"), "{}");
+    write(&clones.join("me-private/project.md"), "secret orders");
+    write(&home.work.path().join("notes/own/__status.json"), "{}");
+    let look = |text: &str| {
+        // Each of another size, as a file is read again only once it is another.
+        write(&home.work.path().join("meridian.toml"), text);
+        std::fs::write(home.root.path().join("config.toml"), "").unwrap();
+        home.output(&["config", "reload"]);
+        let work = home.run(&["work", "list", "--json"]);
+        work + &home.run(&["standing", "--json"])
+    };
+    for remote in [".", "...", "./", "..git"] {
+        for source in ["source = 'git'\n", ""] {
+            let context = |name: &str, path: &str| {
+                format!("[context.{name}]\n{source}remote = '{remote}'\npath = '{path}'\n")
+            };
+            let text = context("work", "me-private/work") + &context("standing", "me-private");
+            let seen = look(&text);
+            assert!(!seen.contains("secret"), "{text}: {seen}");
+        }
+    }
+    // A local one stays local, though it names a remote.
+    let seen = look("[context.work]\nsource = 'local'\nremote = 'x'\npath = 'notes'\n");
+    assert!(seen.contains("\"own\""), "{seen}");
+}
+
+#[test]
+fn the_users_own_contexts_may_be_anywhere() {
+    let home = Home::new();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let person = elsewhere.path();
+    let id = resolve_project_identity(home.work.path(), None).id;
+    write(&person.join("work/one/__status.json"), "{}");
+    write(&person.join("orders/project.md"), "be kind");
+    write(
+        &home
+            .root
+            .path()
+            .join("work")
+            .join(id)
+            .join("two/__status.json"),
+        "{}",
+    );
+    let look = |args: &[&str]| {
+        let mut command = home.command(args);
+        command.env("HOME", person).env("USERPROFILE", person);
+        text(&command.output().unwrap().stdout)
+    };
+    let work = person.join("work");
+    for (path, item) in [
+        (work.to_str().unwrap(), "one"),
+        ("~/work", "one"),
+        ("{user_home}/work/{project}", "two"),
+    ] {
+        let config =
+            format!("[context.work]\npath = '{path}'\n[context.standing]\npath = '~/orders'\n");
+        write(&home.root.path().join("config.toml"), &config);
+        look(&["config", "reload"]);
+        let seen = look(&["work", "list", "--json"]);
+        assert!(seen.contains(&format!("\"{item}\"")), "{path}: {seen}");
+        let seen = look(&["standing"]);
+        assert!(seen.contains("be kind"), "{path}: {seen}");
+    }
 }

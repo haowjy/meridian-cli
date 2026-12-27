@@ -69,7 +69,10 @@ fn main() -> ExitCode {
         ["hook", "claude", event] => in_runtime(hook::claude(event)),
         ["mcp"] => in_runtime(mcp::serve()),
         _ => {
-            let preferences = Preferences::here();
+            let preferences = match Preferences::here() {
+                Ok(preferences) => preferences,
+                Err(problem) => return misuse(&problem, json),
+            };
             json |= preferences.json;
             match parse(args, &preferences) {
                 Ok(program) => in_runtime(program.run()),
@@ -147,7 +150,7 @@ impl Program {
 }
 
 fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
-    let passed = args.passed()?;
+    let passed = args.values("--arg")?;
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
     let agent = args.value("--agent")?;

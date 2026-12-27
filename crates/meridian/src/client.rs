@@ -1,13 +1,14 @@
 //! Asking the daemon, for the command line, the hooks and the MCP server.
 
-use meridian::config::load::{load, resolve_project_root};
-use meridian::config::schema::OutputFormat;
+use meridian::config::load::{CompiledConfig, load, resolve_project_root};
+use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::Origin;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
 use std::fmt;
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Whoever asks, for as long as that stays the same.
@@ -55,24 +56,24 @@ pub struct Preferences {
 }
 
 impl Preferences {
-    /// Of the project here. A mistake in its files is for the daemon to tell of.
-    pub fn here() -> Self {
-        let variable = |name: &str| std::env::var(name).ok().filter(|it| !it.is_empty());
+    /// Of the project here. A mistake in its files is for the daemon to tell of, and one in a variable is an
+    /// error.
+    pub fn here() -> Result<Self, String> {
         let read = || {
             let home = Home::from_environment().ok()?;
             let project = resolve_project_root(&std::env::current_dir().ok()?);
-            let config = load(&home.root, project.as_deref(), None).ok()?;
-            let config = config.effective_config;
-            let is_json = config.output.format == OutputFormat::Json;
-            Some((is_json, config.timeouts.wait_seconds))
+            load(&home.root, project.as_deref(), None).ok()
         };
-        let (is_json, wait) = read().unwrap_or((false, 1800));
-        let format = variable("MERIDIAN_FORMAT");
-        let own_wait = variable("MERIDIAN_WAIT_SECONDS").and_then(|it| it.parse().ok());
-        Self {
-            json: format.map_or(is_json, |it| it == "json"),
-            wait: Duration::from_secs(own_wait.unwrap_or(wait)),
-        }
+        let config = Arc::new(read().unwrap_or_else(CompiledConfig::defaults));
+        // Nothing that a client reads is only for a person to set.
+        let variable = |name: &str| std::env::var(name).ok();
+        let config = config.with_variables(ReadBy::Client, false, variable);
+        let config = config.map_err(|problem| problem.to_string())?;
+        let config = &config.effective_config;
+        Ok(Self {
+            json: config.output.format == OutputFormat::Json,
+            wait: Duration::from_secs(config.timeouts.wait_seconds),
+        })
     }
 }
 

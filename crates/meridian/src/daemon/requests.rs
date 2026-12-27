@@ -16,7 +16,7 @@ use super::state::{
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Caller, Claim, Origin, PROXY_SECRET_VARIABLE, refused};
+use crate::limits::{Caller, Claim, Origin, PROXY_SECRET_VARIABLE, refused, with_configured};
 use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, random_uuid};
@@ -50,6 +50,7 @@ pub struct Asked {
     /// What is asked for, and of which thread.
     operation: &'static OperationSpec,
     target: Option<String>,
+    forced: bool,
     key: Option<String>,
     input_hash: String,
 }
@@ -100,38 +101,6 @@ pub fn invalid(problem: impl Into<String>) -> io::Error {
     error(io::ErrorKind::InvalidInput, problem)
 }
 
-/// The thread whose log decides the answer. A cancel waits for nothing.
-fn depends_on(request: &ClientRequest) -> Option<&str> {
-    match request {
-        ClientRequest::Spawn(request) => request.resume.as_deref(),
-        ClientRequest::Show { handle, .. }
-        | ClientRequest::Wait { handle, .. }
-        | ClientRequest::Attach { handle, .. }
-        | ClientRequest::Message { handle, .. }
-        | ClientRequest::Answer { handle, .. }
-        | ClientRequest::Interrupt { handle }
-        | ClientRequest::Done { handle } => Some(handle),
-        // What it depends on is every chat's (`catch_up_chats`).
-        ClientRequest::ChatStart(_)
-        | ClientRequest::ChatStarted { .. }
-        | ClientRequest::ChatExited { .. }
-        | ClientRequest::ReportConversation { .. }
-        | ClientRequest::Cancel { .. }
-        // About none, or about all as they were last indexed.
-        | ClientRequest::Ping
-        | ClientRequest::DaemonStop
-        | ClientRequest::Live { .. }
-        | ClientRequest::SpawnList { .. }
-        | ClientRequest::ThreadListSummary { .. }
-        | ClientRequest::WorkList { .. }
-        | ClientRequest::Standing { .. }
-        | ClientRequest::ConfigReload { .. }
-        | ClientRequest::ConfigShow { .. }
-        | ClientRequest::ConfigGet { .. }
-        | ClientRequest::Schema { .. } => None,
-    }
-}
-
 impl Daemon {
     pub async fn serve_client(
         self: Rc<Self>,
@@ -158,6 +127,7 @@ impl Daemon {
                 caller,
                 operation: lookup(hello.request.wire_op()).expect("every request has a row"),
                 target: None,
+                forced: hello.request.is_forced(),
                 key: hello.key,
                 input_hash: input_hash(&hello.request)?,
             },
@@ -212,7 +182,8 @@ impl Daemon {
     fn permit(&self, asked: &Asked) -> io::Result<()> {
         let is_own = |handle: &str| self.is_below(handle, &asked.caller.name);
         let policy = asked.operation.caller_policy;
-        policy.check(&asked.caller, asked.target.as_deref(), is_own)
+        let target = asked.target.as_deref();
+        policy.check(&asked.caller, target, asked.forced, is_own)
     }
 
     /// In the journal of the thread that asked, for its person to see.
@@ -542,8 +513,10 @@ impl Daemon {
         asked: &mut Asked,
         request: ClientRequest,
     ) -> io::Result<ClientResponse> {
-        if let Some(handle) = depends_on(&request) {
-            self.caught_up(asked, handle).await?;
+        if asked.operation.needs_log
+            && let Some(handle) = asked.target.clone()
+        {
+            self.caught_up(asked, &handle).await?;
         }
         if let ClientRequest::ChatStart(ChatStartRequest {
             resume: Some(_), ..
@@ -553,7 +526,14 @@ impl Daemon {
             asked.caller = self.identify(&asked.origin)?;
         }
         match self.repeated(asked)? {
-            Some(ClientResponse::ChatLaunch(launch)) => return self.complete(launch).await,
+            Some(ClientResponse::ChatLaunch(launch)) => {
+                let ClientRequest::ChatStart(request) = &request else {
+                    return Err(invalid("this request key was used for something else"));
+                };
+                let project = self.project_of(&self.thread(&launch.handle)?)?;
+                let project = project.with_variables(&asked.caller, &request.env)?;
+                return self.complete(asked, launch, &project).await;
+            }
             Some(answer) => return Ok(answer),
             None => {}
         }
@@ -817,6 +797,7 @@ impl Daemon {
         mut request: SpawnRequest,
     ) -> io::Result<ClientResponse> {
         let project = self.project_at(&request.cwd)?;
+        let project = project.with_variables(&asked.caller, &request.env)?;
         // Before Mars runs anywhere.
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (cwd, _) = asked.caller.child_limits(&request.cwd, max_depth)?;
@@ -910,7 +891,7 @@ impl Daemon {
                 true,
             ),
             request: asked.record(&response)?,
-            env: request.env,
+            env: with_configured(request.env, project.env_for(&asked.caller)),
         };
         self.start_process(thread.clone(), attempt, start)?;
         self.threads.borrow_mut().insert(handle, thread);
@@ -923,31 +904,29 @@ impl Daemon {
         asked: &mut Asked,
         mut request: ChatStartRequest,
     ) -> io::Result<ClientResponse> {
-        let (project, profile) = match request.resume.clone() {
-            None => {
-                let project = self.project_at(&request.cwd)?;
-                let profile = match request.agent.take() {
-                    None => None,
-                    Some(agent) => {
-                        let wanted = Wanted {
-                            agent,
-                            harness: request.harness,
-                            model: request.model.take(),
-                            mode: LaunchMode::NativeTui,
-                        };
-                        let cwd = request.cwd.clone();
-                        Some(self.profile(&project, &cwd, wanted, &request.env).await?)
-                    }
-                };
-                (project, profile)
-            }
-            Some(handle) => {
-                let thread = self.thread(&handle)?;
-                let root = thread.borrow().state.project_root.clone();
-                let project = self.project_at(root.as_deref().unwrap_or(&request.cwd))?;
+        let thread = request.resume.as_deref();
+        let thread = thread.map(|handle| self.thread(handle)).transpose()?;
+        let project = match &thread {
+            Some(thread) => self.project_of(thread)?,
+            None => self.project_at(&request.cwd)?,
+        };
+        let project = project.with_variables(&asked.caller, &request.env)?;
+        let profile = match (&thread, request.agent.take()) {
+            (Some(thread), _) => {
                 let model = request.model.as_deref();
-                let profile = self.profile_again(&thread, model, &request.env).await?;
-                (project, profile)
+                let profile = self.profile_again(thread, &project, model, &request.env);
+                profile.await?
+            }
+            (None, None) => None,
+            (None, Some(agent)) => {
+                let wanted = Wanted {
+                    agent,
+                    harness: request.harness,
+                    model: request.model.take(),
+                    mode: LaunchMode::NativeTui,
+                };
+                let cwd = request.cwd.clone();
+                Some(self.profile(&project, &cwd, wanted, &request.env).await?)
             }
         };
         if profile.is_some() {
@@ -956,13 +935,15 @@ impl Daemon {
             }
             asked.caller = self.identify(&asked.origin)?;
             match self.repeated(asked)? {
-                Some(ClientResponse::ChatLaunch(launch)) => return self.complete(launch).await,
+                Some(ClientResponse::ChatLaunch(launch)) => {
+                    return self.complete(asked, launch, &project).await;
+                }
                 Some(answer) => return Ok(answer),
                 None => {}
             }
         }
         let launch = self.start_chat(asked, request, &project, profile)?;
-        self.complete(launch).await
+        self.complete(asked, launch, &project).await
     }
 
     /// Journal a process that the client then starts, as nobody but it can: the CLI needs its terminal. The
@@ -1009,6 +990,7 @@ impl Daemon {
             attempt_id: tui_attempt_id,
             record_path,
             token: String::new(),
+            env: Vec::new(),
             proxy_secret: None,
             program: recipe.program.clone().unwrap_or(plan.program),
             args: plan.args,
@@ -1019,7 +1001,8 @@ impl Daemon {
         let server = match has_server {
             true => {
                 let thread = thread.borrow();
-                Some(self.shim_launch(&thread, proc_num, &attempt_id, &recipe, request.env)?)
+                let env = with_configured(request.env, project.env_for(&asked.caller));
+                Some(self.shim_launch(&thread, proc_num, &attempt_id, &recipe, env)?)
             }
             false => None,
         };
@@ -1084,13 +1067,16 @@ impl Daemon {
         plan.map_err(invalid)
     }
 
-    /// Add what isn't kept on disk: the secrets, and where the server behind the TUI listens, once it does.
-    async fn complete(&self, mut launch: ChatLaunch) -> io::Result<ClientResponse> {
+    /// Add what isn't kept on disk: the secrets, `[env]`, and where the server behind the TUI listens, once it does.
+    async fn complete(
+        &self,
+        asked: &Asked,
+        mut launch: ChatLaunch,
+        project: &Project,
+    ) -> io::Result<ClientResponse> {
         let thread = self.thread(&launch.handle)?;
         let changed = thread.borrow().changed.clone();
-        let root = thread.borrow().state.project_root.clone();
-        let config = self.configuration(root.as_deref())?;
-        let limit = config.effective_config.timeouts.startup_seconds;
+        let limit = project.config.effective_config.timeouts.startup_seconds;
         let start_by = Instant::now() + Duration::from_secs(limit);
         loop {
             let change = changed.notified();
@@ -1132,6 +1118,7 @@ impl Daemon {
                 error(io::ErrorKind::TimedOut, problem)
             })?;
         }
+        launch.env = with_configured(Vec::new(), project.env_for(&asked.caller));
         launch.token = self.key.token(&launch.handle, launch.proc_num);
         Ok(ClientResponse::ChatLaunch(launch))
     }
@@ -1292,7 +1279,9 @@ impl Daemon {
         // Looked at again now: some may have ended since, and it is what the agent is told.
         let leftovers = self.leftovers(&thread).await?;
         let model = delivery.takeover.as_ref().and_then(|it| it.model.clone());
-        let profile = self.profile_again(&thread, model.as_deref(), &delivery.env);
+        let project = self.project_of(&thread)?;
+        let project = project.with_variables(&asked.caller, &delivery.env)?;
+        let profile = self.profile_again(&thread, &project, model.as_deref(), &delivery.env);
         let profile = profile.await?;
         asked.caller = self.identify(&asked.origin)?;
         if let Some(answer) = self.repeated(asked)? {
@@ -1301,7 +1290,7 @@ impl Daemon {
         if thread.borrow().state.process.proc_num != proc_num {
             return Err(invalid(format!("{handle} was just woken by someone else")));
         }
-        self.wake(asked, thread, delivery, profile, &leftovers)
+        self.wake(asked, thread, delivery, &project, profile, &leftovers)
     }
 
     /// Start an ended thread's CLI again.
@@ -1310,6 +1299,7 @@ impl Daemon {
         asked: &Asked,
         thread: Shared,
         delivery: Delivery,
+        project: &Project,
         profile: Option<Profile>,
         leftovers: &ProcessEnd,
     ) -> io::Result<ClientResponse> {
@@ -1318,9 +1308,7 @@ impl Daemon {
         let handle = &thread.borrow().handle.clone();
         self.must_be_free(handle)?;
         let note = !takeover && !self.is_own(caller, handle)?;
-        let root = thread.borrow().state.project_root.clone();
-        let config = self.configuration(root.as_deref())?;
-        let config = &config.effective_config;
+        let config = &project.config.effective_config;
         let mut recipe = {
             let thread = thread.borrow();
             let state = &thread.state;
@@ -1398,7 +1386,7 @@ impl Daemon {
                 delivery.may_join,
             ),
             request: asked.record(&response)?,
-            env: delivery.env,
+            env: with_configured(delivery.env, project.env_for(caller)),
         };
         self.start_process(thread, attempt, start)?;
         Ok(response)

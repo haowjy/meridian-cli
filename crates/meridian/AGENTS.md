@@ -69,7 +69,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   for a moment.
 - **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and
   relays nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only
-  that of a chat whose TUI has a server goes to the daemon, for the server's shim. A shell with job control takes the terminal back once `meridian-next` is dead, and
+  that of a chat whose TUI has a server goes to the daemon, for the server's shim. Of any other chat's, only the
+  `MERIDIAN_*` variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead, and
   Claude then exits: only a relay could prevent that.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`). The daemon waits for the process its
   record names (`follow_tui`) and never ends it. How it exited only `meridian-next` can say, being its
@@ -121,18 +122,25 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **`command.rs` prints no answer**: it returns it, because the `meridian` tool's stdout is a protocol.
   `listing.rs` lays out the lists.
 - **An operation is a variant of `ClientRequest` and a row in `registry.rs`**, and its tests hold the two
-  together. The row says who may ask, and `Daemon::permit` holds the caller to that right before the operation
+  together. The row says who may ask, also with `--force`, and whether the thread's log is read first, and `Daemon::permit` holds the caller to that right before the operation
   acts: don't check it again in a handler, which adds only what follows from the limits of a running process.
   Operations from before the registry keep their old `op` on the wire, since an older client knows no other.
 - **A refused request is journaled in the thread that asked** (`Daemon::note_refusal`), once and then each time
   its count has doubled. For that its error has to be `PermissionDenied`, as `limits::refused` makes it.
 - **A list never reads a journal** (`daemon/views.rs`): what it shows has to be a column of the index first.
-- **Configuration comes from `Daemon::project_at` or `Daemon::configuration`**, which look at the files' times
-  and give the last valid reading. Take it once for each request, and never keep it across one: that is how a
-  setting applies live. Where there never was a valid one, launches are refused, and `config show` still works.
+- **Configuration comes from `Daemon::project_at`, for a directory, or `Daemon::project_of`, for a thread**, which
+  look at the files' times and give the last valid reading. A thread that began outside any project stays
+  outside, wherever its person is now. Take it once for each request, and never keep it across one: that is how a
+  setting applies live. The caller's `MERIDIAN_*` variables go on top with `Project::with_variables`, for that
+  request alone; an agent's never change what is the user's own to set. Where there never was a valid one, launches are refused, and `config show` still works.
 - **What only narrows (`[spawn]`) counts from the project's files for everyone**, and so do `[timeouts]`. A
-  sandboxed agent can edit those files, so its `[context]` comes from the user's alone (`daemon/context.rs`).
-- **A setting that holds a secret belongs in `settings::PRIVATE`**, or `config show` gives it to every agent.
+  sandboxed agent can edit those files, so its `[context]` and `[env]` come from the user's alone (`daemon/context.rs`, `Project::env_for`).
+- **Where a `[context.*]` path leads is decided by `schema::place_context`** and nowhere else. The user's own may
+  lead anywhere, a project's only to what is below its root, and one in a clone only to what is in that clone.
+- **`[env]` goes only into processes that are being started**, below what the caller has set, and never sets a
+  variable of Meridian's own. Like any environment, it isn't journaled.
+- **A setting that holds a secret says so in its row of `KEY_CATALOG`** (`secret`), or `config show` gives it to
+  every agent.
 - **Mars is asked only for a thread with an agent**, in the caller's environment and never the daemon's
   (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked
   for, again. What it answers is kept in `inputs/` and stays the same until the model changes or

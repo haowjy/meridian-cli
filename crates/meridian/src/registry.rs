@@ -15,6 +15,8 @@ use std::io;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerPolicy {
     Anyone,
+    /// Anyone, though only a person with `force`. Everyone else is told this.
+    OwnerToForce(&'static str),
     /// A person. Everyone else is told this.
     Owner(&'static str),
     /// One who may start spawns.
@@ -31,6 +33,7 @@ impl CallerPolicy {
     pub fn name(self) -> &'static str {
         match self {
             Self::Anyone => "anyone",
+            Self::OwnerToForce(_) => "owner_to_force",
             Self::Owner(_) => "owner",
             Self::MaySpawn => "may_spawn",
             Self::OwnSpawns => "own_spawns",
@@ -39,17 +42,20 @@ impl CallerPolicy {
         }
     }
 
-    /// `is_own` says whether the target is a spawn of the caller's. A person's are all of them.
+    /// `forced` is the request's `force`. `is_own` says whether the target is a spawn of the caller's. A person's are all of them.
     pub fn check(
         self,
         caller: &Caller,
         target: Option<&str>,
+        forced: bool,
         is_own: impl FnOnce(&str) -> io::Result<bool>,
     ) -> io::Result<()> {
         let target = target.unwrap_or_default();
         match self {
             Self::Anyone | Self::ChatTui => Ok(()),
             _ if caller.is_owner() => Ok(()),
+            Self::OwnerToForce(why) if forced => Err(refused(why)),
+            Self::OwnerToForce(_) => Ok(()),
             Self::Owner(why) => Err(refused(why)),
             Self::MaySpawn => caller.limits.as_ref().map_or(Ok(()), Limits::may_start),
             Self::OwnSpawnsOrSelf if caller.name == target => Ok(()),
@@ -67,14 +73,14 @@ pub struct OperationSpec {
     pub name: &'static str,
     /// What `op` is when this build asks. Older ones know those from before the registry by no other name.
     pub wire_op: &'static str,
-    /// The words that ask for it on the command line. An internal one has none.
+    /// The words that ask for it on the command line. One that only Meridian's own programs ask for has none.
     pub cli_command: Option<&'static str>,
-    /// Only Meridian's own programs ask for it.
-    pub internal: bool,
     pub remote_scope: RemoteScope,
     pub caller_policy: CallerPolicy,
     /// Asking again without a request key does nothing more.
     pub idempotent: bool,
+    /// The log of the thread it is about decides the answer, so that is read to its end first.
+    pub needs_log: bool,
     /// The variants of [`ClientResponse`] that answer it, besides `error`.
     answers: &'static [&'static str],
 }
@@ -89,10 +95,10 @@ const fn asked_for_by(
         name,
         wire_op,
         cli_command: Some(cli_command),
-        internal: false,
         remote_scope: RemoteScope::None,
         caller_policy: CallerPolicy::Anyone,
         idempotent: false,
+        needs_log: false,
         answers,
     }
 }
@@ -104,7 +110,6 @@ const fn internal(
 ) -> OperationSpec {
     OperationSpec {
         cli_command: None,
-        internal: true,
         ..asked_for_by("", name, wire_op, answers)
     }
 }
@@ -118,13 +123,16 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .repeatable(),
     asked_for_by("spawn", "spawn.create", "spawn", &["accepted"])
         .by(CallerPolicy::MaySpawn)
-        .remotely(RemoteScope::Spawn),
+        .remotely(RemoteScope::Spawn)
+        .by_the_log(),
     asked_for_by("spawn show", "spawn.show", "show", &["thread"])
         .remotely(RemoteScope::Read)
-        .repeatable(),
+        .repeatable()
+        .by_the_log(),
     asked_for_by("spawn wait", "spawn.wait", "wait", &["waited"])
         .remotely(RemoteScope::Read)
-        .repeatable(),
+        .repeatable()
+        .by_the_log(),
     asked_for_by("spawn list", "spawn.list", "spawn.list", &["threads"])
         .remotely(RemoteScope::Read)
         .repeatable(),
@@ -134,18 +142,24 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .repeatable(),
     asked_for_by("spawn done", "spawn.done", "done", &["done"])
         .by(CallerPolicy::OwnSpawnsOrSelf)
-        .remotely(RemoteScope::Control),
+        .remotely(RemoteScope::Control)
+        .by_the_log(),
     // To one of the caller's own spawns it is more than a note, which needs `Control`.
-    asked_for_by("message", "thread.message", "message", &["accepted"]).remotely(RemoteScope::Note),
+    asked_for_by("message", "thread.message", "message", &["accepted"])
+        .remotely(RemoteScope::Note)
+        .by_the_log(),
     asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)
-        .repeatable(),
+        .repeatable()
+        .by_the_log(),
     asked_for_by("attach", "thread.answer", "answer", &["done"])
         .by(CallerPolicy::OwnSpawns)
-        .remotely(RemoteScope::Control),
+        .remotely(RemoteScope::Control)
+        .by_the_log(),
     asked_for_by("attach", "thread.interrupt", "interrupt", &["done"])
         .by(CallerPolicy::OwnSpawns)
-        .remotely(RemoteScope::Control),
+        .remotely(RemoteScope::Control)
+        .by_the_log(),
     asked_for_by("live", "thread.live", "thread.live", &["threads"])
         .remotely(RemoteScope::Read)
         .repeatable(),
@@ -178,6 +192,9 @@ pub static OPERATIONS: &[OperationSpec] = &[
         "config.reload",
         &["config_reloaded"],
     )
+    .by(CallerPolicy::OwnerToForce(
+        "only a person may have other threads start anew",
+    ))
     .repeatable(),
     asked_for_by(
         "config show",
@@ -237,6 +254,13 @@ impl OperationSpec {
         }
     }
 
+    const fn by_the_log(self) -> Self {
+        Self {
+            needs_log: true,
+            ..self
+        }
+    }
+
     pub fn input_schema(&self) -> Value {
         variants_of::<ClientRequest>(|it| it["properties"]["op"]["const"] == self.wire_op)
     }
@@ -256,7 +280,7 @@ impl OperationSpec {
             name: self.name.to_owned(),
             wire_op: self.wire_op.to_owned(),
             cli_command: self.cli_command.map(str::to_owned),
-            internal: self.internal,
+            internal: self.cli_command.is_none(),
             remote_scope: self.remote_scope,
             caller_policy: self.caller_policy.name().to_owned(),
             idempotent: self.idempotent,
@@ -323,13 +347,6 @@ fn references(schema: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn everything_but_the_internal_has_a_command() {
-        for spec in OPERATIONS {
-            assert_eq!(spec.cli_command.is_none(), spec.internal, "{}", spec.name);
-        }
-    }
 
     /// Every variant of the request has its row and every row its variant, and each is read by both names
     /// and says the same again.

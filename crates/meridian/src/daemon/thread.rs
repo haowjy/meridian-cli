@@ -238,7 +238,7 @@ impl Thread {
         let assignment = state.assignments.last();
         let status = self.status(assignment);
         let status = serde_json::json!(status);
-        let (recipe, exit) = (state.process.recipe.as_ref(), state.process.exit.as_ref());
+        let recipe = state.process.recipe.as_ref();
         let open = self.is_open();
         let terminal = recipe.and_then(|it| it.terminal.as_ref());
         let shows = state.is_chat().then(|| {
@@ -270,8 +270,6 @@ impl Thread {
                 ended_ms: state.process.ended_ms,
                 idle_since_ms: state.idle.as_ref().map(|it| it.idle_since_ms),
                 cache_deadline_ms: state.idle.as_ref().and_then(|it| it.cache_deadline_ms),
-                exit_code: exit.and_then(|it| it.code),
-                exit_signal: exit.and_then(|it| it.signal),
                 native_id: state.native_id.as_deref(),
                 waiting_permission: !state.process.permissions.is_empty(),
                 terminal_label: terminal.and_then(terminal_label),

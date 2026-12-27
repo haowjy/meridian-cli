@@ -374,6 +374,10 @@ pub enum ClientRequest {
 }
 
 impl ClientRequest {
+    pub fn is_forced(&self) -> bool {
+        matches!(self, Self::ConfigReload { force: true, .. })
+    }
+
     /// What `op` is.
     pub fn wire_op(&self) -> &'static str {
         match self {
@@ -405,24 +409,6 @@ impl ClientRequest {
     }
 
     /// The thread it is about.
-    pub fn target(&self) -> Option<&str> {
-        match self {
-            Self::Spawn(SpawnRequest { resume, .. })
-            | Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_deref(),
-            Self::ChatStarted { handle, .. }
-            | Self::ChatExited { handle, .. }
-            | Self::Show { handle, .. }
-            | Self::Wait { handle, .. }
-            | Self::Attach { handle, .. }
-            | Self::Message { handle, .. }
-            | Self::Answer { handle, .. }
-            | Self::Interrupt { handle }
-            | Self::Cancel { handle }
-            | Self::Done { handle } => Some(handle),
-            _ => None,
-        }
-    }
-
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Spawn(SpawnRequest { resume, .. })
@@ -481,7 +467,8 @@ pub struct ChatStartRequest {
     /// client can tell: where the harness keeps sessions follows from its environment.
     #[serde(default)]
     pub begin_again: bool,
-    /// For the server behind the TUI, and for Mars. Empty where neither is needed.
+    /// For the server behind the TUI, and for Mars. Where neither is needed, only what sets a launch's
+    /// configuration.
     #[serde(default)]
     pub env: Vec<(String, String)>,
     #[serde(default)]
@@ -496,7 +483,7 @@ pub enum TerminalInfo {
     Herdr { id: String, name: Option<String> },
 }
 
-/// The one attempt a client may start. The environment is the client's own to make.
+/// The one attempt a client may start. The environment is the client's own to make, with `env` below it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChatLaunch {
     pub handle: String,
@@ -505,6 +492,9 @@ pub struct ChatLaunch {
     pub record_path: PathBuf,
     /// For the CLI. It is left out where the answer is kept on disk.
     pub token: String,
+    /// Of `[env]`, what the client's own environment may lack. It isn't kept either.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<(String, String)>,
     /// For the TUI alone, when it has a server. It isn't kept either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_secret: Option<String>,

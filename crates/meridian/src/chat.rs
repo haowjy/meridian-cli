@@ -3,8 +3,9 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
+use meridian::config::schema::{KEY_CATALOG, ReadBy};
 use meridian::ignore_interrupts;
-use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment};
+use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
 use meridian::transport::Home;
 use meridian::wire::{ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, TerminalInfo};
 use meridian_engine::adapter::{capabilities, is_session_saved};
@@ -39,6 +40,8 @@ pub async fn chat(
     if has_server || asks_mars {
         // What the agent runs is the server's, which the daemon starts, as it does Mars.
         request.env = env.clone();
+    } else {
+        request.env = launch_variables(&env);
     }
     let launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
@@ -91,7 +94,18 @@ pub async fn chat(
     Ok(code.unwrap_or(1).into())
 }
 
+/// Those that set something for a launch, which the daemon works out.
+fn launch_variables(env: &[(String, String)]) -> Vec<(String, String)> {
+    let read = KEY_CATALOG.iter().filter(|it| it.read_by == ReadBy::Launch);
+    let names: Vec<_> = read.filter_map(|it| it.env_var).collect();
+    let is_read = |name: &str| names.iter().any(|it| is_variable(name, it));
+    let found = env.iter().filter(|(name, _)| is_read(name));
+    found.cloned().collect()
+}
+
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {
+    let configured = launch.env.iter().map(|(name, value)| (name, value));
+    let env = with_configured(env, configured);
     let mut env = child_environment(env, &home.root, &home.launchers(), launch.token)?;
     env.retain(|(name, _)| !launch.env_remove.contains(name));
     let secret = launch.proxy_secret.into_iter();

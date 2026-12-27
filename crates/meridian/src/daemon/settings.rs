@@ -1,18 +1,19 @@
 //! The configuration as the daemon uses it: which project a directory is in, what `config` says, and
 //! starting warm threads by a new one.
 
-use super::requests::Asked;
+use super::requests::{Asked, invalid};
 use super::state::{Created, Fact};
-use super::{Daemon, PROJECT};
+use super::{Daemon, PROJECT, Shared};
 use crate::config::load::{CompiledConfig, ReloadError, load, resolve_project_root};
-use crate::config::schema::{ConfigWarning, MeridianConfig};
+use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
 use crate::config::snapshot::{ConfigRow, config_row, config_rows};
-use crate::limits::{Caller, Limits, refused};
+use crate::limits::{Caller, Limits, is_variable};
 use crate::transport::error;
 use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,16 +22,6 @@ use tokio::task::yield_now;
 
 /// Of a prompt cache, where neither the user nor the harness says how long it lasts.
 const CACHE_TTL_SECONDS: u64 = 3600;
-
-/// Settings that only their owner is shown the values of: they hold secrets, or whom to write to.
-const PRIVATE: [&str; 6] = [
-    "env.",
-    "hooks",
-    "notify.email_from",
-    "notify.email_to",
-    "notify.ntfy_topic",
-    "notify.smtp_",
-];
 
 /// What a directory belongs to.
 #[derive(Clone)]
@@ -51,6 +42,27 @@ impl Project {
             shared: identity.is_some_and(|it| it.shared),
             root,
             config,
+        }
+    }
+
+    /// With the `MERIDIAN_*` variables of the environment that something is to be started with.
+    pub fn with_variables(self, caller: &Caller, env: &[(String, String)]) -> io::Result<Self> {
+        let variable = |name: &str| {
+            let found = env.iter().find(|(it, _)| is_variable(it, name));
+            found.map(|(_, value)| value.clone())
+        };
+        let config = self.config;
+        let config = config.with_variables(ReadBy::Launch, caller.is_owner(), variable);
+        let config = config.map_err(|problem| invalid(problem.to_string()))?;
+        Ok(Self { config, ..self })
+    }
+
+    /// Its `[env]`, for what the caller starts. An agent can edit the project's files, so for one only the
+    /// user's own counts.
+    pub fn env_for(&self, caller: &Caller) -> &BTreeMap<String, String> {
+        match caller.is_owner() {
+            true => &self.config.effective_config.env,
+            false => &self.config.user_config.env,
         }
     }
 
@@ -79,10 +91,20 @@ fn unusable(problem: &ReloadError) -> io::Error {
     error(io::ErrorKind::InvalidData, problem)
 }
 
-fn notice(warning: &ConfigWarning) -> ConfigNotice {
+/// The key as the caller may see it.
+fn shown_key(key: &str, caller: &Caller) -> String {
+    match key_meta(key) {
+        Some((_, meta)) if meta.secrecy == Secrecy::Name && !caller.is_owner() => {
+            meta.key.to_owned()
+        }
+        _ => key.to_owned(),
+    }
+}
+
+fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
     ConfigNotice {
         code: warning.code.to_owned(),
-        key: warning.key.clone(),
+        key: shown_key(&warning.key, caller),
         path: warning.path.clone(),
         message: warning.message.clone(),
     }
@@ -90,14 +112,14 @@ fn notice(warning: &ConfigWarning) -> ConfigNotice {
 
 fn setting(row: ConfigRow, caller: &Caller) -> io::Result<ConfigSetting> {
     let name = |value| -> io::Result<String> { Ok(serde_json::from_value(value)?) };
-    let is_private = PRIVATE.iter().any(|it| row.key.starts_with(it));
-    let redacted = is_private && row.value.is_some() && !caller.is_owner();
+    let is_secret = row.secrecy != Secrecy::Open;
+    let redacted = is_secret && row.value.is_some() && !caller.is_owner();
     Ok(ConfigSetting {
         value: match redacted {
             true => None,
             false => row.value.map(serde_json::to_value).transpose()?,
         },
-        key: row.key,
+        key: shown_key(&row.key, caller),
         source: row.source,
         tier: name(serde_json::to_value(row.tier)?)?,
         scope: name(serde_json::to_value(row.scope)?)?,
@@ -120,8 +142,20 @@ impl Daemon {
         Ok(Project::new(root, config))
     }
 
+    /// The project that a thread began in, or none, wherever whoever asks is. Take it once for each request.
+    pub fn project_of(&self, thread: &Shared) -> io::Result<Project> {
+        let thread = thread.borrow();
+        let state = &thread.state;
+        Ok(Project {
+            id: state.project.clone(),
+            shared: state.project_shared,
+            root: state.project_root.clone(),
+            config: self.configuration(state.project_root.as_deref())?,
+        })
+    }
+
     /// The configuration for one of a project's roots, or for outside of any.
-    pub fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
+    fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
         let config = self.config.borrow_mut().fresh(root);
         config.map_err(|problem| unusable(&problem))
     }
@@ -140,12 +174,11 @@ impl Daemon {
         force: bool,
         dry_run: bool,
     ) -> io::Result<ClientResponse> {
-        if force && !asked.caller.is_owner() {
-            return Err(refused("only a person may have other threads start anew"));
-        }
         let root = directory.as_deref().and_then(resolve_project_root);
         let root = root.as_deref();
         let before = self.config.borrow().current(root).cloned();
+        // The one that has the accounts. The project's may never have been read yet.
+        let user_before = self.config.borrow().current(None).cloned();
         let (generation, diff, warnings) = if dry_run {
             let new = load(&self.home.root, root, None).map_err(|it| unusable(&it))?;
             let diff = before.as_ref().map(|it| it.diff(&new));
@@ -166,18 +199,23 @@ impl Daemon {
             (report.generation, report.diff, report.warnings)
         };
         let forced = match force {
-            true => Some(self.rebuild_warm(before, dry_run).await?),
+            true => Some(self.rebuild_warm(user_before, dry_run).await?),
             false => None,
         };
         let changed = diff.changed.into_iter().map(|(tier, keys)| {
             let tier = serde_json::from_value(serde_json::to_value(tier)?)?;
+            let mut keys: Vec<_> = keys.iter().map(|it| shown_key(it, &asked.caller)).collect();
+            keys.dedup();
             Ok((tier, keys))
         });
         Ok(ClientResponse::ConfigReloaded(ConfigReloaded {
             generation,
             dry_run,
             changed: changed.collect::<io::Result<_>>()?,
-            warnings: warnings.iter().map(notice).collect(),
+            warnings: warnings
+                .iter()
+                .map(|it| notice(it, &asked.caller))
+                .collect(),
             forced,
         }))
     }
@@ -186,7 +224,7 @@ impl Daemon {
     /// time. Nothing that runs is ended. One that is cold does so anyway.
     async fn rebuild_warm(
         &self,
-        before: Option<Arc<CompiledConfig>>,
+        user_before: Option<Arc<CompiledConfig>>,
         dry_run: bool,
     ) -> io::Result<ForcedRebuild> {
         let now = now_ms();
@@ -217,13 +255,13 @@ impl Daemon {
             let Ok(thread) = self.thread(&row.handle) else {
                 continue;
             };
+            let config = self.project_of(&thread).map(|it| it.config);
+            let config = config.unwrap_or_else(|_| user.clone());
             let mut thread = thread.borrow_mut();
             let state = &thread.state;
             let Some(recipe) = &state.process.recipe else {
                 continue;
             };
-            let config = self.configuration(state.project_root.as_deref());
-            let config = config.unwrap_or_else(|_| user.clone());
             let harness = recipe.harness.name();
             if !state.is_warm_or_live(now, ttl(&config.effective_config, harness)) {
                 continue;
@@ -231,7 +269,8 @@ impl Daemon {
             // Accounts are only ever the user's.
             let is_same = |name: &String| {
                 let account = user.user_config.accounts.get(name);
-                let was = before.as_ref().map(|it| it.user_config.accounts.get(name));
+                let was = user_before.as_ref();
+                let was = was.map(|it| it.user_config.accounts.get(name));
                 account.is_some_and(|it| it.harness == harness)
                     && was.is_none_or(|was| was == account)
             };
@@ -274,7 +313,11 @@ impl Daemon {
                 .map(Path::to_owned),
             project_root: root,
             last_reload_error: problem,
-            warnings: config.warnings.iter().map(notice).collect(),
+            warnings: config
+                .warnings
+                .iter()
+                .map(|it| notice(it, caller))
+                .collect(),
             settings: rows
                 .map(|row| setting(row, caller))
                 .collect::<io::Result<_>>()?,
