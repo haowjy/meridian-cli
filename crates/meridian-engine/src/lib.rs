@@ -7,6 +7,7 @@
 //! may still write to it.
 
 pub mod adapter;
+mod agy;
 mod claude;
 mod codex;
 mod contract;

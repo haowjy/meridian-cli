@@ -1,0 +1,9 @@
+> {"event": "user", "message": {"role": "user", "content": "Run the shell command `sleep 47` once, then reply with the single word: alpha."}}
+< {"event": "init", "conversation_id": "f71331c3-2a55-490a-9638-204237531c75", "init": {"model": "gemini-4-hydrogen-low", "cwd": "/work", "tools": [], "permission_mode": "always-proceed"}}
+< {"event": "step_update", "step_update": {"conversation_id": "f71331c3-2a55-490a-9638-204237531c75", "step_index": 0, "state": "DONE", "step_type": "user_input"}}
+< {"event": "step_update", "step_update": {"conversation_id": "f71331c3-2a55-490a-9638-204237531c75", "step_index": 1, "state": "DONE", "step_type": "agent_response", "duration_seconds": 1.936749581, "usage": {"input_tokens": 12317, "output_tokens": 184, "thinking_tokens": 133, "cache_read_tokens": 0, "total_tokens": 12501}}}
+< {"event": "step_update", "step_update": {"conversation_id": "f71331c3-2a55-490a-9638-204237531c75", "step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "sleep 47"}}}}
+!SIGINT
+< {"event": "result", "result": {"conversation_id": "f71331c3-2a55-490a-9638-204237531c75", "status": "ERROR", "response": "", "error": "interrupted", "duration_seconds": 3.990644456, "num_turns": 1, "usage": {"input_tokens": 12317, "output_tokens": 184, "thinking_tokens": 133, "cache_read_tokens": 0, "total_tokens": 12501}, "finished_reason": "interrupted"}}
+!eof
+!exit Some(1)

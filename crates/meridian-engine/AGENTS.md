@@ -60,6 +60,16 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
+- **`agy` names no message back**, so order alone ties a `user_input` step and a `result` to ours. That holds
+  because one message is written at a time, and none while an execution runs.
+- **`agy` exits after an interrupt and after every result but `SUCCESS`.** Until then its adapter holds what it
+  is given and hands it back as refused, because `agy` would lose it.
+- **`agy`'s conversation is bound at its first execution, not when it opens.** It can be resumed without a message in
+  it, and a resume gets no system prompt.
+- **`agy` lists a denied action in every later `result` of the process**, once for each kind. So only a new entry, or
+  an execution that ends on a tool the model never answered, was denied.
+- **A host sets `_MERIDIAN_AGY_RUNNER` for `agy`**, or the Python Meridian's plugin, where a person has it, takes
+  the conversation for one of theirs.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

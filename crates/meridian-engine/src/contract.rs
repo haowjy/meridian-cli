@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub enum HarnessKind {
     Claude,
     Codex,
+    Agy,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
 }
@@ -363,11 +364,9 @@ impl AdapterStep {
 
 /// The system prompt of a CLI that has no setting for one: it goes ahead of a new conversation's first
 /// message. A resumed or forked one has it already.
-#[allow(dead_code, reason = "until such a CLI is registered")]
 #[derive(Debug)]
 pub(crate) struct Preamble(Option<String>);
 
-#[allow(dead_code, reason = "until such a CLI is registered")]
 impl Preamble {
     pub fn new(request: &LaunchRequest) -> Self {
         let prompt = request.system_prompt.clone();
