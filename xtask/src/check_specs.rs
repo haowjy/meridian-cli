@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Instant;
 
+// `rust.yml` fetches the evaluator this release names; change both together.
 const QUINT_PACKAGE: &str = "@informalsystems/quint@0.35.1";
 const SHOWN_LINES: usize = 80;
 
