@@ -27,8 +27,6 @@
       "type": "enrolled"
     },
     {
-      "heartbeat_ms": 15000,
-      "lease_ms": 45000,
       "name": "laptop-2",
       "name_conflict": "laptop",
       "type": "welcome"
@@ -74,11 +72,6 @@
     },
     {
       "type": "peers_end"
-    },
-    {
-      "reason": "it moves",
-      "retire_at": 1800000000,
-      "type": "drain"
     }
   ],
   "hub_id": "c93bed423e5e0d2ef41cf2f1e2988b7140934cc5e3d6bcb33236a8fca2f3ac9b",

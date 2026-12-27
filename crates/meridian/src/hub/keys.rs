@@ -606,11 +606,7 @@ mod tests {
                 sig: challenge_sig.clone(),
             },
             HubFrame::Enrolled(named.clone()),
-            HubFrame::Welcome {
-                named,
-                heartbeat_ms: 15_000,
-                lease_ms: 45_000,
-            },
+            HubFrame::Welcome(named),
             HubFrame::Peer(Box::new(Peer {
                 identity: identity.clone(),
                 names,
@@ -624,10 +620,6 @@ mod tests {
                 at: 1_790_000_000,
             }),
             HubFrame::PeersEnd,
-            HubFrame::Drain {
-                retire_at: Some(1_800_000_000),
-                reason: Some("it moves".to_owned()),
-            },
         ];
         let vectors = json!({
             "about": "What crates/meridian/src/hub/keys.rs and frame.rs define. The keys are for tests only.",

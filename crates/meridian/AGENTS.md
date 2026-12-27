@@ -118,5 +118,25 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   its harness names are its own and not ours.
 - **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system
   about. So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
+- **`hub/` is what a machine and a hub say to each other, and the hub** (`meridian-next hub serve`). It may
+  not import the daemon, which will use its other half (`dial.rs`, `socket.rs`, `retry.rs`).
+- **Nothing a hub says is authority.** It says who is there. A peer's name, status and fingerprint in a frame are
+  what the hub claims, so no trust may follow from them, and no frame may tell a machine what to do.
+- **The bytes a signature covers are written down in `hub/keys.rs`**, and `tests/fixtures/hub-vectors.json` has
+  examples that another implementation (OpenSSL) has checked. After a release a field can be added to a frame,
+  but never to what is signed without a new first field: an older hub would ignore it, unsigned.
+- **`hub/presence.rs` decides and does no I/O.** `Hub::settle` carries out what it says. An enrollment is one
+  file: how often a token was used is counted from the machines' files, so never keep a count beside them.
+- **A machine is told that it is enrolled only once its file is written**, and that goes on when it leaves
+  meanwhile. Asked again, the hub gives the same answer.
+- **A machine's news is a set of machine IDs, not a queue of frames.** The frame is made when it can be sent,
+  so a machine that reads slowly takes no memory. Don't queue frames for it.
+- **A new daemon has a new instance ID, and one that comes back after another drove it out is a clone.** Never
+  keep an instance ID on disk: every copy of the machine would have the same.
+- **Silence is measured in bytes at the TCP connection** (`Heard`), below TLS and frames. Pings are WebSocket's
+  own, and a hub answers them only while it reads.
+- **A connection that ends without a word is tried again soon; a refusal is not** (`Ended::is_lasting`). Taking the
+  first for the second keeps a machine away for five minutes whenever the hub restarts.
+- **`machine.json` is never made again when it is damaged.** The machine would get another ID.
 - **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

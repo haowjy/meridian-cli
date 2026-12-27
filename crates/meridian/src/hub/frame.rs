@@ -8,7 +8,7 @@
 //!                   <-        enrolled      and the connection is over
 //!   hello           ->                      or this, every other time
 //!                   <-        welcome, then a peer or tombstone for each other machine, then peers_end
-//!   status          <->       peer, tombstone, drain      as things change
+//!   status          <->       peer, tombstone      as things change
 //! ```
 //!
 //! Whether the other side lives is asked with WebSocket's own pings, by the machine.
@@ -31,7 +31,8 @@ pub const MAX_FRAME: usize = 64 << 10;
 pub const MAX_STATUS: usize = 32 << 10;
 const MAX_FORMER_NAMES: usize = 16;
 
-/// How long a machine hears nothing before it asks whether the hub is there.
+/// How long a machine hears nothing before it asks whether the hub is there. This and the next are part of
+/// the protocol.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 /// How long a machine that isn't heard still counts as online.
 pub const LEASE: Duration = Duration::from_secs(45);
@@ -78,24 +79,12 @@ pub enum HubFrame {
         sig: Signature,
     },
     Enrolled(Named),
-    Welcome {
-        #[serde(flatten)]
-        named: Named,
-        heartbeat_ms: u64,
-        lease_ms: u64,
-    },
+    Welcome(Named),
     /// A machine as it is now, in place of anything said of it before.
     Peer(Box<Peer>),
     Tombstone(Tombstone),
     /// Every machine has been named. One that wasn't is no longer there.
     PeersEnd,
-    /// Take on no more work.
-    Drain {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        retire_at: Option<u64>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
-    },
     #[serde(other, skip_serializing)]
     Unknown,
 }

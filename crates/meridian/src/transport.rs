@@ -189,6 +189,22 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
     Ok(real.join(rest))
 }
 
+/// Put a file only this user can read in place, whole and to stay, whatever is cut off or crashes meanwhile.
+/// One writer at a time.
+pub fn replace_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    // One may be left from a program killed right here.
+    let _ = fs::remove_file(&temporary);
+    let mut file = platform::create_private(&temporary)?;
+    file.write_all(contents)?;
+    file.sync_all()?;
+    drop(file);
+    platform::rename(&temporary, path)?;
+    platform::sync_directory(path.parent().expect("a file is in a directory"))
+}
+
 /// The daemon's own secret, from which it makes the keys it hands out, so that none has to be stored.
 pub struct DaemonKey(Vec<u8>);
 
@@ -198,15 +214,9 @@ impl DaemonKey {
         const LENGTH: usize = 32;
         let path = home.run("key");
         if !path.exists() {
-            let temporary = home.run("key.tmp");
-            // One may be left from a daemon killed right here.
-            let _ = fs::remove_file(&temporary);
             let mut key = [0; LENGTH];
             getrandom::fill(&mut key)?;
-            let mut file = platform::create_private(&temporary)?;
-            file.write_all(&key)?;
-            file.sync_all()?;
-            platform::rename(&temporary, &path)?;
+            replace_private(&path, &key)?;
         }
         let key = fs::read(&path)?;
         if key.len() != LENGTH {

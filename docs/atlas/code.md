@@ -249,7 +249,8 @@ speaks Claude's and Codex's protocols, and cleans up after it. `crates/meridian`
 Rust Meridian around it, `meridian-next`: a daemon, a shim for each spawn's CLI, and a command
 line, which also starts a person's chat in their terminal. Claude runs it as a hook and as an MCP
 server there, so that each call counts for the conversation it came from. Codex's TUI connects to an
-app-server that a shim holds, through a proxy in that shim which sees the same. It has a home of its
+app-server that a shim holds, through a proxy in that shim which sees the same. `meridian-next hub
+serve` is where a person's machines find each other; nothing connects to it yet. It has a home of its
 own and isn't released.
 
 - Kind: package

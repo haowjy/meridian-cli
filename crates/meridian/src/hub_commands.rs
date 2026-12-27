@@ -1,0 +1,219 @@
+//! `meridian-next hub`: running a hub, and what its owner asks of it.
+
+use crate::command::{Args, absolute};
+use meridian::hub::admin::{AdminRequest, AdminResponse, ask};
+use meridian::hub::keys::Kind;
+use meridian::hub::server::{self, Options, Ready};
+use meridian::transport::Home;
+use serde_json::json;
+use std::io::{self, Write};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+pub const USAGE: &str = "\
+\x20 meridian-next hub serve [options]
+      Run a hub, where your machines find each other. It runs here until it is ended, and can be started
+      again at any time. It prints its address and ID.
+      --listen <address>:<port>    by default 127.0.0.1:7447, for a proxy with TLS on this machine, such as
+                                   `tailscale serve` or Caddy. Any other address needs the next two
+      --tls-cert <path>            its certificate and those above it, in PEM. Read again when renewed
+      --tls-key <path>             the certificate's key, in PEM
+  meridian-next hub token create [--kind <machine|sandbox>] [--ttl <time>] [--uses <number>]
+      Print a token that lets a machine join. By default for one machine, within 15m.
+      --ttl <time>                 a number and s, m, h or d
+      --uses <number>              how many machines it lets in
+  meridian-next hub revoke <machine>
+      Never connect this machine again, given by its name or ID. It can join again only with a new key and a
+      new token. The machines that trust it still have to remove it themselves.
+  meridian-next hub unquarantine <machine>
+      Let a machine connect again that was shut out because two copies of it ran. End one of them first.
+  Each of these takes --json, and --data-dir <path>, where the hub keeps its key, machines and tokens: by
+  default hub-server in Meridian's home. Only your own user may have access to it.
+";
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:7447";
+const DEFAULT_TTL: &str = "15m";
+
+enum Action {
+    Serve {
+        listen: SocketAddr,
+        tls: Option<(PathBuf, PathBuf)>,
+    },
+    Ask(AdminRequest),
+}
+
+pub struct Command {
+    action: Action,
+    data_dir: Option<PathBuf>,
+    json: bool,
+}
+
+fn parse_kind(name: Option<String>) -> Result<Kind, String> {
+    match name.as_deref() {
+        None | Some("machine") => Ok(Kind::Machine),
+        Some("sandbox") => Ok(Kind::Sandbox),
+        Some(other) => Err(format!("--kind is machine or sandbox, not {other}")),
+    }
+}
+
+fn parse_ttl(text: &str) -> Option<u64> {
+    let (number, unit) = text.split_at_checked(text.len().checked_sub(1)?)?;
+    let seconds = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 24 * 3600,
+        _ => return None,
+    };
+    let number: u64 = number.parse().ok()?;
+    number.checked_mul(seconds).filter(|it| *it > 0)
+}
+
+impl Command {
+    /// What follows `hub`.
+    pub fn parse(mut args: Vec<String>) -> Result<Self, String> {
+        let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
+        let (name, length) = match words[..] {
+            ["token", "create"] => ("token create", 2),
+            ["serve", ..] => ("serve", 1),
+            ["revoke", ..] => ("revoke", 1),
+            ["unquarantine", ..] => ("unquarantine", 1),
+            _ => return Err("hub needs serve, token create, revoke or unquarantine".to_owned()),
+        };
+        let mut args = Args(args.split_off(length));
+        let json = args.flag("--json");
+        let data_dir = args.value("--data-dir")?.map(absolute).transpose()?;
+        let action = match name {
+            "serve" => {
+                let listen = args.value("--listen")?;
+                let listen = listen.unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
+                let listen = listen.parse();
+                let listen =
+                    listen.map_err(|_| "--listen needs an IP address and a port".to_owned())?;
+                let certificate = args.value("--tls-cert")?.map(absolute).transpose()?;
+                let tls = match (certificate, args.value("--tls-key")?) {
+                    (Some(certificate), Some(key)) => Some((certificate, absolute(key)?)),
+                    (None, None) => None,
+                    _ => return Err("--tls-cert and --tls-key go together".to_owned()),
+                };
+                let [] = args.positional("only options")?;
+                Action::Serve { listen, tls }
+            }
+            "token create" => {
+                let kind = parse_kind(args.value("--kind")?)?;
+                let ttl = args.value("--ttl")?;
+                let ttl = parse_ttl(ttl.as_deref().unwrap_or(DEFAULT_TTL));
+                let ttl_seconds = ttl.ok_or("--ttl needs a time such as 15m or 2h")?;
+                let uses = args.value("--uses")?.map_or(Ok(1), |it| it.parse());
+                let uses = uses.ok().filter(|it| *it > 0);
+                let uses = uses.ok_or("--uses needs a whole number from 1")?;
+                let [] = args.positional("only options")?;
+                Action::Ask(AdminRequest::CreateToken {
+                    kind,
+                    ttl_seconds,
+                    uses,
+                })
+            }
+            name => {
+                let [machine] = args.positional("one machine")?;
+                Action::Ask(match name {
+                    "revoke" => AdminRequest::Revoke { machine },
+                    _ => AdminRequest::Unquarantine { machine },
+                })
+            }
+        };
+        Ok(Self {
+            action,
+            data_dir,
+            json,
+        })
+    }
+
+    /// The hub has a runtime of its own.
+    pub fn run(self) -> io::Result<ExitCode> {
+        let data_dir = match self.data_dir {
+            Some(path) => path,
+            None => Home::from_environment()?.root.join("hub-server"),
+        };
+        match self.action {
+            Action::Serve { listen, tls } => {
+                let options = Options {
+                    listen,
+                    data_dir,
+                    tls,
+                };
+                let json = self.json;
+                server::run(options, |Ready { listen, hub_id }| {
+                    // Its reader may have what it wanted and be gone.
+                    let _ = match json {
+                        true => writeln!(
+                            io::stdout(),
+                            "{}",
+                            json!({"listen": listen, "hub_id": hub_id})
+                        ),
+                        false => writeln!(io::stdout(), "Hub {hub_id} listens on {listen}"),
+                    };
+                })?;
+            }
+            Action::Ask(request) => {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?;
+                let response = runtime.block_on(ask(&data_dir, &request))?;
+                println!("{}", describe(&request, &response, self.json)?);
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io::Result<String> {
+    let text = match (request, response) {
+        (
+            _,
+            AdminResponse::Token {
+                token,
+                kind,
+                uses,
+                expires_at,
+            },
+        ) => match json {
+            true => json!({"token": token, "kind": kind, "uses": uses, "expires_at": expires_at})
+                .to_string(),
+            false => token.clone(),
+        },
+        (
+            request,
+            AdminResponse::Machine {
+                machine_id,
+                name,
+                changed,
+            },
+        ) => {
+            let revokes = matches!(request, AdminRequest::Revoke { .. });
+            let still = "Each machine that trusted it still has to remove it itself";
+            if json {
+                let state = if revokes { "revoked" } else { "allowed" };
+                let mut value = json!({
+                    "machine_id": machine_id, "name": name, "state": state, "changed": changed,
+                });
+                if revokes {
+                    value["note"] = json!(still);
+                }
+                return Ok(value.to_string());
+            }
+            match (revokes, changed) {
+                (true, true) => format!(
+                    "Revoked {name} ({machine_id}): this hub no longer connects it.\n{still}: a hub can't take \
+                     back trust. There, run `meridian-next hub trust --remove {name}`."
+                ),
+                (true, false) => format!("{name} ({machine_id}) was revoked before.\n{still}."),
+                (false, true) => format!("{name} ({machine_id}) may connect again."),
+                (false, false) => format!("{name} ({machine_id}) was not in quarantine."),
+            }
+        }
+        (_, AdminResponse::Error { message }) => return Err(io::Error::other(message.clone())),
+    };
+    Ok(text)
+}

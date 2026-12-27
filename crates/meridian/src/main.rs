@@ -5,6 +5,7 @@ mod chat;
 mod client;
 mod command;
 mod hook;
+mod hub_commands;
 mod mcp;
 
 use client::{Client, unexpected};
@@ -40,7 +41,11 @@ Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finishe
 State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
 
 fn usage() -> String {
-    format!("{CHAT_USAGE}{}{END_OF_USAGE}", command::USAGE)
+    format!(
+        "{CHAT_USAGE}{}{}{END_OF_USAGE}",
+        command::USAGE,
+        hub_commands::USAGE
+    )
 }
 
 fn main() -> ExitCode {
@@ -52,7 +57,10 @@ fn main() -> ExitCode {
         return misuse("an argument isn't UTF-8");
     };
     if asks_for_help(&args) {
-        println!("{}", usage());
+        match args[0].as_str() {
+            "hub" => println!("{}", hub_commands::USAGE),
+            _ => println!("{}", usage()),
+        }
         return ExitCode::SUCCESS;
     }
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -62,6 +70,13 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         ["hook", "claude", event] => in_runtime(hook::claude(event)),
         ["mcp"] => in_runtime(mcp::serve()),
+        ["hub", ..] => match hub_commands::Command::parse(args[1..].to_vec()) {
+            Ok(command) => command.run(),
+            Err(problem) => {
+                eprintln!("meridian-next: {problem}\n{}", hub_commands::USAGE);
+                return ExitCode::from(2);
+            }
+        },
         _ => match parse(args) {
             Ok(program) => in_runtime(program.run()),
             Err(problem) => return misuse(&problem),

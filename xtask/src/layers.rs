@@ -54,6 +54,8 @@ pub const RULES: Rules = Rules {
         "crates/meridian/src/daemon/state.rs",
         "crates/meridian/src/hub/frame.rs",
         "crates/meridian/src/hub/keys.rs",
+        "crates/meridian/src/hub/presence.rs",
+        "crates/meridian/src/hub/retry.rs",
     ],
     impure_paths: &[
         "libc",
@@ -98,7 +100,7 @@ pub const RULES: Rules = Rules {
                 ("command line", &["main"]),
                 (
                     "terminal, hooks and tool",
-                    &["attach", "chat", "hook", "mcp"],
+                    &["attach", "chat", "hook", "hub_commands", "mcp"],
                 ),
                 ("commands", &["command"]),
                 ("asking the daemon", &["client"]),
