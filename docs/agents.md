@@ -257,6 +257,57 @@ Meridian launches and what `meridian mars sync` writes into agent files, not a m
 inside a running session. Matching rules and edge cases are under "Disable models, labs, or
 providers" in Mars's `config/choosing-models.md`, in the docs folder `meridian mars -h` prints.
 
+## Change an agent's skills
+
+To give an installed agent a skill of yours, or take one away, edit its skill lists in an
+`[agents.NAME.skills]` table instead of copying its file. The agent keeps following its package,
+and the same three files apply as for [models](#change-an-agents-models), each editing the lists
+the one below produced:
+
+```toml
+# mars.toml
+[settings]
+min_mars_version = "0.55.9"
+
+[agents.kb-lead.skills]
+load = ["...", "house-style", { skill = "story-memory", drop = true }]
+available = ["...", "my-notes"]
+```
+
+`load` holds the skills the agent starts with, `available` the ones it may load when it needs
+them. `"..."` stands for the list below, `{ skill = "x", drop = true }` takes `x` out of it, a list
+without `"..."` replaces it and `[]` clears it. A list you leave out stays as it is. Use the skill's
+installed name, after any `rename`. The overlay installs nothing: a skill it adds must already be
+installed here, from `.mars-src/skills/` or a package, or `meridian mars sync` warns
+`missing-skill`. Check the result with a dry run:
+
+```bash
+meridian mars sync
+meridian --json spawn -a kb-lead -p "hi" --dry-run   # "skills" lists what the agent loads
+```
+
+`min_mars_version` stops an older standalone `mars`, which would ignore the table.
+
+**In a package**, add your skills to a dependency's agent for everyone who installs your package
+with `[package.agents.NAME]` in the package's `mars.toml`. It also takes `append-instructions`,
+text added to the agent's prompt:
+
+```toml
+[package]
+requires-mars = ">=0.55.9"
+
+[package.agents.kb-lead]
+append-instructions = ["...", "Record what a chapter establishes with `/story-memory`."]
+
+[package.agents.kb-lead.skills]
+load = ["...", "story-memory"]
+```
+
+Sync installs the agent with the added skills, and the agent's `[agents.NAME.skills]` overlays
+apply on top: a project can still drop what a package added. The rules for names and for several
+packages extending one agent are under "Extend a dependency's agent" in Mars's
+`config/mars-toml.md`, in the docs folder `meridian mars -h` prints.
+
 ## Write an agent
 
 An agent in `.mars-src/agents/` belongs to your project. `meridian mars sync` installs it into

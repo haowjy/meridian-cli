@@ -74,8 +74,8 @@ for the skill.
 - `variants/HARNESS/SKILL.md` replaces the body on one harness; frontmatter always
   comes from the base file. Model-level variant folders are ignored.
 - A project skill with a package skill's name replaces it, and sync warns that it
-  shadows it. Two packages shipping one name both install as `NAME__SOURCE`, and agents'
-  `skills:` references are rewritten to match.
+  shadows it. When two packages ship one name, Mars installs one and warns about the
+  other; `rename` one to keep both, and agents' `skills:` references follow the rename.
 - Meridian's own `NAME__meridian` skills ship with the CLI. They reach agents through
   Meridian's trigger list and `meridian skills NAME`, not through `skills:` or
   `--skills`.

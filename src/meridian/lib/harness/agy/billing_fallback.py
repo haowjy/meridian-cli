@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from meridian.lib.harness.agy.context import Segment
@@ -40,38 +40,44 @@ class _BillingFallback:
     def profile_block(self, cwd: Path, name: str) -> str | None:
         """The profile *name* as the hook injects it, or None when no Mars layer has it.
 
-        Mars resolves the file from *cwd*, the one a launch reads (``mars_resolve_agent``). Its
-        skills are named in the wording of the agent file Mars writes for ``agy``; ``agy`` lists
-        and loads them from ``.agy/skills/``.
+        Mars resolves the agent from *cwd*, as a launch does (``mars agents show``), with every
+        layer's skill edits applied. Its skills are named in the wording, paragraphs and order
+        of the agent file Mars writes for ``agy`` (``compiler/agents/lower.rs``): duplicates
+        dropped, and a skill in both lists loaded. ``agy`` lists them and loads them from
+        ``.agy/skills/``.
         """
 
         from meridian.lib.catalog.agent import parse_agent_profile
         from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
         from meridian.lib.harness.agy.context import PROFILE_HEADING
-        from meridian.lib.ops.mars import mars_resolve_agent
+        from meridian.lib.ops.mars import mars_agent_view
 
         try:
-            path = mars_resolve_agent(cwd, name)
+            row = mars_agent_view(cwd, name).row
         except MarsAgentNotFoundError:
             return None
-        profile = parse_agent_profile(path)
-        skills: list[str] = []
-        if profile.load_skills:
-            skills.append(
-                "Load these skills before starting, unless they are already in your context: "
-                f"{_skill_refs(profile.load_skills)}."
-            )
-        if profile.available_skills:
-            skills.append(
-                f"Load these skills when the task fits: {_skill_refs(profile.available_skills)}."
-            )
+        profile = parse_agent_profile(Path(cast("str", row["source_path"])))
+        skills = cast("dict[str, list[str]]", row.get("skills_structured") or {})
+        load = tuple(dict.fromkeys(skills.get("load", ())))
+        available = tuple(
+            skill for skill in dict.fromkeys(skills.get("available", ())) if skill not in load
+        )
         parts = [
             f"{PROFILE_HEADING}{name}",
             f"You are running as the Meridian agent profile `{name}`. These instructions apply "
             "for the whole conversation.",
             profile.body.strip(),
-            " ".join(skills),
         ]
+        if load:
+            parts.append(
+                "Load these skills before starting, unless they are already in your context: "
+                f"{_skill_refs(load)}."
+            )
+        if available:
+            parts.append(
+                "Additional skills are available if relevant to the task (check their "
+                f"descriptions before loading): {_skill_refs(available)}."
+            )
         return "\n\n".join(part for part in parts if part)
 
 

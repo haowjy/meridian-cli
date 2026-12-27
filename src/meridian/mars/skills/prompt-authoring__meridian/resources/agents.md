@@ -15,10 +15,16 @@ own agent picker to list the agent; launch it with `meridian -a NAME` or
 To change a few fields of an installed package agent, write an overlay instead of
 copying the file: an `[agents.NAME]` table in `mars.toml` (or `mars.local.toml` for this
 machine only) sets fields such as `model`, `sandbox`, `tools`, or `description`, and the
-agent keeps receiving upstream body changes. A same-named file in `.mars-src/agents/`
-replaces the package's agent outright, and sync warns that it shadows it. When two
-packages ship one name, Mars installs both as `NAME__SOURCE`. `meridian mars agents show
-NAME` prints the installed file without overlays; the dry run shows the launch.
+agent keeps receiving upstream body changes. `[agents.NAME.skills]` edits its `load` and
+`available` lists the way `models` is edited: `"..."` keeps the list below,
+`{ skill = "x", drop = true }` removes one (Mars `>= 0.55.9`). A package adds its skills
+and `append-instructions` to its own or a dependency's agent with `[package.agents.NAME]`
+(`requires-mars = ">=0.55.9"`), for everyone who installs it; consumers' overlays apply on
+top. A same-named file in `.mars-src/agents/` replaces the package's agent outright, and
+sync warns that it shadows it. When two packages ship one name, Mars installs one and
+warns about the other; `rename` one to keep both. `meridian mars agents show NAME` prints
+the installed file's fields, with every layer's skills and appended instructions; the dry
+run shows the launch.
 
 ## What a Caller Sees
 
