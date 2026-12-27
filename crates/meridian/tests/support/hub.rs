@@ -14,6 +14,12 @@ fn command(data: &tempfile::TempDir, args: &[&str]) -> Command {
         .arg("--data-dir")
         .arg(data.path().join("hub"))
         .stdin(Stdio::null());
+    // As the hub's owner runs it, though an agent may run these tests.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().contains("MERIDIAN_") {
+            command.env_remove(name);
+        }
+    }
     command
 }
 
@@ -74,10 +80,14 @@ impl Hub {
         Token::parse(self.admin(&args)["token"].as_str().unwrap()).unwrap()
     }
 
+    pub fn data_dir(&self) -> PathBuf {
+        self.data.path().join("hub")
+    }
+
     /// Where it keeps this machine.
     pub fn file(&self, machine_id: &str) -> PathBuf {
-        let name = format!("hub/machines/{machine_id}.json");
-        self.data.path().join(name)
+        let name = format!("machines/{machine_id}.json");
+        self.data_dir().join(name)
     }
 }
 

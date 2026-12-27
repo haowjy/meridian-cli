@@ -542,7 +542,16 @@ fn an_agent_only_looks() {
     let print = status["fingerprint"].as_str().unwrap();
     let join = format!("join {url} --token {token}");
     let trust = format!("trust {id} --fingerprint {print}");
+    let on_hub = format!("--data-dir {}", hub.data_dir().display());
+    let (create, revoke, unquarantine) = (
+        format!("token create {on_hub}"),
+        format!("revoke {id} {on_hub}"),
+        format!("unquarantine {id} {on_hub}"),
+    );
     let owners = [
+        &create,
+        &revoke,
+        &unquarantine,
         &join,
         "leave",
         &trust,

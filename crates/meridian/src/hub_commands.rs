@@ -7,6 +7,7 @@ use crate::command::{Args, Reply, absolute};
 use meridian::hub::admin::{AdminRequest, AdminResponse, ask};
 use meridian::hub::keys::Kind;
 use meridian::hub::server::{self, Options, Ready};
+use meridian::limits::Claim;
 use meridian::transport::Home;
 use serde_json::json;
 use std::io::{self, Write};
@@ -32,7 +33,7 @@ const SERVER_USAGE: &str = "\
   meridian-next hub unquarantine <machine>
       Let a machine connect again that was shut out because two copies of it ran. End one of them first.
   These four take --data-dir <path>, where the hub keeps its key, machines and tokens: by default
-  hub-server in Meridian's home. Only your own user may have access to it.
+  hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
 ";
 
 pub use own::AGENT_USAGE;
@@ -195,6 +196,12 @@ impl Command {
                 })?;
             }
             Action::Ask(request) => {
+                // The hub can't tell: it hears only of its own user.
+                if !matches!(Claim::from_environment()?, Claim::Owner) {
+                    return Err(io::Error::other(
+                        "only this machine's owner, at a shell, says which machines its hub lets in",
+                    ));
+                }
                 let response = in_runtime()?.block_on(ask(&data_dir, &request))?;
                 println!("{}", describe(&request, &response, self.json)?);
             }

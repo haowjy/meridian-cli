@@ -155,6 +155,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **Draining is checked where work begins** (`takes_new_work` in `spawn`, `start_chat` and `wake`), and
   `drained` is worked out, never stored. `--retire-at` is only told to others: nothing happens at that time.
 - **Only the owner changes anything about the hub** (`Daemon::hub`). An agent, the `meridian` tool included,
-  reads `status` and `list`. A new request there is the owner's unless it only looks.
+  reads `status` and `list`. A new request there is the owner's unless it only looks. `token create`, `revoke` and
+  `unquarantine` go to the hub, which can't tell who asks, so the command line refuses an agent those.
 - **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.
