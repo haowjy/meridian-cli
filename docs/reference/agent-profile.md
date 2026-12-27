@@ -327,15 +327,16 @@ override = { append_instructions = "Verify each edit with a targeted test." }
 
 `meridian spawn -a coder -m terra` gets all four, in this order. With `-m opus` it gets the first and the third. An agent's entry or rule named by alias applies only when the run is started by that alias; `[models.terra]` text also applies when it is started by the full model ID.
 
-**Where it can be set.** Five places accept `append_instructions`:
+**Where it can be set.** Six places accept `append_instructions`:
 
 - `[settings]` in your own config (applies to every run, with an agent or without). A package can't set it.
 - `[models.<alias>]` in Mars config or a package alias (applies whenever a run resolves to that alias's current model, whether started by alias or by full model ID).
+- `[package.agents.<name>]` in a package's `mars.toml` (requires Mars `>= 0.55.9`; extends a dependency's agent for everyone who installs the package).
 - `[agents.<name>]` in Mars config (applies to that agent on any model).
 - An entry in an agent's `models` list, in config or a package profile.
 - A `model-policies` rule's `override` (adds text for a model without changing the agent's default model).
 
-**How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher config layer (`~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
+**How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher layer (`[package.agents.<name>]` < `~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
 
 **How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--append-system-prompt` on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
 
@@ -762,12 +763,14 @@ override = { effort = "medium", sandbox = "workspace-write" }
 
 **Supported fields.** `model`, `models`, `cross-family` (requires Mars `>= 0.46.0`), `harness`, `effort`, `approval` (`default`, `confirm`,
 `auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
-`network` (`allow`, `deny`, `allowlist`), `tools` and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
+`network` (`allow`, `deny`, `allowlist`), `tools`, `skills` (`[agents.<name>.skills]` with `load` / `available`, `"..."` inheritance, and `-name` drops; requires Mars `>= 0.55.9`), and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
 `mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command
 and launch (an unknown `cross-family` category instead warns and is ignored). Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
 `[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval`,
 `network` and `append_instructions`. `timeout` is not supported; it resolves through CLI, environment, profile and
 Meridian config.
+
+**Package agent overlays.** A package can extend a dependency's agent with `[package.agents.<name>]` (`append-instructions` and `[package.agents.<name>.skills]`; requires Mars `>= 0.55.9`) in its own `mars.toml`. Package overlays apply below `~/.mars/config.toml`, so user, project, and local `[agents.<name>]` overlays always have the last word ([Add or drop an agent's skills](../agents.md#add-or-drop-an-agents-skills)).
 
 **Tool rules.** A `[agents.<name>.tools]` table merges into the profile's tool policy. The form
 is a map of tool key to `allow`, `deny` or `ask`; an entry replaces the same key in the profile,
