@@ -1,0 +1,756 @@
+//! `EngineCore` against the Quint model it was designed with (`specs/worker_engine.qnt`): over
+//! generated conversations, next to the same model written here, and over histories that Quint made.
+
+#[path = "support/simulated_cli.rs"]
+mod simulated_cli;
+
+use meridian_engine::core::{
+    Action, CoreStep, EngineCore, Input, MessageState as Status, ProcessState,
+};
+use meridian_engine::events::HarnessEvent as Event;
+use proptest::prelude::*;
+use serde_json::Value;
+use simulated_cli::{Cli, Move, moment};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+// ---- Generated conversations ----
+
+/// IDs come from a small pool, so that some are given twice and some Stops name nothing.
+const IDS: u8 = 12;
+
+#[derive(Debug, Clone)]
+enum Op {
+    Open,
+    Message { id: u8, may_join: bool },
+    Stop(Option<u8>),
+    StopLatest,
+    Answer { allow: bool },
+    AnswerNothing,
+    Close,
+    Cli(Vec<Move>),
+}
+
+fn conversation() -> impl Strategy<Value = Vec<Op>> {
+    let op = prop_oneof![
+        8 => (0..IDS, any::<bool>()).prop_map(|(id, may_join)| Op::Message { id, may_join }),
+        2 => prop::option::of(0..IDS).prop_map(Op::Stop),
+        2 => Just(Op::StopLatest),
+        1 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
+        1 => Just(Op::AnswerNothing),
+        20 => moment().prop_map(Op::Cli),
+    ];
+    let ops = prop::collection::vec(op, 1..60);
+    // It opens early. Most are never told to close.
+    let ends = (0..4_usize, prop::option::weighted(0.3, 5..60_usize));
+    (ops, ends).prop_map(|(mut ops, (open, close))| {
+        ops.insert(open.min(ops.len()), Op::Open);
+        if let Some(close) = close.filter(|at| *at < ops.len()) {
+            ops.insert(close, Op::Close);
+        }
+        ops
+    })
+}
+
+#[derive(Debug)]
+struct Mail {
+    id: String,
+    may_join: bool,
+    status: Status,
+    stopped: Option<String>,
+    /// By the running turn. The model leaves it out: there, a refused message may be offered again
+    /// at once.
+    refused: bool,
+}
+
+/// `Engine` in `worker_engine.qnt`, with the text and the IDs that it leaves out.
+struct Model {
+    can_join: bool,
+    process: ProcessState,
+    mail: Vec<Mail>,
+    active: bool,
+    members: Vec<String>,
+    began_alone: bool,
+    stopping: Option<String>,
+    /// Of the turn's text. A tool ends one.
+    paragraphs: Vec<String>,
+    permissions: BTreeSet<String>,
+    native_work: bool,
+}
+
+impl Model {
+    fn new(can_join: bool) -> Self {
+        Self {
+            can_join,
+            process: ProcessState::Starting,
+            mail: Vec::new(),
+            active: false,
+            members: Vec::new(),
+            began_alone: false,
+            stopping: None,
+            paragraphs: Vec::new(),
+            permissions: BTreeSet::new(),
+            native_work: false,
+        }
+    }
+
+    fn mail(&mut self, id: &str) -> Option<&mut Mail> {
+        self.mail.iter_mut().find(|it| it.id == id)
+    }
+
+    fn with_status(&self, status: Status) -> Vec<String> {
+        let mail = self.mail.iter().filter(|it| it.status == status);
+        mail.map(|it| it.id.clone()).collect()
+    }
+
+    fn can_offer(&self, mail: &Mail) -> bool {
+        self.process == ProcessState::Open
+            && self.stopping.is_none()
+            && self.with_status(Status::Sending).is_empty()
+            && mail.status == Status::Waiting
+            && (!self.active || (self.can_join && mail.may_join && !mail.refused))
+    }
+
+    /// All that the core must say and do about this input.
+    fn step(&mut self, input: &Input) -> CoreStep {
+        let mut out = CoreStep::default();
+        match input {
+            Input::Opened => self.process = ProcessState::Open,
+            Input::Message { id, may_join, .. } => {
+                if self.mail(id).is_none() {
+                    self.mail.push(Mail {
+                        id: id.clone(),
+                        may_join: *may_join,
+                        status: Status::Waiting,
+                        stopped: None,
+                        refused: false,
+                    });
+                }
+            }
+            Input::Stop {
+                stop_id,
+                target_message_id: None,
+            } => {
+                if self.began_alone {
+                    self.stop_turn(stop_id, &mut out);
+                }
+            }
+            Input::Stop {
+                stop_id,
+                target_message_id: Some(id),
+            } => match self.mail(id).map(|it| (it.status, it)) {
+                Some((Status::Waiting, mail)) => {
+                    mail.status = Status::Withdrawn;
+                    out.events.push(Event::MessageWithdrawn { id: id.clone() });
+                }
+                Some((Status::Sending, mail)) => {
+                    mail.stopped.get_or_insert(stop_id.clone());
+                }
+                Some((Status::Started, _)) => self.stop_turn(stop_id, &mut out),
+                _ => {}
+            },
+            Input::Answer { id, allow, message } => {
+                if self.permissions.contains(id) {
+                    let (id, allow, message) = (id.clone(), *allow, message.clone());
+                    out.actions.push(Action::Answer { id, allow, message });
+                }
+            }
+            Input::Close => {
+                self.process = ProcessState::Closing;
+                out.actions.push(Action::CloseStdin);
+            }
+            Input::Events(events) => {
+                for event in events {
+                    self.event(event, &mut out);
+                }
+            }
+        }
+        let offered = self.mail.iter().position(|it| self.can_offer(it));
+        if let Some(at) = offered {
+            self.mail[at].status = Status::Sending;
+            let id = self.mail[at].id.clone();
+            out.events.push(Event::MessageSending { id: id.clone() });
+            out.actions.push(Action::Send {
+                text: text_of(&id),
+                id,
+                join_active: self.active,
+            });
+        }
+        out
+    }
+
+    fn stop_turn(&mut self, stop_id: &str, out: &mut CoreStep) {
+        if self.stopping.is_none() {
+            self.stopping = Some(stop_id.to_owned());
+            out.actions.push(Action::Stop);
+        }
+    }
+
+    fn event(&mut self, event: &Event, out: &mut CoreStep) {
+        match event {
+            Event::HarnessExited { .. } => self.exit(out),
+            Event::TurnCancelled { .. } => {
+                let (stop_id, text) = (self.stopping.clone(), self.said());
+                out.events.push(Event::TurnCancelled { stop_id, text });
+            }
+            Event::TurnError {
+                reason,
+                detail,
+                text,
+            } => out.events.push(Event::TurnError {
+                reason: reason.clone(),
+                detail: detail.clone(),
+                text: match self.said() {
+                    said if said.is_empty() => text.clone(),
+                    said => said,
+                },
+            }),
+            _ => out.events.push(event.clone()),
+        }
+        match event {
+            Event::TurnStarted { message_ids } | Event::TurnJoined { message_ids } => {
+                if !self.active {
+                    self.active = true;
+                    self.began_alone = message_ids.is_empty();
+                }
+                for id in message_ids {
+                    let mail = self.mail(id).unwrap();
+                    mail.status = Status::Started;
+                    let stopped = mail.stopped.clone();
+                    self.members.push(id.clone());
+                    if let Some(stop_id) = stopped {
+                        self.stop_turn(&stop_id, out);
+                    }
+                }
+            }
+            Event::TurnCompleted { .. } | Event::TurnCancelled { .. } | Event::TurnError { .. } => {
+                self.end_turn();
+            }
+            Event::MessageRefused { id } => {
+                let active = self.active;
+                let mail = self.mail(id).unwrap();
+                if mail.stopped.is_some() {
+                    mail.status = Status::Withdrawn;
+                    out.events.push(Event::MessageWithdrawn { id: id.clone() });
+                } else {
+                    mail.status = Status::Waiting;
+                    mail.refused = active;
+                }
+            }
+            Event::MessageFailed { id, .. } => self.mail(id).unwrap().status = Status::Failed,
+            Event::MessageUnknown { id } => self.mail(id).unwrap().status = Status::Unknown,
+            Event::Stream {
+                text,
+                reasoning: false,
+            } => match self.paragraphs.last_mut() {
+                Some(last) => last.push_str(text),
+                None => self.paragraphs.push(text.clone()),
+            },
+            Event::ToolStart { .. } => {
+                if self.paragraphs.last().is_some_and(|it| !it.is_empty()) {
+                    self.paragraphs.push(String::new());
+                }
+            }
+            Event::PermissionOpened { id, .. } => {
+                self.permissions.insert(id.clone());
+            }
+            Event::PermissionClosed { id, .. } => {
+                self.permissions.remove(id);
+            }
+            Event::NativeWorkChanged { running } => self.native_work = *running,
+            _ => {}
+        }
+    }
+
+    fn said(&self) -> String {
+        let said = self.paragraphs.iter().filter(|it| !it.is_empty());
+        said.cloned().collect::<Vec<_>>().join("\n\n")
+    }
+
+    fn end_turn(&mut self) {
+        for id in std::mem::take(&mut self.members) {
+            self.mail(&id).unwrap().status = Status::Ended;
+        }
+        for mail in &mut self.mail {
+            mail.refused = false;
+        }
+        self.active = false;
+        self.began_alone = false;
+        self.stopping = None;
+        self.paragraphs.clear();
+    }
+
+    /// As `finishMail` in `worker_protocol.qnt`, so that nothing stays open.
+    fn exit(&mut self, out: &mut CoreStep) {
+        for id in std::mem::take(&mut self.permissions) {
+            let decision = "withdrawn".into();
+            out.events.push(Event::PermissionClosed { id, decision });
+        }
+        for mail in &mut self.mail {
+            let id = mail.id.clone();
+            match mail.status {
+                Status::Sending => {
+                    mail.status = Status::Unknown;
+                    out.events.push(Event::MessageUnknown { id });
+                }
+                Status::Waiting => {
+                    mail.status = Status::Withdrawn;
+                    out.events.push(Event::MessageWithdrawn { id });
+                }
+                _ => {}
+            }
+        }
+        if self.active {
+            out.events.push(Event::TurnError {
+                reason: "interrupted".into(),
+                detail: None,
+                text: self.said(),
+            });
+            self.end_turn();
+        }
+        out.events.push(Event::HarnessExited {
+            code: None,
+            signal: Some(9),
+            killed: 0,
+            error: None,
+        });
+        self.process = ProcessState::None;
+        self.native_work = false;
+    }
+}
+
+fn text_of(id: &str) -> String {
+    format!("text of {id}")
+}
+
+fn statuses(core: &EngineCore) -> Vec<(&str, Status)> {
+    let messages = core.messages.iter();
+    messages.map(|it| (it.id.as_str(), it.state)).collect()
+}
+
+struct Conversation {
+    core: EngineCore,
+    model: Model,
+    /// Fed what the core reported and nothing else, as a reader of the log is.
+    reader: EngineCore,
+    cli: Cli,
+    /// So that every Stop has an ID of its own, and a turn's end shows which one counted.
+    inputs: u32,
+}
+
+impl Conversation {
+    fn new(can_join: bool, questions_end_with_turn: bool) -> Self {
+        Self {
+            core: EngineCore::new(can_join, None),
+            model: Model::new(can_join),
+            reader: EngineCore::new(can_join, None),
+            cli: Cli::new(questions_end_with_turn),
+            inputs: 0,
+        }
+    }
+
+    fn run(&mut self, op: Op) -> Result<(), TestCaseError> {
+        self.inputs += 1;
+        let id = |number: u8| format!("m{number}");
+        let stop = |target_message_id| Input::Stop {
+            stop_id: format!("stop-{}", self.inputs),
+            target_message_id,
+        };
+        let mut next = Some(match op {
+            Op::Open => Input::Opened,
+            Op::Message { id: number, .. } if self.model.mail(&id(number)).is_some() => {
+                Input::Message {
+                    id: id(number),
+                    text: "another text".into(),
+                    may_join: true,
+                }
+            }
+            Op::Message {
+                id: number,
+                may_join,
+            } => Input::Message {
+                text: text_of(&id(number)),
+                id: id(number),
+                may_join,
+            },
+            Op::Stop(target) => stop(target.map(id)),
+            Op::StopLatest => stop(self.core.messages.last().map(|it| it.id.clone())),
+            Op::Answer { allow } => Input::Answer {
+                id: self.core.permissions.first().cloned().unwrap_or_default(),
+                allow,
+                message: None,
+            },
+            Op::AnswerNothing => Input::Answer {
+                id: "never asked".into(),
+                allow: true,
+                message: None,
+            },
+            Op::Close => Input::Close,
+            Op::Cli(moves) => Input::Events(self.cli.act(&moves)),
+        });
+        while let Some(input) = next.take() {
+            let step = self.step(input)?;
+            let replies = step.actions.iter().filter_map(|it| self.cli.receive(it));
+            let replies: Vec<_> = replies.collect();
+            next = (!replies.is_empty()).then_some(Input::Events(replies));
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, input: Input) -> Result<CoreStep, TestCaseError> {
+        let stopping_before = self.core.turn.as_ref().is_some_and(|it| it.stopping);
+        let expected = self.model.step(&input);
+        if let Input::Message { .. } = input {
+            // It never opens, so it sends nothing.
+            prop_assert_eq!(self.reader.step(input.clone()), CoreStep::default());
+        }
+        let step = self.core.step(input);
+        prop_assert_eq!(&step, &expected);
+        for event in &step.events {
+            self.reader.apply(event);
+        }
+        self.check_state()?;
+        self.check_actions(&step, stopping_before)?;
+        Ok(step)
+    }
+
+    fn check_state(&self) -> Result<(), TestCaseError> {
+        let (core, model) = (&self.core, &self.model);
+        let expected: Vec<_> = model
+            .mail
+            .iter()
+            .map(|it| (it.id.as_str(), it.status))
+            .collect();
+        prop_assert_eq!(statuses(core), expected);
+        prop_assert_eq!(core.process, model.process);
+        prop_assert_eq!(&core.permissions, &model.permissions);
+        prop_assert_eq!(core.native_work_running, model.native_work);
+        prop_assert_eq!(core.turn.is_some(), model.active);
+        if let Some(turn) = &core.turn {
+            prop_assert_eq!(&turn.message_ids, &model.members);
+            prop_assert_eq!(turn.began_alone, model.began_alone);
+            prop_assert_eq!(&turn.stop_id, &model.stopping);
+            prop_assert_eq!(turn.stopping, model.stopping.is_some());
+            prop_assert_eq!(&turn.said.text, &model.said());
+        }
+        prop_assert!(model.with_status(Status::Sending).len() <= 1);
+        prop_assert_eq!(model.with_status(Status::Started), {
+            let mut members = model.members.clone();
+            members.sort_by_key(|id| model.mail.iter().position(|it| it.id == *id));
+            members
+        });
+        if core.process == ProcessState::None {
+            prop_assert!(core.is_idle() && core.permissions.is_empty());
+        }
+
+        let reader = &self.reader;
+        prop_assert_eq!(statuses(reader), statuses(core));
+        prop_assert_eq!(&reader.permissions, &core.permissions);
+        prop_assert_eq!(reader.native_work_running, core.native_work_running);
+        let carried = |core: &EngineCore| {
+            let turn = core.turn.as_ref()?;
+            Some((
+                turn.message_ids.clone(),
+                turn.began_alone,
+                turn.said.clone(),
+            ))
+        };
+        prop_assert_eq!(carried(reader), carried(core));
+        prop_assert_eq!(
+            reader.process == ProcessState::None,
+            core.process == ProcessState::None
+        );
+        Ok(())
+    }
+
+    /// What may never be asked of a CLI, whatever the model says.
+    fn check_actions(&self, step: &CoreStep, stopping: bool) -> Result<(), TestCaseError> {
+        for action in &step.actions {
+            match action {
+                Action::Send {
+                    id, join_active, ..
+                } => {
+                    let message = self.core.message(id).unwrap();
+                    let turn = self.core.turn.as_ref();
+                    prop_assert_eq!(self.core.process, ProcessState::Open);
+                    prop_assert_eq!(message.state, Status::Sending);
+                    prop_assert!(turn.is_none_or(|it| !it.stopping));
+                    prop_assert_eq!(*join_active, turn.is_some());
+                    prop_assert!(!join_active || (self.model.can_join && message.may_join));
+                }
+                Action::Stop => {
+                    let ended = step.events.iter().any(|it| {
+                        matches!(
+                            it,
+                            Event::TurnCompleted { .. }
+                                | Event::TurnCancelled { .. }
+                                | Event::TurnError { .. }
+                        )
+                    });
+                    prop_assert!(!stopping || ended, "a turn was stopped twice");
+                }
+                Action::Answer { .. } | Action::CloseStdin => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn the_core_does_what_the_model_says(
+        can_join in any::<bool>(),
+        questions_end_with_turn in any::<bool>(),
+        ops in conversation(),
+    ) {
+        let mut conversation = Conversation::new(can_join, questions_end_with_turn);
+        for op in ops {
+            conversation.run(op)?;
+            // A worker leaves then.
+            if conversation.cli.exited {
+                break;
+            }
+        }
+    }
+}
+
+// ---- Histories that Quint made ----
+
+/// Undo the Informal Trace Format's wrapping, but for maps, which become lists of pairs.
+fn plain(value: &Value) -> Value {
+    if let Some(number) = value.get("#bigint") {
+        return number.as_str().unwrap().parse::<i64>().unwrap().into();
+    }
+    if let Some(items) = ["#map", "#set", "#tup"].iter().find_map(|it| value.get(it)) {
+        return plain(items);
+    }
+    match value {
+        Value::Array(items) => items.iter().map(plain).collect(),
+        Value::Object(fields) => {
+            let fields = fields.iter();
+            fields.map(|(name, it)| (name.clone(), plain(it))).collect()
+        }
+        _ => value.clone(),
+    }
+}
+
+fn pairs(map: &Value) -> impl Iterator<Item = (i64, &Value)> {
+    let pairs = map.as_array().unwrap().iter();
+    pairs.map(|pair| (pair[0].as_i64().unwrap(), &pair[1]))
+}
+
+/// One attempt, taken in twice: by a core that decides what follows, as the worker's does, and by one
+/// that reads what the first reported.
+struct Replay {
+    core: EngineCore,
+    reader: EngineCore,
+}
+
+const QUESTION: &str = "the one open question";
+
+impl Replay {
+    fn step(&mut self, input: Input) {
+        let step = self.core.step(input);
+        for event in &step.events {
+            self.reader.apply(event);
+        }
+    }
+
+    fn take(&mut self, commands: &[Value], line: &Value) {
+        let (tag, value) = (line["tag"].as_str().unwrap(), &line["value"]);
+        let id = || value.to_string();
+        // -1 stands for no message.
+        let ids = || Vec::from_iter((*value != -1).then(id));
+        let event = match tag {
+            "Taken" => return,
+            "Applied" => {
+                let command = &commands[value.as_u64().unwrap() as usize];
+                return self.command(id(), command);
+            }
+            "MessageSending" => Event::MessageSending { id: id() },
+            "MessageRefused" => Event::MessageRefused { id: id() },
+            "MessageFailed" => Event::MessageFailed {
+                id: id(),
+                reason: String::new(),
+            },
+            "MessageUnknown" => Event::MessageUnknown { id: id() },
+            "MessageWithdrawn" => Event::MessageWithdrawn { id: id() },
+            "TurnStarted" => Event::TurnStarted { message_ids: ids() },
+            "TurnJoined" => Event::TurnJoined { message_ids: ids() },
+            "TurnEnded" => {
+                // The model closes it with the turn. Here the adapter says so first.
+                if self.core.permissions.contains(QUESTION) {
+                    self.step(Input::Events(vec![closed()]));
+                }
+                let text = String::new();
+                match value["tag"].as_str().unwrap() {
+                    "Completed" => Event::TurnCompleted { text },
+                    "Cancelled" => Event::TurnCancelled {
+                        stop_id: None,
+                        text,
+                    },
+                    "Interrupted" => Event::TurnError {
+                        reason: "interrupted".into(),
+                        detail: None,
+                        text,
+                    },
+                    outcome => panic!("the model has a new outcome: {outcome}"),
+                }
+            }
+            "Stream" => Event::Stream {
+                text: "text".into(),
+                reasoning: false,
+            },
+            "PermissionOpened" => Event::PermissionOpened {
+                id: QUESTION.into(),
+                tool: "Bash".into(),
+                detail: Value::Null,
+            },
+            "PermissionClosed" => closed(),
+            "NativeWork" => Event::NativeWorkChanged {
+                running: value.as_bool().unwrap(),
+            },
+            "CheckWork" => Event::ToolStart {
+                id: "tool".into(),
+                name: "Bash".into(),
+            },
+            "Unfamiliar" => Event::UnknownMessage {
+                kind: "new".into(),
+                raw_preview: String::new(),
+            },
+            "Exited" => Event::HarnessExited {
+                code: Some(0),
+                signal: None,
+                killed: 0,
+                error: None,
+            },
+            tag => panic!("the model has a new event: {tag}"),
+        };
+        self.step(Input::Events(vec![event]));
+    }
+
+    fn command(&mut self, id: String, command: &Value) {
+        let value = &command["value"];
+        let input = match command["tag"].as_str().unwrap() {
+            // A core that never opens sends nothing by itself: when to is in the model's log.
+            "Start" => return,
+            "Give" => {
+                let input = Input::Message {
+                    id,
+                    text: "text".into(),
+                    may_join: value["mayJoin"].as_bool().unwrap(),
+                };
+                self.reader.step(input.clone());
+                input
+            }
+            // Its effect is an event of its own in the log.
+            "Answer" => return,
+            "Stop" => Input::Stop {
+                stop_id: id,
+                target_message_id: (*value != -1).then(|| value.to_string()),
+            },
+            "Close" => Input::Close,
+            tag => panic!("the model has a new command: {tag}"),
+        };
+        self.step(input);
+    }
+
+    fn check(&self, engine: &Value, history: &str) {
+        let flag = |name: &str| engine[name].as_bool().unwrap();
+        let mail: BTreeMap<_, _> = pairs(&engine["mail"])
+            .map(|(id, mail)| {
+                let status = mail["status"]["tag"].as_str().unwrap();
+                (id.to_string(), status.to_owned())
+            })
+            .collect();
+        let members = engine["members"].as_array().unwrap().iter();
+        let members: BTreeSet<_> = members.map(Value::to_string).collect();
+        for core in [&self.core, &self.reader] {
+            let messages = core.messages.iter();
+            let messages: BTreeMap<_, _> = messages
+                .map(|it| (it.id.clone(), format!("{:?}", it.state)))
+                .collect();
+            assert_eq!(messages, mail, "mail: {history}");
+            let turn = core.turn.clone();
+            assert_eq!(turn.is_some(), flag("active"), "active: {history}");
+            let turn = turn.unwrap_or_default();
+            assert_eq!(
+                BTreeSet::from_iter(turn.message_ids),
+                members,
+                "members: {history}"
+            );
+            assert_eq!(
+                turn.began_alone,
+                flag("beganAlone"),
+                "beganAlone: {history}"
+            );
+            let asks = !core.permissions.is_empty();
+            assert_eq!(asks, flag("permission"), "permission: {history}");
+            let exited = core.process == ProcessState::None;
+            assert_eq!(exited, flag("exited"), "exited: {history}");
+            // A dead CLI's work is over for the core. The model keeps it for the prompt's outcome.
+            let works = flag("nativeWork") && !exited;
+            assert_eq!(core.native_work_running, works, "nativeWork: {history}");
+        }
+        // These two are the first core's alone: neither is in the log.
+        let stopping = self.core.turn.as_ref().is_some_and(|it| it.stopping);
+        assert_eq!(stopping, flag("stopping"), "stopping: {history}");
+        let closing = self.core.process == ProcessState::Closing;
+        let expected = flag("closing") && !flag("exited");
+        assert_eq!(closing, expected, "closing: {history}");
+    }
+}
+
+fn closed() -> Event {
+    Event::PermissionClosed {
+        id: QUESTION.into(),
+        decision: "withdrawn".into(),
+    }
+}
+
+/// Replays every attempt in every state of a trace, and returns how many it had.
+fn replay_trace(path: &Path) -> usize {
+    let trace: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut replayed = 0;
+    for (at, state) in trace["states"].as_array().unwrap().iter().enumerate() {
+        for (attempt, it) in pairs(&plain(&state["s"]["attempts"])) {
+            let log = it["log"].as_array().unwrap();
+            if log.is_empty() {
+                continue;
+            }
+            let mut replay = Replay {
+                core: EngineCore::new(true, None),
+                reader: EngineCore::new(true, None),
+            };
+            for line in log {
+                replay.take(it["commands"].as_array().unwrap(), line);
+            }
+            let history = format!("{} state {at}, attempt {attempt}", path.display());
+            replay.check(&it["engine"], &history);
+            replayed += 1;
+        }
+    }
+    replayed
+}
+
+/// The checked-in traces, or those in `QUINT_ITF_DIR` (`fixtures/README.md` says how to make either).
+#[test]
+fn the_core_ends_where_quint_says() {
+    let directory = std::env::var_os("QUINT_ITF_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/quint"),
+        PathBuf::from,
+    );
+    let files = std::fs::read_dir(&directory).unwrap();
+    let mut replayed = 0;
+    for path in files.map(|it| it.unwrap().path()) {
+        if path.to_string_lossy().ends_with(".itf.json") {
+            replayed += replay_trace(&path);
+        }
+    }
+    assert!(replayed > 0, "no trace in {}", directory.display());
+}

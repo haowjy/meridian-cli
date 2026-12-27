@@ -32,6 +32,10 @@ use it too. Only `crates/meridian` uses it yet, in its worker. Design: the Rust 
 `tests/core_and_adapters.rs` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
 one when a CLI's protocol changes instead of editing an old one.
 
+`tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated
+conversations, against the model written again in Rust, and over histories Quint made. A change to what the
+core decides changes both and the model. `PROPTEST_CASES=20000` searches longer than the 256 it runs by default.
+
 ## Starting and cleaning up
 
 - **An attempt's file is permanent.** `record.rs` links one file into place, a CLI's record or a

@@ -1,0 +1,587 @@
+//! The daemon's state over generated lives of one thread: a real `EngineCore` stands in for the
+//! worker, its events reach the state through a log, and all the rest through a journal. No processes,
+//! no files.
+
+#[path = "../../meridian-engine/tests/support/simulated_cli.rs"]
+mod simulated_cli;
+
+use meridian::daemon::state::{
+    Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Recipe, State,
+    first_message_id,
+};
+use meridian::limits::{Limits, Sandbox};
+use meridian::wire::{CommandKind, Status};
+use meridian_engine::adapter::HarnessKind;
+use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
+use meridian_engine::events::HarnessEvent as Event;
+use proptest::prelude::*;
+use simulated_cli::{Cli, Move, moment};
+use std::collections::BTreeSet;
+
+const THREAD: &str = "t1";
+
+#[derive(Debug, Clone)]
+enum Op {
+    /// A first message, or one to a thread whose CLI is gone.
+    Start {
+        owed: bool,
+    },
+    Authorize,
+    Message {
+        may_join: bool,
+        owed: bool,
+    },
+    Stop,
+    Answer {
+        allow: bool,
+    },
+    Waive,
+    Cancel,
+    /// The next command goes to the worker, which takes it.
+    Send,
+    Cli(Vec<Move>),
+    /// The worker is killed, and its CLI is seen to by whoever cleans up.
+    WorkerDies,
+    /// The daemon reads this many lines of the log.
+    Read(usize),
+    /// The CLI is proved gone.
+    EndProcess,
+    /// What follows from how things stand.
+    FollowUp {
+        holding: bool,
+    },
+    Restart,
+}
+
+fn life() -> impl Strategy<Value = Vec<Op>> {
+    let op = prop_oneof![
+        2 => any::<bool>().prop_map(|owed| Op::Start { owed }),
+        3 => Just(Op::Authorize),
+        5 => any::<(bool, bool)>().prop_map(|(may_join, owed)| Op::Message { may_join, owed }),
+        2 => Just(Op::Stop),
+        2 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
+        1 => Just(Op::Waive),
+        1 => Just(Op::Cancel),
+        12 => Just(Op::Send),
+        14 => moment().prop_map(Op::Cli),
+        1 => Just(Op::WorkerDies),
+        12 => (1..12_usize).prop_map(Op::Read),
+        3 => Just(Op::EndProcess),
+        4 => any::<bool>().prop_map(|holding| Op::FollowUp { holding }),
+        1 => Just(Op::Restart),
+    ];
+    prop::collection::vec(op, 1..90).prop_map(|mut ops| {
+        ops.splice(0..0, [Op::Start { owed: true }, Op::Authorize]);
+        ops
+    })
+}
+
+enum Logged {
+    Taken(u64),
+    Harness(Event),
+}
+
+struct World {
+    state: State,
+    journal: Vec<String>,
+    clock: u64,
+    /// The last command sent on the daemon's present connection.
+    sent: u64,
+    /// Requests whose answer is on its way to the CLI. For the core they are still open.
+    answered: BTreeSet<String>,
+
+    // Of the last process alone.
+    log: Vec<Logged>,
+    core: EngineCore,
+    cli: Cli,
+    worker_lives: bool,
+    taken: BTreeSet<u64>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self {
+            state: State::default(),
+            journal: Vec::new(),
+            clock: 0,
+            sent: 0,
+            answered: BTreeSet::new(),
+            log: Vec::new(),
+            core: EngineCore::new(true, None),
+            cli: Cli::new(true),
+            worker_lives: false,
+            taken: BTreeSet::new(),
+        }
+    }
+
+    fn record(&mut self, facts: Vec<Fact>) {
+        self.append(None, facts);
+    }
+
+    fn append(&mut self, log: Option<Position>, facts: Vec<Fact>) {
+        self.clock += 1;
+        let entry = Entry {
+            ts_ms: self.clock,
+            log,
+            request: None,
+            facts,
+        };
+        self.journal.push(serde_json::to_string(&entry).unwrap());
+        self.state.apply(entry);
+    }
+
+    fn message(&self, id: String, may_join: bool, owed: bool) -> Fact {
+        let (from, text) = ("t0".to_owned(), format!("text of {id}"));
+        let notice = owed.then(|| "from another agent".to_owned());
+        Fact::Message(Message::new(id, from, owed, text, notice, may_join))
+    }
+
+    /// A process of the thread's that isn't proved gone.
+    fn runs(&self) -> bool {
+        self.state.process.recipe.is_some() && self.state.process.ended.is_none()
+    }
+
+    fn has_read_all(&self) -> bool {
+        self.state.process.read.line == self.log.len() as u64
+    }
+
+    /// Does nothing when the daemon, or whatever does it, couldn't at this moment.
+    fn run(&mut self, op: Op, can_join: bool) {
+        match op {
+            Op::Start { owed } => {
+                let state = &self.state;
+                if self.runs() || state.open_prompt().is_some() || state.cancel.is_some() {
+                    return;
+                }
+                let proc_num = state.process.proc_num + 1;
+                let attempt_id = format!("{THREAD}-{proc_num}");
+                let message = self.message(first_message_id(&attempt_id), true, owed);
+                let started = Fact::ProcessStarted {
+                    proc_num,
+                    attempt_id,
+                    recipe: recipe(),
+                };
+                self.record(vec![started, message]);
+                self.sent = 0;
+                self.answered.clear();
+                self.log.clear();
+                self.core = EngineCore::new(can_join, None);
+                self.cli = Cli::new(true);
+                self.worker_lives = true;
+                self.taken.clear();
+            }
+            Op::Authorize => {
+                if self.runs() && !self.state.process.authorized && !self.state.process.cancelling {
+                    let build = "1".to_owned();
+                    self.record(vec![Fact::CliAuthorized { build }]);
+                }
+            }
+            Op::Message { may_join, owed } => {
+                if self.runs() && !self.state.is_closing() {
+                    let message = self.message(self.state.next_id(), may_join, owed);
+                    self.record(vec![message]);
+                }
+            }
+            Op::Stop => {
+                if !self.state.is_closing() {
+                    let command = self.state.stop_target();
+                    let stop = command.map(|command| Fact::Command { command });
+                    self.record(vec![stop.unwrap_or(Fact::PromptStopped)]);
+                }
+            }
+            Op::Answer { allow } => {
+                let Some(asked) = self.state.process.permissions.first() else {
+                    return;
+                };
+                let request_id = asked.id.clone();
+                self.answered.insert(request_id.clone());
+                let command = CommandKind::Answer {
+                    request_id,
+                    allow,
+                    message: None,
+                };
+                self.record(vec![Fact::Command { command }]);
+            }
+            Op::Waive => {
+                if self.state.open_prompt().is_some() {
+                    self.record(vec![Fact::PromptWaived]);
+                }
+            }
+            Op::Cancel => {
+                if self.runs() && self.state.cancel.is_none() {
+                    let covers = vec![(THREAD.to_owned(), self.state.process.proc_num)];
+                    self.record(vec![Fact::CancelRequested { covers }]);
+                    mark_cancelled(&mut self.state);
+                }
+            }
+            Op::Send => self.send(),
+            Op::Cli(moves) => {
+                if self.worker_lives && self.core.process != ProcessState::Starting {
+                    let events = self.cli.act(&moves);
+                    self.worker_steps(Input::Events(events));
+                    self.worker_lives = !self.cli.exited;
+                }
+            }
+            Op::WorkerDies => self.worker_lives = false,
+            Op::Read(lines) => {
+                for _ in 0..lines {
+                    self.read_line();
+                }
+            }
+            Op::EndProcess => {
+                if self.runs() && !self.worker_lives && self.has_read_all() {
+                    let end = ProcessEnd {
+                        cancelled: self.state.process.cancelling,
+                        ..ProcessEnd::default()
+                    };
+                    self.record(vec![Fact::ProcessEnded(end)]);
+                }
+            }
+            Op::FollowUp { holding } => {
+                let running = Vec::from_iter(holding.then(|| "t2".to_owned()));
+                if let Some((outcome, reason)) = self.state.ending(&running) {
+                    self.record(vec![Fact::PromptEnded {
+                        outcome,
+                        reason,
+                        running,
+                    }]);
+                }
+                if self.state.cancel.is_some() && self.state.process.ended.is_some() {
+                    self.record(vec![Fact::CancelCompleted]);
+                }
+            }
+            Op::Restart => {
+                self.state = self.recovered();
+                self.sent = 0;
+            }
+        }
+    }
+
+    fn send(&mut self) {
+        if !self.worker_lives || !self.state.process.authorized {
+            return;
+        }
+        let Some(command) = self.state.next_command(self.sent) else {
+            return;
+        };
+        self.sent = command.seq;
+        // A new connection may bring one again that the log didn't show as taken yet.
+        if !self.taken.insert(command.seq) {
+            return;
+        }
+        self.log.push(Logged::Taken(command.seq));
+        let id = command.id;
+        let input = match command.kind {
+            CommandKind::Start => Input::Opened,
+            CommandKind::Message { text, may_join } => Input::Message { id, text, may_join },
+            CommandKind::Answer {
+                request_id: id,
+                allow,
+                message,
+            } => Input::Answer { id, allow, message },
+            CommandKind::Stop { target_message_id } => Input::Stop {
+                stop_id: id,
+                target_message_id,
+            },
+            CommandKind::Close if self.core.process == ProcessState::Starting => {
+                self.worker_lives = false;
+                Input::Events(self.cli.act(&[Move::Exit]))
+            }
+            CommandKind::Close => Input::Close,
+        };
+        self.worker_steps(input);
+    }
+
+    fn worker_steps(&mut self, input: Input) {
+        let mut next = Some(input);
+        while let Some(input) = next.take() {
+            let step = self.core.step(input);
+            self.log
+                .extend(step.events.into_iter().map(Logged::Harness));
+            let replies = step.actions.iter().filter_map(|it| self.cli.receive(it));
+            let replies: Vec<_> = replies.collect();
+            next = (!replies.is_empty()).then_some(Input::Events(replies));
+        }
+    }
+
+    /// As `Thread::take_in` does it.
+    fn read_line(&mut self) {
+        let read = self.state.process.read;
+        let Some(line) = self.log.get(read.line as usize).filter(|_| self.runs()) else {
+            return;
+        };
+        let position = after(read, line);
+        match line {
+            Logged::Harness(event) if is_kept(event) => {
+                let event = event.clone();
+                self.append(Some(position), vec![Fact::Log { event }]);
+            }
+            line => skim(&mut self.state, position, line),
+        }
+        assert_eq!(self.state.process.read, position);
+    }
+
+    /// What a new daemon makes of the journal, and of the lines after the last one it names.
+    fn recovered(&self) -> State {
+        let mut state = State::default();
+        for line in &self.journal {
+            state.apply(serde_json::from_str(line).unwrap());
+        }
+        mark_cancelled(&mut state);
+        let known = state.process.read.line as usize..self.state.process.read.line as usize;
+        for line in &self.log[known] {
+            let position = after(state.process.read, line);
+            skim(&mut state, position, line);
+        }
+        state
+    }
+
+    fn check(&self) -> Result<(), TestCaseError> {
+        prop_assert_eq!(
+            view(&self.recovered(), self.sent),
+            view(&self.state, self.sent)
+        );
+        self.check_commands()?;
+        self.check_ending()?;
+        if self.runs() && self.has_read_all() {
+            self.check_lockstep()?;
+        }
+        Ok(())
+    }
+
+    fn check_commands(&self) -> Result<(), TestCaseError> {
+        let state = &self.state;
+        let taken = state.process.read.taken;
+        let last = last_seq(state);
+        for sent in 0..=last + 2 {
+            let from = sent.max(taken);
+            let next = state.next_command(sent);
+            let expected = match state.is_closing() {
+                true => (from <= last).then_some(last + 1),
+                // One after another, so that none is passed over.
+                false => (from < last).then_some(from + 1),
+            };
+            prop_assert_eq!(next.as_ref().map(|it| it.seq), expected);
+            let Some(next) = next else { continue };
+            prop_assert_eq!(
+                next.id,
+                format!("{}.{}", state.process.attempt_id, next.seq)
+            );
+            let closes = matches!(next.kind, CommandKind::Close);
+            prop_assert_eq!(closes, state.is_closing());
+            prop_assert_eq!(
+                matches!(next.kind, CommandKind::Start),
+                !closes && next.seq == 1
+            );
+        }
+        let urgent = state.urgent();
+        prop_assert!(urgent.is_none_or(|seq| seq > taken && seq <= last + 1));
+        if state.is_closing() {
+            prop_assert_eq!(urgent, (taken <= last).then_some(last + 1));
+        }
+        Ok(())
+    }
+
+    fn check_ending(&self) -> Result<(), TestCaseError> {
+        let state = &self.state;
+        let process = &state.process;
+        prop_assert_eq!(
+            state.is_closing(),
+            process.cancelling || state.open_prompt().is_none()
+        );
+        for prompt in &state.prompts {
+            if state.cancel.is_some() {
+                prop_assert_eq!(state.status(prompt), Status::Cancelling);
+            }
+        }
+        if process.ended.is_some() {
+            prop_assert!(process.turn.is_none() && process.permissions.is_empty());
+            prop_assert!(!process.cancelling);
+        }
+        let Some(prompt) = state.open_prompt() else {
+            return Ok(());
+        };
+        let unsettled = prompt.messages.iter().any(|it| {
+            matches!(
+                it.state,
+                MessageState::Waiting | MessageState::Sending | MessageState::InTurn
+            )
+        });
+        for holding in [vec![], vec!["t2".to_owned()]] {
+            let ending = state.ending(&holding);
+            if process.ended.is_some() {
+                prop_assert!(!unsettled && ending.is_some());
+                continue;
+            }
+            if process.cancelling || process.exit.is_some() {
+                prop_assert!(ending.is_none());
+            }
+            if let Some((outcome, _)) = ending {
+                prop_assert!(process.turn.is_none() && !unsettled);
+                let held = !prompt.waived && (process.native_work || !holding.is_empty());
+                // A Stop ends one that still waits, even when all it stopped was a note.
+                let stopped = prompt.messages.iter();
+                let stopped = stopped.filter(|it| it.state == MessageState::Stopped);
+                prop_assert!(!held || outcome != Outcome::Ok || stopped.count() > 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Once it has read all of the log, the daemon knows what the worker does.
+    fn check_lockstep(&self) -> Result<(), TestCaseError> {
+        let (state, core) = (&self.state, &self.core);
+        let known = state.prompts.iter().flat_map(|prompt| &prompt.messages);
+        let mut told = 0;
+        for message in known {
+            let Some(entry) = core.message(&message.id) else {
+                let of_this_process = message.id.starts_with(&state.process.attempt_id);
+                prop_assert!(!of_this_process || message.state == MessageState::Waiting);
+                continue;
+            };
+            told += 1;
+            let same = match entry.state {
+                Told::Waiting => message.state == MessageState::Waiting,
+                Told::Sending => message.state == MessageState::Sending,
+                Told::Started => message.state == MessageState::InTurn,
+                Told::Unknown => message.state == MessageState::Unknown,
+                Told::Failed => matches!(message.state, MessageState::Failed(_)),
+                Told::Withdrawn => {
+                    matches!(message.state, MessageState::Stopped | MessageState::NotSent)
+                }
+                Told::Ended => matches!(
+                    message.state,
+                    MessageState::Answered | MessageState::Stopped | MessageState::Failed(_)
+                ),
+            };
+            prop_assert!(same, "{:?} is {:?}", entry, message.state);
+        }
+        prop_assert_eq!(told, core.messages.len());
+        // In the order they were sent there, and joined it here.
+        let turn = core.turn.as_ref();
+        let carried = BTreeSet::from_iter(state.carried());
+        let members = turn.map_or(&[][..], |turn| &turn.message_ids);
+        prop_assert_eq!(carried, BTreeSet::from_iter(members.iter().cloned()));
+        prop_assert_eq!(state.process.turn.is_some(), turn.is_some());
+        let asks: BTreeSet<_> = permissions(state).collect();
+        let open = core.permissions.difference(&self.answered);
+        prop_assert_eq!(asks, open.cloned().collect::<BTreeSet<_>>());
+        let exited = core.process == ProcessState::None;
+        prop_assert_eq!(state.process.exit.is_some(), exited);
+        // The core's is over with its CLI. The daemon keeps it: the prompt was waiting for that work.
+        if !exited {
+            prop_assert_eq!(state.process.native_work, core.native_work_running);
+        }
+        Ok(())
+    }
+}
+
+fn recipe() -> Recipe {
+    Recipe {
+        harness: HarnessKind::Fake,
+        program: None,
+        args: Vec::new(),
+        model: None,
+        cwd: "/work".into(),
+        limits: Limits {
+            may_spawn: true,
+            remaining_depth: 1,
+            workspace: "/work".into(),
+            sandbox: Sandbox::Default,
+        },
+        system_prompt: None,
+        resume: None,
+    }
+}
+
+/// As `Daemon::mark_cancelled`. It isn't in the journal by itself.
+fn mark_cancelled(state: &mut State) {
+    let process = (THREAD.to_owned(), state.process.proc_num);
+    let covered = state
+        .cancel
+        .as_ref()
+        .is_some_and(|it| it.contains(&process));
+    if covered && state.process.ended.is_none() {
+        state.process.cancelling = true;
+    }
+}
+
+fn after(read: Position, line: &Logged) -> Position {
+    Position {
+        line: read.line + 1,
+        offset: read.offset + 100,
+        taken: match line {
+            Logged::Taken(seq) => read.taken.max(*seq),
+            Logged::Harness(_) => read.taken,
+        },
+    }
+}
+
+/// Take in a line that the journal doesn't get.
+fn skim(state: &mut State, position: Position, line: &Logged) {
+    state.advance(position);
+    if let Logged::Harness(event) = line {
+        assert!(!is_kept(event), "the journal should name {event:?}");
+        state.see(event.clone(), 0);
+    }
+}
+
+fn is_kept(event: &Event) -> bool {
+    !matches!(
+        event,
+        Event::Stream { .. } | Event::ToolStart { .. } | Event::UnknownMessage { .. }
+    )
+}
+
+fn last_seq(state: &State) -> u64 {
+    let next = state.next_id();
+    next.rsplit_once('.').unwrap().1.parse::<u64>().unwrap() - 1
+}
+
+fn permissions(state: &State) -> impl Iterator<Item = String> {
+    state.process.permissions.iter().map(|it| it.id.clone())
+}
+
+/// All that the daemon would say and do.
+fn view(state: &State, sent: u64) -> String {
+    let prompts = state.prompts.iter().map(|prompt| {
+        let messages = prompt.messages.iter().map(|it| (&it.id, &it.state));
+        (
+            state.status(prompt),
+            messages.collect::<Vec<_>>(),
+            State::undelivered(prompt),
+            (&prompt.declined, &prompt.outcome, prompt.waived),
+        )
+    });
+    format!(
+        "{:#?}",
+        (
+            prompts.collect::<Vec<_>>(),
+            [state.ending(&[]), state.ending(&["t2".to_owned()])],
+            [state.next_command(0), state.next_command(sent)],
+            (state.urgent(), state.stop_target(), state.carried()),
+            (state.is_closing(), state.is_open(), last_seq(state)),
+            (state.process.read, state.process.native_work),
+            permissions(state).collect::<Vec<_>>(),
+        )
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn the_state_follows_the_worker_and_survives_any_restart(
+        can_join in any::<bool>(),
+        ops in life(),
+    ) {
+        let mut world = World::new();
+        for op in ops {
+            world.run(op, can_join);
+            world.check()?;
+        }
+    }
+}

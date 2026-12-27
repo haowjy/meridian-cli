@@ -13,6 +13,9 @@ When it fails, compare the model with the code and change the one that is wrong.
 that records that you compared them. Without `--no-verify` the approval also checks every history of
 the first few steps with Apalache, which takes minutes and needs Java; so does `check-specs --verify`.
 
+The engine's tests replay histories that this model made. After a change to the model, make them again
+(`crates/meridian-engine/tests/fixtures/README.md`), or they go on testing the old one.
+
 This model checks Step 2 before the wire is implemented. To run it by hand, from the
 repository root with Quint 0.35.1:
 
