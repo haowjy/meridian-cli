@@ -208,7 +208,7 @@ def test_agy_hook_journal_classifies_prompts_peers_and_children(
     stamp.touch()
     monkeypatch.setattr(
         "meridian.lib.harness.agy.child_results.collect_for_turn",
-        lambda _p, _c: "[Meridian] Spawn p9 finished.",
+        lambda _p, _c: ["[Meridian] Spawn p9 finished."],
     )
     child_event = finish_turn(
         run_pre_invocation(), {"type": "PLANNER_RESPONSE", "content": "read child report"}
