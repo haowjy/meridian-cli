@@ -1,6 +1,9 @@
-//! `meridian-next hub`: running a hub, and what its owner asks of it.
+//! `meridian-next hub`: running a hub and what its owner asks of it, and in `own.rs` a machine's own place at one.
 
-use crate::command::{Args, absolute};
+mod own;
+
+use crate::client::Client;
+use crate::command::{Args, Reply, absolute};
 use meridian::hub::admin::{AdminRequest, AdminResponse, ask};
 use meridian::hub::keys::Kind;
 use meridian::hub::server::{self, Options, Ready};
@@ -11,7 +14,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-pub const USAGE: &str = "\
+const SERVER_USAGE: &str = "\
 \x20 meridian-next hub serve [options]
       Run a hub, where your machines find each other. It runs here until it is ended, and can be started
       again at any time. It prints its address and ID.
@@ -28,14 +31,25 @@ pub const USAGE: &str = "\
       new token. The machines that trust it still have to remove it themselves.
   meridian-next hub unquarantine <machine>
       Let a machine connect again that was shut out because two copies of it ran. End one of them first.
-  Each of these takes --json, and --data-dir <path>, where the hub keeps its key, machines and tokens: by
-  default hub-server in Meridian's home. Only your own user may have access to it.
+  These four take --data-dir <path>, where the hub keeps its key, machines and tokens: by default
+  hub-server in Meridian's home. Only your own user may have access to it.
 ";
+
+pub use own::AGENT_USAGE;
+
+pub fn usage() -> String {
+    format!(
+        "Your machines in a hub:\n{}\nThe hub itself, on the machine that runs it:\n{SERVER_USAGE}\nEach of these takes --json, and prints \
+         one JSON object.\n",
+        own::USAGE
+    )
+}
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7447";
 const DEFAULT_TTL: &str = "15m";
 
 enum Action {
+    Own(own::Command),
     Serve {
         listen: SocketAddr,
         tls: Option<(PathBuf, PathBuf)>,
@@ -73,13 +87,26 @@ fn parse_ttl(text: &str) -> Option<u64> {
 impl Command {
     /// What follows `hub`.
     pub fn parse(mut args: Vec<String>) -> Result<Self, String> {
+        if args.first().is_some_and(|it| own::NAMES.contains(&&**it)) {
+            return Ok(Self {
+                action: Action::Own(own::Command::parse(args)?),
+                data_dir: None,
+                json: false,
+            });
+        }
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
         let (name, length) = match words[..] {
             ["token", "create"] => ("token create", 2),
             ["serve", ..] => ("serve", 1),
             ["revoke", ..] => ("revoke", 1),
             ["unquarantine", ..] => ("unquarantine", 1),
-            _ => return Err("hub needs serve, token create, revoke or unquarantine".to_owned()),
+            _ => {
+                return Err(
+                    "hub needs join, leave, status, list, trust, drain or reconnect; or serve, token create, \
+                     revoke or unquarantine"
+                        .to_owned(),
+                );
+            }
         };
         let mut args = Args(args.split_off(length));
         let json = args.flag("--json");
@@ -132,11 +159,22 @@ impl Command {
 
     /// The hub has a runtime of its own.
     pub fn run(self) -> io::Result<ExitCode> {
+        let in_runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+        };
         let data_dir = match self.data_dir {
             Some(path) => path,
             None => Home::from_environment()?.root.join("hub-server"),
         };
         match self.action {
+            Action::Own(command) => {
+                let client = Client::from_environment()?;
+                let Reply { text, code } = in_runtime()?.block_on(command.perform(&client))?;
+                println!("{text}");
+                return Ok(code.into());
+            }
             Action::Serve { listen, tls } => {
                 let options = Options {
                     listen,
@@ -157,14 +195,25 @@ impl Command {
                 })?;
             }
             Action::Ask(request) => {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()?;
-                let response = runtime.block_on(ask(&data_dir, &request))?;
+                let response = in_runtime()?.block_on(ask(&data_dir, &request))?;
                 println!("{}", describe(&request, &response, self.json)?);
             }
         }
         Ok(ExitCode::SUCCESS)
+    }
+}
+
+/// A command as an agent gives it through its tool, where nobody can be asked anything.
+pub async fn perform_for_agent(args: Vec<String>, client: &Client) -> io::Result<Reply> {
+    let invalid = |problem: &str| io::Error::other(format!("{problem}\n{AGENT_USAGE}"));
+    let is_own = args.first().is_some_and(|it| own::NAMES.contains(&&**it));
+    let command = is_own.then(|| own::Command::parse(args)).transpose();
+    let command = command.map_err(|problem| invalid(&problem))?;
+    match command.filter(own::Command::is_for_agents) {
+        Some(command) => command.perform(client).await,
+        None => Err(invalid(
+            "only this machine's owner, at a shell, may do that. Here hub is for these",
+        )),
     }
 }
 

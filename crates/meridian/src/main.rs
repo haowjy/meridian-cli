@@ -44,7 +44,7 @@ fn usage() -> String {
     format!(
         "{CHAT_USAGE}{}{}{END_OF_USAGE}",
         command::USAGE,
-        hub_commands::USAGE
+        hub_commands::usage()
     )
 }
 
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     };
     if asks_for_help(&args) {
         match args[0].as_str() {
-            "hub" => println!("{}", hub_commands::USAGE),
+            "hub" => println!("{}", hub_commands::usage()),
             _ => println!("{}", usage()),
         }
         return ExitCode::SUCCESS;
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
         ["hub", ..] => match hub_commands::Command::parse(args[1..].to_vec()) {
             Ok(command) => command.run(),
             Err(problem) => {
-                eprintln!("meridian-next: {problem}\n{}", hub_commands::USAGE);
+                eprintln!("meridian-next: {problem}\n\n{}", hub_commands::usage());
                 return ExitCode::from(2);
             }
         },

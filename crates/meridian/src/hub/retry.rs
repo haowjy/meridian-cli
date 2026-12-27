@@ -163,6 +163,21 @@ impl Retry {
         self.phase = Phase::Waiting { until };
     }
 
+    /// The owner wants a new connection: drop the one there is, if any, and dial.
+    pub fn again(&mut self, now: Now) {
+        let until = now.instant;
+        self.phase = Phase::Waiting { until };
+        self.failures = 0;
+    }
+
+    /// How long until it dials.
+    pub fn left(&self, now: Now) -> Duration {
+        match self.phase {
+            Phase::Waiting { until } => until.saturating_duration_since(now.instant),
+            Phase::Dialing | Phase::Connected { .. } => Duration::ZERO,
+        }
+    }
+
     /// Someone asks for the hub: dial now, unless it is there. Says whether it is.
     pub fn wanted(&mut self, now: Now) -> bool {
         if let Phase::Waiting { until } = &mut self.phase {

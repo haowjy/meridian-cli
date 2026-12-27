@@ -1,7 +1,10 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod hub_files;
+mod hub_requests;
 mod index;
+mod link;
 mod process;
 mod requests;
 mod room;
@@ -9,11 +12,14 @@ pub mod state;
 mod thread;
 
 use crate::ShimLock;
+use crate::config::schema::HubConfig;
+use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
 use crate::wire::{ClientResponse, Opening};
 use index::{Found, Index};
+use link::Link;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -52,6 +58,8 @@ struct Daemon {
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
     stop: Notify,
+    config: RefCell<ConfigStore>,
+    link: Link,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
@@ -86,6 +94,8 @@ pub fn run(home: Home) -> io::Result<()> {
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
+        config: RefCell::new(ConfigStore::new(&home.root)),
+        link: Link::new()?,
         home,
     });
     if empty {
@@ -96,8 +106,9 @@ pub fn run(home: Home) -> io::Result<()> {
     daemon.last_chat.set(index.last_number('c')?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        // Shims being started, and dead ones cleaned up after.
-        .max_blocking_threads(4)
+        // Shims being started, and dead ones cleaned up after. Looking up the hub's name can hang for half a
+        // minute, and is given up before that, so up to three may be at it.
+        .max_blocking_threads(8)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -125,8 +136,10 @@ impl Daemon {
         self.recover()?;
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
         let mut look = interval(LOOK_AGAIN);
+        let mut hub_changes = self.config.borrow().subscribe_hub();
         loop {
             tokio::select! {
+                Ok(()) = hub_changes.changed() => self.follow_hub(),
                 accepted = listener.accept() => match accepted {
                     // Whoever it is finds the next daemon and asks that.
                     Ok(_) if self.image.is_replaced() => break,
@@ -151,6 +164,12 @@ impl Daemon {
                         self.follow_up();
                         self.forget_closed();
                     }
+                    // The first time, too.
+                    if self.config.borrow().check_changed(None)
+                        && let Err(error) = self.reload_config()
+                    {
+                        eprintln!("{error}");
+                    }
                 }
                 () = self.stop.notified() => break,
             }
@@ -160,6 +179,15 @@ impl Daemon {
             sleep(Duration::from_millis(5)).await;
         }
         Ok(())
+    }
+
+    /// What `[hub]` says now. A mistake anywhere in the file is an error, and what was read before stays in use.
+    fn reload_config(&self) -> io::Result<HubConfig> {
+        let mut config = self.config.borrow_mut();
+        let read = config.reload(None);
+        read.map_err(|why| error(io::ErrorKind::InvalidData, why.to_string()))?;
+        let read = config.current(None).expect("it was just read");
+        Ok(read.user_config.hub.clone())
     }
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {

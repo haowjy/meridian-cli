@@ -119,7 +119,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system
   about. So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
 - **`hub/` is what a machine and a hub say to each other, and the hub** (`meridian-next hub serve`). It may
-  not import the daemon, which will use its other half (`dial.rs`, `socket.rs`, `retry.rs`).
+  not import the daemon, which uses its other half (`dial.rs`, `socket.rs`, `retry.rs`) in `daemon/link.rs`.
 - **Nothing a hub says is authority.** It says who is there. A peer's name, status and fingerprint in a frame are
   what the hub claims, so no trust may follow from them, and no frame may tell a machine what to do.
 - **The bytes a signature covers are written down in `hub/keys.rs`**, and `tests/fixtures/hub-vectors.json` has
@@ -138,5 +138,23 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A connection that ends without a word is tried again soon; a refusal is not** (`Ended::is_lasting`). Taking the
   first for the second keeps a machine away for five minutes whenever the hub restarts.
 - **`machine.json` is never made again when it is damaged.** The machine would get another ID.
+- **A home without a `hub.url` has no link**: no task, timer or socket. `Daemon::follow_hub` starts and ends it
+  from what the configuration says. Whatever changes `[hub]` writes the file, then calls that.
+- **`config/edit.rs` is the one place that writes to the person's `config.toml`.** It changes single keys and
+  keeps comments, line ends, permissions and a link. Never write the file from parsed settings.
+- **`join` writes the device key, then enrolls, then writes `[hub]`. `leave` tells the hub, then clears `[hub]`,
+  then deletes the key.** Run again, either goes on from wherever it was killed. In another order the hub
+  could know a key that nobody has.
+- **`<home>/hub/` is read each time, and a damaged or newer file there is refused, never taken for an empty
+  one** (`daemon/hub_files.rs`). An empty `trusted-peers.json` would let a new key in under a trusted name.
+- **A trusted peer is what `trusted-peers.json` says**: ID, kind, fingerprint and name as approved. What the hub
+  says of it is shown beside that and never replaces it. Look a name up there first (`Daemon::find`).
+- **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
+  prints the right one: an agent or a script would only paste it back.
+- **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
+- **Draining is checked where work begins** (`takes_new_work` in `spawn`, `start_chat` and `wake`), and
+  `drained` is worked out, never stored. `--retire-at` is only told to others: nothing happens at that time.
+- **Only the owner changes anything about the hub** (`Daemon::hub`). An agent, the `meridian` tool included,
+  reads `status` and `list`. A new request there is the owner's unless it only looks.
 - **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

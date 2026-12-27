@@ -91,6 +91,7 @@ fn depends_on(request: &ClientRequest) -> Option<&str> {
         | ClientRequest::ReportConversation { .. }
         | ClientRequest::Cancel { .. }
         | ClientRequest::Ping
+        | ClientRequest::Hub(_)
         | ClientRequest::DaemonStop => None,
     }
 }
@@ -588,6 +589,10 @@ impl Daemon {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
             }),
+            ClientRequest::Hub(request) => {
+                let answer = self.hub(&asked.caller, request).await?;
+                Ok(ClientResponse::Hub(answer))
+            }
             ClientRequest::Attach { .. }
             | ClientRequest::DaemonStop
             | ClientRequest::ReportConversation { .. } => {
@@ -703,6 +708,7 @@ impl Daemon {
     }
 
     fn spawn(self: &Rc<Self>, asked: &Asked, request: SpawnRequest) -> io::Result<ClientResponse> {
+        self.takes_new_work()?;
         let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
         must_be_takeable(harness, &request.prompt)?;
         let (cwd, limits) = asked.caller.child_limits(&request.cwd)?;
@@ -763,6 +769,7 @@ impl Daemon {
         asked: &Asked,
         request: ChatStartRequest,
     ) -> io::Result<ChatLaunch> {
+        self.takes_new_work()?;
         let mut created = None;
         let (native_id, mut recipe) = match &request.resume {
             Some(handle) => self.continued_chat(asked, handle, request.begin_again)?,
@@ -1086,6 +1093,7 @@ impl Daemon {
         may_join: bool,
         takeover: bool,
     ) -> io::Result<ClientResponse> {
+        self.takes_new_work()?;
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
         self.must_be_free(handle)?;

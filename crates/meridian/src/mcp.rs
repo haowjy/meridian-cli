@@ -2,7 +2,8 @@
 //! on stdin and stdout.
 
 use crate::client::Client;
-use crate::command::{Command, USAGE, asks_for_help};
+use crate::command::{Command, Reply, USAGE, asks_for_help};
+use crate::hub_commands;
 use meridian::limits::Origin;
 use meridian_engine::adapter::caller_of_tool;
 use serde_json::{Value, json};
@@ -130,13 +131,22 @@ async fn answer_call(id: &Value, params: Value) -> io::Result<()> {
 
 async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool) {
     if asks_for_help(&args) {
-        return (USAGE.to_owned(), false);
+        return (usage(), false);
+    }
+    if args.first().is_some_and(|it| it == "hub") {
+        let reply = match origin {
+            Ok(origin) => {
+                hub_commands::perform_for_agent(args[1..].to_vec(), &Client { origin }).await
+            }
+            Err(error) => Err(error),
+        };
+        return answer(reply);
     }
     let command = match Command::parse(args, false) {
         Ok(command) => command,
         Err(problem) => {
             return (
-                format!("{problem}. This tool takes these commands:\n{USAGE}"),
+                format!("{problem}. This tool takes these commands:\n{}", usage()),
                 true,
             );
         }
@@ -145,6 +155,14 @@ async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool
         Ok(origin) => command.perform(&Client { origin }).await,
         Err(error) => Err(error),
     };
+    answer(reply)
+}
+
+fn usage() -> String {
+    format!("{USAGE}\n{}", hub_commands::AGENT_USAGE)
+}
+
+fn answer(reply: io::Result<Reply>) -> (String, bool) {
     match reply {
         // One that hasn't finished yet is no error: the text says how it stands.
         Ok(reply) => (reply.text, matches!(reply.code, 1 | 2)),

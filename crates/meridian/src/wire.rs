@@ -3,6 +3,10 @@
 //! The shim's part is frozen from the first release: a shim keeps its build while the daemon is
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
+mod hub;
+
+pub use hub::*;
+
 use crate::limits::Origin;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -237,6 +241,7 @@ pub enum ClientRequest {
         handle: String,
     },
     DaemonStop,
+    Hub(HubRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +344,7 @@ pub enum ClientResponse {
         line: Value,
     },
     Stopping,
+    Hub(HubAnswer),
     Error {
         message: String,
     },

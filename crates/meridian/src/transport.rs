@@ -192,6 +192,15 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
 /// Put a file only this user can read in place, whole and to stay, whatever is cut off or crashes meanwhile.
 /// One writer at a time.
 pub fn replace_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    replace(path, contents, None)
+}
+
+/// The same with these permissions, for a file that is the person's own.
+pub fn replace(
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(".tmp");
     let temporary = PathBuf::from(temporary);
@@ -199,6 +208,9 @@ pub fn replace_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     let _ = fs::remove_file(&temporary);
     let mut file = platform::create_private(&temporary)?;
     file.write_all(contents)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
     file.sync_all()?;
     drop(file);
     platform::rename(&temporary, path)?;
