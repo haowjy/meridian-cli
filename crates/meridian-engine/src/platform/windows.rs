@@ -14,15 +14,19 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
+    INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
     TerminateProcess, WaitForSingleObject,
 };
 
@@ -135,7 +139,9 @@ pub fn launch(
     let job = match spec.mode {
         LaunchMode::Contained => Some(job),
         LaunchMode::NativeTui => {
-            job.set_limits(0).map_err(at("let the CLI outlive this"))?;
+            // A daemon started from inside it can leave it too.
+            job.set_limits(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
+                .map_err(at("let the CLI outlive this"))?;
             None
         }
     };
@@ -172,8 +178,12 @@ fn birth(process: &impl AsRawHandle) -> io::Result<String> {
 }
 
 fn has_exited(process: &OwnedHandle) -> io::Result<bool> {
+    exits_within(process, 0)
+}
+
+fn exits_within(process: &OwnedHandle, milliseconds: u32) -> io::Result<bool> {
     // SAFETY: the handle is open.
-    match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) } {
         WAIT_FAILED => Err(io::Error::last_os_error()),
         result => Ok(result == WAIT_OBJECT_0),
     }
@@ -213,6 +223,12 @@ impl Process {
             signal: None,
             killed: 0,
         }))
+    }
+
+    pub fn wait(&self) -> io::Result<ExitOutcome> {
+        exits_within(&self.process, INFINITE)?;
+        let exit = self.exited()?;
+        Ok(exit.expect("it has just been seen to exit"))
     }
 
     pub fn interrupt(&self) -> Result<(), EngineError> {
@@ -255,6 +271,42 @@ fn open_recorded(record: &AttemptRecord) -> io::Result<Option<OwnedHandle>> {
         process => process?,
     };
     Ok((birth(&process)? == record.birth).then_some(process))
+}
+
+pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
+    // While it is open here, no other process is given its number.
+    let Some(parent) = open_recorded(record)? else {
+        return Ok(false);
+    };
+    Ok(!has_exited(&parent)? && parent_of(pid)? == Some(record.pid))
+}
+
+fn parent_of(pid: u32) -> io::Result<Option<u32>> {
+    // SAFETY: the snapshot is a new handle, and `entry` says how long it is and outlives each call.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = own(snapshot)?;
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of_val(&entry) as u32;
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while more != 0 {
+            if entry.th32ProcessID == pid {
+                return Ok(Some(entry.th32ParentProcessID));
+            }
+            more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+    }
+    Ok(None)
+}
+
+pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {
+    match open_recorded(record)? {
+        Some(process) => exits_within(&process, INFINITE).map(drop),
+        None => Ok(()),
+    }
 }
 
 /// The job has normally ended everything already, tools included, so there are no leftovers.

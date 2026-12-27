@@ -128,6 +128,23 @@ pub fn raise_file_limit() -> io::Result<()> {
     Ok(())
 }
 
+/// While a CLI has the terminal, what is typed to interrupt it reaches this program too. A CLI that is
+/// started meanwhile isn't affected: the engine resets its signals.
+pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
+    let action = if ignored {
+        libc::SIG_IGN
+    } else {
+        libc::SIG_DFL
+    };
+    for signal in [libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: no handler of this program's is set, so none runs.
+        if unsafe { libc::signal(signal, action) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Make `name` in the directory mean this program.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let temporary = directory.join(format!("{name}.tmp"));
@@ -199,6 +216,13 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
+}
+
+/// The program at the other end.
+pub fn client_pid(stream: &ServerStream) -> io::Result<u32> {
+    let pid = stream.peer_cred()?.pid();
+    let pid = pid.and_then(|pid| u32::try_from(pid).ok());
+    pid.ok_or_else(|| io::Error::other("the system doesn't say who is asking"))
 }
 
 pub async fn connect(home: &Path, id: &str) -> io::Result<ClientStream> {

@@ -3,7 +3,7 @@
 //! The shim's part is frozen from the first release: a shim keeps its build while the daemon is
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
-use crate::limits::Claim;
+use crate::limits::Origin;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,12 @@ pub struct ShimLaunch {
     pub home: PathBuf,
     /// What to start when no daemon answers: the installed program, not the shim's own older one.
     pub daemon_image: PathBuf,
+    /// It is the server behind a person's TUI, and not a CLI that the daemon gives messages.
+    #[serde(default)]
+    pub tui_server: bool,
+    /// Of such a server: what lets a TUI in. Never in `env`, which everything the agent runs gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_secret: Option<String>,
 }
 
 /// The first line of every connection to the daemon.
@@ -60,8 +66,8 @@ pub struct ShimHello {
     pub proc_num: u32,
     pub shim_key: String,
     pub build: String,
-    /// The commands it understands. Every shim knows these five; one added later is sent only to
-    /// a shim that names it.
+    /// The commands it acts on. A CLI's shim knows [`COMMANDS`], and the shim of a TUI's server
+    /// [`SERVER_COMMANDS`]; one added later is sent only to a shim that names it.
     pub commands: Vec<String>,
 }
 
@@ -79,7 +85,8 @@ pub struct ShimCommand {
 }
 
 /// The names in [`CommandKind`], for a shim's greeting.
-pub const COMMANDS: [&str; 5] = ["start", "message", "answer", "interrupt", "close"];
+pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close"];
+pub const SERVER_COMMANDS: &[&str] = &["start", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -130,6 +137,16 @@ pub enum LogEvent {
     /// Written before the command is acted on.
     #[serde(rename = "command.taken")]
     CommandTaken { id: String, seq: u64 },
+    /// Of a TUI's server: the TUI can connect here.
+    #[serde(rename = "proxy.ready")]
+    ProxyReady { url: String },
+    /// Its last event. The TUI may still run, and has an end of its own.
+    #[serde(rename = "server.exited")]
+    ServerExited {
+        /// Absent when it ended because it was told to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     #[serde(untagged)]
     Harness(HarnessEvent),
     /// From a newer build, or not as this one knows it. Only ever read.
@@ -140,7 +157,8 @@ pub enum LogEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClientHello {
     pub build: String,
-    pub claim: Claim,
+    #[serde(flatten)]
+    pub origin: Origin,
     /// Repeating a request with its key gives the first attempt's answer and does nothing more.
     pub key: Option<String>,
     pub request: ClientRequest,
@@ -151,6 +169,30 @@ pub struct ClientHello {
 pub enum ClientRequest {
     Ping,
     Spawn(SpawnRequest),
+    /// Allow this client to start a chat's CLI in its own terminal. Then it tells how that went.
+    ChatStart(ChatStartRequest),
+    /// The attempt's record is there.
+    ChatStarted {
+        handle: String,
+        proc_num: u32,
+    },
+    /// Answered with [`ClientResponse::ChatExited`] once the process counts as ended. Without a code or a
+    /// signal, its CLI never ran.
+    ChatExited {
+        handle: String,
+        proc_num: u32,
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    /// A TUI's own hook says that the TUI is in this conversation, and with `shown` that it is on the
+    /// screen. Answered once that is on disk.
+    ReportConversation {
+        native_id: String,
+        shown: bool,
+        /// The call of the `meridian` tool that it is about to make, which then needs no other name.
+        #[serde(default)]
+        tool_use_id: Option<String>,
+    },
     Show {
         handle: String,
         /// Absent for the latest.
@@ -211,6 +253,52 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatStartRequest {
+    /// Continue this chat. What else is absent stays as it was, and so does its directory.
+    pub resume: Option<String>,
+    pub harness: Option<HarnessKind>,
+    pub program: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub model: Option<String>,
+    pub cwd: PathBuf,
+    pub terminal: TerminalInfo,
+    /// The harness never saved the continued chat's session, so it is begun under the same ID. Only the
+    /// client can tell: where the harness keeps sessions follows from its environment.
+    #[serde(default)]
+    pub begin_again: bool,
+    /// For the server behind the TUI, and empty for a harness whose TUI has none.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
+/// Where a chat's CLI runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalInfo {
+    Plain,
+    Herdr { id: String, name: Option<String> },
+}
+
+/// The one attempt a client may start. The environment is the client's own to make.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatLaunch {
+    pub handle: String,
+    pub proc_num: u32,
+    pub attempt_id: String,
+    pub record_path: PathBuf,
+    /// For the CLI. It is left out where the answer is kept on disk.
+    pub token: String,
+    /// For the TUI alone, when it has a server. It isn't kept either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_secret: Option<String>,
+    pub program: PathBuf,
+    /// The harness's and the person's. Where a server is to be told of, that is left out on disk too.
+    pub args: Vec<String>,
+    pub env_remove: Vec<String>,
+    pub cwd: PathBuf,
+}
+
 /// A line of one process's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -226,12 +314,24 @@ pub enum ClientResponse {
         pid: u32,
     },
     Accepted(Accepted),
+    ChatLaunch(ChatLaunch),
+    ChatExited {
+        /// The chat that was on the screen last.
+        shown_handle: String,
+    },
     /// An answer, an interrupt, a cancel or `spawn done` is on disk.
     Done,
     Thread(Box<ThreadState>),
     Waited {
         reason: WaitEnd,
         thread: Box<ThreadState>,
+        /// The caller's TUI went on in another conversation, which may be given this instead.
+        #[serde(default)]
+        caller_moved: bool,
+    },
+    ConversationReported {
+        handle: String,
+        conflicted_with: Vec<String>,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {
@@ -273,6 +373,7 @@ pub struct ThreadState {
     pub harness: HarnessKind,
     pub model: Option<String>,
     pub native_id: Option<String>,
+    /// Empty for a chat, which has none.
     pub assignment: String,
     pub status: Status,
     /// Why it failed, was cancelled or was interrupted.
@@ -281,7 +382,7 @@ pub struct ThreadState {
     pub report: String,
     /// Text of an execution that hasn't finished, or never did. Never the answer.
     pub unfinished_text: String,
-    /// Its shim and CLI are gone and cleaned up after.
+    /// Its shim and CLI are gone and cleaned up after. Of a chat: no TUI shows it.
     pub ended: bool,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
@@ -295,6 +396,12 @@ pub struct ThreadState {
     pub leftovers_may_be_incomplete: bool,
     /// The last log line this takes in.
     pub cursor: Cursor,
+    /// Of a chat whose own TUI runs on: the conversation that it shows instead.
+    #[serde(default)]
+    pub moved_to: Option<String>,
+    /// The threads whose programs have the same conversation open as this one's.
+    #[serde(default)]
+    pub conflicted_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

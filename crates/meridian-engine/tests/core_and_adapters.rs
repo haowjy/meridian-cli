@@ -52,6 +52,9 @@ fn brief(event: &Event) -> Option<String> {
         }
         Event::ExecutionError { reason, .. } => format!("error {reason}"),
         Event::HarnessExited { .. } => "exited".into(),
+        Event::ConversationHeld { native_id } => format!("held {native_id}"),
+        Event::ConversationShown { native_id } => format!("shown {native_id}"),
+        Event::ConversationActive { native_id, active } => format!("active {native_id} {active}"),
         Event::UnknownMessage { kind, .. } => format!("reported {kind}"),
     })
 }
@@ -346,6 +349,48 @@ fn claude_background_work_that_nothing_answers_ends_after_a_quiet_time() {
     run.expect(&[]);
     run.tick(66_000);
     run.expect(&["background false"]);
+}
+
+#[test]
+fn claude_is_never_told_to_go_to_another_conversation() {
+    for text in [
+        "/clear",
+        " \n/clear now",
+        "/new",
+        "/reset",
+        "/resume x",
+        "/branch",
+    ] {
+        let mut run = Run::claude("");
+        run.input(Input::Message {
+            id: "m1".into(),
+            text: text.into(),
+            may_join: true,
+        });
+        assert!(run.written.is_empty(), "{text}");
+        let reason = "a headless spawn cannot move to another conversation".to_owned();
+        let id = "m1".to_owned();
+        assert_eq!(
+            run.events.last(),
+            Some(&Event::MessageFailed { id, reason })
+        );
+    }
+    let mut run = Run::claude("");
+    run.input(Input::Message {
+        id: "m1".into(),
+        text: "/clearly not a command".into(),
+        may_join: true,
+    });
+    assert_eq!(run.written.len(), 1);
+}
+
+#[test]
+fn claude_in_another_session_ends_the_execution_and_keeps_the_first_one() {
+    let mut run = claude_execution();
+    run.feed(json!({ "type": "system", "subtype": "init", "session_id": "s" }));
+    run.expect(&[]);
+    run.feed(json!({ "type": "system", "subtype": "init", "session_id": "another" }));
+    run.expect(&["error conversation_moved"]);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
 use crate::wire::{ClientResponse, Opening};
 use index::{Found, Index};
-use state::{Fact, State};
+use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -45,7 +45,8 @@ struct Daemon {
     index: Rc<Index>,
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
-    last_number: Cell<u64>,
+    last_spawn: Cell<u64>,
+    last_chat: Cell<u64>,
     /// Held by whoever reads a piece of a log, until everyone else has had a turn.
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
@@ -80,7 +81,8 @@ pub fn run(home: Home) -> io::Result<()> {
         starting: Cell::new(0),
         index: index.clone(),
         threads: RefCell::default(),
-        last_number: Cell::new(0),
+        last_spawn: Cell::new(0),
+        last_chat: Cell::new(0),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
@@ -90,7 +92,8 @@ pub fn run(home: Home) -> io::Result<()> {
         daemon.index_everything()?;
     }
     index.ready()?;
-    daemon.last_number.set(index.last_number()?);
+    daemon.last_spawn.set(index.last_number('p')?);
+    daemon.last_chat.set(index.last_number('c')?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         // Shims being started, and dead ones cleaned up after.
@@ -169,21 +172,40 @@ impl Daemon {
         }
     }
 
-    fn unread_thread(&self, project: &str, number: u64) -> Thread {
+    fn unread_thread(&self, project: &str, handle: String) -> Thread {
         let directory = self.home.root.join("state").join("projects").join(project);
-        Thread::new(&directory, project, number, self.index.clone())
+        Thread::new(&directory, project, handle, self.index.clone())
+    }
+
+    fn next_thread(&self, project: &str, prefix: char) -> Thread {
+        let last = match prefix {
+            'p' => &self.last_spawn,
+            'c' => &self.last_chat,
+            other => panic!("unexpected thread handle prefix: {other}"),
+        };
+        // The index may have lost sight of one.
+        let mut next = last.get() + 1;
+        loop {
+            let thread = self.unread_thread(project, format!("{prefix}{next}"));
+            if !thread.is_on_disk() {
+                last.set(next);
+                return thread;
+            }
+            next += 1;
+        }
     }
 
     fn index_everything(&self) -> io::Result<()> {
         let projects = self.home.root.join("state").join("projects");
         for project in names_in(&projects)? {
             for handle in names_in(&projects.join(&project).join("threads"))? {
-                let number = handle.strip_prefix('p').and_then(|it| it.parse().ok());
-                let Some(number) = number else { continue };
-                if let Err(error) = self.unread_thread(&project, number).load(0) {
+                if handle.starts_with('.') {
+                    continue;
+                }
+                if let Err(error) = self.unread_thread(&project, handle.clone()).load(0) {
                     eprintln!("{error}");
-                    // So that its number stays taken, and whoever asks for it is told.
-                    self.index.add_unreadable(number, &project)?;
+                    // So that its handle stays taken, and whoever asks for it is told.
+                    self.index.add_unreadable(&handle, &project)?;
                 }
             }
         }
@@ -191,9 +213,7 @@ impl Daemon {
     }
 
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {
-        let number = found.handle.trim_start_matches('p').parse();
-        let number = number.map_err(io::Error::other)?;
-        let thread = self.unread_thread(&found.project, number);
+        let thread = self.unread_thread(&found.project, found.handle.clone());
         let thread = thread.load(found.offset)?;
         Ok(thread.map(|thread| self.add(thread)))
     }
@@ -239,9 +259,19 @@ impl Daemon {
             self.mark_cancelled(&covers.unwrap_or_default());
         }
         for thread in threads {
-            if thread.borrow().state.process.ended.is_none() {
-                thread.borrow_mut().behind = true;
-                spawn_local(self.clone().supervise(thread, None));
+            let running: Vec<_> = {
+                let state = &thread.borrow().state;
+                let about = |it: &ProcessState| (it.proc_num, it.is_tui(), it.has_server());
+                state.running().map(about).collect()
+            };
+            for (proc_num, is_tui, has_server) in running {
+                if is_tui {
+                    thread.borrow_mut().behind |= has_server;
+                    spawn_local(self.clone().supervise_chat(thread.clone(), proc_num, None));
+                } else {
+                    thread.borrow_mut().behind = true;
+                    spawn_local(self.clone().supervise(thread.clone(), proc_num, None));
+                }
             }
         }
         self.follow_up();
@@ -326,10 +356,15 @@ impl Daemon {
         })
     }
 
-    /// Take in a piece of what its log gained and, once there is no more, what follows from it.
+    /// Take in a piece of what its logs gained and, once there is no more, what follows from it.
     async fn take_in(&self, thread: &Shared) -> io::Result<()> {
         let _reading = self.reading.lock().await;
-        thread.borrow_mut().read_log()?;
+        thread
+            .borrow_mut()
+            .read_logs(&|thread, proc_num, native_id, shown| {
+                let visited = self.visit(thread, proc_num, native_id, shown);
+                visited.map(|(_, facts)| facts)
+            })?;
         if thread.borrow().behind {
             yield_now().await;
             return Ok(());
@@ -348,10 +383,67 @@ impl Daemon {
             if thread.state.process.proc_num == *proc_num && thread.state.process.ended.is_none() {
                 thread.state.process.cancelling = true;
                 // One whose CLI was never let start is simply given up.
-                thread.given_up |= !thread.state.process.authorized;
+                if !thread.state.process.authorized {
+                    thread.given_up.insert(*proc_num);
+                }
                 thread.wake();
             }
         }
+    }
+
+    /// The programs that have this conversation open, by the thread that each was started for: a TUI while
+    /// it shows it, and a spawn's CLI.
+    fn open_in(&self, handle: &str) -> Vec<String> {
+        let mut open_in = Vec::new();
+        for thread in self.threads.borrow().values() {
+            let thread = thread.borrow();
+            for process in thread.state.running() {
+                let shown = process.shown.as_ref().map(|it| &it.thread);
+                if shown.unwrap_or(&thread.handle) == handle {
+                    open_in.push(thread.handle.clone());
+                }
+            }
+        }
+        open_in.sort();
+        open_in
+    }
+
+    /// The thread whose TUI has gone on elsewhere while this conversation still works in it.
+    fn working_in(&self, handle: &str) -> Option<String> {
+        let threads = self.threads.borrow();
+        let works = |process: &ProcessState| {
+            let mut held = process.held.iter();
+            held.any(|it| it.thread == handle && process.active.contains(&it.native_id))
+        };
+        let mut threads = threads.values().map(|it| it.borrow());
+        let found = threads.find(|it| it.state.running().any(works));
+        found.map(|it| it.handle.clone())
+    }
+
+    /// The threads whose programs have a conversation open that this one is, or that its own TUI shows.
+    fn conflicts(&self, handle: &str) -> Vec<String> {
+        let thread = self.threads.borrow().get(handle).cloned();
+        let mut conversations = vec![handle.to_owned()];
+        if let Some(thread) = thread {
+            let thread = thread.borrow();
+            let shown = thread.state.running().filter_map(|it| it.shown.as_ref());
+            conversations.extend(shown.map(|it| it.thread.clone()));
+        }
+        conversations.sort();
+        conversations.dedup();
+        let mut others = Vec::new();
+        for conversation in conversations {
+            let mut open_in = self.open_in(&conversation);
+            if open_in.len() > 1 {
+                if let Some(own) = open_in.iter().position(|it| it == handle) {
+                    open_in.remove(own);
+                }
+                others.append(&mut open_in);
+            }
+        }
+        others.sort();
+        others.dedup();
+        others
     }
 
     /// Whether `handle` is a spawn of `above`, at any depth.

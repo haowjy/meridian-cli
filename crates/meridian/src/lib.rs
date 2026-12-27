@@ -12,6 +12,8 @@ pub mod wire;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 mod platform;
 
+pub use platform::ignore_interrupts;
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
@@ -58,7 +60,8 @@ impl ShimLock {
 
 /// Start a daemon outside the tree of whoever starts it, with this environment (on Linux, a
 /// transient systemd user service also inherits the user service manager's environment).
-/// Never call it from inside a contained CLI on Windows: the daemon would die with that CLI's job.
+/// Inside a spawn's CLI on Windows it starts none, as that would die with the CLI's job: the spawn's shim
+/// has to.
 pub fn detach_daemon(
     image: &Path,
     args: &[OsString],

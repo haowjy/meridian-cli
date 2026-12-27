@@ -2,7 +2,8 @@
 
 Starts one coding CLI, drives it, and after its program dies makes sure it is gone before the same
 conversation opens again. It depends on nothing of Meridian's, because Meridian Flow's runner will
-use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust rewrite's
+use it too. Only `crates/meridian` uses it yet: its shims drive CLIs with it, and its daemon and
+command line plan a chat's TUI. Design: the Rust rewrite's
 `engine.md` and `harness-adapters.md`.
 
 ## Driving it
@@ -26,6 +27,17 @@ use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust re
 
 - **Claude reports background work as over only after the execution that answers it.** So one that ends while
   `background_running` is set followed work, and a host must count its reply.
+- **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
+  such message, and an `init` with another session ID ends the process: a spawn has one conversation for good.
+- **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
+- **A Codex TUI's conversations are read from its requests and their answers** (`codex::TuiLink`). A side
+  conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
+  whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
+  execution goes on in a conversation the TUI has left.
+- **A Codex chat refuses the person's own sandbox and approval arguments** (`codex::restricts`). Meridian's
+  tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
+- **`codex app-server` picks its own port and says so on stderr** (`codex::server_port`). One that Meridian
+  picked could be taken before Codex binds it.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 
@@ -54,6 +66,8 @@ core decides changes both and the model. `PROPTEST_CASES=20000` searches longer 
 - **Tools aren't in the CLI's process group.** Claude and Codex give each a session of its own, so
   they are found by parentage while the CLI lives, and by `MERIDIAN_ATTEMPT_ID` after. The second
   kind is listed and never killed.
+- **Never wait for an exit with a blocking `waitid`**: macOS ends it, with success, when a suspended child goes
+  on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and cleanup only while it kills.
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.

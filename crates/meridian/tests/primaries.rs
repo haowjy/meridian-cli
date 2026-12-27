@@ -1,0 +1,864 @@
+//! Chats through the command line: a fake TUI that has a terminal to itself, with `meridian-next` and the
+//! daemon killed beside it.
+
+#[path = "support/home.rs"]
+mod home;
+
+use home::{Home, kill, text};
+use meridian::limits::{Claim, Origin};
+use meridian::wire::{ClientRequest, ClientResponse, Status};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Lines, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+
+const TUI: [&str; 7] = [
+    "chat",
+    "--harness",
+    "fake",
+    "--program",
+    env!("CARGO_BIN_EXE_fake_agent"),
+    "--arg",
+    "--tui",
+];
+
+/// Its streams are pipes here, which it inherits as it does a terminal, so this runs on every system.
+#[test]
+fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
+    let home = Home::new();
+    let chat = |args: &[&str]| {
+        let mut command = home.command(args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut chat = command.spawn().unwrap();
+        let mut lines = BufReader::new(chat.stdout.take().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        (chat, lines, first)
+    };
+    let (mut next, mut lines, _) = chat(&TUI);
+    let begun = home.show("c1");
+    assert_eq!(begun.status, Status::Running);
+    assert!(begun.assignment.is_empty() && begun.native_id.is_some() && !begun.ended);
+    for args in [
+        &["--continue", "c1"][..],
+        &["message", "c1", "hello"],
+        &["spawn", "cancel", "c1"],
+        &["spawn", "wait", "c1"],
+    ] {
+        let refusal = home.refusal(args);
+        let expected = ["is still running", "is a person's chat"];
+        assert!(expected.iter().any(|it| refusal.contains(it)), "{refusal}");
+    }
+    home.kill_daemon();
+    writeln!(next.stdin.as_mut().unwrap(), "exit 7").unwrap();
+    assert!(lines.next().is_none());
+    assert_eq!(next.wait().unwrap().code(), Some(7));
+    // Without a wait: the command ends only once the chat has.
+    let ended = home.show("c1");
+    assert!(ended.ended);
+    assert_eq!((ended.status, ended.exit_code), (Status::Failed, Some(7)));
+
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    assert!(!journal.contains("c1.1."), "a token is on disk: {journal}");
+
+    let (mut next, mut lines, _) = chat(&["--continue", "c1"]);
+    let continued = home.show("c1");
+    assert_eq!(continued.status, Status::Running);
+    assert_eq!(continued.native_id, begun.native_id);
+    let mut stdin = next.stdin.take().unwrap();
+    kill(next.id());
+    next.wait().unwrap();
+    writeln!(stdin, "still here").unwrap();
+    assert_eq!(lines.next().unwrap().unwrap(), "got: still here");
+    assert!(!home.show("c1").ended);
+    drop(stdin);
+    let ended = home.end("c1");
+    assert_eq!((ended.exit_code, ended.exit_signal), (None, None));
+    assert_eq!(ended.status, Status::Ok, "nobody knows how it went");
+}
+
+#[test]
+fn a_tui_that_cannot_start_ends_its_chat_at_once() {
+    let home = Home::new();
+    let refused = home.refusal(&["--harness", "fake", "--program", "no-such-program"]);
+    assert!(refused.contains("no-such-program"), "{refused}");
+    let state = home.show("c1");
+    assert!(state.ended, "{state:?}");
+    assert_eq!(state.reason.as_deref(), Some("the TUI couldn't be started"));
+    // Nor can the server behind it.
+    let refused = home.refusal(&["--harness", "codex", "--program", "no-such-program"]);
+    assert!(
+        refused.contains("the server behind the TUI ended: it didn't start"),
+        "{refused}"
+    );
+    let state = home.end("c2");
+    assert_eq!(state.status, Status::Failed);
+    assert!(state.reason.unwrap().contains("no-such-program"));
+}
+
+/// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
+struct Chat {
+    next: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+const CLAUDE: [&str; 6] = [
+    "--harness",
+    "claude",
+    "--program",
+    env!("CARGO_BIN_EXE_fake_agent"),
+    "--arg",
+    "--tui",
+];
+
+impl Chat {
+    fn start(home: &Home, args: &[&str]) -> Self {
+        let mut command = home.command(args);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut next = command.spawn().unwrap();
+        let mut lines = BufReader::new(next.stdout.take().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        assert!(first.starts_with("READY"), "{first}");
+        let stdin = next.stdin.take().unwrap();
+        Self { next, stdin, lines }
+    }
+
+    fn enter(&mut self, line: &str) {
+        writeln!(self.stdin, "{line}").unwrap();
+    }
+
+    fn line(&mut self) -> String {
+        self.lines.next().unwrap().unwrap()
+    }
+
+    fn json(&mut self) -> Value {
+        serde_json::from_str(&self.line()).unwrap()
+    }
+
+    /// Returns what the hook answered.
+    fn go_to(&mut self, session: &str) -> Value {
+        self.enter(&format!("move {session}"));
+        self.json()["moved"].take()
+    }
+
+    /// Meridian's output, and whether it did what it was asked.
+    fn cli(&mut self, session: &str, args: &[&str]) -> (String, bool) {
+        self.enter(&format!("cli-as {session} {}", json!(args)));
+        let ran = self.json();
+        (ran["ran"].as_str().unwrap().to_owned(), ran["code"] == 0)
+    }
+
+    /// The same of its tool. `how` is `tool` or `bare-tool`.
+    fn tool(&mut self, how: &str, args: &[&str]) -> (String, bool) {
+        self.enter(&format!("{how} {}", json!({ "args": args })));
+        self.tool_answer()
+    }
+
+    fn tool_answer(&mut self) -> (String, bool) {
+        let answer = self.json();
+        let result = &answer["result"];
+        let text = result["content"][0]["text"].as_str();
+        let text = text.unwrap_or_else(|| panic!("{answer}"));
+        (text.to_owned(), result["isError"] == false)
+    }
+
+    fn exit(mut self) {
+        self.enter("exit 0");
+        assert!(self.next.wait().unwrap().success());
+    }
+}
+
+/// Without a `--program`, which the tool refuses.
+const SPAWN: [&str; 6] = ["spawn", "--bg", "--harness", "fake", "--prompt", "hello"];
+
+fn native_id(home: &Home, handle: &str) -> String {
+    home.show(handle).native_id.unwrap()
+}
+
+#[test]
+fn a_call_acts_as_the_conversation_it_comes_from() {
+    let home = Home::new();
+    let mut chat = Chat::start(&home, &CLAUDE);
+    let a = native_id(&home, "c1");
+    let parent = |handle: &str| home.show(handle).parent.unwrap();
+
+    assert_eq!(chat.go_to("session-b"), Value::Null);
+    assert_eq!(native_id(&home, "c2"), "session-b");
+    assert_eq!(chat.cli("session-b", &SPAWN), ("p1".to_owned(), true));
+    assert_eq!(parent("p1"), "c2");
+    // A command that began before the move.
+    assert_eq!(chat.cli(&a, &SPAWN), ("p2".to_owned(), true));
+    assert_eq!(parent("p2"), "c1");
+    let (refused, _) = chat.cli(&a, &["spawn", "cancel", "p1"]);
+    assert!(refused.contains("isn't one of your spawns"), "{refused}");
+
+    let (refused, done) = chat.cli("session-x", &SPAWN);
+    assert!(!done && refused.contains("does not hold conversation session-x"));
+    let shown = chat.cli("", &SPAWN);
+    assert!(
+        !shown.1 && shown.0.contains("hook did not run"),
+        "{shown:?}"
+    );
+
+    // The limits are the process's, and it is found again by its own name.
+    chat.go_to(&a);
+    chat.go_to("session-b");
+    assert_eq!(chat.cli("session-b", &SPAWN).0, "p3");
+    assert_eq!(parent("p3"), "c2");
+    let missing = home.output(&["spawn", "show", "c3"]);
+    assert!(text(&missing.stderr).contains("no thread c3"));
+    chat.exit();
+    assert!(home.show("c2").ended);
+}
+
+#[test]
+fn a_call_of_the_tool_is_known_by_what_the_hook_said_of_it() {
+    let home = Home::new();
+    let mut chat = Chat::start(&home, &CLAUDE);
+    let a = native_id(&home, "c1");
+    let parent = |handle: &str| home.show(handle).parent.unwrap();
+    chat.enter(r#"mcp {"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#);
+    assert_eq!(chat.json()["result"]["protocolVersion"], "2025-06-18");
+    chat.enter(r#"mcp {"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    chat.enter(r#"mcp {"jsonrpc":"2.0","id":"x","method":"tools/list"}"#);
+    let listed = chat.json();
+    assert_eq!(listed["id"], "x");
+    assert_eq!(listed["result"]["tools"][0]["name"], "meridian");
+
+    // The server's own environment says A from here on.
+    assert_eq!(chat.tool("tool", &SPAWN), ("p1".to_owned(), true));
+    assert_eq!(parent("p1"), "c1");
+    chat.go_to("session-b");
+    assert_eq!(chat.tool("tool", &SPAWN), ("p2".to_owned(), true));
+    assert_eq!(parent("p2"), "c2");
+    // Its person takes long to allow a call.
+    chat.enter(&format!("hook {}", json!({ "args": SPAWN })));
+    assert_eq!(chat.line(), "announced");
+    chat.go_to(&a);
+    home.kill_daemon();
+    assert_eq!(chat.tool("bare-tool", &SPAWN), ("p3".to_owned(), true));
+    assert_eq!(parent("p3"), "c2");
+
+    let (refused, done) = chat.tool("bare-tool", &SPAWN);
+    assert!(!done && refused.contains("hook did not run"), "{refused}");
+    for command in ["daemon", "shim", "chat", "hook", "mcp"] {
+        let (refused, done) = chat.tool("tool", &[command]);
+        assert!(!done && refused.contains("unknown command"), "{refused}");
+    }
+    chat.exit();
+}
+
+/// `spawn wait` runs while its TUI goes elsewhere and the daemon is killed.
+#[test]
+fn a_wait_says_that_its_chat_moved_on() {
+    let home = Home::new();
+    let mut chat = Chat::start(&home, &CLAUDE);
+    let slow = [&SPAWN[..], &["--arg", "--hold-ms", "--arg", "1500"]].concat();
+    assert_eq!(chat.tool("tool", &slow).0, "p1");
+    let wait = json!({ "args": ["spawn", "wait", "p1"] });
+    chat.enter(&format!("tool {wait}"));
+    chat.go_to("session-b");
+    home.kill_daemon();
+    let (report, done) = chat.tool_answer();
+    assert!(done && report.contains("echo: hello"), "{report}");
+    assert!(report.contains("the chat moved to another conversation"));
+    // In the conversation that is on the screen there is nothing to say.
+    let (report, _) = chat.tool("tool", &["spawn", "wait", "p1"]);
+    assert_eq!(report, "echo: hello");
+    chat.exit();
+}
+
+#[test]
+fn only_the_tui_itself_says_where_it_is() {
+    let home = Home::new();
+    let mut chat = Chat::start(&home, &CLAUDE);
+    chat.enter("env MERIDIAN_NEXT_TOKEN");
+    let line = chat.line();
+    let token = line.split('"').nth(1).unwrap();
+    // This program isn't the TUI's child, and neither is a harness inside it.
+    let report = |from_mcp| {
+        let origin = Origin {
+            claim: Claim::Token(token.to_owned()),
+            conversations: Vec::new(),
+            tool_use_id: None,
+            from_mcp,
+        };
+        let request = ClientRequest::ReportConversation {
+            native_id: "session-x".to_owned(),
+            shown: true,
+            tool_use_id: None,
+        };
+        match home.ask_as(origin, None, request) {
+            ClientResponse::Error { message } => message,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(report(false).contains("doesn't come from the chat's own TUI"));
+    assert!(report(true).contains("through the meridian MCP tool"));
+
+    // A nested TUI inherits the token, and has the same hooks.
+    let settings = {
+        let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+        let entry: Value = serde_json::from_str(journal.lines().next().unwrap()).unwrap();
+        let args = &entry["request"]["answer"]["chat_launch"]["args"];
+        let args = args.as_array().unwrap();
+        let at = args.iter().position(|arg| arg == "--settings").unwrap();
+        args[at + 1].as_str().unwrap().to_owned()
+    };
+    let agent = env!("CARGO_BIN_EXE_fake_agent");
+    let mut nested = home.command_of(agent, &["--tui", "--settings", &settings]);
+    nested.env("MERIDIAN_NEXT_TOKEN", token);
+    nested.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut nested = nested.stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = nested.stdin.take().unwrap();
+    writeln!(stdin, "move session-x").unwrap();
+    drop(stdin);
+    let refused = text(&nested.wait_with_output().unwrap().stderr);
+    assert!(refused.contains("from a program inside it"), "{refused}");
+    let (refused, _) = chat.cli("session-x", &SPAWN);
+    assert!(refused.contains("does not hold"), "{refused}");
+    assert!(home.show("c1").conflicted_with.is_empty() && !home.show("c1").ended);
+    chat.exit();
+}
+
+#[test]
+fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
+    let home = Home::new();
+    let mut first = Chat::start(&home, &CLAUDE);
+    let a = native_id(&home, "c1");
+    first.go_to("session-b");
+    let left = home.show("c1");
+    assert!(left.ended && left.moved_to.as_deref() == Some("c2"));
+    assert_eq!(home.show("c2").status, Status::Running);
+    let refused = home.refusal(&["--continue", "c2"]);
+    assert!(refused.contains("the chat that began as c1"), "{refused}");
+
+    let mut second = Chat::start(&home, &["--continue", "c1"]);
+    let refused = home.refusal(&["--continue", "c1"]);
+    assert!(refused.contains("is still running"), "{refused}");
+    for handle in ["c1", "c2"] {
+        let state = home.show(handle);
+        assert!(!state.ended && state.conflicted_with.is_empty());
+    }
+    // Both processes of c1 are known again after a restart, each with its own conversations.
+    home.kill_daemon();
+    assert_eq!(first.cli("session-b", &SPAWN), ("p1".to_owned(), true));
+    assert_eq!(second.cli(&a, &SPAWN), ("p2".to_owned(), true));
+    assert!(!second.cli("session-b", &SPAWN).1);
+
+    let mut third = Chat::start(&home, &CLAUDE);
+    let warning = third.go_to("session-b");
+    let warning = warning["systemMessage"].as_str().unwrap();
+    assert!(warning.contains("open in another program too (c1)"));
+    assert_eq!(home.show("c1").conflicted_with, ["c3"]);
+    assert_eq!(home.show("c3").conflicted_with, ["c1"]);
+    assert_eq!(home.show("c2").conflicted_with, ["c1", "c3"]);
+    assert!(home.run(&["spawn", "show", "c3"]).contains("Conflict"));
+
+    first.exit();
+    assert!(home.show("c3").conflicted_with.is_empty());
+    assert_eq!(home.show("c1").status, Status::Running, "in the second");
+    third.exit();
+    assert!(home.show("c2").ended);
+    let again = Chat::start(&home, &["--continue", "c2"]);
+    assert_eq!(native_id(&home, "c2"), "session-b");
+    again.exit();
+    second.exit();
+    assert_eq!(home.show("c1").exit_code, Some(0));
+}
+
+/// A chat with a stand-in for both halves of Codex.
+struct Codex {
+    chat: Chat,
+    asked: u32,
+    /// Answers that came while another was waited for.
+    early: Vec<Value>,
+}
+
+const CODEX: [&str; 6] = [
+    "--harness",
+    "codex",
+    "--program",
+    env!("CARGO_BIN_EXE_fake_agent"),
+    "--arg",
+    "--tui",
+];
+
+impl Codex {
+    /// Returns the conversation on its screen too.
+    fn start(home: &Home, args: &[&str]) -> (Self, String) {
+        let mut codex = Self {
+            chat: Chat::start(home, args),
+            asked: 1,
+            early: Vec::new(),
+        };
+        let opened = codex.answer(&json!(1));
+        let id = opened["thread"]["id"].as_str().unwrap().to_owned();
+        (codex, id)
+    }
+
+    fn ask(&mut self, id: &str, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = json!(format!("{id}{}", self.asked));
+        let message = json!({ "id": id, "method": method, "params": params });
+        self.chat.enter(&message.to_string());
+        id
+    }
+
+    fn answer(&mut self, id: &Value) -> Value {
+        loop {
+            if let Some(at) = self.early.iter().position(|it| it["id"] == *id) {
+                return self.early.remove(at)["result"].take();
+            }
+            let answer = self.chat.json();
+            self.early.push(answer);
+        }
+    }
+
+    /// A new conversation. `id` is how the request's own ID begins.
+    fn open(&mut self, id: &str, params: Value) -> String {
+        let asked = self.ask(id, "thread/start", params);
+        let opened = self.answer(&asked);
+        opened["thread"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn resume(&mut self, thread: &str) {
+        let asked = self.ask("", "thread/resume", json!({ "threadId": thread }));
+        self.answer(&asked);
+    }
+
+    fn turn(&mut self, thread: &str, is: &str) {
+        let asked = self.ask("", "turn", json!({ "threadId": thread, "is": is }));
+        self.answer(&asked);
+    }
+
+    /// What an agent in this conversation gets from Meridian, by `shell` or `tool`.
+    fn meridian(&mut self, how: &str, thread: &str, args: &[&str]) -> (String, bool) {
+        let asked = self.ask("", how, json!({ "threadId": thread, "args": args }));
+        self.said(&asked)
+    }
+
+    fn said(&mut self, asked: &Value) -> (String, bool) {
+        let answer = self.answer(asked);
+        let text = answer["text"].as_str().unwrap().to_owned();
+        (text, answer["done"] == true)
+    }
+}
+
+fn log(home: &Home, handle: &str) -> String {
+    let log = home.threads().join(handle).join("procs/1.log");
+    std::fs::read_to_string(log).unwrap()
+}
+
+#[test]
+fn a_codex_call_acts_as_the_conversation_it_comes_from() {
+    let home = Home::new();
+    let (mut codex, a) = Codex::start(&home, &CODEX);
+    let shown = |id: &str| format!(r#""type":"conversation.shown","native_id":"{id}""#);
+    assert!(log(&home, "c1").contains(&shown(&a)), "before the TUI knew");
+    assert_eq!(native_id(&home, "c1"), a);
+    let parent = |handle: &str| home.show(handle).parent.unwrap();
+    let p = |number: u32| (format!("p{number}"), true);
+    assert_eq!(codex.meridian("shell", &a, &SPAWN), p(1));
+    assert_eq!(codex.meridian("tool", &a, &SPAWN), p(2));
+    assert_eq!((parent("p1"), parent("p2")), ("c1".into(), "c1".into()));
+
+    // `/new`, with a call of A's still under way.
+    let slow = [&SPAWN[..], &["--arg", "--hold-ms", "--arg", "1000"]].concat();
+    assert_eq!(codex.meridian("tool", &a, &slow), p(3));
+    let args = json!(["spawn", "wait", "p3"]);
+    let waits = codex.ask("", "tool", json!({ "threadId": a, "args": args }));
+    let b = codex.open("", json!({}));
+    assert_eq!(codex.meridian("tool", &b, &SPAWN), p(4));
+    assert_eq!(codex.meridian("shell", &a, &SPAWN), p(5));
+    assert_eq!((parent("p4"), parent("p5")), ("c2".into(), "c1".into()));
+    assert_eq!(codex.said(&waits), ("echo: hello".to_owned(), true));
+    assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+
+    // Codex's own tool opens one that the person doesn't go to.
+    let c = codex.open("tui-dynamic-", json!({}));
+    assert_eq!(codex.meridian("shell", &c, &SPAWN), p(6));
+    assert_eq!(parent("p6"), "c3");
+    assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+    for params in [json!({ "ephemeral": true }), json!({ "parent": b })] {
+        let id = codex.open("", params);
+        let (refused, done) = codex.meridian("tool", &id, &SPAWN);
+        assert!(!done && refused.contains("does not hold"), "{refused}");
+    }
+
+    codex.resume(&a);
+    home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
+    codex.chat.exit();
+    let ended = home.show("c1");
+    assert_eq!((ended.status, ended.exit_code), (Status::Ok, Some(0)));
+    assert!(ended.ended && home.show("c2").ended);
+
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    let record = home.threads().join("c1/procs/1.pid");
+    let record = std::fs::read_to_string(record).unwrap();
+    for text in [&journal, &log(&home, "c1"), &record] {
+        assert!(!text.contains("c1.1."), "a token is on disk: {text}");
+    }
+    // Its server is gone too.
+    assert!(log(&home, "c1").contains("server.exited"));
+    let (codex, resumed) = Codex::start(&home, &["--continue", "c1"]);
+    assert_eq!(resumed, a);
+    codex.chat.exit();
+}
+
+#[test]
+fn only_its_own_tui_gets_into_a_codex_server() {
+    let home = Home::new();
+    let (codex, _) = Codex::start(&home, &CODEX);
+    let log = log(&home, "c1");
+    let (_, address) = log.split_once(r#""url":"ws://"#).unwrap();
+    let address = address.split('"').next().unwrap();
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let answer = BufReader::new(stream).lines().next().unwrap().unwrap();
+    assert!(answer.contains("401"), "{answer}");
+    codex.chat.exit();
+}
+
+#[test]
+fn a_codex_chat_that_was_left_opens_again_once_it_has_stopped_working() {
+    let home = Home::new();
+    let (mut first, a) = Codex::start(&home, &CODEX);
+    first.turn(&a, "turn/started");
+    let b = first.open("", json!({}));
+    for _ in 0..2 {
+        let refused = home.refusal(&["--continue", "c1"]);
+        assert!(
+            refused.contains("still has an execution running in another process"),
+            "{refused}"
+        );
+        home.kill_daemon();
+    }
+    first.turn(&a, "turn/completed");
+    let (mut second, resumed) = Codex::start(&home, &["--continue", "c1"]);
+    assert_eq!(resumed, a);
+    // Both processes of c1 have a shim, whose logs are read side by side.
+    home.kill_daemon();
+    assert_eq!(first.meridian("shell", &b, &SPAWN).0, "p1");
+    let c = first.open("", json!({}));
+    assert_eq!(second.meridian("tool", &a, &SPAWN).0, "p2");
+    assert_eq!(first.meridian("tool", &c, &SPAWN).0, "p3");
+    let parents = ["p1", "p2", "p3"].map(|it| home.show(it).parent.unwrap());
+    assert_eq!(parents, ["c2", "c1", "c3"]);
+
+    first.resume(&a);
+    let conflict = home.wait_until("c1", |it| !it.conflicted_with.is_empty());
+    assert_eq!(conflict.conflicted_with, ["c1"]);
+    first.chat.exit();
+    assert!(home.show("c1").conflicted_with.is_empty());
+    assert_eq!(home.show("c1").status, Status::Running);
+    let (mut third, _) = Codex::start(&home, &CODEX);
+    third.resume(&a);
+    home.wait_until("c1", |it| it.conflicted_with == ["c4"]);
+    assert_eq!(home.show("c4").conflicted_with, ["c1"]);
+    third.chat.exit();
+    second.chat.exit();
+    assert!(home.show("c1").ended);
+}
+
+#[test]
+fn a_codex_chat_goes_on_while_the_daemon_is_killed_and_replaced() {
+    let mut home = Home::new();
+    let installed = home.work.path().join("installed");
+    let next = home.work.path().join("next");
+    std::fs::copy(&home.program, &installed).unwrap();
+    std::fs::copy(&home.program, &next).unwrap();
+    home.program = installed.clone();
+    let (mut codex, a) = Codex::start(&home, &CODEX);
+    let first = home.daemon();
+    home.kill_daemon();
+    // In the log only, until there is a daemon again.
+    let b = codex.open("", json!({}));
+    assert_eq!(codex.meridian("tool", &b, &SPAWN), ("p1".to_owned(), true));
+    let second = home.daemon();
+    assert_ne!(second, first);
+
+    std::fs::rename(&next, &installed).unwrap();
+    assert_eq!(codex.meridian("shell", &a, &SPAWN), ("p2".to_owned(), true));
+    assert_ne!(home.daemon(), second, "the old build's daemon stayed");
+    let parents = ["p1", "p2"].map(|it| home.show(it).parent.unwrap());
+    assert_eq!(parents, ["c2", "c1"]);
+
+    // With `meridian-next` gone, only the daemon sees the TUI end.
+    kill(codex.chat.next.id());
+    codex.chat.next.wait().unwrap();
+    codex.resume(&a);
+    home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
+    codex.chat.enter("exit 0");
+    let ended = home.end("c1");
+    assert_eq!((ended.exit_code, ended.exit_signal), (None, None));
+    assert!(log(&home, "c1").contains("server.exited"));
+}
+
+/// In a real terminal.
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use crate::home::LIMIT;
+    use std::fs::File;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    /// A terminal and the shell that leads it.
+    struct Terminal {
+        shell: Child,
+        keyboard: Option<File>,
+        screen: Receiver<String>,
+        /// What came after the last thing that was waited for.
+        seen: String,
+    }
+
+    impl Terminal {
+        /// As a person has it: the shell gives the terminal to one job at a time.
+        fn new(home: &Home) -> Self {
+            Self::open(home, &["-i"])
+        }
+
+        fn open(home: &Home, shell: &[&str]) -> Self {
+            let (mut master, mut slave) = (-1, -1);
+            // SAFETY: both numbers are written to, and each descriptor is owned here alone.
+            let (master, slave) = unsafe {
+                let (name, settings, size) = (
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                );
+                let opened = libc::openpty(&mut master, &mut slave, name, settings, size);
+                assert_eq!(opened, 0);
+                libc::fcntl(master, libc::F_SETFD, libc::FD_CLOEXEC);
+                (File::from_raw_fd(master), OwnedFd::from_raw_fd(slave))
+            };
+            let mut command = Command::new("sh");
+            for (name, value) in home.command(&[]).get_envs() {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            command
+                .args(shell)
+                .env("PS1", "$ ")
+                .env_remove("ENV")
+                .env("HC_TERMINAL_ID", "t9")
+                .env_remove("TMUX_PANE")
+                .current_dir(home.work.path())
+                .stdin(slave.try_clone().unwrap())
+                .stdout(slave.try_clone().unwrap())
+                .stderr(slave);
+            // SAFETY: both calls are async-signal-safe.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let shell = command.spawn().unwrap();
+            // It holds the terminal's other end, which has to close with the shell.
+            drop(command);
+            let mut output = master.try_clone().unwrap();
+            let (sender, screen) = channel();
+            std::thread::spawn(move || {
+                let mut bytes = [0; 4096];
+                while let Ok(read @ 1..) = std::io::Read::read(&mut output, &mut bytes) {
+                    let _ = sender.send(String::from_utf8_lossy(&bytes[..read]).into_owned());
+                }
+            });
+            Self {
+                shell,
+                keyboard: Some(master),
+                screen,
+                seen: String::new(),
+            }
+        }
+
+        fn press(&mut self, keys: &str) {
+            let keyboard = self.keyboard.as_mut().unwrap();
+            keyboard.write_all(keys.as_bytes()).unwrap();
+        }
+
+        fn enter(&mut self, line: &str) {
+            self.press(&format!("{line}\n"));
+        }
+
+        /// Returns the rest of its line.
+        fn wait_for(&mut self, wanted: &str) -> String {
+            loop {
+                if let Some((_, after)) = self.seen.split_once(wanted)
+                    && let Some((line, rest)) = after.split_once('\n')
+                {
+                    let line = line.trim_end().to_owned();
+                    self.seen = rest.to_owned();
+                    return line;
+                }
+                let more = self.screen.recv_timeout(LIMIT);
+                self.seen += &more.unwrap_or_else(|_| panic!("no {wanted:?} in {:?}", self.seen));
+            }
+        }
+
+        /// Returns the TUI's PID.
+        fn start(&mut self, home: &Home, args: &[&str]) -> u32 {
+            let program = home.program.display();
+            self.enter(&format!("{program} {}", args.join(" ")));
+            pid(&format!("READY{}", self.wait_for("READY")))
+        }
+
+        /// Type at the TUI, and see that it answers.
+        fn talk(&mut self, words: &str) {
+            self.enter(words);
+            self.wait_for(&format!("got: {words}"));
+        }
+
+        /// End the TUI with this code, which `meridian-next` passes on to the shell.
+        fn finish(&mut self, handle: &str, code: i32) {
+            self.enter(&format!("exit {code}"));
+            self.wait_for(&format!("To continue: meridian-next --continue {handle}"));
+            self.enter("echo code-$?");
+            self.wait_for(&format!("code-{code}"));
+        }
+    }
+
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            drop(self.keyboard.take());
+            let _ = self.shell.kill();
+            let _ = self.shell.wait();
+        }
+    }
+
+    /// The PID in the TUI's first line.
+    fn pid(line: &str) -> u32 {
+        let mut words = line.split_whitespace();
+        let pid = words.nth(1).and_then(|pid| pid.parse().ok());
+        pid.unwrap_or_else(|| panic!("no PID in {line:?}"))
+    }
+
+    fn ps(pid: u32, column: &str) -> String {
+        let mut ps = Command::new("ps");
+        ps.args(["-o", &format!("{column}="), "-p", &pid.to_string()]);
+        text(&ps.output().unwrap().stdout)
+    }
+
+    fn parent(pid: u32) -> u32 {
+        ps(pid, "ppid").parse().unwrap()
+    }
+
+    #[test]
+    fn a_tui_has_the_terminal_to_itself() {
+        let home = Home::new();
+        let mut terminal = Terminal::new(&home);
+        terminal.enter("export MERIDIAN_SECRET_KEY=hush CLAUDECODE=1");
+        let tui = terminal.start(&home, &TUI);
+        let next = parent(tui);
+        terminal.talk("hello");
+        let token = "MERIDIAN_NEXT_TOKEN";
+        terminal.enter(&format!("env {token}"));
+        assert!(terminal.wait_for(&format!("{token} is")).contains("c1.1."));
+        for name in ["MERIDIAN_SECRET_KEY", "CLAUDECODE"] {
+            terminal.enter(&format!("env {name}"));
+            assert_eq!(terminal.wait_for(&format!("{name} is")), " None");
+        }
+
+        terminal.press("\x03");
+        terminal.wait_for("interrupted");
+        terminal.talk("after Ctrl-C");
+        assert_eq!(parent(tui), next, "Ctrl-C ended meridian-next");
+
+        let size = libc::winsize {
+            ws_row: 33,
+            ws_col: 101,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let keyboard = terminal.keyboard.as_ref().unwrap().as_raw_fd();
+        // SAFETY: `size` outlives the call.
+        assert_eq!(unsafe { libc::ioctl(keyboard, libc::TIOCSWINSZ, &size) }, 0);
+        terminal.wait_for("window: 101x33");
+
+        terminal.press("\x1a");
+        // That is about `meridian-next` alone. A TUI that still runs would read the next line.
+        terminal.wait_for("Stopped");
+        while !ps(tui, "stat").starts_with('T') {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        terminal.enter("echo shell-$((40 + 2))");
+        terminal.wait_for("shell-42");
+        assert!(!home.show("c1").ended);
+        terminal.enter("fg");
+        terminal.talk("after fg");
+        terminal.finish("c1", 3);
+        let ended = home.show("c1");
+        assert!(ended.ended);
+        assert_eq!((ended.exit_code, ended.exit_signal), (Some(3), None));
+        let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+        assert!(journal.contains(r#""terminal":{"kind":"herdr","id":"t9""#));
+    }
+
+    #[test]
+    fn closing_the_terminal_ends_the_chat() {
+        let home = Home::new();
+        let mut terminal = Terminal::new(&home);
+        terminal.start(&home, &TUI);
+        terminal.talk("hello");
+        drop(terminal);
+        assert!(home.end("c1").ended);
+    }
+
+    #[test]
+    fn a_tui_keeps_its_terminal_when_meridian_next_is_killed() {
+        let home = Home::new();
+        let program = home.program.display();
+        // This shell has no jobs, so it doesn't take the terminal back for itself.
+        let script = format!("{program} {}; echo it died; sleep 30", TUI.join(" "));
+        let mut terminal = Terminal::open(&home, &["-c", &script]);
+        let tui = pid(&format!("READY{}", terminal.wait_for("READY")));
+        kill(parent(tui));
+        terminal.wait_for("it died");
+        terminal.talk("alone");
+        assert!(!home.show("c1").ended);
+        terminal.enter("exit 0");
+        let ended = home.end("c1");
+        assert_eq!((ended.exit_code, ended.exit_signal), (None, None));
+    }
+
+    #[test]
+    fn a_chat_goes_on_while_the_daemon_is_killed_and_replaced() {
+        let mut home = Home::new();
+        let installed = home.work.path().join("installed");
+        let next = home.work.path().join("next");
+        std::fs::copy(&home.program, &installed).unwrap();
+        std::fs::copy(&home.program, &next).unwrap();
+        home.program = installed.clone();
+        let mut terminal = Terminal::new(&home);
+        terminal.start(&home, &TUI);
+        let first = home.daemon();
+        home.kill_daemon();
+        terminal.talk("without a daemon");
+        assert_eq!(home.show("c1").status, Status::Running);
+        let second = home.daemon();
+        assert_ne!(second, first);
+
+        std::fs::rename(&next, &installed).unwrap();
+        terminal.talk("with a new build there");
+        assert_eq!(home.show("c1").status, Status::Running);
+        assert_ne!(home.daemon(), second, "the old build's daemon stayed");
+        terminal.finish("c1", 0);
+        let ended = home.show("c1");
+        assert_eq!((ended.status, ended.exit_code), (Status::Ok, Some(0)));
+        terminal.start(&home, &["--continue", "c1"]);
+        terminal.talk("again");
+        terminal.finish("c1", 0);
+    }
+}

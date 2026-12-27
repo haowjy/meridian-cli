@@ -32,6 +32,16 @@ pub fn random_id() -> io::Result<String> {
     Ok(hex(id))
 }
 
+/// A version 4 UUID, as a CLI takes for a new session's ID.
+pub fn random_uuid() -> io::Result<String> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id)?;
+    id[6] = id[6] & 0x0f | 0x40;
+    id[8] = id[8] & 0x3f | 0x80;
+    let parts = [&id[..4], &id[4..6], &id[6..8], &id[8..10], &id[10..]];
+    Ok(parts.map(hex).join("-"))
+}
+
 pub fn hash(bytes: impl AsRef<[u8]>) -> String {
     hex(Sha256::digest(bytes))
 }
@@ -129,10 +139,6 @@ impl Home {
         /// For one that holds the lock: it may be building the index again from a long history.
         const START_LIMIT: Duration = Duration::from_secs(30);
         const START_AGAIN: Duration = Duration::from_secs(2);
-        // There, a daemon started from inside a spawn's job would die with it. Its shim, which is
-        // outside, starts one.
-        let inside_a_job =
-            cfg!(windows) && std::env::var_os(meridian_engine::ATTEMPT_VARIABLE).is_some();
         let begun = Instant::now();
         let mut next_start = begun;
         // As far as is known, no daemon has been starting since then.
@@ -153,7 +159,7 @@ impl Home {
                 let why = format!("no daemon answers ({refused}); see {}", log.display());
                 return Err(error(refused.kind(), why));
             }
-            if !inside_a_job && Instant::now() >= next_start {
+            if Instant::now() >= next_start {
                 self.start_daemon(image).await?;
                 next_start = Instant::now() + START_AGAIN;
             }
@@ -219,6 +225,11 @@ impl DaemonKey {
         is_same(given, &self.shim_key(thread_handle, proc_num))
     }
 
+    /// What lets a TUI into the server behind it. Never the token: every program in the process has that.
+    pub fn proxy_secret(&self, thread_handle: &str, proc_num: u32) -> String {
+        self.sign(&format!("tui/{thread_handle}/{proc_num}"))
+    }
+
     /// What proves that its holder runs inside this process. It names the process, too.
     pub fn token(&self, thread_handle: &str, proc_num: u32) -> String {
         let key = self.sign(&format!("thread/{thread_handle}/{proc_num}"));
@@ -257,6 +268,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             stream: BufReader::new(stream),
             partial: Vec::new(),
         }
+    }
+
+    pub fn stream(&self) -> &S {
+        self.stream.get_ref()
     }
 
     pub async fn send(&mut self, message: &impl Serialize) -> io::Result<()> {

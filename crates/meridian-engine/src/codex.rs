@@ -2,9 +2,10 @@
 
 use crate::adapter::{
     AdapterStep, HarnessCapabilities, LaunchRequest, Phase, SessionMode, StdioAdapter, Timer,
-    Usage, failed, text,
+    TuiRequest, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -55,6 +56,8 @@ pub(crate) fn capabilities() -> HarnessCapabilities {
         can_join_mid_execution: true,
         can_interrupt: true,
         supports_permissions: true,
+        late_results_follow_the_screen: false,
+        tui_has_server: true,
         closing_check: true,
         default_cache_lifetime_secs: None,
         min_version: "0.179.0",
@@ -81,6 +84,230 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
         ]);
     }
     args.into_iter().map(OsString::from).collect()
+}
+
+/// `codex app-server` for a TUI. Its token isn't among these: every user of the machine can read them.
+pub(crate) fn server_args(secret_sha256: &str, meridian: &str, variables: &[&str]) -> Vec<String> {
+    // A JSON string or list of them is TOML too. Codex gives an MCP server next to nothing of its own
+    // environment, unless it is named here. Only the call itself is approved: what a spawn then does is
+    // decided where it runs.
+    let server = format!(
+        r#"mcp_servers.meridian={{command={},args=["mcp"],env_vars={},tools={{meridian={{approval_mode="approve"}}}}}}"#,
+        json!(meridian),
+        json!(variables),
+    );
+    let args = [
+        "app-server",
+        "--listen",
+        // One that Meridian picked could be taken by the time Codex starts.
+        "ws://127.0.0.1:0",
+        "--ws-auth",
+        "capability-token",
+        "--ws-token-sha256",
+        secret_sha256,
+        "-c",
+        &server,
+    ];
+    args.map(str::to_owned).into()
+}
+
+/// `  listening on: ws://127.0.0.1:38741`
+pub(crate) fn server_port(line: &str) -> Option<u16> {
+    let (_, port) = line.split_once("listening on: ws://127.0.0.1:")?;
+    port.trim_end().parse().ok()
+}
+
+/// Whether an argument narrows what Codex may do, or could: a profile may hold anything. Meridian's tool runs
+/// outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed.
+fn restricts(passed: &[String]) -> bool {
+    const OPTIONS: [&str; 4] = [
+        "--sandbox",
+        "--ask-for-approval",
+        "--approve-for-me",
+        "--profile",
+    ];
+    const SETTINGS: [&str; 6] = [
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "approval_policy",
+        "default_permissions",
+        "permissions",
+        "profile",
+    ];
+    let is_setting = |setting: &str| {
+        let key = setting.split(['=', '.']).next().unwrap_or_default();
+        SETTINGS.contains(&key.trim_matches([' ', '"', '\'']))
+    };
+    let mut args = passed.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        // A short option's value may follow it at once.
+        let is_short = |option: &str| arg.starts_with(option);
+        let setting = match name {
+            "-c" | "--config" => value.or_else(|| args.next().map(String::as_str)),
+            _ => arg.strip_prefix("-c"),
+        };
+        if OPTIONS.contains(&name)
+            || ["-s", "-a", "-p"].into_iter().any(is_short)
+            || setting.is_some_and(is_setting)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The person's own arguments go after these.
+pub(crate) fn tui_args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+    let is_remote = |arg: &String| arg.starts_with("--remote");
+    if request.passed.iter().any(is_remote) {
+        return Err(
+            "Meridian runs the server that this Codex connects to, so --remote can't be given",
+        );
+    }
+    if restricts(request.passed) {
+        return Err(
+            "Meridian can't yet hold the agents that this Codex starts to its sandbox or approvals, so \
+             --sandbox, --ask-for-approval, --approve-for-me, --profile and the settings behind them \
+             can't be given. Restricted Codex chats come in a later version; until then run codex itself",
+        );
+    }
+    let session = request.native_id.filter(|_| request.is_resume);
+    let session = session.into_iter().flat_map(|id| ["resume", id]);
+    let server = request.server.into_iter().flat_map(|server| {
+        let secret = ["--remote-auth-token-env", server.secret_variable];
+        ["--remote", server.url].into_iter().chain(secret)
+    });
+    let model = request.model.into_iter();
+    let model = model.flat_map(|model| ["--model", model]);
+    let args = session.chain(server).chain(model).map(str::to_owned);
+    Ok(args.chain(request.passed.iter().cloned()).collect())
+}
+
+/// Where a TUI is, by what goes between it and its app-server. A client that only listens can't tell: it
+/// hears nothing when the TUI goes back to a thread that is still loaded.
+#[derive(Debug, Default)]
+pub struct Conversations {
+    held: BTreeSet<String>,
+    shown: Option<String>,
+    active: BTreeSet<String>,
+}
+
+/// One connection of a TUI's, with its requests for a thread that aren't answered yet.
+#[derive(Debug, Default)]
+pub struct TuiLink {
+    asked: BTreeMap<String, bool>,
+}
+
+/// What decides whether a message is of interest. Most aren't, and are long.
+#[derive(Deserialize)]
+struct Envelope {
+    id: Option<Value>,
+    method: Option<String>,
+}
+
+impl TuiLink {
+    /// A message of the TUI's.
+    pub fn asks(&mut self, message: &str) {
+        const OPENS: [&str; 3] = ["thread/start", "thread/resume", "thread/fork"];
+        let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
+            return;
+        };
+        let (Some(id), Some(method)) = (envelope.id, envelope.method) else {
+            return;
+        };
+        if !OPENS.contains(&method.as_str()) {
+            return;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(message) else {
+            return;
+        };
+        // One for a title or a side question can't be opened again.
+        if message["params"]["ephemeral"] != true {
+            // Its `create_thread` tool opens one that the person doesn't go to.
+            let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
+            self.asked.insert(id.to_string(), !by_a_tool);
+        }
+    }
+
+    /// A message of the app-server's. What comes of it goes on record before the TUI hears the message, or a
+    /// conversation could act before anyone knows of it.
+    pub fn is_told(&mut self, message: &str, all: &mut Conversations) -> Vec<HarnessEvent> {
+        let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
+            return Vec::new();
+        };
+        match (envelope.id, envelope.method) {
+            (Some(id), None) => {
+                let Some(is_shown) = self.asked.remove(&id.to_string()) else {
+                    return Vec::new();
+                };
+                let message = serde_json::from_str(message).unwrap_or_default();
+                all.open(&message, is_shown)
+            }
+            (None, Some(method)) => {
+                let is_status = matches!(
+                    method.as_str(),
+                    "turn/started" | "turn/completed" | "thread/status/changed"
+                );
+                if !is_status {
+                    return Vec::new();
+                }
+                let message: Value = serde_json::from_str(message).unwrap_or_default();
+                let active = match method.as_str() {
+                    "turn/started" => true,
+                    "turn/completed" => false,
+                    _ => text(&message, "/params/status/type") == Some("active"),
+                };
+                let native_id = text(&message, "/params/threadId").unwrap_or_default();
+                all.set_active(native_id, active).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+impl Conversations {
+    fn open(&mut self, reply: &Value, is_shown: bool) -> Vec<HarnessEvent> {
+        let thread = &reply["result"]["thread"];
+        let native_id = text(thread, "/id").or(text(reply, "/result/threadId"));
+        let is_subagent = text(thread, "/parentThreadId").is_some();
+        let Some(native_id) = native_id.filter(|_| !is_subagent && thread["ephemeral"] != true)
+        else {
+            return Vec::new();
+        };
+        let native_id = native_id.to_owned();
+        let is_new = self.held.insert(native_id.clone());
+        let mut events = Vec::new();
+        if is_shown && self.shown.as_ref() != Some(&native_id) {
+            self.shown = Some(native_id.clone());
+            let native_id = native_id.clone();
+            events.push(HarnessEvent::ConversationShown { native_id });
+        } else if is_new {
+            let native_id = native_id.clone();
+            events.push(HarnessEvent::ConversationHeld { native_id });
+        }
+        // While the TUI wasn't connected nobody was told how its executions went.
+        if let Some(status) = text(thread, "/status/type") {
+            events.extend(self.set_active(&native_id, status == "active"));
+        }
+        events
+    }
+
+    fn set_active(&mut self, native_id: &str, active: bool) -> Option<HarnessEvent> {
+        // A subagent's or a side chat's.
+        if !self.held.contains(native_id) {
+            return None;
+        }
+        let native_id = native_id.to_owned();
+        let changed = match active {
+            true => self.active.insert(native_id.clone()),
+            false => self.active.remove(&native_id),
+        };
+        changed.then_some(HarnessEvent::ConversationActive { native_id, active })
+    }
 }
 
 pub struct CodexAdapter {

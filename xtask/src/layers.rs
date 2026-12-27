@@ -94,7 +94,11 @@ pub const RULES: Rules = Rules {
             "crates/meridian",
             &[
                 ("command line", &["main"]),
-                ("terminal", &["attach"]),
+                (
+                    "terminal, hooks and tool",
+                    &["attach", "chat", "hook", "mcp"],
+                ),
+                ("commands", &["command"]),
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
                 ("what is said", &["wire"]),
@@ -134,8 +138,6 @@ pub const RULES: Rules = Rules {
         (
             "crates/meridian",
             &[
-                // `describe` is in main.rs.
-                ("attach -> main", &["crates/meridian/src/attach.rs"]),
                 // The registry value that marks a boot is a `transport::random_id`.
                 (
                     "platform -> transport",
@@ -151,9 +153,6 @@ pub const RULES: Rules = Rules {
                 "adapter", "claude", "codex", "lib", "platform", "record", "resolve",
             ],
         ),
-        (
-            "crates/meridian",
-            &["attach", "lib", "main", "platform", "transport"],
-        ),
+        ("crates/meridian", &["lib", "platform", "transport"]),
     ],
 };

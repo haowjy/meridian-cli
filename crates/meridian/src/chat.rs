@@ -1,0 +1,136 @@
+//! A chat: the CLI has this terminal to itself, and this program waits beside it. Nothing passes through
+//! here, so the CLI runs on when this program is killed.
+
+use crate::client::{Client, unexpected};
+use crate::command::how_to_continue;
+use meridian::ignore_interrupts;
+use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment};
+use meridian::transport::Home;
+use meridian::wire::{ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, TerminalInfo};
+use meridian_engine::adapter::{capabilities, is_session_saved};
+use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
+use serde_json::Value;
+use std::io::{self, IsTerminal};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::Duration;
+
+/// How long herdr gets to name the terminal. The chat starts without a name otherwise.
+const NAME_LIMIT: Duration = Duration::from_millis(500);
+
+pub async fn chat(
+    client: &Client,
+    mut request: ChatStartRequest,
+    env: Vec<(String, String)>,
+) -> io::Result<ExitCode> {
+    let home = Home::from_environment()?;
+    let harness = match &request.resume {
+        Some(handle) => {
+            let state = client.show(handle, None).await?;
+            if let Some(native_id) = &state.native_id {
+                request.begin_again = !is_session_saved(state.harness, native_id)?;
+            }
+            Some(state.harness)
+        }
+        None => request.harness,
+    };
+    if harness.is_some_and(|harness| capabilities(harness).tui_has_server) {
+        // What the agent runs is the server's, which the daemon starts.
+        request.env = env.clone();
+    }
+    let launch = match client.ask(ClientRequest::ChatStart(request)).await? {
+        ClientResponse::ChatLaunch(launch) => launch,
+        other => return Err(unexpected(&other)),
+    };
+    let (handle, proc_num) = (launch.handle.clone(), launch.proc_num);
+    let exited = |code, signal| ClientRequest::ChatExited {
+        handle: handle.clone(),
+        proc_num,
+        code,
+        signal,
+    };
+    let (attempt_id, record_path) = (launch.attempt_id.clone(), launch.record_path.clone());
+    let started = spec(launch, env, &home).and_then(|spec| {
+        ignore_interrupts(true)?;
+        start_cli(spec).map_err(io::Error::other)
+    });
+    let mut cli = match started {
+        Ok((cli, _)) => cli,
+        Err(error) => {
+            ignore_interrupts(false)?;
+            // Nothing can start under this attempt any more, so the daemon needn't wait for it.
+            let _ = cleanup_attempt(&attempt_id, &record_path, Duration::ZERO);
+            let _ = client.ask(exited(None, None)).await;
+            return Err(error);
+        }
+    };
+    // The daemon also finds the record, and later the exit, by itself. This is only sooner, and says
+    // how it exited.
+    let started = ClientRequest::ChatStarted {
+        handle: handle.clone(),
+        proc_num,
+    };
+    let _ = client.ask(started).await;
+    let exit = cli.wait().map_err(io::Error::other)?;
+    ignore_interrupts(false)?;
+    let shown = match client.ask(exited(exit.code, exit.signal)).await {
+        Ok(ClientResponse::ChatExited { shown_handle }) => shown_handle,
+        _ => handle.clone(),
+    };
+    if io::stdout().is_terminal() {
+        eprintln!("\n{}", how_to_continue(&shown));
+    }
+    let code = exit.code.or(exit.signal.map(|signal| 128 + signal));
+    // Windows has codes that don't fit.
+    let code = code.and_then(|code| u8::try_from(code).ok());
+    Ok(code.unwrap_or(1).into())
+}
+
+fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {
+    let mut env = child_environment(env, &home.root, &home.launchers(), launch.token)?;
+    env.retain(|(name, _)| !launch.env_remove.contains(name));
+    let secret = launch.proxy_secret.into_iter();
+    env.extend(secret.map(|secret| (PROXY_SECRET_VARIABLE.to_owned(), secret)));
+    let env = env.into_iter();
+    Ok(AttemptSpec {
+        attempt_id: launch.attempt_id,
+        record_path: launch.record_path,
+        program: launch.program,
+        args: launch.args.into_iter().map(Into::into).collect(),
+        cwd: Some(launch.cwd),
+        env: env
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect(),
+        mode: LaunchMode::NativeTui,
+        stdin_piped: false,
+        stdout_piped: false,
+        stderr_piped: false,
+    })
+}
+
+pub fn terminal() -> TerminalInfo {
+    let is_set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    match std::env::var("HC_TERMINAL_ID") {
+        // Inside tmux it names the terminal that tmux itself is shown in.
+        Ok(id) if !id.is_empty() && !is_set("TMUX_PANE") => {
+            let name = herdr_name(id.clone());
+            TerminalInfo::Herdr { id, name }
+        }
+        _ => TerminalInfo::Plain,
+    }
+}
+
+fn herdr_name(id: String) -> Option<String> {
+    let (sender, name) = std::sync::mpsc::channel();
+    // Left behind when herdr takes too long.
+    std::thread::spawn(move || {
+        let mut command = Command::new("hc");
+        command.args(["get", &id, "--json"]).stdin(Stdio::null());
+        let output = command.output().ok()?;
+        let about: Value = serde_json::from_slice(&output.stdout).ok()?;
+        let named = [&about["name"], &about["labels"]["where"]];
+        let mut named = named.into_iter().filter_map(Value::as_str);
+        let name = named.find(|name| !name.trim().is_empty())?;
+        sender.send(name.to_owned()).ok()
+    });
+    name.recv_timeout(NAME_LIMIT).ok()
+}

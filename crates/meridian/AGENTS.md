@@ -12,8 +12,9 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **The shim's part of `wire.rs` is frozen from the first release**: what its stdin carries, the greeting,
   the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side
   may be the older one. Add a name; never change or reuse one.
-- **The frozen events alone decide every outcome**, so a reader skips one it doesn't know. Every shim
-  takes the five commands; check `ShimHello::commands` before sending one added later.
+- **The frozen events alone decide every outcome**, so a reader skips one it doesn't know. A CLI's
+  shim takes the five commands and a server's only `SERVER_COMMANDS`; check `ShimHello::commands` before
+  sending any other.
 - **A shim is started from the daemon's own running file** (`platform::running_image`), never from the
   installed path, which may hold another build by then. macOS can't run a file that was replaced, so
   there it can still happen. The shim is told the installed path only to start a daemon from.
@@ -66,4 +67,56 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   has to win on.
 - **A file is put in place with `platform::rename`**, never `fs::rename`: on Windows a virus scanner may hold it
   for a moment.
+- **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and
+  relays nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only
+  that of a chat whose TUI has a server goes to the daemon, for the server's shim. A shell with job control takes the terminal back once `meridian-next` is dead, and
+  Claude then exits: only a relay could prevent that.
+- **A chat has no assignment, and its TUI no shim** (`State::is_chat`). The daemon waits for the process its
+  record names (`follow_tui`) and never ends it. How it exited only `meridian-next` can say, being its
+  parent, so without that the code stays unknown, and the chat's end counts as `ok`. It may say so after the
+  process has ended (`chat_exited`). The wait has a thread of its own: chats last for days, and
+  would use up the runtime's few blocking ones.
+- **Codex's TUI is a client of a server, and that server has the shim** (`shim/server.rs`,
+  `ProcessState::has_server`). It runs what the agent calls, so it gets the person's environment, and the
+  TUI's own record is `<n>.tui.pid`. The process ends once both are gone: the daemon closes the server after
+  the TUI, never before.
+- **A server's shim never leaves by itself** (no `ALONE_LIMIT`): the person's TUI would lose its conversation
+  to a daemon that is away. A TUI that disconnects means nothing either, as it may come back.
+- **The proxy writes down a conversation before the TUI hears of it**, and changes no message. The daemon reads
+  that log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so
+  a call can't be earlier than its conversation. It passes on none of the TUI's headers: one of them turns on
+  compression, and then the proxy could read nothing.
+- **Every user of the machine can reach the proxy and the server behind it**, so both take only who has the
+  process's proxy secret. Codex gets its hash as an argument, and the TUI the name of the variable that holds it.
+- **The proxy secret is not the token, and only the TUI's own environment has it.** The token says who calls, and
+  what the agent runs has to have it; Codex also writes the server's environment into its shell snapshots. With
+  the secret, those could drive the person's TUI.
+- **A chat's token and proxy secret are never journaled**, though the answer to `chat_start` is: they are made
+  again for a repeated request.
+- **A chat is begun again under the same native ID when the harness has saved no session yet**
+  (`is_session_saved`), as Claude does until there is a message. The client looks, as it has the person's
+  environment.
+- **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's
+  journal says what the process has `held` and what it has `shown`. Held decides who a call may act as, shown
+  only what counts as open: never use one for the other. A late hook may be wrong about the screen.
+- **A thread can have more than one running process** (`State::moved_on`): once its TUI shows another
+  conversation, the chat can be opened again. Find a chat's process by its number (`State::running_process`), and
+  write about one with `Thread::record_of`. `State::process` is the last one, which may not be the one meant.
+- **Whether a chat is open is asked of all running TUIs** (`Daemon::open_in`), never of its own process, which
+  may be elsewhere. A chat that began in another chat's TUI has none: its `thread.created` carries the recipe.
+- **Every call from a TUI names its conversation** (`Origin::conversations`), and one that names none is
+  refused, even when the TUI has been in only one: hooks may be off, and then nobody knows that it moved.
+  Limits come from the process, whichever conversation is named.
+- **`meridian-next mcp` never takes the conversation from its environment**, which names the one that Claude
+  started the server in, for good. Codex names it in the call's `_meta`. Claude names only the call there
+  (`claudecode/toolUseId`), and its `PreToolUse` hook has reported before which conversation that call is from.
+- **The `PreToolUse` hook never answers about the call.** Any answer, even one that only changes the input, has
+  a say in the person's permissions.
+- **`tool_calls` is the one thing only the index has.** A call is asked for once, right after its hook, or when
+  the person has answered its permission prompt. Losing the table refuses that call and nothing else.
+- **A Python session inside one of our processes calls as that process's own thread**, since the conversations
+  its harness names are its own and not ours.
+- **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system
+  about. So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
+- **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

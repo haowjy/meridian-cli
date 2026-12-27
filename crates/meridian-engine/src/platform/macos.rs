@@ -1,6 +1,7 @@
 use super::RunningProcess;
 use std::io;
-use std::ptr::null_mut;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::ptr::{null, null_mut};
 
 /// From `<sys/proc_info.h>`; the libc crate doesn't have it.
 const PROC_ALL_PIDS: u32 = 1;
@@ -133,6 +134,35 @@ pub fn signal(pid: u32, started: u64, signal: i32) -> io::Result<bool> {
         Ok(_) => Ok(true),
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
         Err(error) => Err(error),
+    }
+}
+
+pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
+    // SAFETY: the queue's descriptor is new and nothing else owns it. `event` is plain data that
+    // outlives each call, and each is told that there is at most one.
+    unsafe {
+        let queue = OwnedFd::from_raw_fd(super::check(libc::kqueue())?);
+        let mut event: libc::kevent = std::mem::zeroed();
+        event.ident = pid as usize;
+        event.filter = libc::EVFILT_PROC;
+        event.flags = libc::EV_ADD | libc::EV_ONESHOT;
+        event.fflags = libc::NOTE_EXIT;
+        let added = libc::kevent(queue.as_raw_fd(), &event, 1, null_mut(), 0, null());
+        match super::check(added) {
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+            added => added?,
+        };
+        // Looked at only now that the queue watches whichever process it is.
+        if running(pid)?.is_none_or(|it| it.started != started) {
+            return Ok(());
+        }
+        loop {
+            let ended = libc::kevent(queue.as_raw_fd(), null(), 0, &mut event, 1, null());
+            match super::check(ended) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                ended => return ended.map(drop),
+            }
+        }
     }
 }
 

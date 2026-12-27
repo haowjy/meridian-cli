@@ -3,13 +3,14 @@
 use super::index::{Index, Summary};
 use super::room::Room;
 use super::state::{
-    Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, RequestRecord,
-    State,
+    Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, ProcessState,
+    RequestRecord, State,
 };
 use crate::platform::{create_private, rename};
 use crate::transport::error;
 use crate::wire::{Cursor, LogEvent, LogLine, Status, ThreadState, now_ms};
 use meridian_engine::events::HarnessEvent;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,8 +21,11 @@ use tokio::sync::Notify;
 /// How long the daemon reads one log before everyone else gets a turn.
 pub const PIECE: Duration = Duration::from_millis(2);
 
+/// What to journal when the process with this number has been in a conversation, by its native ID, and
+/// whether it shows that one.
+pub type Visit<'a> = dyn Fn(&Thread, u32, &str, bool) -> io::Result<Vec<Fact>> + 'a;
+
 pub struct Thread {
-    pub number: u64,
     pub handle: String,
     directory: PathBuf,
     project: String,
@@ -37,19 +41,17 @@ pub struct Thread {
     /// has. Until it has got to where the journal ends, the text is short.
     rereading: Option<u64>,
 
-    /// No shim is let in any more.
-    pub given_up: bool,
-    /// Wakes the task that serves the shim's connection. A new connection replaces it.
-    pub connection: Option<Rc<Notify>>,
+    /// The processes whose shims aren't let in any more.
+    pub given_up: BTreeSet<u32>,
+    /// By process: wakes the task that serves its shim's connection. A new connection replaces it.
+    pub connections: BTreeMap<u32, Rc<Notify>>,
     pub changed: Rc<Notify>,
 }
 
 impl Thread {
     /// Not on disk until its first entry is.
-    pub fn new(project_directory: &Path, project: &str, number: u64, index: Rc<Index>) -> Self {
-        let handle = format!("p{number}");
+    pub fn new(project_directory: &Path, project: &str, handle: String, index: Rc<Index>) -> Self {
         Self {
-            number,
             directory: project_directory.join("threads").join(&handle),
             handle,
             project: project.to_owned(),
@@ -60,8 +62,8 @@ impl Thread {
             behind: false,
             stuck: false,
             rereading: None,
-            given_up: false,
-            connection: None,
+            given_up: BTreeSet::new(),
+            connections: BTreeMap::new(),
             changed: Rc::default(),
         }
     }
@@ -105,12 +107,8 @@ impl Thread {
         self.directory.join("journal.jsonl")
     }
 
-    pub fn log_path(&self) -> PathBuf {
+    fn log_path(&self) -> PathBuf {
         self.process_file(self.state.process.proc_num, "log")
-    }
-
-    pub fn record_path(&self) -> PathBuf {
-        self.process_file(self.state.process.proc_num, "pid")
     }
 
     pub fn process_file(&self, proc_num: u32, extension: &str) -> PathBuf {
@@ -133,14 +131,24 @@ impl Thread {
         numbers.find(|it| !used(it)).expect("there is a next one")
     }
 
-    pub fn is_connected_by(&self, connection: &Rc<Notify>) -> bool {
-        let current = self.connection.as_ref();
+    pub fn is_connected_by(&self, proc_num: u32, connection: &Rc<Notify>) -> bool {
+        let current = self.connections.get(&proc_num);
         current.is_some_and(|current| Rc::ptr_eq(current, connection))
     }
 
     /// On disk first, then in effect.
     pub fn record(&mut self, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, facts)
+        self.append(None, None, None, facts)
+    }
+
+    /// About a process that may not be the last one.
+    pub fn record_of(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
+        self.append(None, None, self.earlier(proc_num), facts)
+    }
+
+    /// The number, unless it is the last process's, for which none is written.
+    fn earlier(&self, proc_num: u32) -> Option<u32> {
+        (proc_num != self.state.process.proc_num).then_some(proc_num)
     }
 
     /// The effect of a client's request, which its answer is kept with.
@@ -149,17 +157,18 @@ impl Thread {
         facts: Vec<Fact>,
         request: Option<RequestRecord>,
     ) -> io::Result<()> {
-        self.append(None, request, facts)
+        self.append(None, request, None, facts)
     }
 
     fn append(
         &mut self,
         log: Option<Position>,
         request: Option<RequestRecord>,
+        process: Option<u32>,
         facts: Vec<Fact>,
     ) -> io::Result<()> {
         if !self.marked_open {
-            self.index.mark_open(self.number, &self.project)?;
+            self.index.mark_open(&self.handle, &self.project)?;
             self.marked_open = true;
         }
         if self.journal_length == 0 {
@@ -170,6 +179,7 @@ impl Thread {
             ts_ms: now_ms(),
             log,
             request,
+            process,
             facts,
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
@@ -186,21 +196,19 @@ impl Thread {
     /// Whoever waits for it, watches it or serves its shim looks at it again.
     pub fn wake(&self) {
         self.changed.notify_waiters();
-        if let Some(connection) = &self.connection {
-            connection.notify_one();
-        }
+        self.connections.values().for_each(|it| it.notify_one());
     }
 
     fn summarize(&mut self, requests: &[RequestRecord]) -> io::Result<()> {
         let state = &self.state;
         let assignment = state.assignments.last();
-        let status = assignment.map_or(Status::Failed, |assignment| state.status(assignment));
+        let status = self.status(assignment);
         let status = serde_json::json!(status);
         let (recipe, exit) = (state.process.recipe.as_ref(), state.process.exit.as_ref());
         let open = self.journal_length > 0 && state.is_open();
         self.index.update(
             &Summary {
-                number: self.number,
+                handle: &self.handle,
                 project: &self.project,
                 parent: state.parent.as_deref(),
                 status: status.as_str().unwrap_or_default(),
@@ -212,6 +220,7 @@ impl Thread {
                 updated_ms: state.updated_ms,
                 exit_code: exit.and_then(|it| it.code),
                 exit_signal: exit.and_then(|it| it.signal),
+                native_id: state.native_id.as_deref(),
             },
             requests,
         )?;
@@ -219,27 +228,42 @@ impl Thread {
         Ok(())
     }
 
-    /// Take in whole lines the log has gained, and copy to the journal what it should keep. It stops
-    /// after a while, and `behind` then says that there is more.
-    pub fn read_log(&mut self) -> io::Result<()> {
+    /// Take in whole lines that its running processes' logs have gained, and copy to the journal what it
+    /// should keep. It stops after a while, and `behind` then says that there is more. `visit` says what
+    /// follows from a TUI being in a conversation.
+    pub fn read_logs(&mut self, visit: &Visit) -> io::Result<()> {
         let (was_behind, was_stuck) = (self.behind, self.stuck);
-        let before = self.state.process.read;
-        let read = self.read_piece();
+        let has_log = |it: &&ProcessState| !it.is_tui() || it.has_server();
+        let running = |thread: &Self| -> Vec<_> {
+            let running = thread.state.running().filter(has_log);
+            running.map(|it| (it.proc_num, it.read)).collect()
+        };
+        let before = running(self);
+        let mut read = Ok(false);
+        for (proc_num, _) in &before {
+            read = match (read, self.read_piece(*proc_num, visit)) {
+                (Ok(more), Ok(too)) => Ok(more || too),
+                (Err(error), _) | (_, Err(error)) => Err(error),
+            };
+        }
         self.behind = *read.as_ref().unwrap_or(&true);
         self.stuck = read.is_err();
         // Whoever looks because of this looks at the log again, so not when nothing was new.
         let settled = was_behind && !self.behind || !was_stuck && self.stuck;
-        if self.state.process.read != before || settled {
+        if running(self) != before || settled {
             self.changed.notify_waiters();
         }
         read.map(drop)
     }
 
     /// Whether there is more.
-    fn read_piece(&mut self) -> io::Result<bool> {
+    fn read_piece(&mut self, proc_num: u32, visit: &Visit) -> io::Result<bool> {
         let begun = Instant::now();
-        let from = self.rereading.unwrap_or(self.state.process.read.offset);
-        let mut log = match LogReader::open(&self.log_path(), from) {
+        let Some(mut read) = self.state.running_process(proc_num).map(|it| it.read) else {
+            return Ok(false);
+        };
+        let from = self.rereading.unwrap_or(read.offset);
+        let mut log = match LogReader::open(&self.process_file(proc_num, "log"), from) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             log => log?,
         };
@@ -251,7 +275,7 @@ impl Thread {
             let line = serde_json::from_slice::<LogLine>(line);
             if self.rereading.is_some() {
                 self.rereading = Some(log.offset);
-                if log.offset <= self.state.process.read.offset {
+                if log.offset <= read.offset {
                     if let Ok(line) = line
                         && let LogEvent::Harness(event) = line.event
                         && !is_kept(&event)
@@ -262,46 +286,60 @@ impl Thread {
                 }
                 self.rereading = None;
             }
-            let mut position = Position {
-                offset: log.offset,
-                ..self.state.process.read
-            };
-            let Ok(line) = line else {
-                self.state.advance(position);
-                continue;
-            };
-            position.line = line.line;
-            let mut event = match line.event {
-                LogEvent::Harness(event) => event,
-                event => {
-                    if let LogEvent::CommandTaken { seq, .. } = event {
-                        position.taken = position.taken.max(seq);
+            read.offset = log.offset;
+            let mut seen = None;
+            let mut kept = Vec::new();
+            // What can't be read is from another build, and is only passed over.
+            if let Ok(line) = line {
+                read.line = line.line;
+                match line.event {
+                    LogEvent::Harness(HarnessEvent::ConversationHeld { native_id }) => {
+                        kept = visit(self, proc_num, &native_id, false)?;
                     }
-                    self.state.advance(position);
-                    continue;
+                    LogEvent::Harness(HarnessEvent::ConversationShown { native_id }) => {
+                        kept = visit(self, proc_num, &native_id, true)?;
+                    }
+                    LogEvent::Harness(event) if is_kept(&event) => {
+                        kept = self.kept_facts(event)?;
+                    }
+                    LogEvent::Harness(event) => seen = Some((event, line.ts_ms)),
+                    LogEvent::ProxyReady { url } => kept = vec![Fact::ServerReady { url }],
+                    LogEvent::ServerExited { error } => {
+                        kept = vec![Fact::ServerEnded { error }];
+                    }
+                    LogEvent::CommandTaken { seq, .. } => read.taken = read.taken.max(seq),
+                    LogEvent::ShimStarted { .. } | LogEvent::Unknown(_) => {}
                 }
-            };
-            if !is_kept(&event) {
-                self.state.advance(position);
-                self.state.see(event, line.ts_ms);
+            }
+            if !kept.is_empty() {
+                self.append(Some(read), None, self.earlier(proc_num), kept)?;
                 continue;
             }
-            // The text goes to its own file, and the journal only names it.
-            let ended = match &mut event {
-                HarnessEvent::ExecutionCompleted { text } => Some((text, false)),
-                HarnessEvent::ExecutionCancelled { text, .. }
-                | HarnessEvent::ExecutionError { text, .. } => Some((text, true)),
-                _ => None,
-            };
-            let mut facts = Vec::new();
-            if let Some((text, unfinished)) = ended {
-                let answer = self.save_answer(std::mem::take(text), unfinished)?;
-                facts.extend(answer.map(Fact::Answer));
-            }
-            facts.push(Fact::Log { event });
-            self.append(Some(position), None, facts)?;
+            self.state.with_process(proc_num, |state| {
+                state.advance(read);
+                if let Some((event, ts_ms)) = seen {
+                    state.see(event, ts_ms);
+                }
+            });
         }
         Ok(true)
+    }
+
+    /// What the journal keeps of an event, whose text goes to its own file first and is only named there.
+    fn kept_facts(&mut self, mut event: HarnessEvent) -> io::Result<Vec<Fact>> {
+        let ended = match &mut event {
+            HarnessEvent::ExecutionCompleted { text } => Some((text, false)),
+            HarnessEvent::ExecutionCancelled { text, .. }
+            | HarnessEvent::ExecutionError { text, .. } => Some((text, true)),
+            _ => None,
+        };
+        let mut facts = Vec::new();
+        if let Some((text, unfinished)) = ended {
+            let answer = self.save_answer(std::mem::take(text), unfinished)?;
+            facts.extend(answer.map(Fact::Answer));
+        }
+        facts.push(Fact::Log { event });
+        Ok(facts)
     }
 
     /// Whole on disk before the journal names it. After a crash in between it is written again.
@@ -331,11 +369,11 @@ impl Thread {
     }
 
     /// Its CLI is proved gone and its log was read to the end.
-    pub fn end_process(&mut self, end: ProcessEnd) -> io::Result<()> {
+    pub fn end_process(&mut self, proc_num: u32, end: ProcessEnd) -> io::Result<()> {
         let mut facts = Vec::new();
         facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
         facts.push(Fact::ProcessEnded(end));
-        self.record(facts)
+        self.record_of(proc_num, facts)
     }
 
     fn answer_path(&self, answer: &Answer) -> PathBuf {
@@ -434,14 +472,27 @@ impl Thread {
         Ok((!parts.is_empty()).then_some(text))
     }
 
-    /// The latest unless it is named.
-    pub fn assignment(&self, id: Option<&str>) -> io::Result<&Assignment> {
-        let mut assignments = self.state.assignments.iter().rev();
-        let found = assignments.find(|it| id.is_none_or(|id| it.id == id));
+    pub fn assignment(&self, id: &str) -> io::Result<&Assignment> {
+        let mut assignments = self.state.assignments.iter();
+        let found = assignments.find(|it| it.id == id);
         found.ok_or_else(|| {
-            let problem = format!("{} has no assignment {}", self.handle, id.unwrap_or("yet"));
+            let problem = match self.state.is_chat() {
+                true => format!(
+                    "{} is a person's chat, which reports to nobody",
+                    self.handle
+                ),
+                false => format!("{} has no assignment {id}", self.handle),
+            };
             error(io::ErrorKind::NotFound, problem)
         })
+    }
+
+    /// With the latest assignment, which only a chat lacks.
+    pub fn status(&self, latest: Option<&Assignment>) -> Status {
+        match latest {
+            Some(assignment) => self.state.status(assignment),
+            None => self.state.chat_status().0,
+        }
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -451,31 +502,40 @@ impl Thread {
         }
     }
 
-    /// One assignment, and `holding` the spawns it waits for.
+    /// One assignment, by default the latest, and `holding` the spawns it waits for.
     pub fn describe(
         &self,
         assignment: Option<&str>,
         holding: Vec<String>,
     ) -> io::Result<ThreadState> {
         let state = &self.state;
-        let found = self.assignment(assignment)?;
+        let found = match assignment {
+            Some(id) => Some(self.assignment(id)?),
+            None => state.assignments.last(),
+        };
         let recipe = state.process.recipe.as_ref();
         let recipe = recipe.ok_or_else(|| error(io::ErrorKind::NotFound, "it never started"))?;
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
-        let settled = found.outcome.is_some();
+        let settled = found.is_some_and(|it| it.outcome.is_some());
         let mut room = Room::new(Room::REPLY);
-        let reason = found.outcome.as_ref().and_then(|(_, it)| it.as_ref());
-        let reason = reason.map(|reason| room.fit(reason, &self.journal_path()));
-        let report = match settled {
-            true => self.report(found, &mut room)?,
-            false => String::new(),
+        let reason = match found {
+            Some(found) => found.outcome.as_ref().and_then(|(_, it)| it.clone()),
+            None => state.chat_status().1,
         };
-        let unfinished_text = self.unfinished_text(found, &mut room)?;
+        let reason = reason.map(|reason| room.fit(&reason, &self.journal_path()));
+        let report = match found {
+            Some(found) if settled => self.report(found, &mut room)?,
+            _ => String::new(),
+        };
+        let unfinished_text = match found {
+            Some(found) => self.unfinished_text(found, &mut room)?,
+            None => String::new(),
+        };
         let mut permissions = state.process.permissions.clone();
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
         }
-        let mut undelivered = State::undelivered(found);
+        let mut undelivered = found.map_or(Vec::new(), State::undelivered);
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
@@ -485,8 +545,8 @@ impl Thread {
             harness: recipe.harness,
             model: recipe.model.clone(),
             native_id: state.native_id.clone(),
-            assignment: found.id.clone(),
-            status: state.status(found),
+            assignment: found.map_or(String::new(), |it| it.id.clone()),
+            status: self.status(found),
             reason,
             report,
             unfinished_text,
@@ -499,6 +559,8 @@ impl Thread {
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
             cursor: self.cursor(),
+            moved_to: None,
+            conflicted_with: Vec::new(),
         })
     }
 }

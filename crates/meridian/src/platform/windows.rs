@@ -1,3 +1,4 @@
+use meridian_engine::ATTEMPT_VARIABLE;
 use meridian_engine::windows_process::{Creation, null_stream};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -29,7 +30,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
 };
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
@@ -90,18 +93,29 @@ pub fn detach(
         Some(log) => open_shared(log, true)?.into(),
         None => null_stream()?,
     };
-    start_apart(image, args, env, null_stream()?, log).map(drop)
+    // The job of a spawn's CLI forbids leaving it, and would take a daemon along when the CLI ends. The
+    // spawn's shim, which is outside, starts one. A chat's lets a daemon out.
+    let may_stay = std::env::var_os(ATTEMPT_VARIABLE).is_none();
+    match start_apart(image, args, env, null_stream()?, log, may_stay) {
+        Err(error) if !may_stay && is_refused(&error) => Ok(()),
+        started => started.map(drop),
+    }
+}
+
+fn is_refused(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32)
 }
 
 /// Without this program's console, not holding its directory open, and outside its job: that of an ssh
 /// session or a terminal kills everything in it when it closes. A job may forbid leaving it, and then
-/// the program runs inside.
+/// the program runs inside, if it may.
 fn start_apart(
     image: &Path,
     args: &[OsString],
     env: &[(OsString, OsString)],
     stdin: OwnedHandle,
     stderr: OwnedHandle,
+    may_stay: bool,
 ) -> io::Result<OwnedHandle> {
     let root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
@@ -116,7 +130,7 @@ fn start_apart(
         flags: DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
     };
     let created = match creation.create() {
-        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+        Err(error) if may_stay && is_refused(&error) => {
             creation.flags &= !CREATE_BREAKAWAY_FROM_JOB;
             creation.create()?
         }
@@ -347,6 +361,16 @@ pub fn raise_file_limit() -> io::Result<()> {
     Ok(())
 }
 
+/// While a CLI has the console, what is typed to interrupt it reaches this program too. This is a
+/// handler, since a program told to ignore Ctrl-C hands that on to what it starts.
+pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
+    unsafe extern "system" fn swallow(event: u32) -> i32 {
+        i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    }
+    // SAFETY: the handler is a function that touches nothing.
+    check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
+}
+
 /// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let link = directory.join(format!("{name}.exe"));
@@ -430,6 +454,14 @@ impl Listener {
     }
 }
 
+/// The program at the other end.
+pub fn client_pid(stream: &ServerStream) -> io::Result<u32> {
+    let mut pid = 0;
+    // SAFETY: the pipe is open and `pid` outlives the call.
+    check(unsafe { GetNamedPipeClientProcessId(stream.as_raw_handle(), &mut pid) })?;
+    Ok(pid)
+}
+
 fn serve_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     let access = OwnAccess::new()?;
     let mut attributes = access.attributes();
@@ -478,7 +510,7 @@ impl ShimProcess {
     ) -> io::Result<Self> {
         let (reader, mut writer) = io::pipe()?;
         let args = ["shim".into()];
-        let process = start_apart(image, &args, env, reader.into(), stderr.into())?;
+        let process = start_apart(image, &args, env, reader.into(), stderr.into(), true)?;
         // It fails only when the shim has died, which `exited` shows.
         let _ = writer.write_all(input);
         Ok(Self(process))

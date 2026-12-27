@@ -1,13 +1,15 @@
 //! What every CLI's adapter has in common: what the CLI can do, how to launch it, and a translator
-//! between its lines and the engine's events. None of it does I/O.
+//! between its lines and the engine's events. None of it does I/O but [`is_session_saved`].
 
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
+pub use crate::codex::{Conversations, TuiLink};
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +31,16 @@ impl HarnessKind {
             Self::Fake => "fake",
         }
     }
+
+    /// What it sets in every shell command: the conversation that the command belongs to. Of a subagent's,
+    /// the one that started it.
+    pub fn session_variable(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("CLAUDE_CODE_SESSION_ID"),
+            Self::Codex => Some("CODEX_SESSION_ID"),
+            Self::Fake => None,
+        }
+    }
 }
 
 /// What this adapter can do with its CLI.
@@ -39,6 +51,12 @@ pub struct HarnessCapabilities {
     pub can_join_mid_execution: bool,
     pub can_interrupt: bool,
     pub supports_permissions: bool,
+    /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
+    /// the one that made the call.
+    pub late_results_follow_the_screen: bool,
+    /// Whether a TUI is a client of a server that Meridian has to run beside it. The server then names
+    /// each new conversation itself, and what it says tells where the TUI is.
+    pub tui_has_server: bool,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
     /// Absent where nothing says how long the CLI's cache lives.
@@ -130,6 +148,8 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
             can_join_mid_execution: true,
             can_interrupt: true,
             supports_permissions: true,
+            late_results_follow_the_screen: false,
+            tui_has_server: false,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "0",
@@ -147,7 +167,11 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, UnsupportedVer
         return Err(UnsupportedVersion { found, oldest });
     }
     let (name, args, account_variable) = match request.kind {
-        HarnessKind::Claude => ("claude", crate::claude::args(request), "CLAUDE_CONFIG_DIR"),
+        HarnessKind::Claude => (
+            "claude",
+            crate::claude::args(request),
+            crate::claude::CONFIG_VARIABLE,
+        ),
         HarnessKind::Codex => ("codex", crate::codex::args(request), "CODEX_HOME"),
         HarnessKind::Fake => ("fake_agent", fake_args(request), "FAKE_HOME"),
     };
@@ -167,10 +191,161 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, UnsupportedVer
         program: request.cli_path.clone().unwrap_or_else(|| name.into()),
         args,
         env,
-        // Set in what a Claude session runs, and Claude won't start inside another.
-        env_remove: vec!["CLAUDECODE".into()],
+        env_remove: vec![crate::claude::NESTED_VARIABLE.into()],
         cache_lifetime_secs,
     })
+}
+
+/// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.
+pub fn refuses_message(kind: HarnessKind, text: &str) -> Option<&'static str> {
+    match kind {
+        HarnessKind::Claude => crate::claude::refuses_message(text),
+        HarnessKind::Codex | HarnessKind::Fake => None,
+    }
+}
+
+/// Whether a CLI with this program's environment can resume the session. Claude saves one only once it has
+/// a message, and until then its ID is free to begin one with.
+pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> {
+    if kind != HarnessKind::Claude {
+        return Ok(true);
+    }
+    let set = std::env::var_os(crate::claude::CONFIG_VARIABLE).filter(|it| !it.is_empty());
+    let config = match set {
+        Some(config) => PathBuf::from(config),
+        None => std::env::home_dir().unwrap_or_default().join(".claude"),
+    };
+    let projects = match std::fs::read_dir(config.join("projects")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        projects => projects?,
+    };
+    // Which directory it is in follows from where the session works, by rules of Claude's own.
+    let transcript = format!("{native_id}.jsonl");
+    for project in projects {
+        if project?.path().join(&transcript).exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A CLI that a person drives in their terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuiPlan {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env_remove: Vec<String>,
+}
+
+/// What a call of Meridian's MCP tool says of where it comes from.
+pub struct ToolCaller {
+    /// The conversation, by the harness that would have named it there.
+    pub conversations: Vec<(HarnessKind, String)>,
+    /// Claude's ID of the call, whose conversation Claude's hook has reported.
+    pub tool_use_id: Option<String>,
+}
+
+pub fn caller_of_tool(params: &Value) -> ToolCaller {
+    let codex = text(params, "/_meta/sessionId");
+    let codex = codex.map(|id| (HarnessKind::Codex, id.to_owned()));
+    let tool_use_id = text(params, "/_meta/claudecode~1toolUseId");
+    ToolCaller {
+        conversations: codex.into_iter().collect(),
+        tool_use_id: tool_use_id.map(str::to_owned),
+    }
+}
+
+/// What a hook of Claude's is told.
+pub struct ClaudeHook {
+    pub session_id: String,
+    /// The conversation is now on the screen.
+    pub shown: bool,
+    /// The call of Meridian's tool that the conversation is about to make.
+    pub tool_use_id: Option<String>,
+}
+
+/// `None` for an event or a payload that isn't known.
+pub fn read_claude_hook(event: &str, payload: &Value) -> Option<ClaudeHook> {
+    let session_id = text(payload, "/session_id").filter(|id| !id.is_empty())?;
+    let (shown, tool_use_id) = match event {
+        "session-start" => (true, None),
+        "pre-tool-use" => (false, Some(text(payload, "/tool_use_id")?.to_owned())),
+        _ => return None,
+    };
+    Some(ClaudeHook {
+        session_id: session_id.to_owned(),
+        shown,
+        tool_use_id,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TuiServer<'a> {
+    pub url: &'a str,
+    /// The variable in the TUI's environment that holds the secret the server lets it in with.
+    pub secret_variable: &'a str,
+}
+
+/// What a TUI is to do.
+#[derive(Debug, Clone, Copy)]
+pub struct TuiRequest<'a> {
+    pub kind: HarnessKind,
+    /// The session to go on with, or to begin. None where its server names a new one.
+    pub native_id: Option<&'a str>,
+    pub is_resume: bool,
+    pub model: Option<&'a str>,
+    /// The program that its hooks and its MCP server run.
+    pub meridian: &'a str,
+    /// Its server, once that listens.
+    pub server: Option<TuiServer<'a>>,
+    /// The person's own arguments.
+    pub passed: &'a [String],
+}
+
+/// The error is for the person.
+pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
+    let args = match request.kind {
+        HarnessKind::Claude => crate::claude::tui_args(request)?,
+        HarnessKind::Codex => crate::codex::tui_args(request)?,
+        // Any program may stand in for one, so it is told nothing that it could trip over.
+        HarnessKind::Fake => request.passed.to_vec(),
+    };
+    Ok(TuiPlan {
+        program: request.kind.name().into(),
+        args,
+        env_remove: vec![crate::claude::NESTED_VARIABLE.to_owned()],
+    })
+}
+
+/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). It lets in whoever
+/// has the secret with this SHA-256. `variables` are the names of all in the server's environment, which
+/// Meridian's MCP server gets too: what it starts runs in that. `None` for a CLI whose TUI needs no server.
+pub fn plan_tui_server(
+    kind: HarnessKind,
+    secret_sha256: &str,
+    meridian: &str,
+    variables: &[&str],
+) -> Option<TuiPlan> {
+    let left_out = crate::claude::NESTED_VARIABLE;
+    let variables = variables.iter().filter(|name| **name != left_out);
+    let variables: Vec<_> = variables.copied().collect();
+    let args = match kind {
+        HarnessKind::Codex => crate::codex::server_args(secret_sha256, meridian, &variables),
+        HarnessKind::Claude | HarnessKind::Fake => return None,
+    };
+    Some(TuiPlan {
+        program: kind.name().into(),
+        args,
+        env_remove: vec![left_out.to_owned()],
+    })
+}
+
+/// The port that a TUI's server listens on by now, from the line of its stderr that says so.
+pub fn tui_server_port(kind: HarnessKind, line: &str) -> Option<u16> {
+    match kind {
+        HarnessKind::Codex => crate::codex::server_port(line),
+        HarnessKind::Claude | HarnessKind::Fake => None,
+    }
 }
 
 /// `codex-cli 0.180.0` and `2.1.358 (Claude Code)` alike.

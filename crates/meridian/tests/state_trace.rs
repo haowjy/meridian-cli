@@ -11,6 +11,7 @@ use meridian::daemon::state::{
 };
 use meridian::limits::{Limits, Sandbox};
 use meridian::wire::{CommandKind, Status};
+use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
 use meridian_engine::events::HarnessEvent as Event;
@@ -124,6 +125,7 @@ impl World {
             ts_ms: self.clock,
             log,
             request: None,
+            process: None,
             facts,
         };
         self.journal.push(serde_json::to_string(&entry).unwrap());
@@ -177,13 +179,13 @@ impl World {
                 }
             }
             Op::Message { may_join, owed } => {
-                if self.runs() && !self.state.is_closing() {
+                if self.runs() && !self.state.is_closing(&self.state.process) {
                     let message = self.message(self.state.next_id(), may_join, owed);
                     self.record(vec![message]);
                 }
             }
             Op::Interrupt => {
-                if !self.state.is_closing() {
+                if !self.state.is_closing(&self.state.process) {
                     let command = self.state.interrupt_target();
                     let interrupt = command.map(|command| Fact::Command { command });
                     self.record(vec![interrupt.unwrap_or(Fact::AssignmentInterrupted)]);
@@ -261,7 +263,7 @@ impl World {
         if !self.shim_lives || !self.state.process.authorized {
             return;
         }
-        let Some(command) = self.state.next_command(self.sent) else {
+        let Some(command) = self.state.next_command(&self.state.process, self.sent) else {
             return;
         };
         self.sent = command.seq;
@@ -355,8 +357,8 @@ impl World {
         let last = last_seq(state);
         for sent in 0..=last + 2 {
             let from = sent.max(taken);
-            let next = state.next_command(sent);
-            let expected = match state.is_closing() {
+            let next = state.next_command(&state.process, sent);
+            let expected = match state.is_closing(&state.process) {
                 true => (from <= last).then_some(last + 1),
                 // One after another, so that none is passed over.
                 false => (from < last).then_some(from + 1),
@@ -368,15 +370,15 @@ impl World {
                 format!("{}.{}", state.process.attempt_id, next.seq)
             );
             let closes = matches!(next.kind, CommandKind::Close);
-            prop_assert_eq!(closes, state.is_closing());
+            prop_assert_eq!(closes, state.is_closing(&state.process));
             prop_assert_eq!(
                 matches!(next.kind, CommandKind::Start),
                 !closes && next.seq == 1
             );
         }
-        let urgent = state.urgent();
+        let urgent = state.urgent(&state.process);
         prop_assert!(urgent.is_none_or(|seq| seq > taken && seq <= last + 1));
-        if state.is_closing() {
+        if state.is_closing(&state.process) {
             prop_assert_eq!(urgent, (taken <= last).then_some(last + 1));
         }
         Ok(())
@@ -386,7 +388,7 @@ impl World {
         let state = &self.state;
         let process = &state.process;
         prop_assert_eq!(
-            state.is_closing(),
+            state.is_closing(&state.process),
             process.cancelling || state.open_assignment().is_none()
         );
         for assignment in &state.assignments {
@@ -497,6 +499,8 @@ fn recipe() -> Recipe {
         },
         system_prompt: None,
         resume: None,
+        mode: LaunchMode::Contained,
+        terminal: None,
     }
 }
 
@@ -564,9 +568,20 @@ fn view(state: &State, sent: u64) -> String {
         (
             assignments.collect::<Vec<_>>(),
             [state.ending(&[]), state.ending(&["t2".to_owned()])],
-            [state.next_command(0), state.next_command(sent)],
-            (state.urgent(), state.interrupt_target(), state.carried()),
-            (state.is_closing(), state.is_open(), last_seq(state)),
+            [
+                state.next_command(&state.process, 0),
+                state.next_command(&state.process, sent)
+            ],
+            (
+                state.urgent(&state.process),
+                state.interrupt_target(),
+                state.carried()
+            ),
+            (
+                state.is_closing(&state.process),
+                state.is_open(),
+                last_seq(state)
+            ),
             (state.process.read, state.process.background),
             permissions(state).collect::<Vec<_>>(),
         )

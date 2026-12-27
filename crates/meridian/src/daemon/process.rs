@@ -1,8 +1,11 @@
 //! A process from its journaled start to its proven end: starting its shim, telling it what to do,
 //! and cleaning up after it.
 
-use super::state::{Fact, Message, ProcessEnd, Recipe, RequestRecord, first_message_id};
-use super::thread::LogReader;
+use super::state::{
+    Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,
+    server_ended,
+};
+use super::thread::{LogReader, Thread};
 use super::{Daemon, Shared};
 use crate::ShimLock;
 use crate::limits::{child_environment, refused};
@@ -12,15 +15,19 @@ use crate::wire::{
     BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
     ShimLaunch, now_ms,
 };
-use meridian_engine::{AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record};
+use meridian_engine::events::HarnessEvent;
+use meridian_engine::{
+    AttemptFile, AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record,
+    read_attempt, wait_for_exit,
+};
 use std::fs::OpenOptions;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::{spawn_blocking, spawn_local};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 /// How long a shim has to show itself.
 const CONNECT_LIMIT: Duration = Duration::from_secs(30);
@@ -29,6 +36,13 @@ const TAKE_LIMIT: Duration = Duration::from_secs(10);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// A permission request nobody answers is declined while the conversation's cache is still warm.
 const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
+
+/// How long a client has to start its chat's CLI, and then to say how that exited. A killed one never
+/// does.
+const CHAT_START_LIMIT: Duration = Duration::from_secs(30);
+const CHAT_EXIT_LIMIT: Duration = Duration::from_millis(250);
+
+pub const SERVER_ENDED: &str = "the server behind the TUI ended";
 
 /// How long an ended process has to be gone.
 const CLEANUP_WAIT: Duration = Duration::from_secs(5);
@@ -61,28 +75,8 @@ impl Daemon {
         start: Start,
     ) -> io::Result<()> {
         let recipe = start.recipe;
-        let launch = {
-            let thread = thread.borrow();
-            let token = self.key.token(&thread.handle, proc_num);
-            ShimLaunch {
-                attempt_id: attempt_id.clone(),
-                thread_handle: thread.handle.clone(),
-                proc_num,
-                record_path: thread.process_file(proc_num, "pid"),
-                log_path: thread.process_file(proc_num, "log"),
-                harness: recipe.harness,
-                program: recipe.program.clone(),
-                args: recipe.args.clone(),
-                model: recipe.model.clone(),
-                cwd: recipe.cwd.clone(),
-                resume: recipe.resume.clone(),
-                system_prompt_file: recipe.system_prompt.as_ref().map(|it| self.input(it)),
-                env: child_environment(start.env, &self.home.root, &self.home.launchers(), token)?,
-                shim_key: self.key.shim_key(&thread.handle, proc_num),
-                home: self.home.root.clone(),
-                daemon_image: self.image.path.clone(),
-            }
-        };
+        let launch =
+            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, &recipe, start.env)?;
         let mut facts = start.facts;
         facts.push(Fact::ProcessStarted {
             proc_num,
@@ -90,14 +84,47 @@ impl Daemon {
             recipe,
         });
         facts.push(Fact::Message(start.message));
-        {
-            let mut thread = thread.borrow_mut();
-            thread.record_request(facts, start.request)?;
-            thread.given_up = false;
-        }
+        thread.borrow_mut().record_request(facts, start.request)?;
         self.starting.update(|count| count + 1);
-        spawn_local(self.clone().supervise(thread, Some(launch)));
+        spawn_local(self.clone().supervise(thread, proc_num, Some(launch)));
         Ok(())
+    }
+
+    /// Of a chat it is the launch of the server behind the TUI.
+    pub fn shim_launch(
+        &self,
+        thread: &Thread,
+        proc_num: u32,
+        attempt_id: &str,
+        recipe: &Recipe,
+        env: Vec<(String, String)>,
+    ) -> io::Result<ShimLaunch> {
+        let token = self.key.token(&thread.handle, proc_num);
+        let tui_server = recipe.mode == LaunchMode::NativeTui;
+        Ok(ShimLaunch {
+            attempt_id: attempt_id.to_owned(),
+            thread_handle: thread.handle.clone(),
+            proc_num,
+            record_path: thread.process_file(proc_num, "pid"),
+            log_path: thread.process_file(proc_num, "log"),
+            harness: recipe.harness,
+            program: recipe.program.clone(),
+            // A person's are for the TUI.
+            args: match tui_server {
+                true => Vec::new(),
+                false => recipe.args.clone(),
+            },
+            model: recipe.model.clone(),
+            cwd: recipe.cwd.clone(),
+            resume: recipe.resume.clone(),
+            system_prompt_file: recipe.system_prompt.as_ref().map(|it| self.input(it)),
+            env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,
+            shim_key: self.key.shim_key(&thread.handle, proc_num),
+            home: self.home.root.clone(),
+            daemon_image: self.image.path.clone(),
+            tui_server,
+            proxy_secret: tui_server.then(|| self.key.proxy_secret(&thread.handle, proc_num)),
+        })
     }
 
     pub async fn serve_shim(
@@ -115,23 +142,23 @@ impl Daemon {
         {
             let mut thread = thread.borrow_mut();
             // Decided here, with no `await` between: once given up, an attempt never starts.
-            let is_over = thread.given_up || thread.state.process.ended.is_some();
-            if is_over || thread.state.process.proc_num != proc_num {
-                return Err(refused());
-            }
-            if !thread.state.process.authorized {
+            let process = thread.state.running_process(proc_num);
+            let process = process.filter(|_| !thread.given_up.contains(&proc_num));
+            let is_authorized = process.ok_or_else(refused)?.authorized;
+            if !is_authorized {
                 let build = hello.build;
-                thread.record(vec![Fact::CliAuthorized { build }])?;
+                thread.record_of(proc_num, vec![Fact::CliAuthorized { build }])?;
             }
-            if let Some(older) = thread.connection.replace(this.clone()) {
+            if let Some(older) = thread.connections.insert(proc_num, this.clone()) {
                 older.notify_one();
             }
             thread.wake();
         }
-        let served = self.serve_commands(&thread, &mut connection, &this).await;
+        let served = self.serve_commands(&thread, proc_num, &mut connection, &this);
+        let served = served.await;
         let mut thread = thread.borrow_mut();
-        if thread.is_connected_by(&this) {
-            thread.connection = None;
+        if thread.is_connected_by(proc_num, &this) {
+            thread.connections.remove(&proc_num);
             thread.wake();
         }
         served
@@ -140,6 +167,7 @@ impl Daemon {
     async fn serve_commands(
         &self,
         thread: &Shared,
+        proc_num: u32,
         connection: &mut Connection<ServerStream>,
         this: &Rc<Notify>,
     ) -> io::Result<()> {
@@ -156,14 +184,16 @@ impl Daemon {
             }
             let (next, unanswered) = {
                 let thread = thread.borrow();
-                if !thread.is_connected_by(this) {
-                    return Ok(());
-                }
                 let state = &thread.state;
-                let next = state.next_command(sent);
+                let process = state.running_process(proc_num);
+                let process = process.filter(|_| thread.is_connected_by(proc_num, this));
+                let Some(process) = process else {
+                    return Ok(());
+                };
+                let next = state.next_command(process, sent);
                 // The rest of the log may show the others as taken. A close waits for nothing.
-                let next = next.filter(|_| !more || state.is_closing());
-                let oldest = state.process.permissions.first();
+                let next = next.filter(|_| !more || state.is_closing(process));
+                let oldest = process.permissions.first();
                 (next, oldest.map(|it| it.opened_ms))
             };
             if let Some(command) = next {
@@ -192,7 +222,23 @@ impl Daemon {
     }
 
     /// Follows one process from its start, or from this daemon's, until it is cleaned up after.
-    pub async fn supervise(self: Rc<Self>, thread: Shared, launch: Option<ShimLaunch>) {
+    pub async fn supervise(
+        self: Rc<Self>,
+        thread: Shared,
+        proc_num: u32,
+        launch: Option<ShimLaunch>,
+    ) {
+        let end = self.follow_shim(&thread, proc_num, launch).await;
+        self.end(thread, proc_num, end).await;
+    }
+
+    /// Returns once the shim and its CLI are gone.
+    async fn follow_shim(
+        &self,
+        thread: &Shared,
+        proc_num: u32,
+        launch: Option<ShimLaunch>,
+    ) -> ProcessEnd {
         let mut problem = None;
         let mut process = None;
         if let Some(launch) = launch {
@@ -204,13 +250,15 @@ impl Daemon {
             }
         }
         if problem.is_none() {
-            problem = self.watch(&thread, process.as_mut()).await;
+            problem = self.watch(thread, proc_num, process.as_mut()).await;
         }
         let (attempt_id, record_path, log_path) = {
             let mut thread = thread.borrow_mut();
-            thread.given_up = true;
-            let (record, log) = (thread.record_path(), thread.log_path());
-            (thread.state.process.attempt_id.clone(), record, log)
+            thread.given_up.insert(proc_num);
+            let process = thread.state.running_process(proc_num);
+            let attempt_id = process.map(|it| it.attempt_id.clone()).unwrap_or_default();
+            let file = |extension| thread.process_file(proc_num, extension);
+            (attempt_id, file("pid"), file("log"))
         };
         // By its handle, when this daemon started it; else as the engine ends what it finds recorded.
         if let Some(process) = process {
@@ -223,19 +271,18 @@ impl Daemon {
                 end_shim(&attempt_id, &log)?;
                 clean_up(&attempt_id, &record)
             };
-            let ended = match spawn_blocking(cleanup).await {
-                Ok(Ok(end)) => self.end(&thread, problem.clone(), end).await,
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(error.into()),
-            };
-            match ended {
-                Ok(()) => break,
+            let cleaned = spawn_blocking(cleanup).await;
+            match cleaned.unwrap_or_else(|error| Err(error.into())) {
+                Ok(end) => {
+                    return ProcessEnd {
+                        error: problem,
+                        ..end
+                    };
+                }
                 Err(error) => eprintln!("can't clean up after {}: {error}", log_path.display()),
             }
             sleep(Duration::from_secs(1)).await;
         }
-        drop(thread);
-        self.forget_closed();
     }
 
     /// Returns once the shim is dead, or is to be ended. A problem is one that came before its CLI
@@ -243,6 +290,7 @@ impl Daemon {
     async fn watch(
         &self,
         thread: &Shared,
+        proc_num: u32,
         mut process: Option<&mut ShimProcess>,
     ) -> Option<String> {
         const SHORTEST: Duration = Duration::from_millis(10);
@@ -255,7 +303,7 @@ impl Daemon {
             // Made before looking, so that no change in between is missed.
             let change = changed.notified();
             let now = Instant::now();
-            let connected = thread.borrow().connection.is_some();
+            let connected = thread.borrow().connections.contains_key(&proc_num);
             let mut next = None;
             let mut taken_in = Ok(());
             if connected {
@@ -270,11 +318,13 @@ impl Daemon {
                 }
                 let thread = thread.borrow();
                 // A log without a first line may be one its shim is only just locking.
-                let begun = thread.state.process.read.line > 0;
-                if begun && matches!(ShimLock::is_free(&thread.log_path()), Ok(true)) {
+                let running = thread.state.running_process(proc_num)?;
+                let begun = running.read.line > 0;
+                let log = thread.process_file(proc_num, "log");
+                if begun && matches!(ShimLock::is_free(&log), Ok(true)) {
                     return None;
                 }
-                if !thread.state.process.authorized && now >= connect_by {
+                if !running.authorized && now >= connect_by {
                     return Some("the shim didn't connect in 30 seconds".to_owned());
                 }
                 next = Some(now + pause);
@@ -282,15 +332,16 @@ impl Daemon {
             }
             {
                 let thread = thread.borrow();
-                if thread.given_up {
+                if thread.given_up.contains(&proc_num) {
                     return None;
                 }
+                let running = thread.state.running_process(proc_num)?;
                 // Its log may say that it has taken it.
-                let wanted = thread.state.urgent().filter(|_| !thread.behind);
+                let wanted = thread.state.urgent(running).filter(|_| !thread.behind);
                 if wanted != urgent.map(|(seq, _)| seq) {
                     urgent = wanted.map(|seq| (seq, now + TAKE_LIMIT));
                 }
-                if thread.state.is_closing() {
+                if thread.state.is_closing(running) {
                     close_by.get_or_insert(now + CLOSE_LIMIT);
                 }
             }
@@ -312,23 +363,140 @@ impl Daemon {
         }
     }
 
-    /// The CLI is gone, so what its log says by now is all there is.
-    async fn end(&self, thread: &Shared, error: Option<String>, end: ProcessEnd) -> io::Result<()> {
+    /// Follows a chat's process, which its client starts, from its journaled start or from this daemon's
+    /// to its end, and the server behind it, which goes once the TUI has. Nothing here ends the TUI: it is
+    /// a person's.
+    pub async fn supervise_chat(
+        self: Rc<Self>,
+        thread: Shared,
+        proc_num: u32,
+        launch: Option<ShimLaunch>,
+    ) {
+        let has_server = {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num);
+            process.is_some_and(ProcessState::has_server)
+        };
+        let server = async {
+            if !has_server {
+                return ProcessEnd::default();
+            }
+            let end = self.follow_shim(&thread, proc_num, launch).await;
+            self.end_server(&thread, proc_num, &end).await;
+            end
+        };
+        let tui = async {
+            loop {
+                match self.follow_tui(&thread, proc_num).await {
+                    Ok(error) => return error,
+                    Err(error) => eprintln!("can't follow {}: {error}", thread.borrow().handle),
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let (end, error) = tokio::join!(server, tui);
+        self.end(thread, proc_num, ProcessEnd { error, ..end })
+            .await;
+    }
+
+    /// Returns once the TUI has ended and that is on disk, with why it never ran if it didn't.
+    async fn follow_tui(&self, thread: &Shared, proc_num: u32) -> io::Result<Option<String>> {
+        let runs = || {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num);
+            process.is_some_and(|it| it.exit.is_none())
+        };
+        let error = match started_chat(thread, proc_num).await? {
+            Ok(record) => {
+                exited(record).await?;
+                let changed = thread.borrow().changed.clone();
+                let told = async {
+                    loop {
+                        let change = changed.notified();
+                        if !runs() {
+                            break;
+                        }
+                        change.await;
+                    }
+                };
+                let _ = timeout(CHAT_EXIT_LIMIT, told).await;
+                None
+            }
+            Err(why) => Some(why),
+        };
+        if runs() {
+            // What the server behind it goes by.
+            let event = HarnessEvent::HarnessExited {
+                code: None,
+                signal: None,
+                killed: 0,
+                error: error.clone(),
+            };
+            let exited = vec![Fact::Log { event }];
+            thread.borrow_mut().record_of(proc_num, exited)?;
+        }
+        Ok(error)
+    }
+
+    /// Its shim is gone. That may have died without a word, and whoever waits for the server is told so.
+    async fn end_server(&self, thread: &Shared, proc_num: u32, end: &ProcessEnd) {
+        loop {
+            let ended = async {
+                self.read_out(thread).await?;
+                let mut thread = thread.borrow_mut();
+                let process = thread.state.running_process(proc_num);
+                let server = process.and_then(|it| it.server.as_ref());
+                if matches!(server, Some(Server::Ended(_))) {
+                    return Ok(());
+                }
+                let error = end.error.clone();
+                let error = error.unwrap_or_else(|| "its shim died".to_owned());
+                let error = Some(error);
+                thread.record_of(proc_num, vec![Fact::ServerEnded { error }])
+            };
+            match ended.await {
+                Ok(()) => return,
+                Err(error) => {
+                    let _: &io::Error = &error;
+                    eprintln!("can't follow {}: {error}", thread.borrow().handle);
+                }
+            }
+            sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    pub async fn read_out(&self, thread: &Shared) -> io::Result<()> {
         self.take_in(thread).await?;
         while thread.borrow().behind {
             self.take_in(thread).await?;
         }
-        {
-            let mut thread = thread.borrow_mut();
-            let end = ProcessEnd {
-                error,
-                cancelled: thread.state.process.cancelling,
-                ..end
+        Ok(())
+    }
+
+    /// The process is gone, so what its log says by now is all there is.
+    async fn end(&self, thread: Shared, proc_num: u32, end: ProcessEnd) {
+        loop {
+            let ended = async {
+                self.read_out(&thread).await?;
+                let mut thread = thread.borrow_mut();
+                let process = thread.state.running_process(proc_num);
+                let end = ProcessEnd {
+                    cancelled: process.is_some_and(|it| it.cancelling),
+                    ..end.clone()
+                };
+                thread.end_process(proc_num, end)
             };
-            thread.end_process(end)?;
+            match ended.await {
+                Ok(()) => break,
+                Err(error) => {
+                    eprintln!("can't write that {} ended: {error}", thread.borrow().handle);
+                }
+            }
+            sleep(Duration::from_secs(1)).await;
         }
         self.follow_up();
-        Ok(())
+        drop(thread);
+        self.forget_closed();
     }
 
     async fn start_shim(&self, launch: ShimLaunch) -> io::Result<ShimProcess> {
@@ -349,11 +517,88 @@ impl Daemon {
             let thread = thread.borrow();
             (
                 thread.state.process.attempt_id.clone(),
-                thread.record_path(),
+                thread.process_file(thread.state.process.proc_num, "pid"),
             )
         };
         spawn_blocking(move || clean_up(&attempt_id, &record)).await?
     }
+}
+
+/// The TUI's own attempt and record. One with a server has two of each: the other is its server's.
+pub fn tui_attempt(thread: &Thread, process: &ProcessState) -> (String, PathBuf) {
+    let (attempt_id, proc_num) = (process.attempt_id.clone(), process.proc_num);
+    match process.has_server() {
+        true => {
+            let attempt_id = format!("{attempt_id}-tui");
+            (attempt_id, thread.process_file(proc_num, "tui.pid"))
+        }
+        false => (attempt_id, thread.process_file(proc_num, "pid")),
+    }
+}
+
+/// The record of a chat's TUI, or why there will never be one.
+async fn started_chat(thread: &Shared, proc_num: u32) -> io::Result<Result<AttemptRecord, String>> {
+    let gone = || error(io::ErrorKind::NotFound, "its process has ended");
+    let (attempt_id, path, changed) = {
+        let thread = thread.borrow();
+        let process = thread.state.running_process(proc_num);
+        let (attempt_id, path) = tui_attempt(&thread, process.ok_or_else(gone)?);
+        (attempt_id, path, thread.changed.clone())
+    };
+    let mut start_by = Instant::now() + CHAT_START_LIMIT;
+    let mut pause = Duration::from_millis(10);
+    let mut is_ready = false;
+    let mut why = "the TUI couldn't be started".to_owned();
+    loop {
+        let change = changed.notified();
+        match read_attempt(&path) {
+            Ok(AttemptFile::Started(record)) => return Ok(Ok(record)),
+            Ok(AttemptFile::Claimed(_)) => return Ok(Err(why)),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(_) => {}
+        }
+        let (has_server, server) = {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num).ok_or_else(gone)?;
+            (process.has_server(), process.server.clone())
+        };
+        // Its client gets the TUI's command only then.
+        if !is_ready && matches!(server, Some(Server::Ready(_))) {
+            is_ready = true;
+            start_by = Instant::now() + CHAT_START_LIMIT;
+        }
+        let problem = match server {
+            Some(Server::Ended(error)) => Some(server_ended(SERVER_ENDED, error.as_deref())),
+            None if has_server && Instant::now() >= start_by => {
+                Some("the server behind the TUI didn't start in 30 seconds".to_owned())
+            }
+            _ if Instant::now() >= start_by => {
+                Some("the TUI didn't start in 30 seconds".to_owned())
+            }
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            // Whichever is there first stands: this claim, or the record of a late start.
+            why = problem;
+            let (attempt_id, path) = (attempt_id.clone(), path.clone());
+            let claim = move || cleanup_attempt(&attempt_id, &path, Duration::ZERO);
+            let claimed = spawn_blocking(claim).await?;
+            claimed.map_err(io::Error::other)?;
+            continue;
+        }
+        // Its client says when, unless that was killed or found no daemon.
+        let _ = timeout_at(start_by.min(Instant::now() + pause), change).await;
+        pause = (pause * 2).min(Duration::from_secs(1));
+    }
+}
+
+/// Waits on a thread of its own: a chat may last for days, and the runtime has few to lend.
+async fn exited(record: AttemptRecord) -> io::Result<()> {
+    const STACK: usize = 64 << 10;
+    let (sender, receiver) = oneshot::channel();
+    let wait = move || sender.send(wait_for_exit(&record));
+    std::thread::Builder::new().stack_size(STACK).spawn(wait)?;
+    receiver.await.map_err(io::Error::other)?
 }
 
 async fn until(moment: Option<Instant>) {

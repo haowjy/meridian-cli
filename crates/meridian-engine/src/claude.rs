@@ -2,7 +2,7 @@
 
 use crate::adapter::{
     AdapterStep, HarnessCapabilities, LaunchRequest, Phase, SessionMode, StdioAdapter, Timer,
-    Usage, failed, text,
+    TuiRequest, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -10,6 +10,23 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 
 pub(crate) const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
+
+/// Set in what a Claude session runs, and Claude won't start inside another.
+pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
+
+/// They go on in another conversation, headless too. Those that a headless Claude doesn't take today are
+/// here as well: a spawn is bound to its conversation for good.
+const MOVES: [&str; 6] = [
+    "/clear",
+    "/new",
+    "/reset",
+    "/resume",
+    "/continue",
+    "/branch",
+];
+
+/// Where Claude keeps its settings and sessions, instead of `~/.claude`.
+pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 
 /// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
@@ -41,6 +58,8 @@ pub(crate) fn capabilities() -> HarnessCapabilities {
         can_join_mid_execution: true,
         can_interrupt: true,
         supports_permissions: true,
+        late_results_follow_the_screen: true,
+        tui_has_server: false,
         closing_check: false,
         // An hour on some accounts. The shorter one is never wrong about a warm cache.
         default_cache_lifetime_secs: Some(300),
@@ -76,6 +95,66 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
         args.push("--strict-mcp-config".into());
     }
     args
+}
+
+pub(crate) fn refuses_message(text: &str) -> Option<&'static str> {
+    let command = text.split_whitespace().next()?;
+    let moves = MOVES.contains(&command);
+    moves.then_some("a headless spawn cannot move to another conversation")
+}
+
+/// The hooks that tell Meridian which conversation is on the screen, and which one a call of its tool
+/// comes from. Claude starts them itself, without a shell, so each is a child of the TUI's own process.
+/// The MCP server can't tell by itself: its environment names the first conversation for good.
+fn hooks(meridian: &str) -> Value {
+    let hook = |event: &str| {
+        json!([{
+            "type": "command",
+            "command": meridian,
+            "args": ["hook", "claude", event],
+            "timeout": 30,
+        }])
+    };
+    json!({ "hooks": {
+        "SessionStart": [{ "hooks": hook("session-start") }],
+        "PreToolUse": [{
+            "matcher": "mcp__meridian__meridian",
+            "hooks": hook("pre-tool-use"),
+        }],
+    }})
+}
+
+/// The person's own arguments go after these.
+pub(crate) fn tui_args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+    let TuiRequest {
+        native_id,
+        model,
+        meridian,
+        passed,
+        ..
+    } = *request;
+    let native_id = native_id.ok_or("Claude needs an ID for its session")?;
+    let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
+    if passed.iter().any(is_settings) {
+        return Err(
+            "Claude takes one --settings, and Meridian's hooks are in it. Put yours in \
+             .claude/settings.local.json",
+        );
+    }
+    let server = json!({ "command": meridian, "args": ["mcp"] });
+    let servers = json!({ "mcpServers": { "meridian": server } }).to_string();
+    let settings = hooks(meridian).to_string();
+    let session = if request.is_resume {
+        "--resume"
+    } else {
+        "--session-id"
+    };
+    let model = model.into_iter().flat_map(|model| ["--model", model]);
+    // The first takes every argument up to the next option.
+    let ours = ["--mcp-config", &servers, "--settings", &settings];
+    let args = ours.into_iter().chain([session, native_id]).chain(model);
+    let args = args.map(str::to_owned);
+    Ok(args.chain(passed.iter().cloned()).collect())
 }
 
 pub struct ClaudeAdapter {
@@ -178,13 +257,20 @@ impl ClaudeAdapter {
                 let Some(id) = text(line, "/session_id") else {
                     return self.give_up("protocol_changed", "init without session_id", out);
                 };
-                if self.resume.as_deref().is_some_and(|wanted| wanted != id) {
-                    return self.give_up("resume_failed", "Claude opened another session", out);
-                }
-                if self.native_id.as_deref() != Some(id) {
-                    self.native_id = Some(id.into());
-                    let native_id = id.into();
-                    out.events.push(HarnessEvent::NativeBound { native_id });
+                match (&self.native_id, &self.resume) {
+                    (Some(bound), _) if bound == id => {}
+                    (Some(_), _) => {
+                        let detail = format!("it went on in another session, {id}");
+                        self.give_up("conversation_moved", &detail, out);
+                    }
+                    (None, Some(wanted)) if wanted != id => {
+                        self.give_up("resume_failed", "Claude opened another session", out);
+                    }
+                    (None, _) => {
+                        self.native_id = Some(id.into());
+                        let native_id = id.into();
+                        out.events.push(HarnessEvent::NativeBound { native_id });
+                    }
                 }
             }
             "status" => self.phase.compacting = line["status"] == "compacting",
@@ -469,6 +555,11 @@ impl StdioAdapter for ClaudeAdapter {
         let mut out = AdapterStep::default();
         let id = id.to_owned();
         if let Some(reason) = self.broken.clone() {
+            out.events.push(HarnessEvent::MessageFailed { id, reason });
+            return out;
+        }
+        if let Some(reason) = refuses_message(text) {
+            let reason = reason.to_owned();
             out.events.push(HarnessEvent::MessageFailed { id, reason });
             return out;
         }
