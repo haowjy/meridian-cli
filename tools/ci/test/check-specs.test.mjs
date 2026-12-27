@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { findDrift } from "../check-specs.mjs";
-import { computeSpecFingerprints } from "../lib/specs.mjs";
+import { computeSpecFingerprints, normalizeQuintSpec } from "../lib/specs.mjs";
 
 const files = {
   "src/a.rs": "impl State { fn apply(&self) { one() } fn other(&self) {} }",
@@ -36,4 +36,11 @@ test("a target or an import that isn't covered is an error", () => {
   const renamed = files["src/a.rs"].replace("apply", "applied");
   assert.deepEqual(drift({ "src/a.rs": renamed }), ["missing target symbol: src/a.rs#State::apply"]);
   assert.match(drift({}, { extraSpecs: [] })[0], /imports specs\/e\.qnt: add it to extraSpecs/);
+});
+
+test("escaped quotes inside Quint strings don't swallow text as comments", () => {
+  assert.equal(
+    normalizeQuintSpec('val s = "a \\"// not a comment\\"" // real comment\nval b = 1'),
+    'val s = "a \\"// not a comment\\"" val b = 1',
+  );
 });

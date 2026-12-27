@@ -57,9 +57,21 @@ function main(args) {
 
   /** The approval is what the manifest's last commit recorded, so the diff starts there. */
   function diffSinceApproval(spec, files) {
-    const approvedAt = git("log", "-1", "--format=%H", "--", spec.manifestPath).trim();
+    let approvedAt;
+    try {
+      approvedAt = git("log", "-1", "--format=%H", "--", spec.manifestPath).trim();
+    } catch {
+      return "";
+    }
     if (!approvedAt) return "";
-    const lines = git("diff", approvedAt, "--", ...files).trimEnd().split("\n");
+    let raw;
+    try {
+      raw = git("diff", approvedAt, "--", ...files).trimEnd();
+    } catch {
+      return "";
+    }
+    if (!raw) return "";
+    const lines = raw.split("\n");
     const more = lines.length - SHOWN_LINES;
     return [...lines.slice(0, SHOWN_LINES), ...(more > 0 ? [`... ${more} more lines`] : [])].join("\n");
   }
@@ -68,14 +80,20 @@ function main(args) {
   const read = diskReader(rootDir);
   for (const spec of discoverSpecs(rootDir)) {
     const files = [
-      ...new Set([spec.spec, ...spec.extraSpecs, ...spec.targets.map(({ file }) => file)]),
+      ...new Set([
+        spec.spec,
+        ...spec.extraSpecs,
+        ...(spec.tests ? [spec.tests.spec] : []),
+        ...spec.targets.map(({ file }) => file),
+      ]),
     ];
     const drift = findDrift(spec, read);
     if (drift.length) {
       process.exitCode = 1;
       console.error(`check-specs: ${spec.name} (${spec.manifestPath}) needs a new approval`);
       for (const line of drift) console.error(`  - ${line}`);
-      console.error(diffSinceApproval(spec, files));
+      const diff = diffSinceApproval(spec, files);
+      if (diff) console.error(diff);
       console.error(
         "Check that the model and the code still say the same, change what doesn't, then run:\n" +
           `  node tools/ci/spec-approve.mjs ${spec.name}`,

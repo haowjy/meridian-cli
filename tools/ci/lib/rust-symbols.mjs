@@ -190,7 +190,23 @@ const isTestOnly = (attribute) =>
 /** The tokens without what is compiled for tests only. */
 export function withoutTests(tokens) {
   const kept = [];
+  let depth = 0;
   for (let i = 0; i < tokens.length; ) {
+    if (tokens[i].text === "#" && tokens[i + 1]?.text === "!" && tokens[i + 2]?.text === "[") {
+      const end = groupEnd(tokens, i + 2);
+      if (isTestOnly(tokens.slice(i + 3, end - 1))) {
+        if (depth === 0) return [];
+        let j = end;
+        while (j < tokens.length && tokens[j].text !== "}") {
+          j = isOpen(tokens[j]) ? groupEnd(tokens, j) : j + 1;
+        }
+        i = j;
+        continue;
+      }
+      kept.push(...tokens.slice(i, end));
+      i = end;
+      continue;
+    }
     if (tokens[i].text === "#" && tokens[i + 1]?.text === "[") {
       if (skipPrefix(tokens, i).attributes.some(isTestOnly)) {
         i = readItem(tokens, i).end;
@@ -201,6 +217,8 @@ export function withoutTests(tokens) {
       i = end;
       continue;
     }
+    if (tokens[i].text === "{") depth += 1;
+    else if (tokens[i].text === "}") depth = Math.max(0, depth - 1);
     kept.push(tokens[i]);
     i += 1;
   }
@@ -375,6 +393,12 @@ function readPaths(tokens, at, prefix = []) {
   let i = tokens[at].text === "::" ? at + 1 : at;
   for (;;) {
     const token = tokens[i];
+    if (token?.text === "$") {
+      while (i < tokens.length && !/^[;,}]$/.test(tokens[i].text)) {
+        i = isOpen(tokens[i]) ? groupEnd(tokens, i) : i + 1;
+      }
+      return { paths: [], end: i };
+    }
     if (token?.text === "{") {
       const end = groupEnd(tokens, i);
       const paths = [];
@@ -441,7 +465,8 @@ export function pathsIn(tokens) {
     }
     if (kind === "ident" && tokens[i + 1]?.text === "::") {
       const before = tokens[i - 1]?.text;
-      const isTail = before === "." || (before === "::" && /[\w>)\]]$/.test(tokens[i - 2]?.text));
+      const isTail =
+        before === "." || before === "$" || (before === "::" && /[\w>)\]]$/.test(tokens[i - 2]?.text));
       let end = i + 1;
       const segments = [text.replace(/^r#/, "")];
       while (tokens[end]?.text === "::" && tokens[end + 1]?.kind === "ident") {

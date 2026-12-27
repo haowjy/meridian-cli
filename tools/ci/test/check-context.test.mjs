@@ -81,3 +81,15 @@ test("a guide that names a removed path or Rust name fails", (t) => {
     "crates/a/AGENTS.md:4: names Rust code that is gone: Kind::B",
   ]);
 });
+
+test("line-leading triple-backtick inline spans and CRLF setext headings are handled", (t) => {
+  const { root } = repository(t, {
+    "AGENTS.md": [
+      "```inline``` is a code span, not a fence.",
+      "[ok](specs/README.md#a-heading)",
+      "[gone](specs/GONE.md)",
+    ].join("\r\n"),
+    "specs/README.md": "A heading\r\n---\r\n",
+  });
+  assert.deepEqual(checkContext(root).problems, ["AGENTS.md:3: broken link: specs/GONE.md"]);
+});

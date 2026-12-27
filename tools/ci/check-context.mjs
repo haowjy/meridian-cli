@@ -28,10 +28,12 @@ const blank = (text) => text.replace(/[^\n]/g, " ");
 function prose(text) {
   let fence;
   return text
+    .replace(/\r\n?/g, "\n")
     .split("\n")
     .map((line) => {
       const marker = /^\s*(?:>\s*)*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (!fence && !marker) return line;
+      const opens = marker && !(marker[1][0] === "`" && marker[2].includes("`"));
+      if (!fence && !opens) return line;
       if (!fence) fence = marker[1];
       else if (marker?.[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
       return "";

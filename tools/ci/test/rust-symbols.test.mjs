@@ -110,3 +110,33 @@ test("groups, renames and imported names are written out", () => {
     ["std::io", "std::fs", "std::fs::File", "std::fs::rename"],
   );
 });
+
+test("inner #![cfg(test)] strips only its block or whole file, and macro metavars are skipped", () => {
+  const inner = `
+    mod tests {
+      #![allow(unused)]
+      #![cfg(test)]
+      use std::fs;
+      mod nested { use std::net; }
+    }
+    fn after() { tokio::spawn(); }`;
+  assert.deepEqual(
+    pathsIn(productionTokens(inner)).map(({ segments }) => segments.join("::")),
+    ["tokio::spawn"],
+  );
+  assert.deepEqual(pathsIn(productionTokens("#![cfg(test)]\nuse std::fs;")), []);
+
+  const macro = `
+    macro_rules! m {
+      ($x:ident) => {
+        use crate::$x;
+        use $crate::foo::bar;
+        use crate::{a, $x, b};
+        $crate::baz::qux();
+      };
+    }`;
+  assert.deepEqual(
+    pathsIn(productionTokens(macro)).map(({ segments }) => segments.join("::")),
+    ["crate::a", "crate::b"],
+  );
+});

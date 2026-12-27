@@ -270,7 +270,7 @@ export function readCrates(root, crates) {
   for (const crate of crates) {
     files.set(`${crate}/Cargo.toml`, readFileSync(resolve(root, crate, "Cargo.toml"), "utf8"));
     for (const name of readdirSync(resolve(root, crate, "src"), { recursive: true })) {
-      const file = path.join(crate, "src", name);
+      const file = path.join(crate, "src", name.replaceAll("\\", "/"));
       if (name.endsWith(".rs")) files.set(file, readFileSync(resolve(root, file), "utf8"));
     }
   }

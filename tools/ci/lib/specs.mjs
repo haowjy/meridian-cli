@@ -8,7 +8,7 @@ const QUINT_PACKAGE = "@informalsystems/quint@0.35.1";
 /** A model without its comments and layout. */
 export function normalizeQuintSpec(text) {
   return text
-    .replace(/("[^"]*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, string) => string ?? " ")
+    .replace(/("(?:\\[\s\S]|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_, string) => string ?? " ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -68,10 +68,13 @@ export const diskReader = (rootDir) => (file) => {
 };
 
 /** `QUINT_BIN`, else the `quint` on `PATH`, else the pinned release through npx. */
-export function quintCommand(env = process.env) {
+export function quintCommand(env = process.env, platform = process.platform) {
   if (env.QUINT_BIN) return [env.QUINT_BIN];
   const directories = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  if (directories.some((directory) => existsSync(path.join(directory, "quint")))) return ["quint"];
+  const bins = platform === "win32" ? ["quint.cmd", "quint.exe", "quint"] : ["quint"];
+  if (directories.some((directory) => bins.some((bin) => existsSync(path.join(directory, bin))))) {
+    return ["quint"];
+  }
   return ["npx", "--yes", QUINT_PACKAGE];
 }
 
@@ -81,6 +84,7 @@ function runQuint(args, rootDir) {
     cwd: rootDir,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
+    shell: process.platform === "win32",
   });
   if (done.error) throw done.error;
   if (done.status !== 0) {
