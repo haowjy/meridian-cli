@@ -467,7 +467,7 @@ command words (but before `mars`: `meridian --machine NAME mars list`), or name 
 it acts on as `NAME/ID`:
 
 ```bash
-meridian spawn list --global --machine jimyao-minibox
+meridian live --machine jimyao-minibox
 meridian session log jimyao-minibox/c2041 --limit 5
 meridian message jimyao-minibox/c2041 "the PR is up"
 meridian spawn --bg --prompt-file task.md --machine jimyao-minibox

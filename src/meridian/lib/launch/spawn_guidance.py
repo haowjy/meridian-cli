@@ -207,7 +207,10 @@ def build_capabilities_prompt(
 
     lines = ["# Meridian capabilities", ""]
     if policy.meridian_tool_name is None:
-        lines.append("Run Meridian commands in your shell, for example `meridian task-dir`.")
+        lines.append(
+            "Run Meridian commands in your shell, for example `meridian live` for the sessions "
+            "running in this project."
+        )
     else:
         tool = f"`{policy.meridian_tool_name}`"
         if policy.meridian_wait_in_shell:
@@ -223,7 +226,8 @@ def build_capabilities_prompt(
         else:
             lines.append(f"Run Meridian commands through the {tool} tool, not the shell.")
         lines.append(
-            'Pass the words after `meridian` as `args`, for example `["spawn","list"]`. '
+            'Pass the words after `meridian` as `args`, for example `["live"]` for the sessions '
+            'running in this project, or `["spawn","list"]` for recent spawns. '
             "Use absolute paths: the tool does not follow your shell's cwd."
         )
         if policy.meridian_tool_note is not None:

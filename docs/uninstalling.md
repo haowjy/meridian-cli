@@ -19,8 +19,8 @@ Touch only the Meridian pieces named here, never a harness's own config or sessi
 beyond the entries in steps 4 and 5. If MERIDIAN_HOME is set, it replaces ~/.meridian
 everywhere below. Steps 1 to 7 need the `meridian` command, so do them before step 8.
 
-1. Running work. Check that no Meridian session or spawn is running (`meridian spawn list`
-   in each project). Run `meridian machine list`; on each machine it names I may want to
+1. Running work. Check that no Meridian session or spawn is running (`meridian spawn list --global`
+   covers every project). Run `meridian machine list`; on each machine it names I may want to
    run this uninstall too. Run `meridian artifact list`, then `meridian artifact stop
    <slug>` for each serve: this also removes its `tailscale serve` or `tailscale funnel`
    path, which otherwise stays registered.

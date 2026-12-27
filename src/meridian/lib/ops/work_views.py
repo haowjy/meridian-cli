@@ -28,8 +28,8 @@ from meridian.lib.core.refs import is_project_id_form
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.machines.caller import command_for_reader, machine_label
 from meridian.lib.markdown.types import MarkdownText
-from meridian.lib.ops.live import PrimaryState, primary_status
 from meridian.lib.ops.runtime import ResolvedRoots, resolve_roots_for_read
+from meridian.lib.ops.spawn.display import PrimaryState, primary_status
 from meridian.lib.ops.spawn.models import SpawnIdle, SpawnListEntry, SpawnListOutput
 from meridian.lib.ops.spawn.owed import resolve_owed_finished_rows
 from meridian.lib.ops.work_membership import recorded_work_id
@@ -346,7 +346,7 @@ def _live_session(
     status = primary_status(entry, now)
     unread = _unread(project.roots.runtime_root, entry)
     return LiveSession(
-        chat_id=primary.chat_id,
+        chat_id=entry.chat_id,
         spawn_id=entry.spawn_id,
         agent=entry.agent,
         model=entry.model,
@@ -371,11 +371,11 @@ def _live_session(
         attach_command=attach_command(term, os.environ) if term is not None else None,
         message_command=(
             command_for_reader(
-                f'meridian message {primary.chat_id} "..."',
+                f'meridian message {entry.chat_id} "..."',
                 project=Path(project.ref.folder),
-                ref=primary.chat_id,
+                ref=entry.chat_id,
             )
-            if primary.chat_id and status.reachable
+            if entry.chat_id and status.reachable
             else None
         ),
     )

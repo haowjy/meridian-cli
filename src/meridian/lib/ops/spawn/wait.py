@@ -442,7 +442,7 @@ def spawn_wait_sync(
         payload.spawn_id is not None and payload.spawn_id.strip()
     )
     if not has_explicit_ids and resolved_context.spawn_id is None:
-        listing = command_for_reader("meridian spawn list", project=named_project())
+        listing = command_for_reader("meridian spawn list --view active", project=named_project())
         raise ValueError(
             "`meridian spawn wait` with no ID waits for the spawns the calling session started, "
             "and no session of this project is running this command. Name the spawns to wait "

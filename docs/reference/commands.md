@@ -69,7 +69,8 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn -a AGENT -p "task"` | Delegate work to a routed agent; detaches by default. `--prompt-file`, `--bg`, `--dry-run`, `-m`, `-f`, `--work`, `--task-dir`, `--desc` |
 | `meridian spawn --continue ID -p "more"` | Resume a spawn with new input; a prompt is required |
 | `meridian spawn --fork [REF]`, `--fork-fresh [REF]`, `--from [REF]` | Fork (identity kept or changeable) or start fresh with prior context, as for a primary |
-| `meridian spawn list` | Running and recently finished spawns |
+| `meridian live` | The current project's running primary sessions on this machine; `--global` for every project's, which is also what it lists outside a project. `--details`, `--machine NAME` ([See which sessions are live](../spawning.md#see-which-sessions-are-live)) |
+| `meridian spawn list` | Recent spawns of every status, running ones first |
 | `meridian spawn show ID` | One spawn's status and report |
 | `meridian spawn status ID` | Status summary; `--full` adds the report |
 | `meridian spawn wait [ID...]` | Block until the spawns finish; with no ID, wait for this session's running descendants |
@@ -86,10 +87,11 @@ Teaching: [Delegating work](../spawning.md). Statuses, references (`@latest`, `@
 | `meridian spawn report show ID` | One spawn's report |
 | `meridian spawn report search "query" [--spawn REF]` | Search all spawn reports, or one spawn's; inside a spawn with no `--spawn`, its own. `--spawn <machine>/<id>` runs on that machine |
 
-`spawn list` filters: `--view` (`active` default, `recent`, `all`, `running`, `completed`,
-`failed`, `cancelled`, `timed_out`), `--status`, `--failed`, `--model`, `--profile NAME`,
-`--primary`, `--work SLUG|current`, `--limit N` (default 20), `--all` (same as `--view all`, with
-a default limit of 5). `--global` lists the running sessions of every project on this machine, each
+`spawn list` filters: `--view` (`recent` default: every status, running spawns first; `active`,
+`all`, which is the same as `recent`, `running`, `completed`, `failed`, `cancelled`, `timed_out`),
+`--status`, `--failed`, `--model`, `--profile NAME`, `--primary`, `--work SLUG|current`, `--limit N`
+(default 20, counting running spawns too), `--all` (same as `--view all`). `--global` lists the
+running spawns of every project on this machine, each
 row with its `project_root`, `project_id` and `project_name`; it finds projects by their held
 lifetime lock and also opens the project of every ID issued in the last two minutes, has no
 default `--limit`, and takes no `--all`, `--status`, `--view`, `--failed` or `--work` (history is
@@ -147,7 +149,8 @@ change no count, fail-fast, observation or exit code.
 
 ### JSON fields
 
-`spawn list --json` and `spawn children --json` rows carry `desc` (the label: `--goal`, else
+`spawn list --json` and `spawn children --json` rows carry `chat_id` (the chat the spawn is in
+now), `desc` (the label: `--goal`, else
 `--desc`, else the prompt's first heading or line), `agent` (the profile), `work_id` (the
 spawn's chat's current work item, as `spawn show` reports it) and `idle`. A running primary's row
 (and `spawn show --json`) also carries `activity`:

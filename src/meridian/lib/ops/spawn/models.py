@@ -1,5 +1,6 @@
 import shlex
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
@@ -17,6 +18,7 @@ from meridian.lib.core.util import FormatContext
 from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
+from meridian.lib.ops.spawn.display import agent_label, duration_text, primary_status
 from meridian.lib.platform import get_home_path
 from meridian.lib.platform.mux import MuxTerminal
 from meridian.lib.state.spawn.model import RunBoundaryOutcome
@@ -611,6 +613,7 @@ class SpawnListInput(BaseModel):
     profile: str | None = None
     primary: bool = False
     work: str | None = None
+    # With no status named, spawns of every status (of the running ones, across projects).
     # ``None`` lists every row there is.
     limit: int | None = 20
     failed: bool = False
@@ -764,7 +767,6 @@ class PrimaryFacts(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    chat_id: str | None
     reachable: bool
     """A message to it would find a route: it runs and its control socket exists."""
     active_children: int
@@ -780,8 +782,9 @@ class SpawnListEntry(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     spawn_id: str
+    chat_id: str | None = None
+    """The chat it is in now, the one a message to it names."""
     status: str
-    status_display: str | None = None
     model: str
     agent: str | None = None
     desc: str | None = None
@@ -791,23 +794,11 @@ class SpawnListEntry(BaseModel):
     activity: str | None = None
     managed_backend: bool = False
     duration_secs: float | None
+    """Set once it finished; ``elapsed_secs`` also counts a running one, for tables."""
+    elapsed_secs: float | None = None
     cost_usd: float | None
     located: SpawnLocation | None = None
     primary: PrimaryFacts | None = None
-
-    def display_status(self) -> str:
-        shown = (self.status_display or "").strip()
-        if shown:
-            return shown
-        return self.status
-
-    def as_row(self) -> list[str]:
-        return [
-            self.spawn_id,
-            self.display_status(),
-            _truncate_cell(self.model, max_chars=18),
-            f"{self.duration_secs:.1f}s" if self.duration_secs is not None else "-",
-        ]
 
 
 def format_spawn_identity_table(entries: Sequence[SpawnListEntry], *, detailed: bool) -> str:
@@ -824,7 +815,7 @@ def format_spawn_identity_table(entries: Sequence[SpawnListEntry], *, detailed: 
             entry.spawn_id,
             entry.agent or "-",
             entry.model or "-",
-            entry.display_status(),
+            entry.status,
         ]
         if detailed:
             row.append(f"{entry.duration_secs:.1f}s" if entry.duration_secs is not None else "-")
@@ -834,6 +825,38 @@ def format_spawn_identity_table(entries: Sequence[SpawnListEntry], *, detailed: 
         return tabular(rows)
     # Narrow terminals lose duration, then model, before desc clips.
     return tabular(rows, free_text=(5,), drop=(4, 2), header=True)
+
+
+def _format_list_table(entries: Sequence[SpawnListEntry], *, show_project: bool) -> str:
+    from meridian.lib.core.formatting import tabular
+
+    now = datetime.now(UTC)
+    header = ["SPAWN", "CHAT", "AGENT", "WORK", "STATE", "DURATION", "DESC"]
+    if show_project:
+        header.insert(2, "PROJECT")
+    table = [header]
+    for entry in entries:
+        live = entry.primary is not None and is_active_spawn_status(entry.status)
+        row = [
+            entry.spawn_id,
+            entry.chat_id or "-",
+            agent_label(entry),
+            entry.work_id or "-",
+            primary_status(entry, now).words if live else entry.status,
+            duration_text(entry.elapsed_secs),
+            entry.desc or "-",
+        ]
+        if show_project:
+            row.insert(2, entry.located.project_name if entry.located else "-")
+        table.append(row)
+    column = {name: index for index, name in enumerate(header)}
+    # Narrow terminals lose DURATION, WORK, CHAT, then AGENT; AGENT, WORK and DESC clip.
+    return tabular(
+        table,
+        free_text=(column["AGENT"], column["WORK"], column["DESC"]),
+        drop=(column["DURATION"], column["WORK"], column["CHAT"], column["AGENT"]),
+        header=True,
+    )
 
 
 class SpawnListOutput(BaseModel):
@@ -852,6 +875,7 @@ class SpawnListOutput(BaseModel):
         for entry in self.spawns:
             payload_entry: dict[str, object] = {
                 "spawn_id": entry.spawn_id,
+                "chat_id": entry.chat_id,
                 "status": entry.status,
                 "agent": entry.agent,
                 "desc": entry.desc,
@@ -889,26 +913,7 @@ class SpawnListOutput(BaseModel):
         if self.text_view == "children":
             result = format_spawn_identity_table(self.spawns, detailed=True)
         else:
-            from meridian.lib.core.formatting import tabular
-
-            rows = [["spawn", "status", "model", "duration"]]
-            rows.extend(entry.as_row() for entry in self.spawns)
-            if self.show_project:
-                rows[0].append("project")
-                for row, entry in zip(rows[1:], self.spawns, strict=True):
-                    located = entry.located
-                    where = (located.project_root or located.project_id) if located else None
-                    row.append(where or "-")
-            rows[0].append("desc")
-            for row, entry in zip(rows[1:], self.spawns, strict=True):
-                row.append(entry.desc or "-")
-            # Narrow terminals lose duration, model, then project (--global) before desc clips.
-            result = tabular(
-                rows,
-                free_text=(len(rows[0]) - 1,),
-                drop=(3, 2, 4) if self.show_project else (3, 2),
-                header=True,
-            )
+            result = _format_list_table(self.spawns, show_project=self.show_project)
         if self.truncated and self.total_count is not None:
             result += (
                 f"\n({len(self.spawns)} of {self.total_count} shown — use --limit to see more)"

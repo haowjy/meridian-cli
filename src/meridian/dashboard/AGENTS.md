@@ -3,7 +3,7 @@
 `meridian dashboard` is replaced by the Rust rewrite, so keep it thin: a route validates its
 input, calls one `lib/ops/` function and sends that model. State rules (a work item's attention, display state, sort order, what a file read refuses)
 belong in `lib/ops/work_views.py` and `lib/ops/graph_view.py`, never in `static/*.js`. A
-live primary's state and its words come from `primary_status` in `lib/ops/live.py`, the function
+live primary's state and its words come from `primary_status` in `lib/ops/spawn/display.py`, the function
 `meridian live` prints from, so the page and the CLI can't disagree.
 
 It serves untrusted text (transcripts, reports, work files) to a browser. Keep:

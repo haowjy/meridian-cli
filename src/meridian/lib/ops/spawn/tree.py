@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from meridian.lib.bootstrap.services import RuntimeReadContext
 from meridian.lib.context.runtime import RuntimeContext
-from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
 from meridian.lib.core.util import FormatContext
@@ -20,6 +19,7 @@ from meridian.lib.ops.work_attachment import resolve_current_work_alias
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.spawn.model import SpawnRecord
 
+from .display import duration_text, elapsed_secs
 from .links import Branch, Group, SpawnLinks, group_spawns
 from .roots import resolve_caller_spawn_id, resolve_spawn_read_authority
 
@@ -103,19 +103,6 @@ class SpawnTreeOutput(BaseModel):
         return "\n".join(lines)
 
 
-def _duration_text(seconds: float | None) -> str:
-    if seconds is None:
-        return "-"
-    total = int(seconds)
-    hours, rest = divmod(total, 3600)
-    minutes, secs = divmod(rest, 60)
-    if hours:
-        return f"{hours}h{minutes:02d}m"
-    if minutes:
-        return f"{minutes}m{secs:02d}s"
-    return f"{secs}s"
-
-
 def _heading_line(node: SpawnTreeNode | None) -> str:
     if node is None:
         return "(no primary)"
@@ -138,7 +125,7 @@ def _tree_rows(
         node.agent or "-",
         node.model or "-",
         node.status,
-        _duration_text(node.duration_secs),
+        duration_text(node.duration_secs),
         "-" if skills is None else " ".join(f"+{name}" for name in skills),
         " ".join(marks),
         node.desc or "-",
@@ -168,17 +155,6 @@ def _requested_skills(runtime_root: Path, row: SpawnRecord) -> tuple[str, ...] |
         return None
 
 
-def _elapsed(row: SpawnRecord, now: datetime) -> float | None:
-    finished = row.total_usage.duration_secs
-    if finished is not None or not is_active_spawn_status(row.status):
-        return finished
-    try:
-        started = datetime.fromisoformat(row.started_at or "")
-    except ValueError:
-        return None
-    return max((now - started).total_seconds(), 0.0)
-
-
 def _node(
     runtime_root: Path,
     row: SpawnRecord,
@@ -195,7 +171,7 @@ def _node(
         agent=row.agent or None,
         model=row.model,
         status=row.status,
-        duration_secs=_elapsed(row, now),
+        duration_secs=elapsed_secs(row, now),
         launches=row.launch_number,
         requested_skills=None if primary else _requested_skills(runtime_root, row),
         skills=row.skills,

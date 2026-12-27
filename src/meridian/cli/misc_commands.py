@@ -174,12 +174,19 @@ def register_misc_commands(
                 help="Add each session's spawn, agent, harness, directory and attach command.",
             ),
         ] = False,
+        all_projects: Annotated[
+            bool,
+            Parameter(
+                name="--global",
+                help="List every project on this machine, not only the current one.",
+            ),
+        ] = False,
     ) -> None:
-        """Show the live primary sessions on this machine, in every project."""
+        """Show this project's live primary sessions, or every project's with --global."""
 
         from meridian.lib.ops.live import LiveInput, live_sync
 
-        emit(live_sync(LiveInput(details=details)))
+        emit(live_sync(LiveInput(details=details, all_projects=all_projects)))
 
     def dashboard_cmd(
         port: Annotated[

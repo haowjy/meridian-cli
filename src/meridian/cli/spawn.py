@@ -840,11 +840,11 @@ def _spawn_list(
         Parameter(
             name="--view",
             help=(
-                "Preset list view: active, recent (recent active spawns), "
-                "all, running, completed, failed, cancelled, timed_out. Default: active."
+                "Preset list view: recent (every status, running ones first), active, "
+                "all (same as recent), running, completed, failed, cancelled, timed_out."
             ),
         ),
-    ] = "active",
+    ] = "recent",
     all_spawns: Annotated[
         bool,
         Parameter(name="--all", help="Shortcut for --view all."),
@@ -884,7 +884,7 @@ def _spawn_list(
         Parameter(
             name="--global",
             help=(
-                "List running sessions in every project on this machine, with each row's "
+                "List running spawns in every project on this machine, with each row's "
                 "project. Takes no --all, --status, --view or --work."
             ),
         ),
@@ -894,14 +894,13 @@ def _spawn_list(
         raise ValueError("--limit must be at least 1")
     normalized_status: SpawnStatus | None = None
     normalized_statuses: tuple[SpawnStatus, ...] | None = None
-    normalized_view = view.strip().lower() if view.strip() else "active"
+    normalized_view = view.strip().lower() if view.strip() else "recent"
     if all_spawns:
         normalized_view = "all"
-        if limit is None:
-            limit = 5
-    view_map: dict[str, tuple[SpawnStatus, ...]] = {
+    # ``None`` lets ``--global`` pick its own default, the running ones; ``()`` asks for history.
+    view_map: dict[str, tuple[SpawnStatus, ...] | None] = {
+        "recent": None,
         "active": _ACTIVE_VIEW_STATUSES,
-        "recent": _ACTIVE_VIEW_STATUSES,
         "all": (),
         "running": (SpawnStatus.RUNNING,),
         "completed": (SpawnStatus.SUCCEEDED,),

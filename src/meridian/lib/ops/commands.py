@@ -376,7 +376,10 @@ OP_DECLARATIONS: tuple[OpDeclaration, ...] = (
     OpDeclaration(
         extension_id="meridian.spawn",
         command_id="list",
-        summary="List recent spawns (default: active). Filter by --view, --status, or --model.",
+        summary=(
+            "List recent spawns of every status, running ones first. "
+            "Filter by --view, --status, or --model."
+        ),
         handler="meridian.lib.ops.spawn.read:spawn_list_sync",
         input_type="meridian.lib.ops.spawn.models:SpawnListInput",
         output_type="meridian.lib.ops.spawn.models:SpawnListOutput",
