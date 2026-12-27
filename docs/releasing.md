@@ -7,11 +7,13 @@ without a stable label, the release defaults to a prerelease (RC).
 ## What you do
 
 1. Create/select your code directory (for example `git worktree add ../meridian-cli.worktrees/my-feature -b my-feature`), then start the work item with `meridian work start "my-feature" --task-dir ../meridian-cli.worktrees/my-feature` (or run `meridian work task-dir ../meridian-cli.worktrees/my-feature` after `work start`)
-2. Open a PR using the PR template
+2. Open a PR using the PR template, with every section filled in. Check the body with
+   `cargo xtask check-pr-body pr-body.md` before you open the PR (`--base <branch>` when it
+   isn't into `main`); with no file it checks the branch's open PR. CI runs the same check.
 3. Write the changelog entry in the PR body's `## Changelog` section (the
    template's first section). The section needs the `## Changelog` heading plus
-   the `### ...` blocks; a bare block list is not a notes file. Check it with
-   `python3 scripts/changelog-notes.py validate --notes-file pr-body.md`. CI
+   the `### ...` blocks; a bare block list is not a notes file.
+   `check-pr-body` checks it too, with `scripts/changelog-notes.py`. CI
    validates it whenever the body or branch changes and dry-runs the release
    renderer; the release job renders it. Do not edit `CHANGELOG.md` — no PR does.
 4. Set one release label. The bump tracks breakage, not size: a change that
@@ -114,7 +116,13 @@ JSON output field.
 
 ## What CI does
 
-On ready-for-review pull requests, `.github/workflows/pr-body.yml` validates the
+On every pull request, the `template` job in `.github/workflows/pr-body.yml` checks the body
+against the PR template with `cargo xtask check-pr-body` whenever the body or branch changes. It
+fails when a section is missing or unfilled, a Changes row is incomplete, a PR into `main` names no
+spawns (or `Spawns: none — <reason>`), or a Quint model approved again has no
+`Spec <name>: <why it still holds>` line. On a draft it prints the problems and passes.
+
+On ready-for-review pull requests, the `changelog-section` job validates the
 `## Changelog` section whenever the body or branch changes and fails when it is
 missing or malformed. Drafts are skipped. The same step compares the branch's
 `CHANGELOG.md` with the base branch's and `main`'s copies and fails when the PR adds content

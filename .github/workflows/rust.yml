@@ -12,6 +12,8 @@ on:
       - xtask/**
       - .cargo/config.toml
       - AGENTS.md
+      - .github/PULL_REQUEST_TEMPLATE.md
+      - scripts/changelog-notes.py
       - .context/**
       - .github/workflows/rust.yml
   workflow_dispatch:

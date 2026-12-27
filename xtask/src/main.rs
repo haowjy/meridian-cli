@@ -1,10 +1,13 @@
-//! The checks that hold the Rust crates, their guides and their models together.
+//! The checks that hold the Rust crates, their guides and their models together, and pull
+//! requests to their template.
 
 mod check_context;
 mod check_layers;
+mod check_pr_body;
 mod check_specs;
 mod json;
 mod layers;
+mod markdown;
 mod repo;
 mod rust_symbols;
 mod sha256;
@@ -15,7 +18,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
-  check                               check-layers, check-context and check-specs
+  check                               check-layers, check-context, check-specs and check-pr-body
   check-layers [--edges]              the crates' dependencies, purity and module layers
                                       (xtask/src/layers.rs); --edges prints the module graph
   check-context [--base <ref>]        the guides' links, and names the branch removed since
@@ -23,6 +26,10 @@ usage: cargo xtask <command>
   check-specs [--all] [--verify]      the Quint models against the code they describe; runs those
                                       the branch touches, or --all; --verify adds Apalache, which
                                       takes minutes and needs Java
+  check-pr-body [<file> | -] [--base <branch>] [--head <ref>] [--draft]
+                                      a PR body against .github/PULL_REQUEST_TEMPLATE.md: a file,
+                                      standard input (-), or the branch's open PR; the base is that
+                                      PR's, or main; problems in a draft don't fail
   spec-approve <name> [--no-verify]   record that a model and its code were compared as they are now
 ";
 
@@ -59,8 +66,13 @@ fn run(root: &Path, args: &[&str]) -> Option<u8> {
     let only = |known: &[&str]| options.iter().all(|it| known.contains(it));
     let outcome = match (*command, options) {
         ("check", []) => {
-            let checks: [&[&str]; 3] = [&["check-layers"], &["check-context"], &["check-specs"]];
-            return checks.iter().filter_map(|check| run(root, check)).max();
+            let checks = [
+                "check-layers",
+                "check-context",
+                "check-specs",
+                "check-pr-body",
+            ];
+            return checks.iter().filter_map(|it| run(root, &[it])).max();
         }
         ("check-layers", _) if only(&["--edges"]) => check_layers::run(root, has("--edges")),
         ("check-context", []) => check_context::run(root, None),
@@ -68,6 +80,7 @@ fn run(root: &Path, args: &[&str]) -> Option<u8> {
         ("check-specs", _) if only(&["--all", "--verify"]) => {
             check_specs::run(root, has("--all"), has("--verify"))
         }
+        ("check-pr-body", _) => check_pr_body::run(root, &check_pr_body::Options::parse(options)?),
         ("spec-approve", [name] | [name, "--no-verify"] | ["--no-verify", name])
             if !name.starts_with('-') =>
         {

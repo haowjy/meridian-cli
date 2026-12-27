@@ -34,6 +34,40 @@ jobs:
             exit 1
           fi
 
+  # Runs on drafts too, where it reports the problems without failing.
+  template:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The check looks for specs approved again since the branch left its base.
+          fetch-depth: 0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the body against the template
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pr_file="${RUNNER_TEMP}/pr.json"
+          body_file="${RUNNER_TEMP}/pr-body.md"
+          gh pr view "${PR_URL}" --json body,isDraft > "${pr_file}"
+          jq -r .body "${pr_file}" > "${body_file}"
+          draft=()
+          if jq -e .isDraft "${pr_file}" > /dev/null; then
+            draft=(--draft)
+          fi
+          cargo xtask check-pr-body "${body_file}" --base "${BASE_REF}" --head "${HEAD_SHA}" "${draft[@]}"
+
   changelog-section:
     if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
