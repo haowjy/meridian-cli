@@ -25,8 +25,8 @@ const MOVES: [&str; 6] = [
     "/branch",
 ];
 
-/// What Meridian's hook adds to a call of its own MCP tool.
-pub(crate) const STAMP: &str = "_meridian_session_id";
+/// Where Claude keeps its settings and sessions, instead of `~/.claude`.
+pub(crate) const CONFIG_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 
 /// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
@@ -95,6 +95,12 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
         args.push("--strict-mcp-config".into());
     }
     args
+}
+
+pub(crate) fn refuses_message(text: &str) -> Option<&'static str> {
+    let command = text.split_whitespace().next()?;
+    let moves = MOVES.contains(&command);
+    moves.then_some("a headless spawn cannot move to another conversation")
 }
 
 /// The hooks that tell Meridian which conversation is on the screen, and which one a call of its tool
@@ -552,9 +558,8 @@ impl StdioAdapter for ClaudeAdapter {
             out.events.push(HarnessEvent::MessageFailed { id, reason });
             return out;
         }
-        let command = text.split_whitespace().next();
-        if command.is_some_and(|command| MOVES.contains(&command)) {
-            let reason = "a headless spawn cannot move to another conversation".to_owned();
+        if let Some(reason) = refuses_message(text) {
+            let reason = reason.to_owned();
             out.events.push(HarnessEvent::MessageFailed { id, reason });
             return out;
         }

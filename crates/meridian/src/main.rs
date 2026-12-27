@@ -155,6 +155,7 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
         model,
         cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
         terminal: chat::terminal(),
+        begin_again: false,
         env: Vec::new(),
     })
 }

@@ -72,7 +72,7 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     drop(stdin);
     let ended = home.end("c1");
     assert_eq!((ended.exit_code, ended.exit_signal), (None, None));
-    assert_eq!(ended.status, Status::Failed, "nobody knows how it went");
+    assert_eq!(ended.status, Status::Ok, "nobody knows how it went");
 }
 
 #[test]
@@ -167,16 +167,8 @@ impl Chat {
     }
 }
 
-const SPAWN: [&str; 8] = [
-    "spawn",
-    "--bg",
-    "--harness",
-    "fake",
-    "--program",
-    env!("CARGO_BIN_EXE_fake_agent"),
-    "--prompt",
-    "hello",
-];
+/// Without a `--program`, which the tool refuses.
+const SPAWN: [&str; 6] = ["spawn", "--bg", "--harness", "fake", "--prompt", "hello"];
 
 fn native_id(home: &Home, handle: &str) -> String {
     home.show(handle).native_id.unwrap()
@@ -219,7 +211,7 @@ fn a_call_acts_as_the_conversation_it_comes_from() {
 }
 
 #[test]
-fn a_call_of_the_tool_is_known_by_what_the_hook_wrote_into_it() {
+fn a_call_of_the_tool_is_known_by_what_the_hook_said_of_it() {
     let home = Home::new();
     let mut chat = Chat::start(&home, &CLAUDE);
     let a = native_id(&home, "c1");
@@ -238,11 +230,13 @@ fn a_call_of_the_tool_is_known_by_what_the_hook_wrote_into_it() {
     chat.go_to("session-b");
     assert_eq!(chat.tool("tool", &SPAWN), ("p2".to_owned(), true));
     assert_eq!(parent("p2"), "c2");
+    // Its person takes long to allow a call.
+    chat.enter(&format!("hook {}", json!({ "args": SPAWN })));
+    assert_eq!(chat.line(), "announced");
+    chat.go_to(&a);
     home.kill_daemon();
-    let args = json!({ "args": SPAWN, "_meridian_session_id": a });
-    chat.enter(&format!("bare-tool {args}"));
-    assert_eq!(chat.tool_answer(), ("p3".to_owned(), true));
-    assert_eq!(parent("p3"), "c1");
+    assert_eq!(chat.tool("bare-tool", &SPAWN), ("p3".to_owned(), true));
+    assert_eq!(parent("p3"), "c2");
 
     let (refused, done) = chat.tool("bare-tool", &SPAWN);
     assert!(!done && refused.contains("hook did not run"), "{refused}");
@@ -285,11 +279,13 @@ fn only_the_tui_itself_says_where_it_is() {
         let origin = Origin {
             claim: Claim::Token(token.to_owned()),
             conversations: Vec::new(),
+            tool_use_id: None,
             from_mcp,
         };
         let request = ClientRequest::ReportConversation {
             native_id: "session-x".to_owned(),
             shown: true,
+            tool_use_id: None,
         };
         match home.ask_as(origin, None, request) {
             ClientResponse::Error { message } => message,
@@ -612,6 +608,7 @@ mod unix {
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
     use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     /// A terminal and the shell that leads it.
     struct Terminal {
@@ -748,10 +745,14 @@ mod unix {
         pid.unwrap_or_else(|| panic!("no PID in {line:?}"))
     }
 
-    fn parent(pid: u32) -> u32 {
+    fn ps(pid: u32, column: &str) -> String {
         let mut ps = Command::new("ps");
-        ps.args(["-o", "ppid=", "-p", &pid.to_string()]);
-        text(&ps.output().unwrap().stdout).parse().unwrap()
+        ps.args(["-o", &format!("{column}="), "-p", &pid.to_string()]);
+        text(&ps.output().unwrap().stdout)
+    }
+
+    fn parent(pid: u32) -> u32 {
+        ps(pid, "ppid").parse().unwrap()
     }
 
     #[test]
@@ -787,8 +788,11 @@ mod unix {
         terminal.wait_for("window: 101x33");
 
         terminal.press("\x1a");
-        // The shell has the terminal again only once both are stopped.
+        // That is about `meridian-next` alone. A TUI that still runs would read the next line.
         terminal.wait_for("Stopped");
+        while !ps(tui, "stat").starts_with('T') {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         terminal.enter("echo shell-$((40 + 2))");
         terminal.wait_for("shell-42");
         assert!(!home.show("c1").ended);

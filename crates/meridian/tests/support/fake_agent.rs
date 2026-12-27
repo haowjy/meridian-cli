@@ -13,8 +13,9 @@
 //! Given `--settings` and `--mcp-config`, it runs their hooks and their MCP server as Claude does, and
 //! prints what comes of each as one line of JSON. `move ID` goes to another conversation. `cli [...]` runs
 //! Meridian with these arguments as a shell command of the present one, and `cli-as ID [...]` as one that
-//! began in an earlier one. `tool {...}` calls the `meridian` tool with this input, `bare-tool {...}` does so
-//! as if the hook had failed, and `mcp {...}` sends the server this whole request.
+//! began in an earlier one. `tool {...}` calls the `meridian` tool with this input. `hook {...}` is only its
+//! first half, before Claude asks its person, and `bare-tool {...}` the second, which alone is as if the hook had
+//! failed. `mcp {...}` sends the server this whole request.
 //!
 //! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`).
 
@@ -256,12 +257,14 @@ impl Claude {
                 self.run(session, args);
             }
             "tool" => {
-                let input: Value = serde_json::from_str(rest).expect("JSON");
-                let answer = self.hook("PreToolUse", json!({ "tool_input": input }));
-                let updated = answer.map(|mut it| it["hookSpecificOutput"]["updatedInput"].take());
-                self.call(updated.unwrap_or(input));
+                self.announce(rest);
+                self.call(rest);
             }
-            "bare-tool" => self.call(serde_json::from_str(rest).expect("JSON")),
+            "hook" => {
+                self.announce(rest);
+                show("announced");
+            }
+            "bare-tool" => self.call(rest),
             "mcp" => self.send(rest),
             _ => return false,
         }
@@ -277,9 +280,19 @@ impl Claude {
         show(&json!({ "ran": text.trim(), "code": output.status.code() }).to_string());
     }
 
-    fn call(&mut self, input: Value) {
+    /// The next call's hook, whose every answer would change what Claude does with the call.
+    fn announce(&self, input: &str) {
+        let input: Value = serde_json::from_str(input).expect("JSON");
+        let id = format!("toolu_{}", self.calls + 1);
+        let payload = json!({ "tool_input": input, "tool_use_id": id });
+        assert_eq!(self.hook("PreToolUse", payload), None);
+    }
+
+    fn call(&mut self, input: &str) {
         self.calls += 1;
-        let params = json!({ "name": "meridian", "arguments": input });
+        let input: Value = serde_json::from_str(input).expect("JSON");
+        let meta = json!({ "claudecode/toolUseId": format!("toolu_{}", self.calls) });
+        let params = json!({ "name": "meridian", "arguments": input, "_meta": meta });
         let (id, method) = (self.calls, "tools/call");
         let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         self.send(&request.to_string());

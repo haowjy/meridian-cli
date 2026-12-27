@@ -4,10 +4,10 @@
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
 use meridian::ignore_interrupts;
-use meridian::limits::child_environment;
+use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment};
 use meridian::transport::Home;
 use meridian::wire::{ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, TerminalInfo};
-use meridian_engine::adapter::capabilities;
+use meridian_engine::adapter::{capabilities, is_session_saved};
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
@@ -23,9 +23,15 @@ pub async fn chat(
     env: Vec<(String, String)>,
 ) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
-    let harness = match (&request.resume, request.harness) {
-        (Some(handle), _) => Some(client.show(handle, None).await?.harness),
-        (None, harness) => harness,
+    let harness = match &request.resume {
+        Some(handle) => {
+            let state = client.show(handle, None).await?;
+            if let Some(native_id) = &state.native_id {
+                request.begin_again = !is_session_saved(state.harness, native_id)?;
+            }
+            Some(state.harness)
+        }
+        None => request.harness,
     };
     if harness.is_some_and(|harness| capabilities(harness).tui_has_server) {
         // What the agent runs is the server's, which the daemon starts.
@@ -66,9 +72,12 @@ pub async fn chat(
     let _ = client.ask(started).await;
     let exit = cli.wait().map_err(io::Error::other)?;
     ignore_interrupts(false)?;
-    let _ = client.ask(exited(exit.code, exit.signal)).await;
+    let shown = match client.ask(exited(exit.code, exit.signal)).await {
+        Ok(ClientResponse::ChatExited { shown_handle }) => shown_handle,
+        _ => handle.clone(),
+    };
     if io::stdout().is_terminal() {
-        eprintln!("\n{}", how_to_continue(&handle));
+        eprintln!("\n{}", how_to_continue(&shown));
     }
     let code = exit.code.or(exit.signal.map(|signal| 128 + signal));
     // Windows has codes that don't fit.
@@ -79,6 +88,8 @@ pub async fn chat(
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {
     let mut env = child_environment(env, &home.root, &home.launchers(), launch.token)?;
     env.retain(|(name, _)| !launch.env_remove.contains(name));
+    let secret = launch.proxy_secret.into_iter();
+    env.extend(secret.map(|secret| (PROXY_SECRET_VARIABLE.to_owned(), secret)));
     let env = env.into_iter();
     Ok(AttemptSpec {
         attempt_id: launch.attempt_id,

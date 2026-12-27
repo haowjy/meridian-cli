@@ -2,22 +2,24 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::process::{Start, server_ended, tui_attempt};
+use super::index::ToolCall;
+use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::room::Room;
 use super::state::{
     Conversation, Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server,
+    server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread, write_whole};
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
+use crate::limits::{Caller, Claim, Origin, PROXY_SECRET_VARIABLE, refused};
 use crate::platform::{ServerStream, client_pid};
 use crate::transport::{Connection, error, hash, random_uuid};
 use crate::wire::{
     Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
-    CommandKind, Cursor, SpawnRequest, Status, ThreadState, WaitEnd,
+    CommandKind, Cursor, SpawnRequest, Status, ThreadState, WaitEnd, now_ms,
 };
 use meridian_engine::adapter::{
-    HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui,
+    HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui, refuses_message,
 };
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{AttemptFile, LaunchMode, is_child_of, read_attempt};
@@ -99,9 +101,16 @@ impl Daemon {
         mut connection: Connection<ServerStream>,
         hello: ClientHello,
     ) -> io::Result<()> {
-        if let ClientRequest::ReportConversation { native_id, shown } = hello.request {
+        if let ClientRequest::ReportConversation {
+            native_id,
+            shown,
+            tool_use_id,
+        } = hello.request
+        {
             let reporter = client_pid(connection.stream())?;
-            let response = self.report_conversation(&hello.origin, reporter, native_id, shown);
+            let tool_use_id = tool_use_id.as_deref();
+            let response =
+                self.report_conversation(&hello.origin, reporter, native_id, shown, tool_use_id);
             let response = response.unwrap_or_else(|error| refusal(&error));
             return connection.send(&response).await;
         }
@@ -184,9 +193,9 @@ impl Daemon {
             )),
             Claim::Owner => Ok(Caller::owner()),
             Claim::Python(session) => Ok(Caller::python(session.clone())),
-            Claim::Token(token) => self.holder(token, &origin.conversations),
+            Claim::Token(token) => self.holder(token, Some(origin)),
             // What names a conversation there names the Python session's own.
-            Claim::PythonWithin { token, session } => self.holder(token, &[])?.within(session),
+            Claim::PythonWithin { token, session } => self.holder(token, None)?.within(session),
         }
     }
 
@@ -202,8 +211,8 @@ impl Daemon {
     }
 
     /// Who calls from the process that a token was given to. The process sets the limits, whichever of its
-    /// conversations the call is from.
-    fn holder(&self, token: &str, conversations: &[(HarnessKind, String)]) -> io::Result<Caller> {
+    /// conversations the call is from. Without an `origin` to tell that, the process's own thread calls.
+    fn holder(&self, token: &str, origin: Option<&Origin>) -> io::Result<Caller> {
         let (thread, proc_num) = self.token_process(token)?;
         let thread = thread.borrow();
         let process = thread.state.running_process(proc_num);
@@ -213,10 +222,24 @@ impl Daemon {
         if process.cancelling {
             return Err(refused("this session was cancelled"));
         }
-        let named = conversations
-            .iter()
-            .find(|(kind, _)| *kind == recipe.harness);
-        let named = named.map(|(_, id)| id);
+        let caller = |name| Caller {
+            name,
+            limits: Some(recipe.limits.clone()),
+        };
+        let Some(origin) = origin else {
+            return Ok(caller(thread.handle.clone()));
+        };
+        let mut named = origin.conversations.iter();
+        let named = named.find(|(kind, _)| *kind == recipe.harness);
+        let named = match (named, &origin.tool_use_id) {
+            (Some((_, id)), _) => Some(id.clone()),
+            (None, Some(id)) => self.index.tool_call(&ToolCall {
+                handle: &thread.handle,
+                proc_num,
+                id,
+            })?,
+            (None, None) => None,
+        };
         let not_held = |id: &str| {
             let why = match process.has_server() {
                 true => "it is a side conversation or a subagent's, or another program's inside it",
@@ -231,10 +254,10 @@ impl Daemon {
         };
         let name = match (recipe.mode, named) {
             (LaunchMode::Contained, None) => thread.handle.clone(),
-            (LaunchMode::Contained, Some(id)) if thread.state.native_id.as_ref() == Some(id) => {
+            (LaunchMode::Contained, Some(id)) if thread.state.native_id.as_ref() == Some(&id) => {
                 thread.handle.clone()
             }
-            (LaunchMode::Contained, Some(id)) => return Err(not_held(id)),
+            (LaunchMode::Contained, Some(id)) => return Err(not_held(&id)),
             (LaunchMode::NativeTui, None) => {
                 return Err(refused(
                     "nothing says which conversation this call comes from: Meridian's hook did not \
@@ -242,14 +265,11 @@ impl Daemon {
                 ));
             }
             (LaunchMode::NativeTui, Some(id)) => {
-                let held = process.held.iter().find(|it| it.native_id == *id);
-                held.ok_or_else(|| not_held(id))?.thread.clone()
+                let held = process.held.iter().find(|it| it.native_id == id);
+                held.ok_or_else(|| not_held(&id))?.thread.clone()
             }
         };
-        Ok(Caller {
-            name,
-            limits: Some(recipe.limits.clone()),
-        })
+        Ok(caller(name))
     }
 
     /// A call may be here before what its process's log says of its conversation, which is on disk by then.
@@ -297,6 +317,7 @@ impl Daemon {
         reporter: u32,
         native_id: String,
         shown: bool,
+        tool_use_id: Option<&str>,
     ) -> io::Result<ClientResponse> {
         if origin.from_mcp {
             return Err(refused(
@@ -322,7 +343,8 @@ impl Daemon {
         };
         if !is_from_tui {
             return Err(refused(
-                "this report doesn't come from the chat's own TUI, but from a program inside it",
+                "this report doesn't come from the chat's own TUI, but from a program inside it. If the \
+                 chat was started through a wrapper script, that has to `exec` the harness",
             ));
         }
         let visited = self.visit(&thread.borrow(), proc_num, &native_id, shown);
@@ -331,6 +353,14 @@ impl Daemon {
             thread.borrow_mut().record_of(proc_num, facts)?;
         }
         let own = thread.borrow().handle.clone();
+        if let Some(id) = tool_use_id {
+            let call = ToolCall {
+                handle: &own,
+                proc_num,
+                id,
+            };
+            self.index.add_tool_call(&call, &native_id, now_ms())?;
+        }
         Ok(ClientResponse::ConversationReported {
             handle,
             conflicted_with: self.conflicts(&own),
@@ -579,10 +609,11 @@ impl Daemon {
                 }
                 (state.status, state.ended) = (Status::Running, false);
                 (state.exit_code, state.exit_signal) = (None, None);
-            } else if let Some(process) = thread.state.running().last() {
+            } else if thread.state.process.ended.is_none() {
                 (state.status, state.reason, state.ended) = (Status::Ok, None, true);
                 (state.exit_code, state.exit_signal) = (None, None);
-                state.moved_to = process.shown.as_ref().map(|it| it.thread.clone());
+                let shown = thread.state.process.shown.as_ref();
+                state.moved_to = shown.map(|it| it.thread.clone());
             }
         }
         Ok(Box::new(state))
@@ -673,6 +704,7 @@ impl Daemon {
 
     fn spawn(self: &Rc<Self>, asked: &Asked, request: SpawnRequest) -> io::Result<ClientResponse> {
         let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
+        must_be_takeable(harness, &request.prompt)?;
         let (cwd, limits) = asked.caller.child_limits(&request.cwd)?;
         let system_prompt = request.system_prompt.map(|text| self.keep_input(&text));
         let thread = self.next_thread(super::PROJECT, 'p');
@@ -733,7 +765,7 @@ impl Daemon {
     ) -> io::Result<ChatLaunch> {
         let mut created = None;
         let (native_id, mut recipe) = match &request.resume {
-            Some(handle) => self.continued_chat(asked, handle)?,
+            Some(handle) => self.continued_chat(asked, handle, request.begin_again)?,
             None => {
                 let (cwd, limits) = asked.caller.chat_limits(&request.cwd)?;
                 created = Some(limits.clone());
@@ -777,6 +809,7 @@ impl Daemon {
             attempt_id: tui_attempt_id,
             record_path,
             token: String::new(),
+            proxy_secret: None,
             program: recipe.program.clone().unwrap_or(plan.program),
             args: plan.args,
             env_remove: plan.env_remove,
@@ -841,7 +874,7 @@ impl Daemon {
         plan.map_err(invalid)
     }
 
-    /// Add what isn't kept on disk: the token, and where the server behind the TUI listens, once it does.
+    /// Add what isn't kept on disk: the secrets, and where the server behind the TUI listens, once it does.
     async fn complete(&self, mut launch: ChatLaunch) -> io::Result<ClientResponse> {
         let thread = self.thread(&launch.handle)?;
         let changed = thread.borrow().changed.clone();
@@ -860,15 +893,19 @@ impl Daemon {
                 }
                 match &process.server {
                     None => {}
-                    Some(Server::Ended(error)) => return Err(invalid(server_ended(error))),
+                    Some(Server::Ended(error)) => {
+                        return Err(invalid(server_ended(SERVER_ENDED, error.as_deref())));
+                    }
                     Some(Server::Ready(url)) => {
                         let recipe = process.recipe.as_ref().ok_or_else(ended)?;
                         let server = TuiServer {
                             url,
-                            secret_variable: TOKEN_VARIABLE,
+                            secret_variable: PROXY_SECRET_VARIABLE,
                         };
                         let native_id = recipe.resume.as_deref();
                         launch.args = self.plan_chat(recipe, native_id, Some(server))?.args;
+                        let secret = self.key.proxy_secret(&launch.handle, launch.proc_num);
+                        launch.proxy_secret = Some(secret);
                         break;
                     }
                 }
@@ -879,8 +916,14 @@ impl Daemon {
         Ok(ClientResponse::ChatLaunch(launch))
     }
 
-    /// The native session of an ended chat, and how to go on with it.
-    fn continued_chat(&self, asked: &Asked, handle: &str) -> io::Result<(Option<String>, Recipe)> {
+    /// The native session of an ended chat, and how to go on with it. `begin_again` when the harness has no
+    /// such session yet.
+    fn continued_chat(
+        &self,
+        asked: &Asked,
+        handle: &str,
+        begin_again: bool,
+    ) -> io::Result<(Option<String>, Recipe)> {
         let thread = self.thread(handle)?;
         let thread = thread.borrow();
         let state = &thread.state;
@@ -894,13 +937,9 @@ impl Daemon {
         self.must_be_free(handle)?;
         // Absent when its TUI never got as far as one, where the harness names it.
         let native_id = state.native_id.clone();
-        // One whose CLI never ran hasn't begun its session yet.
-        let never_ran = state.process.ended.as_ref();
-        let never_ran = never_ran.is_some_and(|end| end.error.is_some());
-        let has_begun = recipe.resume.is_some() || !never_ran;
         let mut recipe = recipe.clone();
         (recipe.cwd, recipe.limits) = asked.caller.waking_limits(granted, &recipe.cwd, false)?;
-        recipe.resume = native_id.clone().filter(|_| has_begun);
+        recipe.resume = native_id.clone().filter(|_| !begin_again);
         Ok((native_id, recipe))
     }
 
@@ -913,11 +952,23 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
         let changed = thread.borrow().changed.clone();
-        {
+        // Where its server says what it shows, all of that is in the log by now.
+        if let Err(error) = self.read_out(&thread).await {
+            eprintln!("can't take in what {handle} did: {error}");
+        }
+        let shown_handle = {
             let mut thread = thread.borrow_mut();
-            let process = thread.state.running_process(proc_num);
-            // It may come after the end, when no daemon ran for a while, or a second time.
-            if process.is_some_and(|it| it.is_tui() && it.exit.is_none()) {
+            let last = Some(&thread.state.process).filter(|it| it.proc_num == proc_num);
+            let process = thread.state.running_process(proc_num).or(last);
+            let process = process.filter(|it| it.is_tui());
+            let shown = process.and_then(|it| it.shown.as_ref());
+            let shown_handle = shown.map_or(handle, |it| &it.thread).to_owned();
+            // It may come a second time, or after the end, when no daemon ran for a while or it was slow.
+            let is_news = match (code, signal) {
+                (None, None) => process.is_some_and(|it| it.exit.is_none() && it.ended.is_none()),
+                _ => process.is_some_and(|it| !it.is_exit_known()),
+            };
+            if is_news {
                 let event = HarnessEvent::HarnessExited {
                     code,
                     signal,
@@ -926,12 +977,13 @@ impl Daemon {
                 };
                 thread.record_of(proc_num, vec![Fact::Log { event }])?;
             }
-        }
+            shown_handle
+        };
         // So that whoever saw the chat's command end can continue it at once.
         loop {
             let change = changed.notified();
             if thread.borrow().state.running_process(proc_num).is_none() {
-                return Ok(ClientResponse::Done);
+                return Ok(ClientResponse::ChatExited { shown_handle });
             }
             change.await;
         }
@@ -953,6 +1005,9 @@ impl Daemon {
                 "{handle} is a person's chat, which takes no messages yet. They continue it with \
                  `meridian-next --continue {handle}`"
             )));
+        }
+        if let Some(recipe) = &thread.borrow().state.process.recipe {
+            must_be_takeable(recipe.harness, &request.prompt)?;
         }
         let changed = thread.borrow().changed.clone();
         loop {
@@ -1316,6 +1371,11 @@ fn summary(thread: &Thread) -> (Option<String>, Status, bool) {
     let latest = thread.state.assignments.last();
     let ended = thread.state.process.ended.is_some();
     (latest.map(|it| it.id.clone()), thread.status(latest), ended)
+}
+
+/// Asked before anything is journaled: a message the CLI refuses fails the assignment it joins.
+fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
+    refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
 }
 
 fn may_control(caller: &Caller, thread: &Shared) -> io::Result<()> {

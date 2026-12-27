@@ -2,13 +2,13 @@
 //! tells of the TUI's conversations is in the log before the TUI hears of it.
 
 use super::{Complaint, Event, Log, connect, environment, read_lines};
-use crate::limits::TOKEN_VARIABLE;
-use crate::transport::{HOME_VARIABLE, error, hash};
-use crate::wire::{CommandKind, LogEvent, ShimCommand, ShimLaunch};
+use crate::transport::{error, hash};
+use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch};
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::{Conversations, TuiLink, plan_tui_server, tui_server_port};
 use meridian_engine::{
-    AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, start_cli,
+    ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
+    start_cli,
 };
 use std::cell::RefCell;
 use std::ffi::OsString;
@@ -30,17 +30,13 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{accept_hdr_async_with_config, client_async_with_config};
 
-/// What Meridian's MCP server needs, so that it finds this home and can start a daemon for it.
-const MCP_VARIABLES: [&str; 4] = [
-    TOKEN_VARIABLE,
-    HOME_VARIABLE,
-    "XDG_RUNTIME_DIR",
-    "DBUS_SESSION_BUS_ADDRESS",
-];
+/// How long the server has to say where it listens. With the time it then gets to end, that is less than the
+/// daemon waits for it, which couldn't say what it printed instead.
+const LISTEN_LIMIT: Duration = Duration::from_secs(20);
 
 /// Until the daemon says that the TUI has ended, or the server ends by itself. Without a daemon it goes on.
 pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
-    let (sender, events, logged) = connect(&launch)?;
+    let (sender, events, logged) = connect(&launch, SERVER_COMMANDS)?;
     let record = Record {
         log,
         logged,
@@ -53,6 +49,8 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
         complaint: Complaint::default(),
         running: None,
         secret: None,
+        listen_by: None,
+        ends_because: None,
     };
     LocalSet::new().run_until(server.work(events)).await;
     Ok(())
@@ -84,12 +82,16 @@ struct Server {
     running: Option<RunningCli>,
     /// What a TUI must know. Present until the server listens and TUIs are let in.
     secret: Option<String>,
+    /// Until it listens.
+    listen_by: Option<Instant>,
+    /// Why this shim ends it, unless it was told to.
+    ends_because: Option<String>,
 }
 
 impl Server {
     async fn work(mut self, mut events: mpsc::Receiver<Event>) {
         let mut tick = interval(Duration::from_secs(1));
-        let mut begun = false;
+        let (mut begun, mut told_to_close) = (false, false);
         let mut taken = Vec::new();
         let error = loop {
             let event = tokio::select! {
@@ -98,6 +100,13 @@ impl Server {
                     if let Some(cli) = &mut self.running
                         && matches!(cli.try_wait(), Ok(Some(_)))
                     {
+                        self.end();
+                    }
+                    if self.listen_by.is_some_and(|limit| Instant::now() >= limit) {
+                        self.listen_by = None;
+                        let seconds = LISTEN_LIMIT.as_secs();
+                        let why = format!("it didn't say where it listens in {seconds} seconds");
+                        self.ends_because = Some(why);
                         self.end();
                     }
                     continue;
@@ -112,15 +121,18 @@ impl Server {
                         CommandKind::Start => {
                             begun = true;
                             if let Err(error) = self.start() {
-                                break format!("it didn't start: {error}");
+                                break Some(format!("it didn't start: {error}"));
                             }
                         }
-                        CommandKind::Close if !begun => {
-                            break "closed before it started".to_owned();
+                        CommandKind::Close if !begun => break None,
+                        CommandKind::Close => {
+                            told_to_close = true;
+                            self.end();
                         }
-                        CommandKind::Close => self.end(),
-                        // It has a person, who does these.
-                        _ => {}
+                        // It has a person, who does these. The daemon sends none (`SERVER_COMMANDS`).
+                        CommandKind::Message { .. }
+                        | CommandKind::Answer { .. }
+                        | CommandKind::Interrupt { .. } => {}
                     }
                 }
                 Event::Complaint(line) => {
@@ -130,14 +142,16 @@ impl Server {
                     if let Some(port) = port
                         && let Err(error) = self.open(port).await
                     {
-                        eprintln!("can't let a TUI in: {error}");
-                        self.complaint.add(error.to_string().into_bytes());
+                        self.ends_because = Some(format!("no TUI can be let in: {error}"));
                         self.end();
                     }
                 }
                 // It ends with the server, or just before.
                 Event::ComplaintsEnded => self.end(),
-                Event::Ended(outcome) => break self.why_it_ended(outcome, &mut events).await,
+                Event::Ended(Ok(_)) if told_to_close => break None,
+                Event::Ended(outcome) => {
+                    break Some(self.why_it_ended(outcome, &mut events).await);
+                }
                 _ => {}
             }
         };
@@ -146,14 +160,14 @@ impl Server {
     }
 
     fn start(&mut self) -> io::Result<()> {
-        let secret = self.launch.env.iter();
-        let secret = secret.filter(|(name, _)| name == TOKEN_VARIABLE);
-        let secret = secret.map(|(_, token)| token.clone()).next();
-        let secret = secret.ok_or_else(|| io::Error::other("there is no token to let a TUI in"))?;
+        let secret = self.launch.proxy_secret.take();
+        let secret = secret.ok_or_else(|| io::Error::other("nothing tells who may be let in"))?;
         let meridian = self.launch.daemon_image.to_str();
         let meridian = meridian.ok_or_else(|| io::Error::other("a path isn't UTF-8"))?;
         let harness = self.launch.harness;
-        let plan = plan_tui_server(harness, &hash(&secret), meridian, &MCP_VARIABLES);
+        let variables = self.launch.env.iter().map(|(name, _)| name.as_str());
+        let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
+        let plan = plan_tui_server(harness, &hash(&secret), meridian, &variables);
         let plan = plan.ok_or_else(|| io::Error::other("this harness's TUI has no server"))?;
         let env = environment(&mut self.launch, |name| {
             plan.env_remove.iter().any(|it| *name == **it)
@@ -174,6 +188,7 @@ impl Server {
         .map_err(io::Error::other)?;
         self.running = Some(cli);
         self.secret = Some(secret);
+        self.listen_by = Some(Instant::now() + LISTEN_LIMIT);
         let stderr = stdio.stderr.expect("it is piped");
         let sender = self.sender.clone();
         thread::spawn(move || {
@@ -187,6 +202,7 @@ impl Server {
         let Some(secret) = self.secret.take() else {
             return Ok(());
         };
+        self.listen_by = None;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let url = format!("ws://{}", listener.local_addr()?);
         let record = self.record.clone();
@@ -229,6 +245,7 @@ impl Server {
             }
         }
         let what = match outcome {
+            Ok(_) if let Some(why) = self.ends_because.take() => why,
             Ok(ExitOutcome {
                 signal: Some(signal),
                 ..
@@ -367,6 +384,7 @@ mod tests {
             home: directory.path().to_owned(),
             daemon_image: path("meridian-next"),
             tui_server: true,
+            proxy_secret: None,
         };
         let record = Record {
             log: Log::create(&launch.log_path).unwrap(),
@@ -381,6 +399,8 @@ mod tests {
             complaint: Complaint::default(),
             running: None,
             secret: None,
+            listen_by: None,
+            ends_because: None,
         };
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         // This clock jumps ahead whenever nothing else is to be done.

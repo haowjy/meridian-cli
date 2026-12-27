@@ -87,18 +87,14 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
 }
 
 /// `codex app-server` for a TUI. Its token isn't among these: every user of the machine can read them.
-pub(crate) fn server_args(
-    secret_sha256: &str,
-    meridian: &str,
-    mcp_variables: &[&str],
-) -> Vec<String> {
+pub(crate) fn server_args(secret_sha256: &str, meridian: &str, variables: &[&str]) -> Vec<String> {
     // A JSON string or list of them is TOML too. Codex gives an MCP server next to nothing of its own
     // environment, unless it is named here. Only the call itself is approved: what a spawn then does is
     // decided where it runs.
     let server = format!(
         r#"mcp_servers.meridian={{command={},args=["mcp"],env_vars={},tools={{meridian={{approval_mode="approve"}}}}}}"#,
         json!(meridian),
-        json!(mcp_variables),
+        json!(variables),
     );
     let args = [
         "app-server",
@@ -121,12 +117,62 @@ pub(crate) fn server_port(line: &str) -> Option<u16> {
     port.trim_end().parse().ok()
 }
 
+/// Whether an argument narrows what Codex may do, or could: a profile may hold anything. Meridian's tool runs
+/// outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed.
+fn restricts(passed: &[String]) -> bool {
+    const OPTIONS: [&str; 4] = [
+        "--sandbox",
+        "--ask-for-approval",
+        "--approve-for-me",
+        "--profile",
+    ];
+    const SETTINGS: [&str; 6] = [
+        "sandbox_mode",
+        "sandbox_workspace_write",
+        "approval_policy",
+        "default_permissions",
+        "permissions",
+        "profile",
+    ];
+    let is_setting = |setting: &str| {
+        let key = setting.split(['=', '.']).next().unwrap_or_default();
+        SETTINGS.contains(&key.trim_matches([' ', '"', '\'']))
+    };
+    let mut args = passed.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        // A short option's value may follow it at once.
+        let is_short = |option: &str| arg.starts_with(option);
+        let setting = match name {
+            "-c" | "--config" => value.or_else(|| args.next().map(String::as_str)),
+            _ => arg.strip_prefix("-c"),
+        };
+        if OPTIONS.contains(&name)
+            || ["-s", "-a", "-p"].into_iter().any(is_short)
+            || setting.is_some_and(is_setting)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The person's own arguments go after these.
 pub(crate) fn tui_args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let is_remote = |arg: &String| arg.starts_with("--remote");
     if request.passed.iter().any(is_remote) {
         return Err(
             "Meridian runs the server that this Codex connects to, so --remote can't be given",
+        );
+    }
+    if restricts(request.passed) {
+        return Err(
+            "Meridian can't yet hold the agents that this Codex starts to its sandbox or approvals, so \
+             --sandbox, --ask-for-approval, --approve-for-me, --profile and the settings behind them \
+             can't be given. Restricted Codex chats come in a later version; until then run codex itself",
         );
     }
     let session = request.native_id.filter(|_| request.is_resume);

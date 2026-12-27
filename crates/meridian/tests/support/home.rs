@@ -4,7 +4,7 @@ use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,14 @@ impl Home {
                 command.env_remove(name);
             }
         }
+        // Where `fake_agent` is found, as a harness's own program is.
+        let programs = Path::new(env!("CARGO_BIN_EXE_fake_agent"))
+            .parent()
+            .unwrap();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::iter::once(programs.to_owned()).chain(std::env::split_paths(&path));
         command
+            .env("PATH", std::env::join_paths(path).unwrap())
             .args(args)
             .env("MERIDIAN_NEXT_HOME", self.root.path())
             .current_dir(self.work.path())
@@ -106,6 +113,7 @@ impl Home {
         let origin = Origin {
             claim,
             conversations: Vec::new(),
+            tool_use_id: None,
             from_mcp: false,
         };
         self.ask_as(origin, key, request)

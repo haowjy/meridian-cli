@@ -1,5 +1,6 @@
 //! What the journals add up to, in columns: for finding threads and requests without reading history.
-//! Never the only copy of anything. When it can't be trusted, it is thrown away and built again.
+//! Never the only copy of anything that has to last: only `tool_calls` is nowhere else. When it can't be
+//! trusted, it is thrown away and built again.
 
 use super::state::RequestRecord;
 use crate::platform;
@@ -9,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -36,6 +37,14 @@ CREATE TABLE requests (
     answer TEXT NOT NULL,
     PRIMARY KEY (caller, key)
 ) WITHOUT ROWID;
+CREATE TABLE tool_calls (
+    handle TEXT NOT NULL,
+    proc_num INTEGER NOT NULL,
+    tool_use_id TEXT NOT NULL,
+    native_id TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL,
+    PRIMARY KEY (handle, proc_num, tool_use_id)
+) WITHOUT ROWID;
 CREATE TABLE facts (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 ";
 
@@ -57,6 +66,13 @@ pub struct Found {
     pub handle: String,
     pub project: String,
     pub offset: u64,
+}
+
+/// A call of the `meridian` tool from a TUI, by the process it runs in and its harness's ID of the call.
+pub struct ToolCall<'a> {
+    pub handle: &'a str,
+    pub proc_num: u32,
+    pub id: &'a str,
 }
 
 pub struct Summary<'a> {
@@ -217,6 +233,34 @@ impl Index {
         let found = self
             .database
             .query_row(query, [caller, key], |row| Ok((row.get(0)?, row.get(1)?)));
+        found.optional().map_err(failed)
+    }
+
+    /// The conversation that a call of the `meridian` tool comes from. A call may wait for days for its
+    /// person's permission. It is refused when this was lost, and isn't worth a line in a journal.
+    pub fn add_tool_call(&self, call: &ToolCall, native_id: &str, now_ms: u64) -> io::Result<()> {
+        const KEPT_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+        let old = now_ms.saturating_sub(KEPT_MS);
+        let done = self
+            .database
+            .execute("DELETE FROM tool_calls WHERE ts_ms < ?", [old]);
+        done.map_err(failed)?;
+        let statement = "INSERT OR REPLACE INTO tool_calls VALUES (?, ?, ?, ?, ?)";
+        let ToolCall {
+            handle,
+            proc_num,
+            id,
+        } = call;
+        let values = params![handle, proc_num, id, native_id, now_ms];
+        let done = self.database.execute(statement, values);
+        done.map(drop).map_err(failed)
+    }
+
+    pub fn tool_call(&self, call: &ToolCall) -> io::Result<Option<String>> {
+        let query = "SELECT native_id FROM tool_calls
+            WHERE handle = ? AND proc_num = ? AND tool_use_id = ?";
+        let values = params![call.handle, call.proc_num, call.id];
+        let found = self.database.query_row(query, values, |row| row.get(0));
         found.optional().map_err(failed)
     }
 

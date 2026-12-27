@@ -4,7 +4,7 @@
 use crate::client::Client;
 use crate::command::{Command, USAGE, asks_for_help};
 use meridian::limits::Origin;
-use meridian_engine::adapter::conversations_of_call;
+use meridian_engine::adapter::caller_of_tool;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, LocalSet, spawn_local};
 
 const PROTOCOL: &str = "2025-11-25";
+const INVALID_REQUEST: i32 = -32600;
 const METHOD_NOT_FOUND: i32 = -32601;
 const INVALID_PARAMS: i32 = -32602;
 const PARSE_ERROR: i32 = -32700;
@@ -38,6 +39,14 @@ pub async fn serve() -> io::Result<ExitCode> {
                 fail(&Value::Null, PARSE_ERROR, "this isn't JSON")?;
                 continue;
             };
+            if !request.is_object() {
+                fail(
+                    &Value::Null,
+                    INVALID_REQUEST,
+                    "a request is one JSON object",
+                )?;
+                continue;
+            }
             let id = request["id"].take();
             let method = request["method"].as_str().unwrap_or_default().to_owned();
             let params = request["params"].take();
@@ -106,16 +115,15 @@ fn tool() -> Value {
     })
 }
 
-async fn answer_call(id: &Value, mut params: Value) -> io::Result<()> {
+async fn answer_call(id: &Value, params: Value) -> io::Result<()> {
     if params["name"] != "meridian" {
         return fail(id, INVALID_PARAMS, "the only tool here is meridian");
     }
-    let conversations = conversations_of_call(&mut params);
-    let args = params["arguments"]["args"].take();
+    let args = params["arguments"]["args"].clone();
     let Ok(args) = serde_json::from_value::<Vec<String>>(args) else {
         return fail(id, INVALID_PARAMS, "args is a list of words");
     };
-    let (text, is_error) = perform(args, Origin::of_mcp_call(conversations)).await;
+    let (text, is_error) = perform(args, Origin::of_mcp_call(caller_of_tool(&params))).await;
     let content = json!([{ "type": "text", "text": text }]);
     succeed(id, json!({ "content": content, "isError": is_error }))
 }

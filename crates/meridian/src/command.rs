@@ -182,7 +182,13 @@ impl Command {
             Action::Spawn {
                 request,
                 background,
-            } => return spawn(client, *request, background, json).await,
+            } => {
+                // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
+                if client.origin.from_mcp && request.program.is_some() {
+                    return Err(io::Error::other("--program is not allowed over MCP"));
+                }
+                return spawn(client, *request, background, json).await;
+            }
             Action::Show(handle) => thread_text(&client.show(&handle, None).await?, json, None)?,
             Action::Wait { handle, timeout } => {
                 let assignment = client.show(&handle, None).await?.assignment;

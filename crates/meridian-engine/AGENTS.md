@@ -2,7 +2,8 @@
 
 Starts one coding CLI, drives it, and after its program dies makes sure it is gone before the same
 conversation opens again. It depends on nothing of Meridian's, because Meridian Flow's runner will
-use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust rewrite's
+use it too. Only `crates/meridian` uses it yet: its shims drive CLIs with it, and its daemon and
+command line plan a chat's TUI. Design: the Rust rewrite's
 `engine.md` and `harness-adapters.md`.
 
 ## Driving it
@@ -33,6 +34,8 @@ use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust re
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
   execution goes on in a conversation the TUI has left.
+- **A Codex chat refuses the person's own sandbox and approval arguments** (`codex::restricts`). Meridian's
+  tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
 - **`codex app-server` picks its own port and says so on stderr** (`codex::server_port`). One that Meridian
   picked could be taken before Codex binds it.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,

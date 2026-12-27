@@ -3,6 +3,7 @@
 
 use super::state::{
     Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,
+    server_ended,
 };
 use super::thread::{LogReader, Thread};
 use super::{Daemon, Shared};
@@ -40,6 +41,8 @@ const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
 /// does.
 const CHAT_START_LIMIT: Duration = Duration::from_secs(30);
 const CHAT_EXIT_LIMIT: Duration = Duration::from_millis(250);
+
+pub const SERVER_ENDED: &str = "the server behind the TUI ended";
 
 /// How long an ended process has to be gone.
 const CLEANUP_WAIT: Duration = Duration::from_secs(5);
@@ -120,6 +123,7 @@ impl Daemon {
             home: self.home.root.clone(),
             daemon_image: self.image.path.clone(),
             tui_server,
+            proxy_secret: tui_server.then(|| self.key.proxy_secret(&thread.handle, proc_num)),
         })
     }
 
@@ -447,6 +451,7 @@ impl Daemon {
                 }
                 let error = end.error.clone();
                 let error = error.unwrap_or_else(|| "its shim died".to_owned());
+                let error = Some(error);
                 thread.record_of(proc_num, vec![Fact::ServerEnded { error }])
             };
             match ended.await {
@@ -519,10 +524,6 @@ impl Daemon {
     }
 }
 
-pub fn server_ended(error: &str) -> String {
-    format!("the server behind the TUI ended: {error}")
-}
-
 /// The TUI's own attempt and record. One with a server has two of each: the other is its server's.
 pub fn tui_attempt(thread: &Thread, process: &ProcessState) -> (String, PathBuf) {
     let (attempt_id, proc_num) = (process.attempt_id.clone(), process.proc_num);
@@ -567,7 +568,7 @@ async fn started_chat(thread: &Shared, proc_num: u32) -> io::Result<Result<Attem
             start_by = Instant::now() + CHAT_START_LIMIT;
         }
         let problem = match server {
-            Some(Server::Ended(error)) => Some(server_ended(&error)),
+            Some(Server::Ended(error)) => Some(server_ended(SERVER_ENDED, error.as_deref())),
             None if has_server && Instant::now() >= start_by => {
                 Some("the server behind the TUI didn't start in 30 seconds".to_owned())
             }

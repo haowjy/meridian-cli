@@ -44,10 +44,12 @@ pub struct ShimLaunch {
     pub home: PathBuf,
     /// What to start when no daemon answers: the installed program, not the shim's own older one.
     pub daemon_image: PathBuf,
-    /// It is the server behind a person's TUI, and not a CLI that the daemon gives messages. The TUI is let
-    /// in with the token in `env`.
+    /// It is the server behind a person's TUI, and not a CLI that the daemon gives messages.
     #[serde(default)]
     pub tui_server: bool,
+    /// Of such a server: what lets a TUI in. Never in `env`, which everything the agent runs gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_secret: Option<String>,
 }
 
 /// The first line of every connection to the daemon.
@@ -64,8 +66,8 @@ pub struct ShimHello {
     pub proc_num: u32,
     pub shim_key: String,
     pub build: String,
-    /// The commands it understands. Every shim knows these five; one added later is sent only to
-    /// a shim that names it.
+    /// The commands it acts on. A CLI's shim knows [`COMMANDS`], and the shim of a TUI's server
+    /// [`SERVER_COMMANDS`]; one added later is sent only to a shim that names it.
     pub commands: Vec<String>,
 }
 
@@ -83,7 +85,8 @@ pub struct ShimCommand {
 }
 
 /// The names in [`CommandKind`], for a shim's greeting.
-pub const COMMANDS: [&str; 5] = ["start", "message", "answer", "interrupt", "close"];
+pub const COMMANDS: &[&str] = &["start", "message", "answer", "interrupt", "close"];
+pub const SERVER_COMMANDS: &[&str] = &["start", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -139,7 +142,11 @@ pub enum LogEvent {
     ProxyReady { url: String },
     /// Its last event. The TUI may still run, and has an end of its own.
     #[serde(rename = "server.exited")]
-    ServerExited { error: String },
+    ServerExited {
+        /// Absent when it ended because it was told to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     #[serde(untagged)]
     Harness(HarnessEvent),
     /// From a newer build, or not as this one knows it. Only ever read.
@@ -169,7 +176,8 @@ pub enum ClientRequest {
         handle: String,
         proc_num: u32,
     },
-    /// Answered once the process counts as ended. Without a code or a signal, its CLI never ran.
+    /// Answered with [`ClientResponse::ChatExited`] once the process counts as ended. Without a code or a
+    /// signal, its CLI never ran.
     ChatExited {
         handle: String,
         proc_num: u32,
@@ -181,6 +189,9 @@ pub enum ClientRequest {
     ReportConversation {
         native_id: String,
         shown: bool,
+        /// The call of the `meridian` tool that it is about to make, which then needs no other name.
+        #[serde(default)]
+        tool_use_id: Option<String>,
     },
     Show {
         handle: String,
@@ -252,6 +263,10 @@ pub struct ChatStartRequest {
     pub model: Option<String>,
     pub cwd: PathBuf,
     pub terminal: TerminalInfo,
+    /// The harness never saved the continued chat's session, so it is begun under the same ID. Only the
+    /// client can tell: where the harness keeps sessions follows from its environment.
+    #[serde(default)]
+    pub begin_again: bool,
     /// For the server behind the TUI, and empty for a harness whose TUI has none.
     #[serde(default)]
     pub env: Vec<(String, String)>,
@@ -274,6 +289,9 @@ pub struct ChatLaunch {
     pub record_path: PathBuf,
     /// For the CLI. It is left out where the answer is kept on disk.
     pub token: String,
+    /// For the TUI alone, when it has a server. It isn't kept either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_secret: Option<String>,
     pub program: PathBuf,
     /// The harness's and the person's. Where a server is to be told of, that is left out on disk too.
     pub args: Vec<String>,
@@ -297,6 +315,10 @@ pub enum ClientResponse {
     },
     Accepted(Accepted),
     ChatLaunch(ChatLaunch),
+    ChatExited {
+        /// The chat that was on the screen last.
+        shown_handle: String,
+    },
     /// An answer, an interrupt, a cancel or `spawn done` is on disk.
     Done,
     Thread(Box<ThreadState>),

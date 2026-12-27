@@ -104,7 +104,11 @@ pub enum Fact {
     ServerReady { url: String },
     /// Its TUI may still run.
     #[serde(rename = "server.ended")]
-    ServerEnded { error: String },
+    ServerEnded {
+        /// Absent when it ended because it was told to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The next command. It joins the open assignment or opens one.
     #[serde(rename = "message.accepted")]
     Message(Message),
@@ -287,7 +291,7 @@ pub struct State {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Server {
     Ready(String),
-    Ended(String),
+    Ended(Option<String>),
 }
 
 /// Of one process alone: the next one starts with none of it.
@@ -324,6 +328,13 @@ pub struct ProcessState {
 
 const START: u64 = 1;
 
+pub fn server_ended(what: &str, error: Option<&str>) -> String {
+    match error {
+        Some(error) => format!("{what}: {error}"),
+        None => what.to_owned(),
+    }
+}
+
 /// The ID of the message that a process is started with.
 pub fn first_message_id(attempt_id: &str) -> String {
     format!("{attempt_id}.{}", START + 1)
@@ -349,6 +360,12 @@ impl ProcessState {
     pub fn has_server(&self) -> bool {
         let recipe = self.recipe.as_ref();
         self.is_tui() && recipe.is_some_and(|it| capabilities(it.harness).tui_has_server)
+    }
+
+    /// Whether it is known how it exited, or why it never ran.
+    pub fn is_exit_known(&self) -> bool {
+        let exit = self.exit.as_ref();
+        exit.is_some_and(|it| it.code.is_some() || it.signal.is_some() || it.error.is_some())
     }
 
     fn hold(&mut self, conversation: Conversation) {
@@ -382,17 +399,19 @@ impl State {
         self.moved_on.retain(|it| it.ended.is_none());
     }
 
-    /// The process with this number stands in for the last one meanwhile.
+    /// The process with this number stands in for the last one meanwhile. Nothing is left to say of an
+    /// earlier one that has ended.
     pub fn with_process(&mut self, proc_num: u32, act: impl FnOnce(&mut Self)) {
+        if proc_num == self.process.proc_num {
+            return act(self);
+        }
         let mut earlier = self.moved_on.iter();
-        let earlier = earlier.position(|it| it.proc_num == proc_num);
-        if let Some(at) = earlier {
-            std::mem::swap(&mut self.process, &mut self.moved_on[at]);
-        }
+        let Some(at) = earlier.position(|it| it.proc_num == proc_num) else {
+            return;
+        };
+        std::mem::swap(&mut self.process, &mut self.moved_on[at]);
         act(self);
-        if let Some(at) = earlier {
-            std::mem::swap(&mut self.process, &mut self.moved_on[at]);
-        }
+        std::mem::swap(&mut self.process, &mut self.moved_on[at]);
     }
 
     /// Its processes that haven't ended.
@@ -843,8 +862,9 @@ impl State {
         match (&self.process.ended, code) {
             (None, _) => {
                 let problem = match &self.process.server {
-                    Some(Server::Ended(error)) => Some(format!(
-                        "the server behind its TUI has ended, so the TUI can only be quit: {error}"
+                    Some(Server::Ended(error)) => Some(server_ended(
+                        "the server behind its TUI has ended, so the TUI can only be quit",
+                        error.as_deref(),
                     )),
                     _ => None,
                 };
@@ -852,6 +872,10 @@ impl State {
             }
             (Some(_), _) if self.process.proc_num == 0 => (Status::Ok, None),
             (Some(_), Some(0)) => (Status::Ok, None),
+            // Nobody saw how it exited, which is no failure.
+            (Some(end), None) if end.error.is_none() && !self.process.is_exit_known() => {
+                (Status::Ok, None)
+            }
             (Some(_), _) => (Status::Failed, Some(self.cause_of_death())),
         }
     }

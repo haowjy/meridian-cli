@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use std::io;
 use std::process::ExitCode;
 
-/// A failure leaves the call of the tool without its conversation, and the daemon then refuses it.
+/// A failure leaves nobody knowing whose the call of the tool is, and the daemon then refuses it. Nothing
+/// is ever answered about the call itself: an answer that changes its input makes Claude's auto mode refuse it,
+/// and its manual mode run it unasked.
 pub async fn claude(event: &str) -> io::Result<ExitCode> {
     let client = Client::from_environment()?;
     if matches!(client.origin.claim, Claim::Owner | Claim::Python(_)) {
@@ -21,10 +23,14 @@ pub async fn claude(event: &str) -> io::Result<ExitCode> {
     let hook = read_claude_hook(event, &payload).ok_or_else(unknown)?;
     let ClaudeHook {
         session_id: native_id,
-        answer,
         shown,
+        tool_use_id,
     } = hook;
-    let report = ClientRequest::ReportConversation { native_id, shown };
+    let report = ClientRequest::ReportConversation {
+        native_id,
+        shown,
+        tool_use_id,
+    };
     let conflicted_with = match client.ask(report).await? {
         ClientResponse::ConversationReported {
             conflicted_with, ..
@@ -32,16 +38,13 @@ pub async fn claude(event: &str) -> io::Result<ExitCode> {
         other => return Err(unexpected(&other)),
     };
     // Claude shows it to the person, and not to the agent.
-    let warning = (shown && !conflicted_with.is_empty()).then(|| {
+    if shown && !conflicted_with.is_empty() {
         let others = conflicted_with.join(", ");
         let text = format!(
             "Meridian: this conversation is open in another program too ({others}), and each may write \
              over the other. End one of them."
         );
-        json!({ "systemMessage": text })
-    });
-    if let Some(answer) = answer.or(warning) {
-        println!("{answer}");
+        println!("{}", json!({ "systemMessage": text }));
     }
     Ok(ExitCode::SUCCESS)
 }

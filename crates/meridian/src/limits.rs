@@ -5,13 +5,16 @@
 //! own environment.
 
 use crate::transport::{HOME_VARIABLE, error};
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, ToolCaller};
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
 pub const TOKEN_VARIABLE: &str = "MERIDIAN_NEXT_TOKEN";
+/// Lets a TUI into the server behind it. Only the TUI's own environment has it: Codex writes its server's to
+/// a file, and what the agent runs could open the server with it.
+pub const PROXY_SECRET_VARIABLE: &str = "MERIDIAN_NEXT_PROXY_SECRET";
 const PYTHON_BOUNDARY: &str = "_MERIDIAN_CALLER_BOUNDARY";
 /// How many spawns deep a person's own can go, as in Python Meridian.
 const MAX_DEPTH: u32 = 3;
@@ -108,6 +111,9 @@ pub struct Origin {
     /// which of them counts.
     #[serde(default)]
     pub conversations: Vec<(HarnessKind, String)>,
+    /// Of a call that names none: its harness's own ID, by which a hook has told whose it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
     /// It was asked through the `meridian` tool, which a sandboxed agent can use too.
     #[serde(default)]
     pub from_mcp: bool,
@@ -123,16 +129,18 @@ impl Origin {
         Ok(Self {
             claim: Claim::from_environment()?,
             conversations: named.collect(),
+            tool_use_id: None,
             from_mcp: false,
         })
     }
 
     /// Of a call of the `meridian` tool. Its server's environment names the conversation that the server
     /// was started in, whichever one calls.
-    pub fn of_mcp_call(conversations: Vec<(HarnessKind, String)>) -> io::Result<Self> {
+    pub fn of_mcp_call(caller: ToolCaller) -> io::Result<Self> {
         Ok(Self {
             claim: Claim::from_environment()?,
-            conversations,
+            conversations: caller.conversations,
+            tool_use_id: caller.tool_use_id,
             from_mcp: true,
         })
     }

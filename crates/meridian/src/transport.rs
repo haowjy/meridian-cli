@@ -139,10 +139,6 @@ impl Home {
         /// For one that holds the lock: it may be building the index again from a long history.
         const START_LIMIT: Duration = Duration::from_secs(30);
         const START_AGAIN: Duration = Duration::from_secs(2);
-        // There, a daemon started from inside a spawn's job would die with it. Its shim, which is
-        // outside, starts one.
-        let inside_a_job =
-            cfg!(windows) && std::env::var_os(meridian_engine::ATTEMPT_VARIABLE).is_some();
         let begun = Instant::now();
         let mut next_start = begun;
         // As far as is known, no daemon has been starting since then.
@@ -163,7 +159,7 @@ impl Home {
                 let why = format!("no daemon answers ({refused}); see {}", log.display());
                 return Err(error(refused.kind(), why));
             }
-            if !inside_a_job && Instant::now() >= next_start {
+            if Instant::now() >= next_start {
                 self.start_daemon(image).await?;
                 next_start = Instant::now() + START_AGAIN;
             }
@@ -227,6 +223,11 @@ impl DaemonKey {
 
     pub fn is_shim_key(&self, given: &str, thread_handle: &str, proc_num: u32) -> bool {
         is_same(given, &self.shim_key(thread_handle, proc_num))
+    }
+
+    /// What lets a TUI into the server behind it. Never the token: every program in the process has that.
+    pub fn proxy_secret(&self, thread_handle: &str, proc_num: u32) -> String {
+        self.sign(&format!("tui/{thread_handle}/{proc_num}"))
     }
 
     /// What proves that its holder runs inside this process. It names the process, too.

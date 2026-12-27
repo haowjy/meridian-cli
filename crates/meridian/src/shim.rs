@@ -61,7 +61,7 @@ pub fn run() -> io::Result<()> {
         }
     };
     in_runtime(async {
-        let (sender, events, logged) = connect(&launch)?;
+        let (sender, events, logged) = connect(&launch, COMMANDS)?;
         let shim = Shim {
             launch,
             plan,
@@ -92,7 +92,7 @@ fn in_runtime(work: impl Future<Output = io::Result<()>>) -> io::Result<()> {
 type Connected = (mpsc::Sender<Event>, mpsc::Receiver<Event>, Arc<Notify>);
 
 /// To the daemon, for good. It is told to read the log whenever the [`Notify`] is.
-fn connect(launch: &ShimLaunch) -> io::Result<Connected> {
+fn connect(launch: &ShimLaunch, commands: &[&str]) -> io::Result<Connected> {
     let home = Home::open(&launch.home)?;
     let (sender, events) = mpsc::channel(64);
     let logged = Arc::new(Notify::new());
@@ -101,7 +101,7 @@ fn connect(launch: &ShimLaunch) -> io::Result<Connected> {
         proc_num: launch.proc_num,
         shim_key: launch.shim_key.clone(),
         build: BUILD.to_owned(),
-        commands: COMMANDS.map(str::to_owned).into(),
+        commands: commands.iter().map(|it| (*it).to_owned()).collect(),
     });
     let image = launch.daemon_image.clone();
     tokio::spawn(stay_connected(
