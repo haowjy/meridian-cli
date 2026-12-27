@@ -28,6 +28,7 @@ from meridian.lib.harness.agy.state import (
     watch_lock_path,
     write_private_json,
 )
+from meridian.lib.ops.mars import MarsAgentView
 from meridian.lib.platform import fcntl
 from tests.support.fakes import FakeClock
 
@@ -142,13 +143,16 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
 
     pid = os.getpid()
     rev = agy_home / "rev.md"
-    rev.write_text(
-        "---\nname: rev\nskills:\n  load: [a]\n  available: [b, a]\n---\n\n# Rev\n\nReview it.\n"
-    )
-    # Mars resolves the name; the parity test runs the real one.
+    rev.write_text("---\nname: rev\n---\n\n# Rev\n\nReview it.\n")
+    # Mars resolves the name and its skills; the parity test runs the real one.
     monkeypatch.setattr(
-        "meridian.lib.ops.mars.mars_resolve_agent",
-        lambda _cwd, _name: rev,
+        "meridian.lib.ops.mars.mars_agent_view",
+        lambda _cwd, _name: MarsAgentView(
+            row={
+                "source_path": rev.as_posix(),
+                "skills_structured": {"load": ["a"], "available": ["b", "a"]},
+            }
+        ),
     )
     monkeypatch.setenv("_MERIDIAN_AGY_AGENT", "rev")
     monkeypatch.setenv("_MERIDIAN_AGY_DELIVER_PROFILE", "1")
@@ -158,8 +162,9 @@ def test_profile_reaches_a_fresh_conversation_and_returns_after_compaction(
     assert profile.startswith("# Agent Profile: rev\n")
     assert "# Rev\n\nReview it." in profile
     assert profile.endswith(
-        "Load these skills before starting, unless they are already in your context: /a. "
-        "Load these skills when the task fits: /b."
+        "Load these skills before starting, unless they are already in your context: /a.\n\n"
+        "Additional skills are available if relevant to the task (check their descriptions "
+        "before loading): /b."
     )
 
     # Opened in the same process, a conversation the model already answered gets none.

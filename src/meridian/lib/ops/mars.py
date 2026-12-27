@@ -531,22 +531,38 @@ class MarsSyncOutcome:
     left_out: tuple[str, ...] = ()
 
 
-def _left_out_warnings(payload: object) -> tuple[str, ...]:
+def _diagnostics(payload: object) -> list[dict[str, object]]:
     if not isinstance(payload, dict):
-        return ()
+        return []
     diagnostics = cast("dict[str, object]", payload).get("diagnostics")
     if not isinstance(diagnostics, list):
-        return ()
-    rows = [
+        return []
+    return [
         cast("dict[str, object]", item)
         for item in cast("list[object]", diagnostics)
         if isinstance(item, dict)
     ]
+
+
+def _left_out_warnings(payload: object) -> tuple[str, ...]:
     return tuple(
         str(row.get("message"))
-        for row in rows
+        for row in _diagnostics(payload)
         if row.get("code") == "provided-shadowed" and row.get("level") == "warning"
     )
+
+
+def _sync_failure(payload: object) -> str:
+    """What a failed ``mars sync --json`` says went wrong, or "" when it says nothing."""
+
+    # A sync that ran but could not write or remove a file exits 3 with `"ok": false` and names
+    # each path in an error-level diagnostic, not in `error`.
+    failures = [
+        str(row.get("message")) for row in _diagnostics(payload) if row.get("level") == "error"
+    ]
+    error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
+    message = cast("dict[str, object]", error).get("message") if isinstance(error, dict) else None
+    return message if isinstance(message, str) else "; ".join(failures)
 
 
 def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
@@ -580,9 +596,7 @@ def sync_mars_project(project_root: Path) -> MarsSyncOutcome:
         return MarsSyncOutcome(command=command, ran=True, left_out=_left_out_warnings(payload))
     if is_project_not_found(payload):
         return MarsSyncOutcome(command=command, ran=False)
-    error = cast("dict[str, object]", payload).get("error") if isinstance(payload, dict) else None
-    message = cast("dict[str, object]", error).get("message") if isinstance(error, dict) else None
-    detail = message if isinstance(message, str) else result.stderr_text.strip()
+    detail = _sync_failure(payload) or result.stderr_text.strip()
     return MarsSyncOutcome(
         command=command, ran=True, error=detail or f"exit code {result.returncode}"
     )

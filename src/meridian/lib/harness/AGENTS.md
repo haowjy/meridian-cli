@@ -127,8 +127,10 @@ field's declared env var) and Mars through
 `lib/mars_launch.mars_env(delivers_agents=...)` sets or clears the variable; only
 `cli/mars_passthrough.py` passes it, for the subcommands that sync (`MARS_SYNCING_COMMANDS`),
 since `mars_launch` loads no config. The hook injects the profile Mars resolves by name
-(`billing_fallback.py` through `ops/mars.py` `mars_resolve_agent`, as a launch does; keep
-no lookup of its own): its body and skills line repeat
+(`billing_fallback.py` through `ops/mars.py` `mars_agent_view`, as a launch does; keep
+no lookup of its own). Its body comes from the resolved file and its skills from the row's
+`skills_structured`, which carries `[package.agents]` and `[agents.NAME.skills]` edits the file
+lacks; body and skill paragraphs repeat
 what Mars writes into `.agy/agents/<name>.md` (`compiler/agents/lower.rs`), pinned by
 `tests/integration/harness/test_agy_profile_parity.py` against the pinned Mars. It
 decides from the conversation's own transcript: a transcript holding a profile block gets it again when the context lacks it (after a compaction, even on a
