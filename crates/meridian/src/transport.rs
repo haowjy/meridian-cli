@@ -84,6 +84,11 @@ impl Home {
 
     pub fn open(root: &Path) -> io::Result<Self> {
         platform::private_directory(&root.join("run"))?;
+        Self::find(root)
+    }
+
+    /// One that is there already. It makes nothing.
+    pub fn find(root: &Path) -> io::Result<Self> {
         let root = fs::canonicalize(root)?;
         let mut id = hash(root.as_os_str().as_encoded_bytes());
         id.truncate(16);
@@ -124,14 +129,57 @@ impl Home {
         Ok(Connection::new(stream))
     }
 
-    /// One daemon too many leaves by itself.
+    /// What the system's service manager calls this home's service.
+    pub fn service_name(&self) -> String {
+        format!("meridian-daemon-{}", self.id)
+    }
+
+    /// Holds the service's name while the home has one, whatever the system has. A home that was copied or
+    /// moved has another name, and so no service.
+    pub fn service_mark(&self) -> PathBuf {
+        self.run("service")
+    }
+
+    pub fn has_service(&self) -> bool {
+        fs::read_to_string(self.service_mark()).is_ok_and(|name| name == self.service_name())
+    }
+
+    /// Every daemon that something needs is started here. A home with a service gets that, and a daemon
+    /// without it only when the service brings none, as before a login or when its program is gone: the
+    /// service's own daemon takes over from that one once it comes. One daemon too many leaves by itself.
     pub async fn start_daemon(&self, image: &Path) -> io::Result<()> {
         let (home, image) = (self.clone(), image.to_owned());
         let start = move || {
             let log = home.run("daemon.log");
+            if home.has_service() {
+                let Err(error) = home.start_service() else {
+                    return Ok(());
+                };
+                let mut log = platform::open_shared(&log, true)?;
+                let name = home.service_name();
+                writeln!(log, "starting a daemon without {name}: {error}")?;
+            }
             crate::detach_daemon(&image, &["daemon".into()], &home.environment(), Some(&log))
         };
         tokio::task::spawn_blocking(start).await?
+    }
+
+    /// Returns once the service's daemon has come, or another holds its place. Not every system says so when it
+    /// couldn't run the service's program.
+    pub fn start_service(&self) -> io::Result<()> {
+        // Longer each time, as one that keeps failing is started each time too.
+        const PAUSES_MS: [u64; 6] = [50, 100, 200, 400, 800, 1600];
+        for pause in PAUSES_MS {
+            // Again each time: the first does nothing while the last daemon is still leaving.
+            platform::service::start(&self.service_name())?;
+            std::thread::sleep(Duration::from_millis(pause));
+            // Looking takes the lock for an instant, and the service's daemon tries again when it finds it taken.
+            if !ShimLock::is_free(&self.run("daemon.lock"))? {
+                return Ok(());
+            }
+        }
+        let problem = "the system started it, and no daemon came";
+        Err(error(io::ErrorKind::TimedOut, problem))
     }
 
     pub async fn connect_or_start(&self, image: &Path) -> io::Result<Connection<ClientStream>> {

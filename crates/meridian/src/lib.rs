@@ -9,6 +9,7 @@ pub mod limits;
 pub mod machine;
 pub mod mars;
 pub mod registry;
+pub mod service;
 pub mod shim;
 pub mod transport;
 pub mod wire;

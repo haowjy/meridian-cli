@@ -1,3 +1,8 @@
+#[path = "tasks.rs"]
+pub mod service;
+
+pub use service::run_as_service;
+
 use meridian_engine::ATTEMPT_VARIABLE;
 use meridian_engine::windows_process::{Creation, null_stream};
 use std::ffi::OsString;
@@ -391,6 +396,19 @@ pub fn running_image() -> io::Result<PathBuf> {
         QueryFullProcessImageNameW(GetCurrentProcess(), 0, name.as_mut_ptr(), &mut length)
     })?;
     Ok(OsString::from_wide(&name[..length as usize]).into())
+}
+
+/// A program without a console isn't asked: it is ended.
+pub struct Termination;
+
+impl Termination {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    pub async fn asked(&mut self) {
+        std::future::pending().await
+    }
 }
 
 /// Windows has no such limit that a daemon would reach.

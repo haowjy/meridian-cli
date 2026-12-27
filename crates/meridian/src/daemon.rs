@@ -15,8 +15,10 @@ use crate::ShimLock;
 use crate::config::schema::HubConfig;
 use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
+use crate::limits::Origin;
 use crate::platform::{self, ServerStream, private_directory};
-use crate::transport::{Connection, DaemonKey, Home, Listener, error};
+use crate::service;
+use crate::transport::{Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error};
 use crate::wire::{ClientResponse, Opening};
 use index::{Found, Index};
 use link::Link;
@@ -26,6 +28,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
 use thread::Thread;
@@ -46,6 +49,8 @@ struct Daemon {
     key: DaemonKey,
     /// The program shims are started from, and start a daemon from in turn.
     image: Image,
+    /// It runs as the home's service.
+    supervised: bool,
     /// Shims not yet given their launch, which only this daemon has.
     starting: Cell<usize>,
     index: Rc<Index>,
@@ -66,12 +71,52 @@ struct Daemon {
 /// written.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
+/// Why a daemon left.
+enum Left {
+    /// It was asked to.
+    Told,
+    /// Its program was replaced, or the system ended it.
+    ForTheNext,
+}
+
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
 /// new one. Its shims run on.
 pub fn run(home: Home) -> io::Result<()> {
-    let Some(_lock) = ShimLock::try_acquire(&home.run("daemon.lock"))? else {
-        return Ok(());
-    };
+    match ShimLock::try_acquire(&home.run("daemon.lock"))? {
+        Some(lock) => hold(home, lock, false).map(drop),
+        None => Ok(()),
+    }
+}
+
+/// The daemon of the home's service. Success means that it isn't wanted until something needs it, and
+/// anything else that the system starts it again: the unit, the plist and the task's loop say so.
+pub fn run_as_service() -> io::Result<ExitCode> {
+    /// `EX_TEMPFAIL`.
+    const START_AGAIN: u8 = 75;
+    const PAUSE: Duration = Duration::from_millis(250);
+    let root = std::env::var_os(HOME_VARIABLE).unwrap_or_default();
+    // Another one may hold the lock: one that was started before the service was there, or could be.
+    loop {
+        let Some(home) = service::wanted(Path::new(&root)) else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        if let Some(lock) = ShimLock::try_acquire(&home.run("daemon.lock"))? {
+            return Ok(match hold(home, lock, true)? {
+                Left::Told => ExitCode::SUCCESS,
+                Left::ForTheNext => START_AGAIN.into(),
+            });
+        }
+        let ask = service::ask_to_stop(&home, Origin::owner());
+        // It fails while that one is still starting.
+        let _ = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(ask);
+        std::thread::sleep(PAUSE);
+    }
+}
+
+fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     if let Err(error) = platform::raise_file_limit() {
         eprintln!("can't raise the limit on open files: {error}");
     }
@@ -86,6 +131,7 @@ pub fn run(home: Home) -> io::Result<()> {
     let daemon = Rc::new(Daemon {
         key: DaemonKey::load(&home)?,
         image,
+        supervised,
         starting: Cell::new(0),
         index: index.clone(),
         threads: RefCell::default(),
@@ -112,7 +158,9 @@ pub fn run(home: Home) -> io::Result<()> {
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
-    result.and_then(|()| index.mark_stopped())
+    let left = result?;
+    index.mark_stopped()?;
+    Ok(left)
 }
 
 fn check_version(state: &Path) -> io::Result<()> {
@@ -132,17 +180,18 @@ fn check_version(state: &Path) -> io::Result<()> {
 }
 
 impl Daemon {
-    async fn serve(self: Rc<Self>) -> io::Result<()> {
+    async fn serve(self: Rc<Self>) -> io::Result<Left> {
+        let mut terminated = platform::Termination::new()?;
         self.recover()?;
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
         let mut look = interval(LOOK_AGAIN);
         let mut hub_changes = self.config.borrow().subscribe_hub();
-        loop {
+        let left = loop {
             tokio::select! {
                 Ok(()) = hub_changes.changed() => self.follow_hub(),
                 accepted = listener.accept() => match accepted {
                     // Whoever it is finds the next daemon and asks that.
-                    Ok(_) if self.image.is_replaced() => break,
+                    Ok(_) if self.image.is_replaced() => break Left::ForTheNext,
                     Ok(stream) => {
                         let daemon = self.clone();
                         spawn_local(async move {
@@ -158,7 +207,7 @@ impl Daemon {
                 },
                 _ = look.tick() => {
                     if self.image.is_replaced() {
-                        break;
+                        break Left::ForTheNext;
                     }
                     if self.unwritten.get() {
                         self.follow_up();
@@ -171,14 +220,15 @@ impl Daemon {
                         eprintln!("{error}");
                     }
                 }
-                () = self.stop.notified() => break,
+                () = self.stop.notified() => break Left::Told,
+                () = terminated.asked() => break Left::ForTheNext,
             }
-        }
+        };
         drop(listener);
         while self.starting.get() > 0 {
             sleep(Duration::from_millis(5)).await;
         }
-        Ok(())
+        Ok(left)
     }
 
     /// What `[hub]` says now. A mistake anywhere in the file is an error, and what was read before stays in use.

@@ -1,6 +1,12 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod linux;
+#[cfg(target_os = "linux")]
+#[path = "systemd.rs"]
+pub mod service;
+#[cfg(target_os = "macos")]
+#[path = "launchd.rs"]
+pub mod service;
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
@@ -10,6 +16,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 fn check(result: i32) -> io::Result<i32> {
     match result {
@@ -68,6 +75,40 @@ pub fn detach(
         });
     }
     command.spawn()?.wait().map(drop)
+}
+
+/// Become the service's daemon, with this environment and no other: launchd adds what the person has set
+/// for every program. Returns only when it can't.
+pub fn run_as_service(
+    _name: &str,
+    image: &Path,
+    args: &[OsString],
+    env: &[(OsString, OsString)],
+    log: &Path,
+) -> io::Result<()> {
+    let mut command = Command::new(image);
+    command
+        .args(args)
+        .env_clear()
+        .envs(env.iter().map(|(name, value)| (name, value)))
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(open_shared(log, true)?);
+    Err(command.exec())
+}
+
+/// The system asking this program to end, as at a shutdown.
+pub struct Termination(Signal);
+
+impl Termination {
+    pub fn new() -> io::Result<Self> {
+        signal(SignalKind::terminate()).map(Self)
+    }
+
+    pub async fn asked(&mut self) {
+        self.0.recv().await;
+    }
 }
 
 /// A new file only this user can read.

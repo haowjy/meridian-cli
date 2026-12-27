@@ -317,6 +317,9 @@ pub enum ClientResponse {
     Pong {
         build: String,
         pid: u32,
+        /// It runs as the home's service.
+        #[serde(default)]
+        supervised: bool,
     },
     Accepted(Accepted),
     ChatLaunch(ChatLaunch),

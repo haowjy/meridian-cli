@@ -159,3 +159,21 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   `unquarantine` go to the hub, which can't tell who asks, so the command line refuses an agent those.
 - **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.
+- **Whether a home has a service is said by its mark alone** (`run/service`, `Home::has_service`), never by what
+  the system has. The service's daemon runs only for a home with the mark, so what a killed installation or
+  removal left in the system starts nothing. Installing writes the mark last; removing deletes it first.
+- **`Home::start_daemon` is the one place a daemon is started from.** With a service it starts that. A daemon
+  without it comes only when none has come within three seconds: a system may report a start that it never
+  made, as Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
+  always ends up with that one.
+- **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop, and then
+  it stays stopped until something needs it or the next login. Anything else is started again, ten
+  seconds later at the soonest. The unit, the plist and `tasks.rs` each say so; change them together. Each
+  `service::start` cuts that pause short, or a client would wait it out after an upgrade.
+- **`meridian-next service <home>` is what the system runs**, since launchd and the Task Scheduler give a program all
+  that the person has set for every one. It passes on only `Home::environment`: by becoming the daemon, or on
+  Windows by staying beside it, because the scheduler starts nothing again.
+- **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so a
+  home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
+- `tests/service.rs` makes real services of whoever runs it. When it was killed, look for
+  `meridian-daemon-*` in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.
