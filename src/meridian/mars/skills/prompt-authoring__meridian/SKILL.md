@@ -25,9 +25,9 @@ until a package update, `--force` or `repair` replaces them (Mars saves your cop
    Linked targets also limit which harnesses can launch (`resources/models.md`).
    Name an agent in the text by its name in backticks (`explorer`), not `@explorer`:
    Claude Code loads the file a bare `@path` names in a skill or `AGENTS.md`.
-2. **Check.** `meridian mars check .mars-src` (bare `meridian mars check` in a package
-   root) fails on what sync only warns about and then drops: an invalid field value, a
-   malformed `model-policies`, a skill without a `description`, unparseable YAML. A
+2. **Check.** `meridian mars validate` in a project, `meridian mars check` in a package
+   root. Both write nothing and fail on what would stop a sync: an invalid field value, a
+   malformed `models` list, a skill without a `description`, unparseable YAML. A
    description containing `: ` must be quoted.
 3. **Sync.** `meridian mars sync` installs into `.mars/` and copies skills into linked
    harness directories. Use it rather than bare `mars sync`, which also writes
@@ -49,8 +49,8 @@ until a package update, `--force` or `repair` replaces them (Mars saves your cop
   adds to the prompt, what reaches a spawn, and what each harness enforces.
 - `resources/skills.md`: writing or reviewing a skill: the folder, how it reaches an
   agent, invocability, and types.
-- `resources/models.md`: choosing an agent's model and backups, writing
-  `model-policies`, or a launch that finds no usable model.
+- `resources/models.md`: choosing an agent's models, writing its `models` list and `when`
+  notes, or a launch that finds no usable model.
 
 These cover the formats and how Meridian and Mars treat them. If a prompt-writing skill
 is available, load it for the craft of the text itself.

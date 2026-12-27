@@ -101,7 +101,7 @@ models:
 An entry is a model name (an alias, else a model ID, as `-m` takes it) or a mapping with `model`
 and any of `when`, `no-fallback`, `effort`, `sandbox`, `approval`, `network` and `append_instructions` (`append-instructions`). The settings
 apply when that model runs. `when` is a one-line guide for whoever picks a model;
-`meridian spawn subagents NAME` shows it. `mars check` reports as errors a `model` or concrete
+`meridian spawn subagents` prints it under the agent when the model can run. `mars check` reports as errors a `model` or concrete
 `model-policies` rule beside `models`, an empty `models`, a model listed twice, and `no-fallback`
 on the first entry.
 

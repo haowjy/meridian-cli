@@ -14,8 +14,8 @@ meridian spawn -a explorer -m opus -p "Review the diff on this branch" --bg
 
 ## See your agents and pick a model for one run
 
-`meridian spawn subagents --all` lists every agent the project has, one line each, then what each
-alias it names is for (the lines below are shortened; `meridian-base` gives `cold-reader`,
+`meridian spawn subagents --all` lists every agent the project has, then what each alias it names is
+for (the lines below are shortened; `meridian-base` gives `cold-reader`,
 `explorer`, `kb-lead`, `session-miner` and `subagent`):
 
 ```
@@ -27,7 +27,7 @@ What each model alias is for:
   opus: Orchestration, conversation, writing, and judging code quality and direction.
   sonnet: Daily implementation, frontend polish, documents and bounded review.
 In brackets: the model a spawn runs on now (after an arrow, the default before it can't run), then its backups in the order tried (cached, not checked). -m MODEL runs one spawn on another model, listed here or not.
-More: meridian spawn subagents NAME (an agent's on-request models, when to pick each, why one can't run).
+More: meridian spawn subagents NAME (every model an agent lists, and why one can't run).
 ```
 
 The name before the bracket is what `-a` takes, and every model in the bracket is what `-m`
@@ -40,8 +40,23 @@ isn't installed, that the project doesn't link, or that the project denies with
 run` means no model on the list can. The bracket comes from cached data: a model it shows can
 still fail at launch, and `meridian spawn subagents NAME` then says why.
 
-Under the agents, each alias the brackets offer appears once with its `description` and `note`
-from `[models.NAME]` in Mars config, so you can pick between backups without another command. A
+An agent whose models carry a [`when` note](#change-an-agents-models) lists those notes under it, so
+you can match the model to the task without another command. Here a `coder` that lists `opus`, `neon`
+and `helium`, plus `astra` on request:
+
+```
+- coder [opus; backups neon, helium]: Spawn for open-ended or harder implementation ...
+  opus: New features and from-scratch builds.
+  neon: Fix rounds, polish, and simplifying existing code.
+  astra (on request): 3D and visual scenes, and hard problems with a finish line it can check.
+```
+
+For a fix round you would add `-m neon`. A model marked `(on request)` never runs unless you pass
+`-m`, so it isn't in the bracket. `helium` has no `when`, so it has no line, and neither does a model
+that can't run here.
+
+Under the agents, each alias offered above appears once with its `description` and `note`
+from `[models.NAME]` in Mars config: what the model is like whichever agent runs it. A
 bracket can also name a raw model ID, such as `opencode-go/deepseek-v4.1-flash`; it has no alias,
 so it has no description and no line in the key.
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
@@ -54,7 +69,8 @@ also sees `session-miner`. The list is advice: a spawner can launch any installe
 `meridian spawn -a NAME`. Use `--all` to inspect every installed agent, including
 `model-invocable: false` ones, even from a session that cannot spawn.
 
-Name one agent to see its whole list of models:
+Name one agent to see its whole list of models, including those that can't run and on-request ones
+with no `when`:
 
 ```
 $ meridian spawn subagents explorer
@@ -135,7 +151,8 @@ models = [
 
 A plain name after `"..."` is a backup, tried last. `no-fallback = true` makes the entry
 on-request: it is never the default and never a fallback. `when` is what a lead agent reads to
-decide whether to ask for it. A note that holds for a model wherever it runs (a quota, a privacy
+decide whether to ask for it, and `meridian spawn subagents` prints it under the agent. Give an
+on-request model one: without it, only `meridian spawn subagents explorer` shows the model. A note that holds for a model wherever it runs (a quota, a privacy
 rule) goes on the alias instead: `[models.opus]` with `note = "Team quota: at most 3 at once"`.
 
 **Let the CLI write it.** These commands write the same lines and keep the file's comments:

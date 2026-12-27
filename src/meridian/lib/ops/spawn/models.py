@@ -1533,8 +1533,8 @@ class SpawnSubagentEntry(BaseModel):
     models: tuple[MarsModelRow, ...] = ()
 
 
-# What the list shows of an agent's models is decided here and in `_model_key`; the rows
-# are all in `models`, so changing what the list shows touches nothing else.
+# What the list shows of an agent's models is decided by the helpers below; the rows are all
+# in `models`, so changing what the list shows touches nothing else.
 def _listed_backups(agent: SpawnSubagentEntry) -> tuple[MarsModelRow, ...]:
     """The backups the list offers: entries a launch falls back to that can run, in order.
 
@@ -1551,6 +1551,19 @@ def _listed_backups(agent: SpawnSubagentEntry) -> tuple[MarsModelRow, ...]:
     )
 
 
+def _noted(agent: SpawnSubagentEntry) -> tuple[MarsModelRow, ...]:
+    """The models the list says when to pick: entries with a `when` that can run, on-request
+    ones included."""
+
+    return tuple(row for row in agent.models if row.model and row.when and row.runs)
+
+
+def _when_line(row: MarsModelRow) -> str:
+    # The bracket already places the default and the backups; an on-request model is only here.
+    marker = " (on request)" if row.role == "on-request" else ""
+    return f"  {row.model}{marker}: {row.when}"
+
+
 def _bracket(agent: SpawnSubagentEntry, route: MarsRoute) -> str:
     if route.harness is None:
         return f"{route.model} · can't run" if route.model else "can't run"
@@ -1564,17 +1577,19 @@ def _bracket(agent: SpawnSubagentEntry, route: MarsRoute) -> str:
 
 
 def _model_key(agents: Sequence[SpawnSubagentEntry]) -> list[str]:
-    """``NAME: description note`` for each alias a bracket offers, once, in order of first
-    mention. A model that can't run is not offered; a raw model ID has no description, so no
-    line."""
+    """``NAME: description note`` for each alias the agents' lines offer, once, in order of
+    first mention. A model that can't run is not offered; a raw model ID has no description, so
+    no line."""
 
     entries: dict[str, str] = {}
     for agent in agents:
         route = agent.default
-        if route is None or route.harness is None:
-            continue
-        running = [row for row in agent.models if row.model == route.model][:1]
-        for row in (*running, *_listed_backups(agent)):
+        running = (
+            [row for row in agent.models if row.model == route.model][:1]
+            if route is not None and route.harness is not None
+            else []
+        )
+        for row in (*running, *_listed_backups(agent), *_noted(agent)):
             if row.model is None or row.model in entries:
                 continue
             text = " ".join(part for part in (row.description, row.note) if part)
@@ -1643,6 +1658,7 @@ class SpawnSubagentsOutput(BaseModel):
                 bracket = _bracket(agent, agent.default)
                 label = f"{agent.name} [{bracket}]" + label[len(agent.name) :]
             lines.append(f"- {label}: {agent.description}" if agent.description else f"- {label}")
+            lines.extend(_when_line(row) for row in _noted(agent))
         if key := _model_key(self.agents):
             lines.append("What each model alias is for:")
             lines.extend(key)
@@ -1652,9 +1668,7 @@ class SpawnSubagentsOutput(BaseModel):
             lines.append("Omit -a for a general bounded task.")
         if any(agent.default is not None for agent in self.agents):
             one = command_for_reader("meridian spawn subagents NAME", project=self.project_root)
-            more = (
-                f"More: {one} (an agent's on-request models, when to pick each, why one can't run)"
-            )
+            more = f"More: {one} (every model an agent lists, and why one can't run)"
             if self.source is not None:
                 more += f", {self._all_command()} (every installed agent)"
             lines.append(
@@ -1662,6 +1676,11 @@ class SpawnSubagentsOutput(BaseModel):
                 "the default before it), then its backups in the order tried (cached, not "
                 "checked). -m MODEL runs one spawn on another model, listed here or not."
             )
+            if any(_noted(agent) for agent in self.agents):
+                lines.append(
+                    "Under an agent: when to pick each model for it. One marked (on request) "
+                    "runs only when you pass -m."
+                )
             lines.append(more + ".")
         return "\n".join(lines)
 

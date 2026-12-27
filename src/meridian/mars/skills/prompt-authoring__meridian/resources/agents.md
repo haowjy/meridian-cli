@@ -22,18 +22,21 @@ NAME` prints the installed file without overlays; the dry run shows the launch.
 
 ## What a Caller Sees
 
-A caller routes from `meridian spawn subagents`, which prints one line per agent in its
-own `subagents:` list, or one per built-in subagent if it can spawn but has no list:
+A caller routes from `meridian spawn subagents`, which prints each agent in its own
+`subagents:` list, or each built-in subagent if it can spawn but has no list:
 
 ```
-- reviewer: DESCRIPTION
-- design-lead (primary): DESCRIPTION
+- reviewer [neon; backup opus]: DESCRIPTION
+  neon: WHEN
+  opus: WHEN
+- design-lead [opus] (primary): DESCRIPTION
 ```
 
-The description is the only text a caller routes on: say what work the agent does and
+The description is the only text a caller picks the agent on: say what work the agent does and
 when to pick it over its neighbors, and name the skills a caller can attach for focus
 ("Attach skills for focus: ..."). Describe the work, not the model: an agent whose name
-or description advertises its model gets picked for the model.
+or description advertises its model gets picked for the model. Which model suits which
+task goes in each model's `when` note, the indented lines (`resources/models.md`).
 
 The `subagents:` list is advisory: `meridian spawn subagents --all` shows every installed
 agent and marks those outside it. `model-invocable: false` keeps an agent out of the

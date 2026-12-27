@@ -78,10 +78,11 @@ brief that lists the problems to hunt or a range to stay inside gets back only
 what you already suspected; name your suspicions as risks to check, beside
 the open question. State what the spawn may edit.
 
-Pick each spawn's model from the agent's list and notes (`meridian spawn
-subagents NAME`) to fit the task, passing `-m` when another model fits better
-or a model is unavailable (never edit model config after a failure). To get
-more depth, change the model, not the agent."""
+Pick each spawn's model to fit the task from the notes `meridian spawn
+subagents` prints under the agent and for each model (add the agent's name to
+see every model it lists), passing `-m` when another model fits better or a
+model is unavailable (never edit model config after a failure). To get more
+depth, change the model, not the agent."""
 
 _PRIMARY_WAIT_BULLET = """\
 - Collect spawn results with
