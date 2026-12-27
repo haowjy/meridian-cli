@@ -4,6 +4,7 @@
 mod agy;
 mod claude;
 mod codex;
+mod pi;
 mod replay;
 
 use meridian_engine::adapter::{

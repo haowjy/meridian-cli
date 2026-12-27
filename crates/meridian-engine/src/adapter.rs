@@ -31,6 +31,7 @@ register! {
     Claude => crate::claude::Claude,
     Codex => crate::codex::Codex,
     Agy => crate::agy::Agy,
+    Pi => crate::pi::Pi,
     Fake => crate::fake::Fake,
 }
 

@@ -15,6 +15,7 @@ pub enum HarnessKind {
     Claude,
     Codex,
     Agy,
+    Pi,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
 }
