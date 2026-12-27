@@ -1,10 +1,11 @@
-//! Runs one CLI and writes what happens to its log. It outlives any daemon.
+//! Runs one CLI and writes what happens to its log. It outlives any daemon, as containerd's shim does
+//! for a container.
 
-use crate::WorkerLock;
+use crate::ShimLock;
 use crate::transport::Home;
 use crate::wire::{
-    BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening,
-    WorkerCommand, WorkerHello, WorkerLaunch, now_ms,
+    BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
+    ShimHello, ShimLaunch, now_ms,
 };
 use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, adapter, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
@@ -34,9 +35,9 @@ const TEXT_INTERVAL: Duration = Duration::from_millis(100);
 const LONGEST_COMPLAINT: usize = 4 << 10;
 
 pub fn run() -> io::Result<()> {
-    let launch: WorkerLaunch = serde_json::from_reader(io::stdin().lock())?;
+    let launch: ShimLaunch = serde_json::from_reader(io::stdin().lock())?;
     let mut log = Log::create(&launch.log_path)?;
-    log.append(vec![LogEvent::WorkerStarted {
+    log.append(vec![LogEvent::ShimStarted {
         build: BUILD.to_owned(),
         pid: std::process::id(),
         birth: own_birth()?,
@@ -60,10 +61,10 @@ pub fn run() -> io::Result<()> {
         let home = Home::open(&launch.home)?;
         let (sender, events) = mpsc::channel(64);
         let logged = Arc::new(Notify::new());
-        let hello = Opening::Worker(WorkerHello {
+        let hello = Opening::Shim(ShimHello {
             thread_handle: launch.thread_handle.clone(),
             proc_num: launch.proc_num,
-            worker_key: launch.worker_key.clone(),
+            shim_key: launch.shim_key.clone(),
             build: BUILD.to_owned(),
             commands: COMMANDS.map(str::to_owned).into(),
         });
@@ -75,7 +76,7 @@ pub fn run() -> io::Result<()> {
             sender.clone(),
             logged.clone(),
         ));
-        let worker = Worker {
+        let shim = Shim {
             launch,
             plan,
             engine,
@@ -90,12 +91,12 @@ pub fn run() -> io::Result<()> {
             cli: Cli::NotStarted,
             alone_since: Some(Instant::now()),
         };
-        worker.work(events).await;
+        shim.work(events).await;
         Ok(())
     })
 }
 
-fn prepare(launch: &WorkerLaunch) -> io::Result<(LaunchPlan, Engine)> {
+fn prepare(launch: &ShimLaunch) -> io::Result<(LaunchPlan, Engine)> {
     let mode = match &launch.resume {
         Some(native_id) => SessionMode::Resume(native_id.clone()),
         None => SessionMode::Fresh,
@@ -114,13 +115,13 @@ fn prepare(launch: &WorkerLaunch) -> io::Result<(LaunchPlan, Engine)> {
 }
 
 struct Log {
-    lock: WorkerLock,
+    lock: ShimLock,
     lines: u64,
 }
 
 impl Log {
     fn create(path: &Path) -> io::Result<Self> {
-        let lock = WorkerLock::create_exclusive(path)?;
+        let lock = ShimLock::create_exclusive(path)?;
         Ok(Self { lock, lines: 0 })
     }
 
@@ -157,7 +158,7 @@ fn write_or_wait(file: &mut impl Write, mut rest: &[u8]) {
 enum Event {
     Connected,
     Disconnected,
-    Command(WorkerCommand),
+    Command(ShimCommand),
     /// A line the CLI wrote.
     Output(Vec<u8>),
     OutputEnded,
@@ -206,8 +207,8 @@ impl Text {
     }
 }
 
-struct Worker {
-    launch: WorkerLaunch,
+struct Shim {
+    launch: ShimLaunch,
     plan: LaunchPlan,
     engine: Engine,
     /// The engine's clock starts here.
@@ -232,7 +233,7 @@ enum Next {
     Leave,
 }
 
-impl Worker {
+impl Shim {
     async fn work(mut self, mut events: mpsc::Receiver<Event>) {
         let mut tick = interval(Duration::from_secs(1));
         loop {
@@ -401,7 +402,7 @@ impl Worker {
         }
     }
 
-    fn take(&mut self, command: WorkerCommand) -> Next {
+    fn take(&mut self, command: ShimCommand) -> Next {
         if !self.taken.insert(command.id.clone()) {
             return Next::Continue;
         }
@@ -544,7 +545,7 @@ async fn stay_connected(
     sender: mpsc::Sender<Event>,
     logged: Arc<Notify>,
 ) {
-    // All workers lose a daemon at once. Spread over two seconds, one starts the next for all.
+    // All shims lose a daemon at once. Spread over two seconds, one starts the next for all.
     let wait = Duration::from_millis(1000 + u64::from(std::process::id()) % 2000);
     let mut next_start = Instant::now() + wait;
     loop {

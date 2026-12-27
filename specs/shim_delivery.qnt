@@ -1,4 +1,4 @@
-module worker_delivery {
+module shim_delivery {
   // The child's assignment ID is fixed for this debt. The parent's journal holds
   // intent (which reserves the handoff) and consumption; active waits are volatile.
   type Delivery = NoneDue | Reserved | UnknownOnce | Uncertain | Consumed

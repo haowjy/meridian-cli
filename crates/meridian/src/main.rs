@@ -1,4 +1,4 @@
-//! `meridian-next`: the daemon, the worker, and the client of both.
+//! `meridian-next`: the daemon, the shim, and the client of both.
 
 mod attach;
 mod client;
@@ -8,7 +8,7 @@ use meridian::transport::Home;
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, SpawnRequest, Status, ThreadState, WaitEnd,
 };
-use meridian::{daemon, worker};
+use meridian::{daemon, shim};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
 use std::io;
@@ -72,7 +72,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["worker"] => worker::run().map(|()| ExitCode::SUCCESS),
+        ["shim"] => shim::run().map(|()| ExitCode::SUCCESS),
         ["daemon"] => Home::from_environment()
             .and_then(daemon::run)
             .map(|()| ExitCode::SUCCESS),

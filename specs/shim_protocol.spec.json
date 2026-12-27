@@ -1,18 +1,18 @@
 {
-  "spec": "./worker_protocol.qnt",
+  "spec": "./shim_protocol.qnt",
   "extraSpecs": [
-    "./worker_engine.qnt",
-    "./worker_delivery.qnt",
-    "./worker_scenarios.qnt"
+    "./shim_engine.qnt",
+    "./shim_delivery.qnt",
+    "./shim_scenarios.qnt"
   ],
-  "main": "worker_protocol",
+  "main": "shim_protocol",
   "invariant": "safety",
   "simulation": {
     "maxSamples": 10000,
     "maxSteps": 40
   },
   "tests": {
-    "spec": "./worker_scenarios.qnt",
+    "spec": "./shim_scenarios.qnt",
     "maxSamples": 1
   },
   "verify": {
@@ -74,12 +74,12 @@
       "crates/meridian/src/daemon/state.rs#State::settle": "47e8edba796ed1b84c4c716b3843513e4bf0ff2412f4bd9910c3562449be87d6",
       "crates/meridian/src/daemon/state.rs#State::set": "cffeeb9bb860ed07dea3581f618edfe5e4df1af6e0be2a031d93a117cf429d28",
       "crates/meridian/src/daemon/state.rs#State::interrupt_target": "1968871990f1325a2fd7371dadfb2fdc47d4ff043178ffe6c91df28da1aeaee5",
-      "crates/meridian/src/daemon/state.rs#State::next_command": "350c7eb047126cbb2bd3d5e325e29e2c181c11cb8f41da15c37aece7b89cf7cb",
+      "crates/meridian/src/daemon/state.rs#State::next_command": "bb646d8188c5359dbabc0572de8d2cf7704c810790e804d6f489d6359d8f3235",
       "crates/meridian/src/daemon/state.rs#State::ending": "56eec01cfbb97e556247fa7179b8052ca0251e5885b007de30c84e5c7bb217e3",
       "crates/meridian/src/daemon/state.rs#MessageState": "3ec4e1d4e7e9a82a79453915603d9da6885c73decfcf0b3d25b63dd15bfc5928",
       "crates/meridian/src/daemon/state.rs#MessageState::is_settled": "9c46f10aebcdd9a30919f082d0a06f14078c2a88e8c34b33b99f2814cd587afb"
     },
-    "fingerprint": "a5c7a59cf354913ff3763262bfe7db164fb0a3b72b384f74fefdcafcdf733c4f",
-    "specFingerprint": "c13a6bd61b935296d22eded69b369f711ec4a3296d4151852dff8850391c4e18"
+    "fingerprint": "86659d97d1c894a7c4a4ef8b269f57f067ade72af890d75da5dd53bcb8409b6f",
+    "specFingerprint": "d47221e8d013c856cca90b2a608f1e272b23e88471e340ba13c0c1d4e3b94f89"
   }
 }

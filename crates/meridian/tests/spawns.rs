@@ -1,6 +1,6 @@
-//! Spawns of a fake agent through the command line, with daemons, workers and CLIs killed under them.
+//! Spawns of a fake agent through the command line, with daemons, shims and CLIs killed under them.
 
-use meridian::WorkerLock;
+use meridian::ShimLock;
 use meridian::limits::Claim;
 use meridian::transport;
 use meridian::wire::{
@@ -120,11 +120,11 @@ impl Home {
         self.threads().join(handle).join("procs").join("1.log")
     }
 
-    fn worker(&self, handle: &str) -> u32 {
+    fn shim(&self, handle: &str) -> u32 {
         let log = std::fs::read_to_string(self.log(handle)).unwrap();
         let first: LogLine = serde_json::from_str(log.lines().next().unwrap()).unwrap();
         match first.event {
-            LogEvent::WorkerStarted { pid, .. } => pid,
+            LogEvent::ShimStarted { pid, .. } => pid,
             event => panic!("the log begins with {event:?}"),
         }
     }
@@ -175,7 +175,7 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        // A living worker, even one only just starting, would start the daemon again.
+        // A living shim, even one only just starting, would start the daemon again.
         for thread in std::fs::read_dir(self.threads()).into_iter().flatten() {
             let handle = thread.unwrap().file_name().into_string().unwrap();
             let _ = self.output(&["spawn", "cancel", &handle]);
@@ -211,7 +211,7 @@ fn kill(pid: u32) {
 }
 
 fn is_free(log: &Path) -> bool {
-    WorkerLock::is_free(log).unwrap()
+    ShimLock::is_free(log).unwrap()
 }
 
 /// An `attach` whose lines can be waited for.
@@ -268,12 +268,12 @@ impl Attached {
 }
 
 #[test]
-fn a_spawn_outlives_its_daemon_and_a_dead_worker_is_cleaned_up_after() {
+fn a_spawn_outlives_its_daemon_and_a_dead_shim_is_cleaned_up_after() {
     let home = Home::new();
     let (handle, before) = home.start_execution("one", "3000", &[]);
     assert_eq!(handle, "p1");
     assert_eq!(home.run(&["daemon", "stop"]), "stopped");
-    assert!(!is_free(&home.log(&handle)), "the worker died with it");
+    assert!(!is_free(&home.log(&handle)), "the shim died with it");
     // This starts the next daemon, which reads the execution back from the log.
     let after = home.show(&handle);
     assert_eq!(after.status, Status::Running);
@@ -287,7 +287,7 @@ fn a_spawn_outlives_its_daemon_and_a_dead_worker_is_cleaned_up_after() {
 
     let (handle, _) = home.start_execution("two", "10000", &[]);
     assert_eq!(handle, "p2", "the new daemon counts on from the old one");
-    kill(home.worker(&handle));
+    kill(home.shim(&handle));
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Failed);
     assert_eq!(state.reason.as_deref(), Some("process_exited"));
@@ -409,7 +409,7 @@ fn a_saved_report_needs_neither_the_index_nor_the_log() {
     home.end("p1");
     for (handle, prompt) in [("p2", "killed"), ("p3", "recovered")] {
         home.start_execution(prompt, "20000", &[]);
-        kill(home.worker(handle));
+        kill(home.shim(handle));
         assert_eq!(home.end(handle).status, Status::Failed);
     }
     let again = ["spawn", "--continue", "p3", "--prompt", "again"];
@@ -442,10 +442,10 @@ fn a_saved_report_needs_neither_the_index_nor_the_log() {
     assert!(home.show("p3").report.ends_with("again"));
 }
 
-/// This test is the worker, of a build that names fewer commands and writes its lines by hand. It takes
+/// This test is the shim, of a build that names fewer commands and writes its lines by hand. It takes
 /// over from a real one, whose log and conversation it goes on with.
 #[test]
-fn an_older_worker_with_a_question_and_a_message_open_finishes_both_with_a_new_daemon() {
+fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_daemon() {
     let home = Home::new();
     let handle = home.start("one", &["--permission"]);
     home.wait_until(&handle, |state| !state.permissions.is_empty());
@@ -457,18 +457,18 @@ fn an_older_worker_with_a_question_and_a_message_open_finishes_both_with_a_new_d
         let log = std::fs::read_to_string(home.log(&handle)).unwrap();
         log.matches("command.taken").count()
     };
-    // One message waits in the worker, and later another in the daemon.
+    // One message waits in the shim, and later another in the daemon.
     let two = queue("two");
     let start = Instant::now();
     while taken() < 3 {
         assert!(start.elapsed() < LIMIT);
         std::thread::sleep(Duration::from_millis(20));
     }
-    let real = home.worker(&handle);
+    let real = home.shim(&handle);
     home.kill_daemon();
     kill(real);
     let lock = loop {
-        if let Some(lock) = WorkerLock::try_acquire(&home.log(&handle)).unwrap() {
+        if let Some(lock) = ShimLock::try_acquire(&home.log(&handle)).unwrap() {
             break lock;
         }
         assert!(start.elapsed() < LIMIT);
@@ -487,10 +487,10 @@ fn an_older_worker_with_a_question_and_a_message_open_finishes_both_with_a_new_d
     };
     let place = transport::Home::open(home.root.path()).unwrap();
     let key = transport::DaemonKey::load(&place).unwrap();
-    let hello = serde_json::json!({"worker": {
+    let hello = serde_json::json!({"shim": {
         "thread_handle": handle,
         "proc_num": 1,
-        "worker_key": key.worker_key(&handle, 1),
+        "shim_key": key.shim_key(&handle, 1),
         "build": "0.0.0-older",
         "commands": ["message", "answer", "close"],
     }});
@@ -654,7 +654,7 @@ fn a_message_that_may_have_been_read_is_never_ok_and_never_sent_again() {
         assert!(start.elapsed() < LIMIT);
         std::thread::sleep(Duration::from_millis(20));
     }
-    kill(home.worker(&handle));
+    kill(home.shim(&handle));
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Failed);
     assert!(state.undelivered[0].unknown, "{state:?}");
@@ -687,10 +687,10 @@ fn an_interrupt_ends_the_reply_and_what_waits_runs_next() {
 fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_an_execution() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "20000", &[]);
-    let worker = home.worker(&handle);
+    let shim = home.shim(&handle);
     home.kill_daemon();
-    kill(worker);
-    // What a newer worker would have written on.
+    kill(shim);
+    // What a newer shim would have written on.
     let written = std::fs::read_to_string(home.log(&handle)).unwrap();
     let mut log = std::fs::OpenOptions::new();
     let mut log = log.append(true).open(home.log(&handle)).unwrap();
@@ -719,7 +719,7 @@ fn an_install_mid_execution_replaces_the_daemon_and_nothing_else() {
     let (handle, before) = home.start_execution("one", "9000", &[]);
     let queued = home.run(&["message", &handle, "two", "--may-join=false", "--json"]);
     let queued: Accepted = serde_json::from_str(&queued).unwrap();
-    let (worker, old) = (home.worker(&handle), home.daemon());
+    let (shim, old) = (home.shim(&handle), home.daemon());
     // A program that runs can be moved on every system, though not replaced on Windows.
     std::fs::rename(&installed, home.work.path().join("old.exe")).unwrap();
     std::thread::sleep(Duration::from_millis(200));
@@ -734,7 +734,7 @@ fn an_install_mid_execution_replaces_the_daemon_and_nothing_else() {
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Ok);
     assert!(state.report.starts_with("echo: two"), "{state:?}");
-    assert_eq!(home.worker(&handle), worker);
+    assert_eq!(home.shim(&handle), shim);
     let log = std::fs::read_to_string(home.log(&handle)).unwrap();
     assert!(log.contains("echo: one + three"), "{log}");
     for id in [&queued.assignment, &queued.message, &joined.message] {
@@ -747,9 +747,9 @@ fn an_install_mid_execution_replaces_the_daemon_and_nothing_else() {
 fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "20000", &[]);
-    let worker = home.worker(&handle);
+    let shim = home.shim(&handle);
     home.kill_daemon();
-    kill(worker);
+    kill(shim);
     for file in [home.log(&handle), home.journal(&handle)] {
         let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
         file.write_all(br#"{"line":99,"ts_ms":1,"ev"#).unwrap();
@@ -1031,14 +1031,14 @@ mod unix {
             handle: "p1".to_owned(),
         };
         // One CLI can't end yet, so the cancel can't be complete.
-        signal("-STOP", home.worker("p3"));
+        signal("-STOP", home.shim("p3"));
         let answer = home.ask(Claim::Owner, None, cancel);
         assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
         home.kill_daemon();
         home.end("p1");
         home.end("p2");
         assert_eq!(home.show("p1").status, Status::Cancelling);
-        signal("-CONT", home.worker("p3"));
+        signal("-CONT", home.shim("p3"));
         home.wait_until("p1", |state| state.status == Status::Cancelled);
         for handle in ["p1", "p2", "p3"] {
             let state = home.show(handle);
@@ -1056,21 +1056,21 @@ mod unix {
     }
 
     #[test]
-    fn a_cancel_is_completed_though_the_daemon_and_workers_are_killed_during_it() {
+    fn a_cancel_is_completed_though_the_daemon_and_shims_are_killed_during_it() {
         let handles = ["p1", "p2", "p3"];
         for victims in [&["p2"][..], &["p1", "p3"], &handles] {
             let home = Home::new();
             three_levels(&home);
             let clis = handles.map(|handle| cli(&home.show(handle)));
             // Until it goes on, or is dead, the cancel can't be complete.
-            let last = home.worker("p3");
+            let last = home.shim("p3");
             signal("-STOP", last);
             let handle = "p1".to_owned();
             let answer = home.ask(Claim::Owner, None, ClientRequest::Cancel { handle });
             assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
             home.kill_daemon();
             for victim in victims {
-                kill(home.worker(victim));
+                kill(home.shim(victim));
             }
             let status = home.show("p1").status;
             assert!(matches!(status, Status::Cancelling | Status::Cancelled));

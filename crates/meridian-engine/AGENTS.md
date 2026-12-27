@@ -2,7 +2,7 @@
 
 Starts one coding CLI, drives it, and after its program dies makes sure it is gone before the same
 conversation opens again. It depends on nothing of Meridian's, because Meridian Flow's runner will
-use it too. Only `crates/meridian` uses it yet, in its worker. Design: the Rust rewrite's
+use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust rewrite's
 `engine.md` and `harness-adapters.md`.
 
 ## Driving it
@@ -47,7 +47,7 @@ core decides changes both and the model. `PROPTEST_CASES=20000` searches longer 
 - **Between fork and exec** (`become_cli` in `platform/unix.rs`, and what else is marked
   async-signal-safe) nothing may allocate, lock or panic. Build it before the fork, in `Child`.
 - **The child closes every descriptor itself**, right after the fork. Close-on-exec is too late: a
-  held child would keep its dead worker's lock, and the writing end of its own go pipe or of another
+  held child would keep its dead shim's lock, and the writing end of its own go pipe or of another
   launch's, whose child would then wait forever.
   Even 0 to 2 may hold one of those, where the program that starts the CLI has closed its own.
 - **A PID is only used with its start time**, and is checked again just before each signal.

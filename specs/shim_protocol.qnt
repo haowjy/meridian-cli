@@ -1,8 +1,8 @@
 // One root thread with a child and grandchild, plus one possible later attempt
 // on the child thread. Only root mail is expanded; descendant CLI lifetimes are real.
-module worker_protocol {
-  import worker_engine.* from "./worker_engine"
-  import worker_delivery.* from "./worker_delivery"
+module shim_protocol {
+  import shim_engine.* from "./shim_engine"
+  import shim_delivery.* from "./shim_delivery"
 
   type Daemon = Ready | Down | Recovering
   type Phase = Absent | Journaled | Spawned | Locked | Dead | Abandoned | Closed
@@ -88,7 +88,7 @@ module worker_protocol {
   action disconnect(i: int): bool = all {
     at(i).connected,
     // Socket ingress and taking a command are different. Even a replaced
-    // connection may have handed complete frames to the worker.
+    // connection may have handed complete frames to the shim.
     s' = updateAttempt(i, { ...at(i), connected: false })
   }
   action authorize(i: int): bool = all {
@@ -292,7 +292,7 @@ module worker_protocol {
     }
   }
   action futureEvent(i: int): bool = all {
-    // From a worker newer than the daemon, after going back to an older Meridian.
+    // From a shim newer than the daemon, after going back to an older Meridian.
     alive(at(i)), at(i).log.length() < 45,
     s' = updateAttempt(i, recordEvent(at(i), Unfamiliar))
   }
@@ -312,7 +312,7 @@ module worker_protocol {
       s' = updateAttempt(i, recordEvent({ ...finishMail(a), cli: false, connected: false, phase: Dead }, Exited))
     }
   }
-  action workerDies(i: int): bool = all {
+  action shimDies(i: int): bool = all {
     val a = at(i)
     all {
       Set(Spawned, Locked).contains(a.phase),
@@ -323,7 +323,7 @@ module worker_protocol {
     s.daemon == Ready, alive(at(i)), hasClose(at(i)) or at(i).commands.indices().exists(k =>
       not(at(i).taken.contains(k)) and (match at(i).commands[k] { | Interrupt(_) => true | _ => false })),
     // Abstract expiration of the Interrupt/Close take deadline or Close exit deadline.
-    workerDies(i)
+    shimDies(i)
   }
   action daemonDies = all {
     s.daemon != Down,
@@ -583,7 +583,7 @@ module worker_protocol {
     { nondet on = Set(true, false).oneOf(); setRearm(i, on) }
   }
   action faults(i: int): bool = any {
-    daemonDies, restart, recovered, workerDies(i), closeDeadline(i), cascade(i), finishCancel,
+    daemonDies, restart, recovered, shimDies(i), closeDeadline(i), cascade(i), finishCancel,
     futureEvent(i)
   }
   action deliveryStep = any {

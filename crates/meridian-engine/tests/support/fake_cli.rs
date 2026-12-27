@@ -101,7 +101,7 @@ fn main() {
                 std::thread::sleep(4 * LIFETIME);
             }
         }
-        "run-worker" => worker(&path(1), &path(2), &text(3), &text(4), &args[5..]),
+        "run-shim" => shim(&path(1), &path(2), &text(3), &text(4), &args[5..]),
         "run-cleanup" => {
             say("CLEANING");
             let timeout = Duration::from_millis(text(3).parse().expect("milliseconds"));
@@ -211,7 +211,7 @@ fn spec(record: &Path, attempt: &str, program: PathBuf, args: &[OsString]) -> At
 
 /// Holds the lock and starts this program as a CLI. Passes on the CLI's first line, then waits to be
 /// killed.
-fn worker(lock: &Path, record: &Path, attempt: &str, mode: &str, args: &[OsString]) {
+fn shim(lock: &Path, record: &Path, attempt: &str, mode: &str, args: &[OsString]) {
     // The child reuses the lowest descriptors, so a lock on one of those would be let go by luck.
     let image = std::env::current_exe().expect("this program");
     let _low = [(); 8].map(|()| File::open(&image).expect("open a file"));

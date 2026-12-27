@@ -1,16 +1,16 @@
-//! A process from its journaled start to its proven end: starting its worker, telling it what to do,
+//! A process from its journaled start to its proven end: starting its shim, telling it what to do,
 //! and cleaning up after it.
 
 use super::state::{Fact, Message, ProcessEnd, Recipe, RequestRecord, first_message_id};
 use super::thread::LogReader;
 use super::{Daemon, Shared};
-use crate::WorkerLock;
+use crate::ShimLock;
 use crate::limits::{child_environment, refused};
-use crate::platform::{ServerStream, WorkerProcess, running_image};
+use crate::platform::{ServerStream, ShimProcess, running_image};
 use crate::transport::{Connection, error};
 use crate::wire::{
-    BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, WorkerHello,
-    WorkerLaunch, now_ms,
+    BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
+    ShimLaunch, now_ms,
 };
 use meridian_engine::{AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record};
 use std::fs::OpenOptions;
@@ -22,7 +22,7 @@ use tokio::sync::Notify;
 use tokio::task::{spawn_blocking, spawn_local};
 use tokio::time::{Instant, sleep, sleep_until};
 
-/// How long a worker has to show itself.
+/// How long a shim has to show itself.
 const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 /// How long it has to take an interrupt or a close, and then to have closed.
 const TAKE_LIMIT: Duration = Duration::from_secs(10);
@@ -53,7 +53,7 @@ impl Daemon {
         (proc_num, attempt_id, message_id)
     }
 
-    /// Returns once it is on disk. The worker is started after.
+    /// Returns once it is on disk. The shim is started after.
     pub fn start_process(
         self: &Rc<Self>,
         thread: Shared,
@@ -64,7 +64,7 @@ impl Daemon {
         let launch = {
             let thread = thread.borrow();
             let token = self.key.token(&thread.handle, proc_num);
-            WorkerLaunch {
+            ShimLaunch {
                 attempt_id: attempt_id.clone(),
                 thread_handle: thread.handle.clone(),
                 proc_num,
@@ -77,8 +77,8 @@ impl Daemon {
                 cwd: recipe.cwd.clone(),
                 resume: recipe.resume.clone(),
                 system_prompt_file: recipe.system_prompt.as_ref().map(|it| self.input(it)),
-                env: child_environment(start.env, &self.home.root, &self.home.shims(), token)?,
-                worker_key: self.key.worker_key(&thread.handle, proc_num),
+                env: child_environment(start.env, &self.home.root, &self.home.launchers(), token)?,
+                shim_key: self.key.shim_key(&thread.handle, proc_num),
                 home: self.home.root.clone(),
                 daemon_image: self.image.path.clone(),
             }
@@ -100,14 +100,14 @@ impl Daemon {
         Ok(())
     }
 
-    pub async fn serve_worker(
+    pub async fn serve_shim(
         &self,
         mut connection: Connection<ServerStream>,
-        hello: WorkerHello,
+        hello: ShimHello,
     ) -> io::Result<()> {
-        let refused = || refused("not a worker of ours");
+        let refused = || refused("not a shim of ours");
         let (handle, proc_num) = (&hello.thread_handle, hello.proc_num);
-        if !self.key.is_worker_key(&hello.worker_key, handle, proc_num) {
+        if !self.key.is_shim_key(&hello.shim_key, handle, proc_num) {
             return Err(refused());
         }
         let thread = self.thread(handle)?;
@@ -192,15 +192,15 @@ impl Daemon {
     }
 
     /// Follows one process from its start, or from this daemon's, until it is cleaned up after.
-    pub async fn supervise(self: Rc<Self>, thread: Shared, launch: Option<WorkerLaunch>) {
+    pub async fn supervise(self: Rc<Self>, thread: Shared, launch: Option<ShimLaunch>) {
         let mut problem = None;
         let mut process = None;
         if let Some(launch) = launch {
-            let started = self.start_worker(launch).await;
+            let started = self.start_shim(launch).await;
             self.starting.update(|count| count - 1);
             match started {
                 Ok(started) => process = Some(started),
-                Err(error) => problem = Some(format!("the worker didn't start: {error}")),
+                Err(error) => problem = Some(format!("the shim didn't start: {error}")),
             }
         }
         if problem.is_none() {
@@ -220,7 +220,7 @@ impl Daemon {
             let (attempt_id, record, log) =
                 (attempt_id.clone(), record_path.clone(), log_path.clone());
             let cleanup = move || {
-                end_worker(&attempt_id, &log)?;
+                end_shim(&attempt_id, &log)?;
                 clean_up(&attempt_id, &record)
             };
             let ended = match spawn_blocking(cleanup).await {
@@ -238,12 +238,12 @@ impl Daemon {
         self.forget_closed();
     }
 
-    /// Returns once the worker is dead, or is to be ended. A problem is one that came before its CLI
+    /// Returns once the shim is dead, or is to be ended. A problem is one that came before its CLI
     /// could start.
     async fn watch(
         &self,
         thread: &Shared,
-        mut process: Option<&mut WorkerProcess>,
+        mut process: Option<&mut ShimProcess>,
     ) -> Option<String> {
         const SHORTEST: Duration = Duration::from_millis(10);
         let connect_by = Instant::now() + CONNECT_LIMIT;
@@ -269,13 +269,13 @@ impl Daemon {
                     return None;
                 }
                 let thread = thread.borrow();
-                // A log without a first line may be one its worker is only just locking.
+                // A log without a first line may be one its shim is only just locking.
                 let begun = thread.state.process.read.line > 0;
-                if begun && matches!(WorkerLock::is_free(&thread.log_path()), Ok(true)) {
+                if begun && matches!(ShimLock::is_free(&thread.log_path()), Ok(true)) {
                     return None;
                 }
                 if !thread.state.process.authorized && now >= connect_by {
-                    return Some("the worker didn't connect in 30 seconds".to_owned());
+                    return Some("the shim didn't connect in 30 seconds".to_owned());
                 }
                 next = Some(now + pause);
                 pause = (pause * 2).min(Duration::from_secs(1));
@@ -296,7 +296,7 @@ impl Daemon {
             }
             for limit in urgent.map(|(_, limit)| limit).into_iter().chain(close_by) {
                 if now >= limit {
-                    eprintln!("{}'s worker doesn't react", thread.borrow().handle);
+                    eprintln!("{}'s shim doesn't react", thread.borrow().handle);
                     return None;
                 }
                 next = Some(next.map_or(limit, |next| next.min(limit)));
@@ -331,14 +331,14 @@ impl Daemon {
         Ok(())
     }
 
-    async fn start_worker(&self, launch: WorkerLaunch) -> io::Result<WorkerProcess> {
+    async fn start_shim(&self, launch: ShimLaunch) -> io::Result<ShimProcess> {
         let env = self.home.environment();
         let stderr = self.home.run("daemon.log");
         let start = move || {
             let input = serde_json::to_vec(&launch)?;
             let stderr = OpenOptions::new().create(true).append(true).open(stderr)?;
             // This daemon's own build, though an install may just have put another in its place.
-            WorkerProcess::start(&running_image()?, &env, stderr, &input)
+            ShimProcess::start(&running_image()?, &env, stderr, &input)
         };
         spawn_blocking(start).await?
     }
@@ -376,15 +376,15 @@ fn decline_unanswered(thread: &Shared) -> io::Result<()> {
     thread.record(vec![Fact::Command { command }])
 }
 
-/// End a worker that doesn't react, and the CLI with it, only after checking that the process is still
+/// End a shim that doesn't react, and the CLI with it, only after checking that the process is still
 /// the one its log names.
-fn end_worker(attempt_id: &str, log: &Path) -> io::Result<()> {
-    if WorkerLock::is_free(log)? {
+fn end_shim(attempt_id: &str, log: &Path) -> io::Result<()> {
+    if ShimLock::is_free(log)? {
         return Ok(());
     }
     let first = LogReader::open(log, 0)?.next()?.map(serde_json::from_slice);
     let Some(LogLine {
-        event: LogEvent::WorkerStarted { pid, birth, .. },
+        event: LogEvent::ShimStarted { pid, birth, .. },
         ..
     }) = first.transpose()?
     else {
@@ -392,7 +392,7 @@ fn end_worker(attempt_id: &str, log: &Path) -> io::Result<()> {
         return Ok(());
     };
     let record = AttemptRecord {
-        attempt_id: format!("{attempt_id}-worker"),
+        attempt_id: format!("{attempt_id}-shim"),
         mode: LaunchMode::Contained,
         pid,
         birth,

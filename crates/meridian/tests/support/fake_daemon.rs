@@ -1,7 +1,7 @@
-//! The daemons and the worker of `tests/daemon.rs`. Each ends by itself within `LIFETIME`, so a failed
+//! The daemons and the shim of `tests/daemon.rs`. Each ends by itself within `LIFETIME`, so a failed
 //! test leaves nothing behind.
 
-use meridian::{WorkerLock, detach_daemon};
+use meridian::{ShimLock, detach_daemon};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ fn main() {
     let directory = PathBuf::from(&args[1]);
     match args[0].to_str() {
         Some("daemon") => daemon(&directory, args[2].to_str().expect("a number")),
-        Some("worker") => worker(&directory),
+        Some("shim") => shim(&directory),
         mode => panic!("unknown mode {mode:?}"),
     }
 }
@@ -39,13 +39,13 @@ fn announce(directory: &Path, name: &str) {
 
 fn daemon(directory: &Path, number: &str) {
     if number == "1" {
-        let mut worker = Command::new(std::env::current_exe().expect("this program"));
-        worker.arg("worker").arg(directory);
+        let mut shim = Command::new(std::env::current_exe().expect("this program"));
+        shim.arg("shim").arg(directory);
         #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut worker, 0);
-        let quiet = worker.stdin(Stdio::null()).stdout(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut shim, 0);
+        let quiet = shim.stdin(Stdio::null()).stdout(Stdio::null());
         let started = quiet.stderr(Stdio::null()).spawn();
-        started.map(drop).expect("a worker");
+        started.map(drop).expect("a shim");
     }
     announce(directory, &format!("daemon{number}"));
     live_until(&directory.join(format!("end-daemon{number}")));
@@ -58,11 +58,11 @@ fn daemon(directory: &Path, number: &str) {
     exit(1);
 }
 
-fn worker(directory: &Path) {
-    let _lock = WorkerLock::try_acquire(&directory.join("lock"))
+fn shim(directory: &Path) {
+    let _lock = ShimLock::try_acquire(&directory.join("lock"))
         .expect("open the lock")
         .expect("the lock is taken");
-    announce(directory, "worker");
+    announce(directory, "shim");
     live_until(&directory.join("start-daemon2"));
     let image = std::env::current_exe().expect("this program");
     let args = ["daemon".into(), directory.into(), "2".into()];
@@ -71,5 +71,5 @@ fn worker(directory: &Path) {
     if directory.exists() {
         detach_daemon(&image, &args, &env, Some(&log)).expect("start a daemon");
     }
-    live_until(&directory.join("end-worker"));
+    live_until(&directory.join("end-shim"));
 }

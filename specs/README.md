@@ -1,12 +1,12 @@
-# Rust worker contract model
+# Rust shim contract model
 
-`worker_protocol.spec.json` ties the model to the Rust it describes. It names the functions and
+`shim_protocol.spec.json` ties the model to the Rust it describes. It names the functions and
 types of the engine's core and the daemon's state, and records a hash of each and of the model.
 `check-specs` fails when either changed since, comments and formatting aside, and runs the model:
 
 ```sh
 cargo xtask check-specs --all      # what CI runs; without --all, only models the branch touches
-cargo xtask spec-approve worker_protocol --no-verify
+cargo xtask spec-approve shim_protocol --no-verify
 ```
 
 When it fails, compare the model with the code and change the one that is wrong. Only then approve:
@@ -20,9 +20,9 @@ This model checks Step 2 before the wire is implemented. To run it by hand, from
 repository root with Quint 0.35.1:
 
 ```sh
-npx --yes @informalsystems/quint typecheck specs/worker_scenarios.qnt
-npx --yes @informalsystems/quint test specs/worker_scenarios.qnt --max-samples=1
-npx --yes @informalsystems/quint run specs/worker_protocol.qnt \
+npx --yes @informalsystems/quint typecheck specs/shim_scenarios.qnt
+npx --yes @informalsystems/quint test specs/shim_scenarios.qnt --max-samples=1
+npx --yes @informalsystems/quint run specs/shim_protocol.qnt \
   --invariant=safety --max-samples=10000 --max-steps=40
 ```
 
@@ -30,12 +30,12 @@ Use `--init=initRunning --step=runningStep` to start the search in an
 open execution, or `--init=initOwed --step=owedStep` to start with an owed
 report. The seeded states are reachable prefixes of the scenario tests.
 
-- `worker_protocol.qnt`: the daemon journal, socket, worker log and lock,
+- `shim_protocol.qnt`: the daemon journal, socket, shim log and lock,
   native process, cancel coverage, answers and assignment outcomes.
-- `worker_engine.qnt`: message and execution events interpreted by both log
+- `shim_engine.qnt`: message and execution events interpreted by both log
   writer and log reader.
-- `worker_delivery.qnt`: debt, delivery and keyed wait consumption.
-- `worker_scenarios.qnt`: exact interleavings, including regressions for D48.
+- `shim_delivery.qnt`: debt, delivery and keyed wait consumption.
+- `shim_scenarios.qnt`: exact interleavings, including regressions for D48.
 
 D48 makes the journaled delivery intent the reservation, numbers its
 command in the same append, and gives headless push reports

@@ -1,6 +1,6 @@
 //! A Meridian home, and how programs on this machine reach its daemon.
 
-use crate::WorkerLock;
+use crate::ShimLock;
 use crate::platform;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
@@ -85,13 +85,13 @@ impl Home {
     }
 
     /// Goes first on every CLI's `PATH`: there `meridian` is this build.
-    pub fn shims(&self) -> PathBuf {
+    pub fn launchers(&self) -> PathBuf {
         self.run("bin")
     }
 
-    /// All that the daemon and its workers get of the environment they are started from.
+    /// All that the daemon and its shims get of the environment they are started from.
     pub fn environment(&self) -> Vec<(OsString, OsString)> {
-        // The last two let a worker start a daemon through systemd.
+        // The last two let a shim start a daemon through systemd.
         const KEPT: [&str; 8] = [
             "PATH",
             "HOME",
@@ -129,7 +129,7 @@ impl Home {
         /// For one that holds the lock: it may be building the index again from a long history.
         const START_LIMIT: Duration = Duration::from_secs(30);
         const START_AGAIN: Duration = Duration::from_secs(2);
-        // There, a daemon started from inside a spawn's job would die with it. Its worker, which is
+        // There, a daemon started from inside a spawn's job would die with it. Its shim, which is
         // outside, starts one.
         let inside_a_job =
             cfg!(windows) && std::env::var_os(meridian_engine::ATTEMPT_VARIABLE).is_some();
@@ -144,7 +144,7 @@ impl Home {
             };
             if nobody_since.elapsed() > LIMIT {
                 // Looked at this seldom, since looking takes the lock for an instant.
-                let lock = WorkerLock::is_free(&self.run("daemon.lock"));
+                let lock = ShimLock::is_free(&self.run("daemon.lock"));
                 if matches!(lock, Ok(false)) && begun.elapsed() < START_LIMIT {
                     nobody_since = Instant::now();
                     continue;
@@ -210,13 +210,13 @@ impl DaemonKey {
         Ok(Self(key))
     }
 
-    /// What proves that its holder is this process's worker.
-    pub fn worker_key(&self, thread_handle: &str, proc_num: u32) -> String {
-        self.sign(&format!("worker/{thread_handle}/{proc_num}"))
+    /// What proves that its holder is this process's shim.
+    pub fn shim_key(&self, thread_handle: &str, proc_num: u32) -> String {
+        self.sign(&format!("shim/{thread_handle}/{proc_num}"))
     }
 
-    pub fn is_worker_key(&self, given: &str, thread_handle: &str, proc_num: u32) -> bool {
-        is_same(given, &self.worker_key(thread_handle, proc_num))
+    pub fn is_shim_key(&self, given: &str, thread_handle: &str, proc_num: u32) -> bool {
+        is_same(given, &self.shim_key(thread_handle, proc_num))
     }
 
     /// What proves that its holder runs inside this process. It names the process, too.

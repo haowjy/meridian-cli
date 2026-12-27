@@ -37,9 +37,9 @@ pub struct Thread {
     /// has. Until it has got to where the journal ends, the text is short.
     rereading: Option<u64>,
 
-    /// No worker is let in any more.
+    /// No shim is let in any more.
     pub given_up: bool,
-    /// Wakes the task that serves the worker's connection. A new connection replaces it.
+    /// Wakes the task that serves the shim's connection. A new connection replaces it.
     pub connection: Option<Rc<Notify>>,
     pub changed: Rc<Notify>,
 }
@@ -183,7 +183,7 @@ impl Thread {
         Ok(())
     }
 
-    /// Whoever waits for it, watches it or serves its worker looks at it again.
+    /// Whoever waits for it, watches it or serves its shim looks at it again.
     pub fn wake(&self) {
         self.changed.notify_waiters();
         if let Some(connection) = &self.connection {

@@ -246,7 +246,7 @@ Features beside the main path. `lib/artifact/` publishes artifacts through Tails
 and diagrams. `dev/` holds the source-tree lints and the version files.
 `crates/meridian-engine` is the Rust engine that runs one coding CLI: it starts one, records it,
 speaks Claude's and Codex's protocols, and cleans up after it. `crates/meridian` is the start of the
-Rust Meridian around it, `meridian-next`: a daemon, a worker for each running CLI, and a command
+Rust Meridian around it, `meridian-next`: a daemon, a shim for each running CLI, and a command
 line. It has a home of its own and isn't released.
 
 - Kind: package

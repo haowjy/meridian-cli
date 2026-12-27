@@ -2,7 +2,7 @@
 //! a restarted daemon that reads the same journal and log decides the same.
 
 use crate::limits::Limits;
-use crate::wire::{CommandKind, LeftoverProcess, Permission, Status, Undelivered, WorkerCommand};
+use crate::wire::{CommandKind, LeftoverProcess, Permission, ShimCommand, Status, Undelivered};
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 pub struct Position {
     pub line: u64,
     pub offset: u64,
-    /// The last command the worker had taken by then. It takes them in order.
+    /// The last command the shim had taken by then. It takes them in order.
     pub taken: u64,
 }
 
@@ -586,7 +586,7 @@ impl State {
     }
 
     /// The first command after `sent` that the log doesn't show as taken. Closing covers all others.
-    pub fn next_command(&self, sent: u64) -> Option<WorkerCommand> {
+    pub fn next_command(&self, sent: u64) -> Option<ShimCommand> {
         let sent = sent.max(self.process.read.taken);
         let (seq, kind) = if self.is_closing() {
             (self.process.last_seq + 1, CommandKind::Close)
@@ -597,10 +597,10 @@ impl State {
             (*seq, kind.clone())
         };
         let id = self.command_id(seq);
-        (seq > sent).then_some(WorkerCommand { id, seq, kind })
+        (seq > sent).then_some(ShimCommand { id, seq, kind })
     }
 
-    /// The interrupt or close that the worker should be quick to take.
+    /// The interrupt or close that the shim should be quick to take.
     pub fn urgent(&self) -> Option<u64> {
         if self.is_closing() {
             let close = self.process.last_seq + 1;

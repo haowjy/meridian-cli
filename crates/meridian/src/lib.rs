@@ -1,12 +1,12 @@
-//! Meridian's daemon, its workers, and what they need from the system: a lock that says a worker lives,
+//! Meridian's daemon, its shims, and what they need from the system: a lock that says a shim lives,
 //! and a daemon that outlives whoever starts it. Starting a coding CLI is `meridian-engine`'s.
 
 pub mod daemon;
 pub mod image;
 pub mod limits;
+pub mod shim;
 pub mod transport;
 pub mod wire;
-pub mod worker;
 
 #[cfg_attr(unix, path = "platform/unix.rs")]
 #[cfg_attr(windows, path = "platform/windows.rs")]
@@ -20,11 +20,11 @@ use std::time::Duration;
 
 /// An exclusive lock on a file, held as long as this program lives. No child ever holds it.
 #[derive(Debug)]
-pub struct WorkerLock {
+pub struct ShimLock {
     file: File,
 }
 
-impl WorkerLock {
+impl ShimLock {
     /// Create the file if needed and lock it. `None` when another program holds it.
     pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
         let file = platform::open_shared(path, true)?;

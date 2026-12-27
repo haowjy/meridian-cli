@@ -1,4 +1,4 @@
-//! `EngineCore` against the Quint model it was designed with (`specs/worker_engine.qnt`): over
+//! `EngineCore` against the Quint model it was designed with (`specs/shim_engine.qnt`): over
 //! generated conversations, next to the same model written here, and over histories that Quint made.
 
 #[path = "support/simulated_cli.rs"]
@@ -63,7 +63,7 @@ struct Mail {
     refused: bool,
 }
 
-/// `Engine` in `worker_engine.qnt`, with the text and the IDs that it leaves out.
+/// `Engine` in `shim_engine.qnt`, with the text and the IDs that it leaves out.
 struct Model {
     can_join: bool,
     process: ProcessState,
@@ -283,7 +283,7 @@ impl Model {
         self.paragraphs.clear();
     }
 
-    /// As `finishMail` in `worker_protocol.qnt`, so that nothing stays open.
+    /// As `finishMail` in `shim_protocol.qnt`, so that nothing stays open.
     fn exit(&mut self, out: &mut CoreStep) {
         for id in std::mem::take(&mut self.permissions) {
             let decision = "withdrawn".into();
@@ -518,7 +518,7 @@ proptest! {
         let mut conversation = Conversation::new(can_join, questions_end_with_execution);
         for op in ops {
             conversation.run(op)?;
-            // A worker leaves then.
+            // A shim leaves then.
             if conversation.cli.exited {
                 break;
             }
@@ -551,7 +551,7 @@ fn pairs(map: &Value) -> impl Iterator<Item = (i64, &Value)> {
     pairs.map(|pair| (pair[0].as_i64().unwrap(), &pair[1]))
 }
 
-/// One attempt, taken in twice: by a core that decides what follows, as the worker's does, and by one
+/// One attempt, taken in twice: by a core that decides what follows, as the shim's does, and by one
 /// that reads what the first reported.
 struct Replay {
     core: EngineCore,

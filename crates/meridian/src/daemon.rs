@@ -1,5 +1,5 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
-//! their workers' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
+//! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
 mod index;
 mod process;
@@ -8,7 +8,7 @@ mod room;
 pub mod state;
 mod thread;
 
-use crate::WorkerLock;
+use crate::ShimLock;
 use crate::image::Image;
 use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
@@ -38,9 +38,9 @@ const PROJECT: &str = "default";
 struct Daemon {
     home: Home,
     key: DaemonKey,
-    /// The program workers are started from, and start a daemon from in turn.
+    /// The program shims are started from, and start a daemon from in turn.
     image: Image,
-    /// Workers not yet given their launch, which only this daemon has.
+    /// Shims not yet given their launch, which only this daemon has.
     starting: Cell<usize>,
     index: Rc<Index>,
     /// The open ones, and any other that someone is looking at.
@@ -58,9 +58,9 @@ struct Daemon {
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
-/// new one. Its workers run on.
+/// new one. Its shims run on.
 pub fn run(home: Home) -> io::Result<()> {
-    let Some(_lock) = WorkerLock::try_acquire(&home.run("daemon.lock"))? else {
+    let Some(_lock) = ShimLock::try_acquire(&home.run("daemon.lock"))? else {
         return Ok(());
     };
     if let Err(error) = platform::raise_file_limit() {
@@ -70,8 +70,8 @@ pub fn run(home: Home) -> io::Result<()> {
     private_directory(&state)?;
     check_version(&state)?;
     let image = Image::own(&home)?;
-    fs::create_dir_all(home.shims())?;
-    platform::link_program(&image.path, &home.shims(), "meridian")?;
+    fs::create_dir_all(home.launchers())?;
+    platform::link_program(&image.path, &home.launchers(), "meridian")?;
     let (index, empty) = Index::open(&state)?;
     let index = Rc::new(index);
     let daemon = Rc::new(Daemon {
@@ -93,7 +93,7 @@ pub fn run(home: Home) -> io::Result<()> {
     daemon.last_number.set(index.last_number()?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        // Workers being started, and dead ones cleaned up after.
+        // Shims being started, and dead ones cleaned up after.
         .max_blocking_threads(4)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
@@ -130,7 +130,7 @@ impl Daemon {
                     Ok(stream) => {
                         let daemon = self.clone();
                         spawn_local(async move {
-                            // It fails when the other side breaks off, or is a worker that isn't let in.
+                            // It fails when the other side breaks off, or is a shim that isn't let in.
                             let _ = daemon.clone().answer(Connection::new(stream)).await;
                             daemon.forget_closed();
                         });
@@ -162,7 +162,7 @@ impl Daemon {
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
         match connection.receive().await {
             Ok(Some(Opening::Client(hello))) => self.serve_client(connection, *hello).await,
-            Ok(Some(Opening::Worker(hello))) => self.serve_worker(connection, hello).await,
+            Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,
             Ok(None) => Ok(()),
             // Perhaps an operation from a newer build.
             Err(error) => connection.send(&refusal(&error)).await,

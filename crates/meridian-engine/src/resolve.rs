@@ -178,7 +178,7 @@ fn is_node_command(start: &str) -> bool {
 
 /// npm's `codex` is a script that may start the real one as a child. Take the real one instead.
 fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
-    // A shim's script is its last argument; anywhere else the script is the program.
+    // An npm shim's script is its last argument; anywhere else the script is the program.
     let script = command
         .args
         .last()
