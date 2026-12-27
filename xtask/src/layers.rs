@@ -51,6 +51,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/codex.rs",
         "crates/meridian-engine/src/core.rs",
         "crates/meridian-engine/src/events.rs",
+        "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/state.rs",
     ],
     impure_paths: &[
@@ -101,7 +102,9 @@ pub const RULES: Rules = Rules {
                 ("commands", &["command"]),
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
+                ("operation registry", &["registry"]),
                 ("what is said", &["wire"]),
+                ("config and mars", &["config", "mars"]),
                 ("callers and the running file", &["image", "limits"]),
                 ("connections and the home", &["transport"]),
                 ("shim lock and detaching", &["lib"]),
