@@ -6,10 +6,10 @@ use super::index::ToolCall;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::room::Room;
 use super::state::{
-    Conversation, Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server,
+    Conversation, Created, Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server,
     server_ended,
 };
-use super::thread::{LogReader, PIECE, Thread, write_whole};
+use super::thread::{LogReader, PIECE, Thread};
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Claim, Origin, PROXY_SECRET_VARIABLE, refused};
 use crate::platform::{ServerStream, client_pid};
@@ -58,6 +58,23 @@ impl Asked {
             answer: serde_json::to_value(response)?,
         }))
     }
+}
+
+/// What to give a thread.
+struct Delivery {
+    text: String,
+    may_join: bool,
+    env: Vec<(String, String)>,
+    /// `spawn --continue`: it makes the caller the thread's parent, and wakes a cancelled one. Absent for a
+    /// message.
+    takeover: Option<Takeover>,
+}
+
+/// What a continued spawn is started with instead of what it had.
+struct Takeover {
+    program: Option<PathBuf>,
+    args: Vec<String>,
+    model: Option<String>,
 }
 
 /// Of the request without its environment, which may be secret and may differ when it is repeated.
@@ -426,13 +443,12 @@ impl Daemon {
         let mut thread = self.next_thread(super::PROJECT, 'c');
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());
-        let created = Fact::ThreadCreated {
-            handle: handle.clone(),
-            project: super::PROJECT.to_owned(),
-            parent: None,
-            limits: recipe.limits.clone(),
+        let project = super::PROJECT.to_owned();
+        let created = Created::new(handle.clone(), project, recipe.limits.clone());
+        let created = Fact::ThreadCreated(Box::new(Created {
             recipe: Some(recipe),
-        };
+            ..created
+        }));
         let event = HarnessEvent::NativeBound {
             native_id: native_id.clone(),
         };
@@ -509,26 +525,35 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
-            ClientRequest::Spawn(request) if request.resume.is_none() => self.spawn(asked, request),
-            ClientRequest::Spawn(request) => self.converse(asked, request, true, true).await,
+            ClientRequest::Spawn(request) => match request.resume.clone() {
+                None => self.spawn(asked, request),
+                Some(handle) => {
+                    let delivery = Delivery {
+                        text: request.prompt,
+                        may_join: true,
+                        env: request.env,
+                        takeover: Some(Takeover {
+                            program: request.program,
+                            args: request.args,
+                            model: request.model,
+                        }),
+                    };
+                    self.converse(asked, &handle, delivery).await
+                }
+            },
             ClientRequest::Message {
                 handle,
                 text,
                 may_join,
                 env,
             } => {
-                let request = SpawnRequest {
-                    prompt: text,
-                    resume: Some(handle),
-                    harness: None,
-                    program: None,
-                    args: Vec::new(),
-                    model: None,
-                    system_prompt: None,
-                    cwd: PathBuf::new(),
+                let delivery = Delivery {
+                    text,
+                    may_join,
                     env,
+                    takeover: None,
                 };
-                self.converse(asked, request, may_join, false).await
+                self.converse(asked, &handle, delivery).await
             }
             ClientRequest::Show { handle, assignment } => {
                 let thread = self.thread(&handle)?;
@@ -684,30 +709,13 @@ impl Daemon {
         Ok(thread)
     }
 
-    fn keep_input(&self, text: &str) -> io::Result<String> {
-        let name = hash(text);
-        let inputs = self.inputs();
-        if !inputs.join(&name).exists() {
-            write_whole(&inputs, &name, text.as_bytes())?;
-        }
-        Ok(name)
-    }
-
-    pub fn input(&self, name: &str) -> PathBuf {
-        self.inputs().join(name)
-    }
-
-    fn inputs(&self) -> PathBuf {
-        let state = self.home.root.join("state");
-        state.join("projects").join(super::PROJECT).join("inputs")
-    }
-
     fn spawn(self: &Rc<Self>, asked: &Asked, request: SpawnRequest) -> io::Result<ClientResponse> {
         let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
         must_be_takeable(harness, &request.prompt)?;
         let (cwd, limits) = asked.caller.child_limits(&request.cwd)?;
-        let system_prompt = request.system_prompt.map(|text| self.keep_input(&text));
         let thread = self.next_thread(super::PROJECT, 'p');
+        let system_prompt = request.system_prompt.map(|text| thread.keep_input(&text));
+        let system_prompt_hash = system_prompt.transpose()?;
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
@@ -719,26 +727,19 @@ impl Daemon {
             note: false,
         };
         let response = ClientResponse::Accepted(accepted);
-        let created = Fact::ThreadCreated {
-            handle: handle.clone(),
-            project: super::PROJECT.to_owned(),
+        let project = super::PROJECT.to_owned();
+        let created = Created {
             parent: asked.caller.parent_name(),
-            limits: limits.clone(),
-            recipe: None,
+            ..Created::new(handle.clone(), project, limits.clone())
         };
         let start = Start {
-            facts: vec![created],
+            facts: vec![Fact::ThreadCreated(Box::new(created))],
             recipe: Recipe {
-                harness,
                 program: request.program,
                 args: request.args,
                 model: request.model,
-                cwd,
-                limits,
-                system_prompt: system_prompt.transpose()?,
-                resume: None,
-                mode: LaunchMode::Contained,
-                terminal: None,
+                system_prompt_hash,
+                ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
             },
             message: Message::new(
                 attempt.2.clone(),
@@ -770,18 +771,7 @@ impl Daemon {
                 let (cwd, limits) = asked.caller.chat_limits(&request.cwd)?;
                 created = Some(limits.clone());
                 let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
-                let recipe = Recipe {
-                    harness,
-                    program: None,
-                    args: Vec::new(),
-                    model: None,
-                    cwd,
-                    limits,
-                    system_prompt: None,
-                    resume: None,
-                    mode: LaunchMode::NativeTui,
-                    terminal: None,
-                };
+                let recipe = Recipe::new(harness, LaunchMode::NativeTui, cwd, limits);
                 let is_named_here = !capabilities(harness).tui_has_server;
                 (is_named_here.then(random_uuid).transpose()?, recipe)
             }
@@ -825,13 +815,8 @@ impl Daemon {
         let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
         let mut facts = Vec::new();
         if let Some(limits) = created {
-            facts.push(Fact::ThreadCreated {
-                handle: handle.clone(),
-                project: super::PROJECT.to_owned(),
-                parent: None,
-                limits,
-                recipe: None,
-            });
+            let created = Created::new(handle.clone(), super::PROJECT.to_owned(), limits);
+            facts.push(Fact::ThreadCreated(Box::new(created)));
             // The CLI is told it, so it is known from the start.
             let bound = native_id.map(|native_id| HarnessEvent::NativeBound { native_id });
             facts.extend(bound.map(|event| Fact::Log { event }));
@@ -839,7 +824,7 @@ impl Daemon {
         facts.push(Fact::ProcessStarted {
             proc_num,
             attempt_id,
-            recipe,
+            recipe: Box::new(recipe),
         });
         if !has_server {
             let build = BUILD.to_owned();
@@ -940,6 +925,7 @@ impl Daemon {
         let mut recipe = recipe.clone();
         (recipe.cwd, recipe.limits) = asked.caller.waking_limits(granted, &recipe.cwd, false)?;
         recipe.resume = native_id.clone().filter(|_| !begin_again);
+        recipe.model = state.model.clone();
         Ok((native_id, recipe))
     }
 
@@ -990,15 +976,14 @@ impl Daemon {
     }
 
     /// Give a thread a message: into the open assignment of a running one, else as a new assignment that
-    /// starts its CLI again. `takeover` makes the caller its parent, and wakes a cancelled one.
+    /// starts its CLI again.
     async fn converse(
         self: &Rc<Self>,
         asked: &mut Asked,
-        request: SpawnRequest,
-        may_join: bool,
-        takeover: bool,
+        handle: &str,
+        delivery: Delivery,
     ) -> io::Result<ClientResponse> {
-        let handle = request.resume.as_deref().unwrap_or_default();
+        let takeover = delivery.takeover.is_some();
         let thread = self.thread(handle)?;
         if thread.borrow().state.is_chat() {
             return Err(invalid(format!(
@@ -1007,7 +992,7 @@ impl Daemon {
             )));
         }
         if let Some(recipe) = &thread.borrow().state.process.recipe {
-            must_be_takeable(recipe.harness, &request.prompt)?;
+            must_be_takeable(recipe.harness, &delivery.text)?;
         }
         let changed = thread.borrow().changed.clone();
         loop {
@@ -1047,9 +1032,9 @@ impl Daemon {
                         id,
                         caller.name.clone(),
                         !note && !caller.is_owner(),
-                        request.prompt,
+                        delivery.text,
                         note.then(|| caller.introduction()),
-                        may_join,
+                        delivery.may_join,
                     );
                     let request = asked.record(&response)?;
                     thread.record_request(vec![Fact::Message(message)], request)?;
@@ -1073,7 +1058,7 @@ impl Daemon {
         if thread.borrow().state.process.proc_num != proc_num {
             return Err(invalid(format!("{handle} was just woken by someone else")));
         }
-        self.wake(asked, thread, request, &leftovers, may_join, takeover)
+        self.wake(asked, thread, delivery, &leftovers)
     }
 
     /// Start an ended thread's CLI again.
@@ -1081,11 +1066,10 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &Asked,
         thread: Shared,
-        request: SpawnRequest,
+        delivery: Delivery,
         leftovers: &ProcessEnd,
-        may_join: bool,
-        takeover: bool,
     ) -> io::Result<ClientResponse> {
+        let takeover = delivery.takeover.is_some();
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();
         self.must_be_free(handle)?;
@@ -1119,12 +1103,15 @@ impl Daemon {
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
             (recipe.cwd, recipe.limits) = caller.waking_limits(granted, &recipe.cwd, note)?;
             recipe.resume = Some(native_id);
+            recipe.model = state.model.clone();
             recipe
         };
-        recipe.program = request.program.or(recipe.program);
-        recipe.model = request.model.or(recipe.model);
-        if !request.args.is_empty() {
-            recipe.args = request.args;
+        if let Some(changes) = delivery.takeover {
+            recipe.program = changes.program.or(recipe.program);
+            recipe.model = changes.model.or(recipe.model);
+            if !changes.args.is_empty() {
+                recipe.args = changes.args;
+            }
         }
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
@@ -1150,12 +1137,12 @@ impl Daemon {
                 attempt.2.clone(),
                 caller.name.clone(),
                 !note && !caller.is_owner(),
-                request.prompt,
+                delivery.text,
                 (!notice.is_empty()).then(|| notice.join("\n\n")),
-                may_join,
+                delivery.may_join,
             ),
             request: asked.record(&response)?,
-            env: request.env,
+            env: delivery.env,
         };
         self.start_process(thread, attempt, start)?;
         Ok(response)
@@ -1332,7 +1319,7 @@ impl Daemon {
                                 last.line = number;
                                 let proc_num = last.proc_num;
                                 if is_long {
-                                    Room::new(Room::LINE).fit_value(&mut line, &path);
+                                    Room::new(Room::LINE).fit_line(&mut line, &path);
                                 }
                                 let line = ClientResponse::Line { proc_num, line };
                                 connection.send(&line).await?;

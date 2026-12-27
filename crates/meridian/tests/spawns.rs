@@ -51,7 +51,7 @@ impl Home {
 
     /// Only while no daemon runs. Returns where it was.
     fn delete_index(&self) -> PathBuf {
-        let index = self.state().join("index-v4.sqlite3");
+        let index = self.state().join("index-v5.sqlite3");
         for suffix in ["-wal", "-shm"] {
             let mut file = index.clone().into_os_string();
             file.push(suffix);
@@ -345,7 +345,7 @@ fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_dae
         writeln!(lock.file(), "{entry}").unwrap();
     };
     let place = transport::Home::open(home.root.path()).unwrap();
-    let key = transport::DaemonKey::load(&place).unwrap();
+    let key = transport::DaemonKey::load(&place, &[]).unwrap();
     let hello = serde_json::json!({"shim": {
         "thread_handle": handle,
         "proc_num": 1,

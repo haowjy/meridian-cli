@@ -4,32 +4,74 @@
 
 use super::state::RequestRecord;
 use crate::platform;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
     handle TEXT PRIMARY KEY,
     project TEXT NOT NULL,
+    project_shared INTEGER NOT NULL DEFAULT 0,
     parent TEXT,
+    forked_from TEXT,
+    kind TEXT AS (CASE SUBSTR(handle, 1, 1) WHEN 'c' THEN 'chat' ELSE 'spawn' END),
     status TEXT NOT NULL,
     harness TEXT,
+    agent TEXT,
     model TEXT,
+    work TEXT,
+    description TEXT,
+    project_root TEXT,
+    task_dir TEXT,
+    cwd TEXT,
     open INTEGER NOT NULL,
     journal_offset INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
+    started_at INTEGER,
+    ended_at INTEGER,
+    idle_since_ms INTEGER,
+    cache_deadline_ms INTEGER,
     exit_code INTEGER,
     exit_signal INTEGER,
-    native_id TEXT
+    native_id TEXT,
+    waiting_permission INTEGER NOT NULL DEFAULT 0,
+    terminal_label TEXT
 );
 CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
+CREATE INDEX threads_by_project_updated ON threads (project, updated_at DESC);
+CREATE INDEX threads_by_updated ON threads (updated_at DESC);
+CREATE TABLE thread_aliases (old_id TEXT PRIMARY KEY, handle TEXT NOT NULL) WITHOUT ROWID;
+-- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
+-- the chat's: that thread's journal says it, and may be indexed before the chat's own.
+CREATE TABLE screens (
+    handle TEXT NOT NULL,
+    shown_by TEXT NOT NULL,
+    PRIMARY KEY (shown_by, handle)
+) WITHOUT ROWID;
+CREATE INDEX screens_by_handle ON screens (handle);
+-- What a list says of a thread. A chat runs while a TUI shows it, whatever its own process does.
+CREATE VIEW listed AS SELECT
+    handle, project, project_shared, parent, forked_from, kind,
+    CASE
+        WHEN kind = 'spawn' OR status = 'unreadable' THEN status
+        WHEN handle IN (SELECT handle FROM screens) THEN 'running'
+        WHEN open THEN 'ok'
+        ELSE status
+    END AS status,
+    harness, agent, model, work, description, project_root, task_dir, cwd, open, journal_offset,
+    created_at, updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, exit_code,
+    exit_signal, native_id,
+    (SELECT min(shown_by) FROM screens WHERE screens.handle = threads.handle) AS shown_by,
+    waiting_permission, terminal_label
+-- Without a line in its journal there was never such a thread.
+FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
 CREATE TABLE requests (
     caller TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -66,6 +108,8 @@ pub struct Found {
     pub handle: String,
     pub project: String,
     pub offset: u64,
+    /// It is marked as open.
+    pub open: bool,
 }
 
 /// A call of the `meridian` tool from a TUI, by the process it runs in and its harness's ID of the call.
@@ -75,20 +119,116 @@ pub struct ToolCall<'a> {
     pub id: &'a str,
 }
 
+/// What a thread's journal adds up to.
 pub struct Summary<'a> {
     pub handle: &'a str,
     pub project: &'a str,
+    pub project_shared: bool,
     pub parent: Option<&'a str>,
+    pub forked_from: Option<&'a str>,
     pub status: &'a str,
     pub harness: Option<&'a str>,
+    pub agent: Option<&'a str>,
     pub model: Option<&'a str>,
+    pub work: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub project_root: Option<&'a Path>,
+    pub task_dir: Option<&'a Path>,
+    pub cwd: Option<&'a Path>,
     pub open: bool,
     pub journal_offset: u64,
     pub created_ms: u64,
     pub updated_ms: u64,
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
+    pub idle_since_ms: Option<u64>,
+    pub cache_deadline_ms: Option<u64>,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub native_id: Option<&'a str>,
+    pub waiting_permission: bool,
+    pub terminal_label: Option<&'a str>,
+    pub old_ids: &'a [String],
+    /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
+    pub shows: Option<Vec<&'a str>>,
+}
+
+/// A thread in a list.
+#[allow(dead_code, reason = "for the list commands, which come next")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadRow {
+    pub handle: String,
+    pub project: String,
+    pub project_shared: bool,
+    pub parent: Option<String>,
+    pub forked_from: Option<String>,
+    /// `chat` or `spawn`
+    pub kind: String,
+    pub status: String,
+    pub harness: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub work: Option<String>,
+    pub description: Option<String>,
+    pub project_root: Option<String>,
+    pub task_dir: Option<String>,
+    pub cwd: Option<String>,
+    pub open: bool,
+    pub journal_offset: u64,
+    pub created_at: u64,
+    pub updated_at: u64,
+    /// Of its last process.
+    pub started_at: Option<u64>,
+    pub ended_at: Option<u64>,
+    pub idle_since_ms: Option<u64>,
+    pub cache_deadline_ms: Option<u64>,
+    pub exit_code: Option<i32>,
+    pub exit_signal: Option<i32>,
+    pub native_id: Option<String>,
+    /// Of a chat: the thread whose TUI has it on the screen.
+    pub shown_by: Option<String>,
+    pub waiting_permission: bool,
+    pub terminal_label: Option<String>,
+}
+
+#[allow(dead_code, reason = "for the list commands, which come next")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpawnView {
+    /// Whatever their status, and only the last [`RECENT`] unless a limit says otherwise.
+    #[default]
+    Recent,
+    /// Those that may still change by themselves.
+    Active,
+    All,
+}
+
+const RECENT: usize = 20;
+
+#[allow(dead_code, reason = "for the list commands, which come next")]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpawnListFilter<'a> {
+    pub project: Option<&'a str>,
+    pub view: SpawnView,
+    pub status: Option<&'a str>,
+    pub work: Option<&'a str>,
+    pub limit: Option<usize>,
+}
+
+/// Those of earlier versions, which nothing reads any more. Only once this version's is ready.
+pub fn delete_older(state: &Path) -> io::Result<()> {
+    for file in fs::read_dir(state)? {
+        let file = file?;
+        let name = file.file_name();
+        let version = name.to_str().and_then(|name| {
+            let (version, rest) = name.strip_prefix("index-v")?.split_once('.')?;
+            let is_ours = ["sqlite3", "sqlite3-wal", "sqlite3-shm", "damaged"].contains(&rest);
+            version.parse::<u32>().ok().filter(|_| is_ours)
+        });
+        if version.is_some_and(|version| version < VERSION) {
+            fs::remove_file(file.path())?;
+        }
+    }
+    Ok(())
 }
 
 impl Index {
@@ -135,8 +275,16 @@ impl Index {
     fn connect(path: &Path) -> io::Result<Self> {
         let database = Connection::open(path).map_err(failed)?;
         let index = Self { database };
+        // Only the holder of `daemon.lock` opens it, so it is locked once and for all, and other programs
+        // ask the daemon: `meridian doctor` may open the file itself only while that lock is free. The order
+        // matters. Locked before WAL is on, SQLite keeps what would be the `-shm` file in memory.
         // A commit survives this program's death, though not the machine's.
-        index.run("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+        index.run(
+            "PRAGMA busy_timeout = 5000;
+            PRAGMA locking_mode = EXCLUSIVE;
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;",
+        )?;
         Ok(index)
     }
 
@@ -195,18 +343,19 @@ impl Index {
             handle: row.get(0)?,
             project: row.get(1)?,
             offset: row.get(2)?,
+            open: row.get(3)?,
         })
     }
 
     pub fn find(&self, handle: &str) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, project, journal_offset FROM threads WHERE handle = ?";
+        let query = "SELECT handle, project, journal_offset, open FROM threads WHERE handle = ?";
         let found = self.database.query_row(query, [handle], Self::found);
         found.optional().map_err(failed)
     }
 
     /// The thread of a harness's own conversation.
     pub fn find_by_native(&self, harness: &str, native_id: &str) -> io::Result<Option<Found>> {
-        let query = "SELECT handle, project, journal_offset FROM threads
+        let query = "SELECT handle, project, journal_offset, open FROM threads
             WHERE harness = ? AND native_id = ? ORDER BY created_at LIMIT 1";
         let values = [harness, native_id];
         let found = self.database.query_row(query, values, Self::found);
@@ -214,7 +363,7 @@ impl Index {
     }
 
     pub fn open_threads(&self) -> io::Result<Vec<Found>> {
-        let query = "SELECT handle, project, journal_offset FROM threads WHERE open";
+        let query = "SELECT handle, project, journal_offset, open FROM threads WHERE open";
         let mut query = self.database.prepare(query).map_err(failed)?;
         let rows = query.query_map([], Self::found).map_err(failed)?;
         rows.collect::<Result<_, _>>().map_err(failed)
@@ -298,26 +447,175 @@ impl Index {
             let done = self.database.execute(statement, values);
             done.map_err(failed)?;
         }
-        let statement = "INSERT OR REPLACE INTO threads VALUES
-            (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
+        let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
+        let statement = "INSERT OR REPLACE INTO threads
+            (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
+             description, project_root, task_dir, cwd, open, journal_offset, created_at, updated_at,
+             started_at, ended_at, idle_since_ms, cache_deadline_ms, exit_code, exit_signal, native_id,
+             waiting_permission, terminal_label)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
             thread.project,
+            thread.project_shared,
             thread.parent,
+            thread.forked_from,
             thread.status,
             thread.harness,
+            thread.agent,
             thread.model,
+            thread.work,
+            thread.description,
+            text(thread.project_root),
+            text(thread.task_dir),
+            text(thread.cwd),
             thread.open,
             thread.journal_offset,
             thread.created_ms,
             thread.updated_ms,
+            thread.started_ms,
+            thread.ended_ms,
+            thread.idle_since_ms,
+            thread.cache_deadline_ms,
             thread.exit_code,
             thread.exit_signal,
             thread.native_id,
+            thread.waiting_permission,
+            thread.terminal_label,
         ]);
         done.map_err(failed)?;
+        for old_id in thread.old_ids {
+            let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?)";
+            let done = self.database.execute(statement, [old_id, thread.handle]);
+            done.map_err(failed)?;
+        }
+        if let Some(shows) = &thread.shows {
+            let statement = "DELETE FROM screens WHERE shown_by = ?";
+            let done = self.database.execute(statement, [thread.handle]);
+            done.map_err(failed)?;
+            for shown in shows {
+                let statement = "INSERT OR IGNORE INTO screens (handle, shown_by) VALUES (?, ?)";
+                let done = self.database.execute(statement, [shown, thread.handle]);
+                done.map_err(failed)?;
+            }
+        }
         transaction.map_or(Ok(()), |it| it.commit().map_err(failed))
+    }
+}
+
+/// Lists, from the index alone: none reads a journal. The latest come first.
+#[allow(dead_code, reason = "for the list commands, which come next")]
+impl Index {
+    fn row(row: &Row) -> rusqlite::Result<ThreadRow> {
+        Ok(ThreadRow {
+            handle: row.get("handle")?,
+            project: row.get("project")?,
+            project_shared: row.get("project_shared")?,
+            parent: row.get("parent")?,
+            forked_from: row.get("forked_from")?,
+            kind: row.get("kind")?,
+            status: row.get("status")?,
+            harness: row.get("harness")?,
+            agent: row.get("agent")?,
+            model: row.get("model")?,
+            work: row.get("work")?,
+            description: row.get("description")?,
+            project_root: row.get("project_root")?,
+            task_dir: row.get("task_dir")?,
+            cwd: row.get("cwd")?,
+            open: row.get("open")?,
+            journal_offset: row.get("journal_offset")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+            started_at: row.get("started_at")?,
+            ended_at: row.get("ended_at")?,
+            idle_since_ms: row.get("idle_since_ms")?,
+            cache_deadline_ms: row.get("cache_deadline_ms")?,
+            exit_code: row.get("exit_code")?,
+            exit_signal: row.get("exit_signal")?,
+            native_id: row.get("native_id")?,
+            shown_by: row.get("shown_by")?,
+            waiting_permission: row.get("waiting_permission")?,
+            terminal_label: row.get("terminal_label")?,
+        })
+    }
+
+    /// Those that meet every condition. The values are for the conditions' placeholders, in order.
+    fn list(
+        &self,
+        conditions: &[&str],
+        values: Vec<&dyn ToSql>,
+        limit: Option<usize>,
+    ) -> io::Result<Vec<ThreadRow>> {
+        let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
+        let values = values.into_iter().chain([&limit as &dyn ToSql]);
+        let query = format!(
+            "SELECT * FROM listed WHERE {} ORDER BY updated_at DESC LIMIT ?",
+            conditions.join(" AND ")
+        );
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let rows = query.query_map(params_from_iter(values), Self::row);
+        rows.map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// The spawns that aren't over, and the chats that a TUI shows.
+    pub fn list_live(&self, project: Option<&str>) -> io::Result<Vec<ThreadRow>> {
+        let mut conditions = vec![
+            "handle IN (SELECT handle FROM threads WHERE open AND kind = 'spawn'
+             UNION SELECT handle FROM screens)",
+        ];
+        let mut values: Vec<&dyn ToSql> = Vec::new();
+        if let Some(project) = &project {
+            conditions.push("project = ?");
+            values.push(project);
+        }
+        self.list(&conditions, values, None)
+    }
+
+    pub fn list_spawns(&self, filter: SpawnListFilter) -> io::Result<Vec<ThreadRow>> {
+        let mut conditions = vec!["kind = 'spawn'"];
+        let mut values: Vec<&dyn ToSql> = Vec::new();
+        if filter.view == SpawnView::Active {
+            conditions.push("open");
+        }
+        let wanted = [
+            ("project = ?", &filter.project),
+            ("status = ?", &filter.status),
+            ("work = ?", &filter.work),
+        ];
+        for (condition, value) in wanted {
+            if let Some(value) = value {
+                conditions.push(condition);
+                values.push(value);
+            }
+        }
+        let recent = (filter.view == SpawnView::Recent).then_some(RECENT);
+        self.list(&conditions, values, filter.limit.or(recent))
+    }
+
+    /// The spawns for which [`State::is_warm_or_live`](super::state::State::is_warm_or_live) holds.
+    pub fn list_non_cold_headless(
+        &self,
+        now_ms: u64,
+        fallback_ttl_ms: u64,
+    ) -> io::Result<Vec<ThreadRow>> {
+        let warm_since = now_ms.saturating_sub(fallback_ttl_ms);
+        let conditions = [
+            "kind = 'spawn'",
+            "(open OR cache_deadline_ms > ? OR cache_deadline_ms IS NULL AND updated_at > ?)",
+        ];
+        self.list(&conditions, vec![&now_ms, &warm_since], None)
+    }
+
+    /// The thread that an ID means: its handle, or what Python Meridian called it.
+    pub fn resolve_handle(&self, id: &str) -> io::Result<Option<String>> {
+        let query = "SELECT handle FROM threads WHERE handle = ?1
+            UNION ALL SELECT handle FROM thread_aliases WHERE old_id = ?1 LIMIT 1";
+        let found = self.database.query_row(query, [id], |row| row.get(0));
+        found.optional().map_err(failed)
     }
 }
 
@@ -329,17 +627,33 @@ mod tests {
         Summary {
             handle,
             project: "default",
+            project_shared: false,
             parent: None,
+            forked_from: None,
             status: "running",
             harness: Some("claude"),
+            agent: None,
             model: None,
+            work: None,
+            description: None,
+            project_root: None,
+            task_dir: None,
+            cwd: None,
             open,
             journal_offset: offset,
             created_ms: 1,
             updated_ms: 2,
+            started_ms: None,
+            ended_ms: None,
+            idle_since_ms: None,
+            cache_deadline_ms: None,
             exit_code: None,
             exit_signal: None,
             native_id: None,
+            waiting_permission: false,
+            terminal_label: None,
+            old_ids: &[],
+            shows: None,
         }
     }
 
