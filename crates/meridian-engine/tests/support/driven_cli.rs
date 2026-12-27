@@ -1,16 +1,21 @@
 //! A real CLI, launched as an adapter plans it and driven by the engine, for the live tests.
 
-use meridian_engine::adapter::{LaunchRequest, adapter, plan_launch};
+use meridian_engine::adapter::{Connection, LaunchRequest, adapter, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
-use meridian_engine::{AttemptSpec, CliStdio, LaunchMode, RunningCli, start_cli};
+use meridian_engine::{AttemptSpec, CliStdio, LaunchMode, RunningCli, http, start_cli};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+
+#[allow(dead_code, reason = "only a server has a stream to cut")]
+#[path = "stream_cutter.rs"]
+mod stream_cutter;
+pub use stream_cutter::StreamCutter;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -18,6 +23,11 @@ pub struct DrivenCli {
     engine: Engine,
     cli: RunningCli,
     stdin: Option<File>,
+    /// Where the lines for a server go.
+    requests: Option<Sender<String>>,
+    /// Of a server.
+    #[allow(dead_code, reason = "not every CLI is a server")]
+    pub cutter: Option<StreamCutter>,
     stdout: Receiver<String>,
     stderr: Option<JoinHandle<String>>,
     started: Instant,
@@ -43,6 +53,10 @@ impl DrivenCli {
             .filter(|(name, _)| !plan.env.iter().any(|(set, _)| set == name))
             .collect();
         env.extend(plan.env);
+        let password = message_id();
+        if let Connection::Http(server) = plan.connection {
+            env.push((server.password_variable.into(), password.clone().into()));
+        }
         let (cli, stdio) = start_cli(AttemptSpec {
             attempt_id: format!("live-{}", message_id()),
             record_path: record_path.to_owned(),
@@ -62,16 +76,34 @@ impl DrivenCli {
             stderr,
         } = stdio;
         let (line, lines) = channel();
-        let output = BufReader::new(stdout.unwrap());
-        std::thread::spawn(move || {
-            for read in output.lines().map_while(Result::ok) {
-                let _ = line.send(read);
+        let output = stdout.unwrap();
+        let (mut requests, mut cutter) = (None, None);
+        match plan.connection {
+            Connection::Stdio => {
+                std::thread::spawn(move || {
+                    for read in BufReader::new(output).lines().map_while(Result::ok) {
+                        let _ = line.send(read);
+                    }
+                });
             }
-        });
+            Connection::Http(server) => {
+                let (output, new) = StreamCutter::new(output, server.events);
+                cutter = Some(new);
+                let (sender, receiver) = channel();
+                requests = Some(sender);
+                std::thread::spawn(move || {
+                    http::run(server, &password, output, receiver, move |read| {
+                        let _ = line.send(read);
+                    });
+                });
+            }
+        }
         let mut driven = Self {
             engine: Engine::new(adapter(request), plan.cache_lifetime_secs),
             cli,
             stdin,
+            requests,
+            cutter,
             stdout: lines,
             stderr: Some(super::drain(stderr)),
             started: Instant::now(),
@@ -84,7 +116,10 @@ impl DrivenCli {
 
     fn take(&mut self, step: EngineStep) {
         for line in step.lines_to_write {
-            writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
+            match &self.requests {
+                Some(requests) => requests.send(line).unwrap(),
+                None => writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap(),
+            }
         }
         if step.request_signal_interrupt {
             self.cli.interrupt().unwrap();
@@ -106,11 +141,18 @@ impl DrivenCli {
     }
 
     pub fn send(&mut self, text: &str) {
+        self.message(text, false);
+    }
+
+    /// The message's ID.
+    pub fn message(&mut self, text: &str, may_join: bool) -> String {
+        let id = message_id();
         self.input(Input::Message {
-            id: message_id(),
+            id: id.clone(),
             text: text.into(),
-            may_join: false,
+            may_join,
         });
+        id
     }
 
     /// Take in what the CLI writes in this time. False once its output has ended.

@@ -15,6 +15,8 @@ mod contract;
 pub mod core;
 pub mod events;
 mod fake;
+pub mod http;
+mod opencode;
 mod pi;
 mod platform;
 mod record;

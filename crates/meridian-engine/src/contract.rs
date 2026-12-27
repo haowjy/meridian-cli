@@ -18,6 +18,8 @@ pub enum HarnessKind {
     Pi,
     /// Any program that speaks the Agent Client Protocol.
     Acp,
+    #[serde(rename = "opencode")]
+    OpenCode,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
 }
@@ -167,6 +169,78 @@ pub struct LaunchPlan {
     pub env: Vec<(OsString, OsString)>,
     pub env_remove: Vec<OsString>,
     pub cache_lifetime_secs: Option<u64>,
+    /// What carries the engine's lines.
+    pub connection: Connection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    /// Its own standard input and output.
+    Stdio,
+    /// A server that it is, over [`crate::http`]. The first line on its standard output tells where, and it
+    /// ends when its standard input closes.
+    Http(HttpServer),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpServer {
+    pub user: &'static str,
+    /// The host puts a new random password in here. It must be in nothing that is recorded.
+    pub password_variable: &'static str,
+    /// The path of its one stream of events.
+    pub events: &'static str,
+}
+
+/// A line to a CLI that is a server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HttpRequest {
+    pub id: String,
+    pub method: String,
+    /// With its query, percent-encoded.
+    pub path: String,
+    pub body: Option<Value>,
+}
+
+/// A line from one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum HttpLine {
+    /// A body that isn't JSON is a string, and an empty one is null.
+    Reply {
+        reply: String,
+        status: u16,
+        body: Value,
+    },
+    Failed {
+        reply: String,
+        failed: HttpFailure,
+        detail: String,
+    },
+    Event {
+        event: Value,
+    },
+    Stream {
+        stream: StreamState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpFailure {
+    /// The server never had the whole request.
+    Unsent,
+    /// It may have acted on it.
+    Unanswered,
+}
+
+/// What came while the stream was lost is not sent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamState {
+    Open,
+    Lost,
 }
 
 /// Set in what a Claude session runs, and Claude won't start inside another. Any CLI may be started from
@@ -226,6 +300,7 @@ impl LaunchPlan {
             env,
             env_remove: vec![NESTED_VARIABLE.into()],
             cache_lifetime_secs: can.default_cache_lifetime_secs,
+            connection: Connection::Stdio,
         })
     }
 }
@@ -279,9 +354,10 @@ impl fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
-/// `codex-cli 0.180.0` and `2.1.358 (Claude Code)` alike.
+/// `codex-cli 0.180.0`, `2.1.358 (Claude Code)` and `opencode v2.6.7` alike.
 fn version(text: &str) -> Option<Vec<u64>> {
     text.split_whitespace().find_map(|word| {
+        let word = word.strip_prefix('v').unwrap_or(word);
         let release = word.split(['-', '+']).next()?;
         release.split('.').map(|part| part.parse().ok()).collect()
     })

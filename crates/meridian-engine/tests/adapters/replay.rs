@@ -72,6 +72,10 @@ impl Run {
     pub fn new(kind: HarnessKind, mode: SessionMode, lockdown: bool, recording: &str) -> Self {
         let mut request = LaunchRequest::new(kind, mode, "/work".into());
         request.lockdown = lockdown;
+        Self::of(&request, recording)
+    }
+
+    pub fn of(request: &LaunchRequest, recording: &str) -> Self {
         let recording = match recording {
             "" => String::new(),
             name => {
@@ -85,7 +89,7 @@ impl Run {
             .map(str::to_owned)
             .collect();
         let mut run = Self {
-            engine: Engine::new(adapter(&request), None),
+            engine: Engine::new(adapter(request), None),
             recording: lines.into_iter(),
             events: Vec::new(),
             written: Vec::new(),

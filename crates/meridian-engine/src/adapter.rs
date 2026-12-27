@@ -1,8 +1,8 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, AdapterStep, HarnessCapabilities, HarnessKind, LaunchError, LaunchPlan,
-    LaunchRequest, SessionMode, StdioAdapter,
+    AcpProgram, AdapterStep, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError,
+    LaunchPlan, LaunchRequest, SessionMode, StdioAdapter,
 };
 pub use crate::fake::FakeLine;
 pub use crate::tui::{
@@ -33,6 +33,7 @@ register! {
     Agy => crate::agy::Agy,
     Pi => crate::pi::Pi,
     Acp => crate::acp::Acp,
+    OpenCode => crate::opencode::OpenCode,
     Fake => crate::fake::Fake,
 }
 

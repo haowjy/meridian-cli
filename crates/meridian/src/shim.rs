@@ -4,16 +4,18 @@
 mod server;
 
 use crate::ShimLock;
-use crate::transport::Home;
+use crate::transport::{Home, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
     ShimHello, ShimLaunch, now_ms,
 };
-use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{
+    Connection, LaunchPlan, LaunchRequest, SessionMode, adapter, plan_launch,
+};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
-    AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
+    AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, http, own_birth,
     start_cli,
 };
 use std::collections::HashSet;
@@ -200,7 +202,7 @@ enum Cli {
     NotStarted,
     Running {
         cli: RunningCli,
-        /// Lines for its stdin, written by a thread of their own: it may be slow to read them.
+        /// Lines for it, written by a thread of their own: it may be slow to read them.
         input: blocking::Sender<String>,
         /// A second handle on its stdin, which stays open until the engine closes it.
         stdin: File,
@@ -500,6 +502,10 @@ impl Shim {
             plan.env_remove.contains(name) || plan.env.iter().any(|(set, _)| set == name)
         });
         env.extend(plan.env);
+        let password = random_id()?;
+        if let Connection::Http(server) = plan.connection {
+            env.push((server.password_variable.into(), password.clone().into()));
+        }
         let (cli, stdio) = start_cli(AttemptSpec {
             attempt_id: self.launch.attempt_id.clone(),
             record_path: self.launch.record_path.clone(),
@@ -515,17 +521,32 @@ impl Shim {
         let stdin = stdio.stdin.expect("it is piped");
         let stdout = stdio.stdout.expect("it is piped");
         let stderr = stdio.stderr.expect("it is piped");
-        let mut writer = stdin.try_clone()?;
         let (input, lines) = blocking::channel::<String>();
-        thread::spawn(move || {
-            for line in lines {
-                if writer.write_all(line.as_bytes()).is_err() {
-                    return;
-                }
-            }
-        });
         let sender = self.sender.clone();
-        thread::spawn(move || read_lines(stdout, &sender, Event::Output, Event::OutputEnded));
+        match plan.connection {
+            Connection::Stdio => {
+                let mut writer = stdin.try_clone()?;
+                thread::spawn(move || {
+                    for line in lines {
+                        if writer.write_all(line.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+                thread::spawn(move || {
+                    read_lines(stdout, &sender, Event::Output, Event::OutputEnded);
+                });
+            }
+            Connection::Http(server) => {
+                thread::spawn(move || {
+                    let output = sender.clone();
+                    http::run(server, &password, stdout, lines, move |line| {
+                        let _ = output.blocking_send(Event::Output(line.into_bytes()));
+                    });
+                    let _ = sender.blocking_send(Event::OutputEnded);
+                });
+            }
+        }
         let sender = self.sender.clone();
         thread::spawn(move || {
             read_lines(stderr, &sender, Event::Complaint, Event::ComplaintsEnded);
