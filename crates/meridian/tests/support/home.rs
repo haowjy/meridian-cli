@@ -190,9 +190,9 @@ fn in_runtime<T>(what: impl Future<Output = T>) -> T {
 pub fn kill(pid: u32) {
     let pid = pid.to_string();
     let killed = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+        Command::new("taskkill").args(["/F", "/PID", &pid]).output()
     } else {
-        Command::new("kill").args(["-9", &pid]).status()
+        Command::new("kill").args(["-9", &pid]).output()
     };
-    assert!(killed.unwrap().success());
+    assert!(killed.unwrap().status.success(), "{pid} is gone already");
 }
