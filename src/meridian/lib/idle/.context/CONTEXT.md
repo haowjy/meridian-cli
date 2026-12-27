@@ -59,7 +59,7 @@ Claude's `postTokens` counts low: of 394 compactions, the next response read 100
 Adapters report facts; core decides. Before claiming a prompt slot, the Claude mod
 reads `$.session.usage().context.tokens` for every prompt (after its local quiet-box hold, with no
 CLI polling during the hold) and the agy sensor returns `PromptFacts`
-(`_wake_blocker()`, `_context_tokens()`, and `terminal.verify()`). Core's
+(`_wake_blocker()`, `context_tokens()`, and `terminal.verify()`). Core's
 `claim_prompt()` compares `context_tokens` against `policy.compact_min_tokens`,
 computes `compact_offered` and `compact_skip_reason`, reserves the slot and writes
 `PendingPrompt` with a core-generated nonce before the adapter submits or queues
