@@ -132,8 +132,11 @@ pub fn remove(name: &str, files: &Path) -> io::Result<()> {
     if !path.exists() {
         return Ok(());
     }
+    // It must have stopped before systemd forgets the unit, which `disable --now` does the other way round: without
+    // its KillMode, systemd ends every spawn along with the daemon.
+    stop(name)?;
     // Both need the unit's file, so that goes after them. After a failure here removing again goes on.
-    systemctl(&["disable", "--now", name].map(OsStr::new))?.done()?;
+    systemctl(&["disable", name].map(OsStr::new))?.done()?;
     // One that failed is remembered otherwise. It is refused for one that didn't.
     systemctl(&["reset-failed", name].map(OsStr::new))?;
     fs::remove_file(&path)?;

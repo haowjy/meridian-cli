@@ -164,6 +164,18 @@ impl Home {
         tokio::task::spawn_blocking(start).await?
     }
 
+    /// Held while the system is asked to start the service, to stop it or to forget it. A start in between calls
+    /// off a stop, and one while the system is forgetting it could end every spawn.
+    pub fn service_turn(&self) -> io::Result<ShimLock> {
+        let path = self.run("service.lock");
+        loop {
+            if let Some(turn) = ShimLock::try_acquire(&path)? {
+                return Ok(turn);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Returns once the service's daemon has come, or another holds its place. Not every system says so when it
     /// couldn't run the service's program.
     pub fn start_service(&self) -> io::Result<()> {
@@ -171,7 +183,14 @@ impl Home {
         const PAUSES_MS: [u64; 6] = [50, 100, 200, 400, 800, 1600];
         for pause in PAUSES_MS {
             // Again each time: the first does nothing while the last daemon is still leaving.
-            platform::service::start(&self.service_name())?;
+            {
+                let _turn = self.service_turn()?;
+                if !self.has_service() {
+                    let problem = "the service was removed just now";
+                    return Err(error(io::ErrorKind::NotFound, problem));
+                }
+                platform::service::start(&self.service_name())?;
+            }
             std::thread::sleep(Duration::from_millis(pause));
             // Looking takes the lock for an instant, and the service's daemon tries again when it finds it taken.
             if !ShimLock::is_free(&self.run("daemon.lock"))? {

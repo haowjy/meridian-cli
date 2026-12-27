@@ -115,14 +115,20 @@ pub async fn stop(home: &Home, origin: Origin) -> io::Result<bool> {
             return Err(error(io::ErrorKind::PermissionDenied, problem));
         }
         // One that keeps failing answers nobody, and would be started again.
-        let name = home.service_name();
-        blocking(move || platform::service::stop(&name)).await?;
+        let home = home.clone();
+        let stop = move || {
+            let _turn = home.service_turn()?;
+            platform::service::stop(&home.service_name())
+        };
+        blocking(stop).await?;
     }
     Ok(was_running)
 }
 
 /// Take the home's service away, or what is left of one. From then on its daemon is started when needed.
 pub async fn remove(home: &Home) -> io::Result<()> {
+    let of = home.clone();
+    let _turn = blocking(move || of.service_turn()).await?;
     match fs::remove_file(home.service_mark()) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
