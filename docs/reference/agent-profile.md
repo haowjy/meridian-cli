@@ -770,7 +770,7 @@ and launch (an unknown `cross-family` category instead warns and is ignored). Co
 `network` and `append_instructions`. `timeout` is not supported; it resolves through CLI, environment, profile and
 Meridian config.
 
-**Package agent overlays.** A package can extend a dependency's agent with `[package.agents.<name>]` (`append-instructions` and `[package.agents.<name>.skills]`; requires Mars `>= 0.55.9`) in its own `mars.toml`. Package overlays apply below `~/.mars/config.toml`, so user, project, and local `[agents.<name>]` overlays always have the last word ([Add or drop an agent's skills](../agents.md#add-or-drop-an-agents-skills)).
+**Package agent overlays.** A package can extend a dependency's agent with `[package.agents.<name>]` (`append-instructions` and `[package.agents.<name>.skills]`; requires Mars `>= 0.55.9`) in its own `mars.toml`. Package overlays apply below `~/.mars/config.toml`, so user, project, and local `[agents.<name>]` overlays always have the last word ([Change an agent's skills](../agents.md#change-an-agents-skills)).
 
 **Tool rules.** A `[agents.<name>.tools]` table merges into the profile's tool policy. The form
 is a map of tool key to `allow`, `deny` or `ask`; an entry replaces the same key in the profile,
