@@ -66,10 +66,11 @@ uv run ruff check . && uv run ruff format .      # lint, format
 uv run --extra dev python -m pyright --warnings  # types: 0 errors, 0 warnings
 uv run python -m meridian.dev.lints              # source-tree rules
 node tools/atlas/check.mjs docs/atlas/atlas.config.mjs   # the system atlas
-cargo xtask check          # the three below
+cargo xtask check          # the four below
 cargo xtask check-layers   # Rust crates: dependencies, purity, layers (xtask/src/layers.rs)
 cargo xtask check-context  # Rust guides: links, and names the branch removed
 cargo xtask check-specs    # Quint models against the Rust code they describe (specs/README.md)
+cargo xtask check-pr-body  # the branch's open PR, or a body file, against the PR template
 ```
 
 The full automated suite skips `live` tests, which use real harness credentials and

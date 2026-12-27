@@ -323,7 +323,7 @@ doesn't notify that GitHub user. Edit the comment to say what each spawn did, an
 over when you replace it.
 
 Paste the trace into the pull request body, under its references, and refresh it after each
-review round; this repository's PR template asks for it there. If you post it as a comment
+review round. If you post it as a comment
 instead, the first line is a marker, so you can find your earlier comment and replace it rather
 than posting a second one:
 

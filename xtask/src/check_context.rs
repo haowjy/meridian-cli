@@ -2,6 +2,7 @@
 //! everywhere, and in the guides (`AGENTS.md`, `.context/`) paths and Rust names in backticks that the
 //! branch removed.
 
+use crate::markdown::{blank, code_spans, prose};
 use crate::repo::{basename, dirname, git, git_files, join, read};
 use crate::rust_symbols::{Kind, fields_in, is_word, symbols_in, tokenize};
 use std::collections::{HashMap, HashSet};
@@ -57,100 +58,9 @@ fn is_other_code(file: &str) -> bool {
     known && !is_crate_code(file)
 }
 
-/// Blanks a range, leaving every line, and every byte after it, where it was.
-fn blank(text: &str, ranges: impl IntoIterator<Item = (usize, usize)>) -> String {
-    let mut out = String::with_capacity(text.len());
-    for (start, end) in ranges {
-        out.push_str(&text[out.len()..start]);
-        out.extend(
-            text[start..end]
-                .bytes()
-                .map(|it| if it == b'\n' { '\n' } else { ' ' }),
-        );
-    }
-    out.push_str(&text[out.len()..]);
-    out
-}
-
 fn strip_spaces(text: &str, most: usize) -> &str {
     let spaces = text.bytes().take(most).take_while(|it| *it == b' ').count();
     &text[spaces..]
-}
-
-/// A line's fence, and what follows it.
-fn fence_in(line: &str) -> Option<(&str, &str)> {
-    let line = line.trim_start_matches(|it: char| it.is_whitespace() || it == '>');
-    let mark = line.chars().next().filter(|it| matches!(it, '`' | '~'))?;
-    let rest = line.trim_start_matches(mark);
-    let fence = &line[..line.len() - rest.len()];
-    (fence.len() >= 3).then_some((fence, rest))
-}
-
-/// The page without fenced code and comments, each line where it was.
-fn prose(text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut open: Option<&str> = None;
-    let mut lines = Vec::new();
-    for line in text.split('\n') {
-        let fence = fence_in(line);
-        match (open, fence) {
-            (None, Some((fence, info))) if !(fence.starts_with('`') && info.contains('`')) => {
-                open = Some(fence);
-            }
-            (None, _) => {
-                lines.push(line);
-                continue;
-            }
-            (Some(opened), Some((fence, rest)))
-                if fence.starts_with(opened) && rest.trim().is_empty() =>
-            {
-                open = None;
-            }
-            _ => {}
-        }
-        lines.push("");
-    }
-    let text = lines.join("\n");
-
-    let mut comments = Vec::new();
-    let mut at = 0;
-    while let Some(start) = text[at..].find("<!--").map(|it| at + it) {
-        let Some(length) = text[start + 4..].find("-->") else {
-            break;
-        };
-        at = start + 4 + length + 3;
-        comments.push((start, at));
-    }
-    blank(&text, comments)
-}
-
-/// Each `` `code` `` on one line, as where it starts, where it ends and what it holds.
-fn code_spans(text: &str) -> Vec<(usize, usize, &str)> {
-    let mut spans = Vec::new();
-    let mut at = 0;
-    let run_at = |at: usize| text[at..].bytes().take_while(|it| *it == b'`').count();
-    while let Some(start) = text[at..].find('`').map(|it| at + it) {
-        let ticks = run_at(start);
-        let inside = start + ticks;
-        at = inside;
-        if text[..start].ends_with('\\') {
-            continue;
-        }
-        let line_end = text[inside..]
-            .find('\n')
-            .map_or(text.len(), |it| inside + it);
-        let mut close = inside;
-        while let Some(found) = text[close..line_end].find('`').map(|it| close + it) {
-            let length = run_at(found);
-            close = found + length;
-            if length == ticks {
-                spans.push((start, close, &text[inside..found]));
-                at = close;
-                break;
-            }
-        }
-    }
-    spans
 }
 
 /// A link's href, at `(` or a definition's `:`, in `<...>`; `rest` says whether what follows it fits.

@@ -7,9 +7,10 @@
      (issues, PRs, docs, code) instead of assuming the reader remembers it. Say
      each thing once, in the section that owns it.
 
-     Every ## section is required. When a section doesn't apply, keep the
-     heading and write "None." with the reason. Add ### subheadings freely,
-     except inside Changelog, whose ### headings CI validates. -->
+     Every ## section is required, and the PR-body check fails when one is
+     missing or unfilled. When a section doesn't apply, keep the heading and
+     write "None." with the reason. Add ### subheadings freely, except inside
+     Changelog, whose ### headings CI validates. -->
 
 ## Changelog
 
@@ -92,11 +93,13 @@ $ meridian <command>
 <!-- Every part of the PR: each change a reviewer could ask "why is this here?"
      about, including fixes found along the way and anything added during
      review. A change missing from this table should not be in the diff.
-     Line counts come from `git diff --numstat` against the base, excluding
-     generated files (lockfiles, built Pi extension bundles); parts sharing a
-     file are approximate, the total is exact. Below the table, explain how a
-     part works only where the diff alone would not make it clear: which module
-     now owns which decision, what seam is new, what was merged or deleted. -->
+     Fill every cell of a part's row ("-" when it has none).
+     Line counts come from `git diff --numstat origin/main...HEAD` (or the
+     PR's other base), excluding generated files (lockfiles, built Pi extension
+     bundles); parts sharing a file are approximate, the total is exact. Below
+     the table, explain how a part works only where the diff alone would not
+     make it clear: which module now owns which decision, what seam is new,
+     what was merged or deleted. -->
 
 | # | Part | Why it's here | Key paths | Source | Tests | Docs |
 |---|---|---|---|---|---|---|
@@ -137,8 +140,15 @@ $ meridian <command>
        or why deleting it is safe.
      - Not exercised: what you didn't run, and why.
      - Gates: the commands, in one line: `uv run pytest-llm` or the full
-       suite, ruff, pyright, `meridian.dev.lints`, the atlas check, and the
-       Pi extension build and tests when it changed. -->
+       suite, ruff, pyright, `meridian.dev.lints`, the atlas check, the Pi
+       extension build and tests when it changed, and for Rust `cargo test`,
+       clippy and `cargo xtask check`. Before you open the PR, run
+       `cargo xtask check-pr-body <body.md>` (`--base <branch>` when the PR
+       isn't into main); CI runs it on the PR.
+     - When the diff changes code that a `specs/*.spec.json` describes, so that
+       `cargo xtask spec-approve` recorded a new approval, add a line
+       `Spec <name>: <why it still holds>`, where the name is the file's
+       without `.spec.json`. -->
 
 - Checked live:
 - Harnesses and models:
@@ -162,20 +172,23 @@ $ meridian <command>
      related PRs and issues and how they relate, the AGENTS.md, .context/,
      docs/ or KB pages it updated (or why none needed it), what someone does
      right after merge, and every spawn whose work it carries.
-     For the spawns, paste `meridian spawn trace` (`--checkout PATH` when the
-     work item produced several PRs): it names each spawn's agent and the
-     model it actually ran on. Then write after each line what that spawn did
-     and what it reviewed or verified, so a reader can tell which agents
-     checked the change. Refresh it after each review round. -->
+     In the spawn table, give each spawn's Meridian ID (`p<digits>`), its agent
+     profile, the model it actually ran on, and what it did, reviewed or
+     verified, so a reader can tell which agents checked the change.
+     `meridian spawn trace` lists the first three for the work item
+     (`--checkout PATH` when it produced several PRs). Refresh the table after
+     each review round. A PR into `main` needs at least one `p<digits>` row;
+     when no spawn carried the work, replace the table with a line such as
+     `Spawns: none — direct edit by owner.` -->
 
 - Work item:
 - Related:
 - Docs updated:
 - After merge:
 
-### Spawns
-
-<!-- meridian spawn trace output, with what each spawn did -->
+| Spawn | Agent | Model | Role |
+|---|---|---|---|
+| <id> | <agent> | <model> | <what it did, and what it reviewed or verified> |
 
 <!-- Release label: set one `release:*` label. The bump tracks breakage, not
      size (`docs/releasing.md`): `release:patch` / `release:stable` breaks

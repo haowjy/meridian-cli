@@ -15,6 +15,10 @@ nightly schedule.
   same step compares `CHANGELOG.md` with the base branch's copy, so a PR that
   adds content under `## [Unreleased]` or a release heading (`## [X]`) fails
   before merge; `CHANGELOG.md` belongs to the release job.
+- `pr-body.yml`'s `template` job runs `cargo xtask check-pr-body` on the PR body: every
+  section of the PR template filled in, the Changes and References tables complete, the spawns
+  named on a PR to `main`, and a reason for each Quint model approved again. A draft's problems
+  are printed without failing the job.
 - `pr-body.yml`'s `release-branch` job, which runs on drafts too, fails a PR to `main`
   labeled `release:minor` or `release:major` unless it comes from a `release/*` branch:
   those labels cut a release on merge, so only a release branch's PR carries them.
