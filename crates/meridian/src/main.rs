@@ -7,11 +7,11 @@ mod command;
 mod hook;
 mod mcp;
 
-use client::{Client, unexpected};
+use client::Client;
 use command::{Args, Command, absolute, asks_for_help, environment, parse_harness, parse_program};
 use meridian::transport::Home;
-use meridian::wire::{ChatStartRequest, ClientRequest, ClientResponse};
-use meridian::{daemon, shim};
+use meridian::wire::ChatStartRequest;
+use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
 use serde_json::json;
 use std::io;
@@ -30,7 +30,8 @@ usage:
       Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
       answer a permission request.
   meridian-next daemon stop [--json]
-      Stop the daemon. Running spawns go on, and one of them soon starts it again.
+      Stop the daemon. Running spawns go on, and one of them soon starts it again, as the next command does.
+      One that runs as a service also starts at your next login, but never just because it was stopped.
   meridian-next daemon
       Run the daemon here. Every other command starts it when it is needed.
 ";
@@ -60,6 +61,8 @@ fn main() -> ExitCode {
         ["daemon"] => Home::from_environment()
             .and_then(daemon::run)
             .map(|()| ExitCode::SUCCESS),
+        ["daemon", "--service"] => daemon::run_as_service(),
+        ["service", home] => service::run(home.as_ref()).map(|()| ExitCode::SUCCESS),
         ["hook", "claude", event] => in_runtime(hook::claude(event)),
         ["mcp"] => in_runtime(mcp::serve()),
         _ => match parse(args) {
@@ -162,24 +165,12 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
 
 async fn stop_daemon(client: &Client, json: bool) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
-    let running = home.connect().await.ok();
-    let was_running = running.is_some();
-    if let Some(mut daemon) = running {
-        daemon
-            .send(&client.opening(ClientRequest::DaemonStop, None))
-            .await?;
-        match daemon.receive().await {
-            Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
-            Ok(Some(ClientResponse::Stopping)) => {}
-            Ok(Some(other)) => return Err(unexpected(&other)),
-            // It was just leaving by itself, its program having been replaced.
-            Ok(None) | Err(_) => {}
-        }
-        // It keeps the connection open until it has stopped.
-        while let Ok(Some(_)) = daemon.receive::<ClientResponse>().await {}
-    }
+    let was_running = service::stop(&home, client.origin.clone()).await?;
     match (json, was_running) {
         (true, _) => println!("{}", json!({"was_running": was_running})),
+        (false, _) if home.has_service() => {
+            println!("stopped, until something needs it or you next log in");
+        }
         (false, true) => println!("stopped"),
         (false, false) => println!("no daemon was running"),
     }

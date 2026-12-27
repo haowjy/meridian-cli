@@ -6,6 +6,7 @@ pub mod hub;
 pub mod image;
 pub mod limits;
 pub mod machine;
+pub mod service;
 pub mod shim;
 pub mod transport;
 pub mod wire;

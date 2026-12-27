@@ -175,7 +175,7 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-fn in_runtime<T>(what: impl Future<Output = T>) -> T {
+pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     runtime.enable_all().build().unwrap().block_on(what)
 }

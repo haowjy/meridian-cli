@@ -587,6 +587,7 @@ impl Daemon {
             ClientRequest::Ping => Ok(ClientResponse::Pong {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
+                supervised: self.supervised,
             }),
             ClientRequest::Attach { .. }
             | ClientRequest::DaemonStop

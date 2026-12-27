@@ -103,7 +103,7 @@ pub const RULES: Rules = Rules {
                 ("commands", &["command"]),
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
-                ("the hub", &["hub"]),
+                ("the hub and the service", &["hub", "service"]),
                 ("what is said", &["wire"]),
                 (
                     "callers, this machine and the running file",
