@@ -174,7 +174,7 @@ in a running session that is idle with an expired cache:
 
 | `wake` | Finished, cache warm | Finished, cache expired | Running, idle, cache expired |
 | --- | --- | --- | --- |
-| `"warm"` (default) | Woken | Held, unless small | Held, unless small |
+| `"warm"` (default) | Woken | Woken if small, else held | Delivered if small, else held |
 | `"always"` | Woken | Woken | Delivered |
 | `"never"` | Held | Held | Held |
 
@@ -257,8 +257,8 @@ the second command is printed.
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
 `spawn list --json` is in the past). Waking it re-reads the whole conversation at full
 price, so unless [`wake`](#choose-when-a-message-wakes-a-session) is `"always"` or the session
-is [small](notifications.md#small-sessions-may-go-cold), `meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model, what it has cost, and its context size against
-`min_warm_tokens` (or that the size is unknown). It saves the text as above and
+is [small](notifications.md#small-sessions-may-go-cold), `meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model, what it has cost, the
+`min_warm_tokens` setting and its context size (or that the size is unknown). It saves the text as above and
 prints two commands. Run the first to start fresh from the old context, or the
 second to deliver to the running session despite the cost:
 

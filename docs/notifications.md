@@ -175,7 +175,7 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
 | `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction (Claude and agy) |
 | `compact_min_tokens` | `100000` (`200000` for `agy`) | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
-| `min_warm_tokens` | `100000` | `MERIDIAN_IDLE_MIN_WARM_TOKENS` | Context size below which a session may go cold: messages reach it without `--wake`, and it gets no keepwarm pings or state reminder; `0` turns this off. See [Small sessions may go cold](#small-sessions-may-go-cold) |
+| `min_warm_tokens` | `100000` | `MERIDIAN_IDLE_MIN_WARM_TOKENS` | Below this context size Meridian doesn't keep the cache warm: a message reaches a cold session without `--wake`, and it gets no keepwarm pings or state reminder; `0` turns the exception off. See [Small sessions may go cold](#small-sessions-may-go-cold) |
 
 Per harness, nine keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
 `agy`): `enabled`, `ttl_seconds`, `wake`, `warn_minutes`, `keepwarm`, `keepwarm_pings`,
@@ -282,7 +282,7 @@ the work item, if it has one:
   offers it only with keepwarm on.
 - Any other reply keeps waiting if there are prompts left.
 
-Under `compact_min_tokens`, or when the size is unknown, the reminder still asks for the
+When the context is below `compact_min_tokens`, or its size is unknown, the reminder still asks for the
 update without offering compaction. Meridian logs why it left out the offer or skipped a prompt: in `/meridian-idle` on Claude, and
 on agy in the launch's debug log. That log is
 `~/.meridian/projects/<project>/spawns/<spawn>/launches/<n>/debug.jsonl`; look for `idle.`
@@ -312,12 +312,13 @@ keeping one warm or stop a message from waking it. While a session's context is 
 - `meridian message` reaches it when it is idle and cold, without `--wake`.
 - A message wakes it after it finished, even if its cache has expired. A cancelled spawn still
   needs `--wake`, and an ended primary is never woken.
-- It gets no keepwarm pings and no state reminder. The push and the cache warning still come.
+- It gets no keepwarm pings and no state reminder. The push and the cache warning still come, so you can
+  write to it yourself if you want the cache kept.
 
-A session just after a compaction is often under the default. Meridian checks the size each
-time, so one that grows past the setting gets its pings back after a later turn, and messages to
-it are held again once it is cold. [`wake`](messaging.md#choose-when-a-message-wakes-a-session)
-comes first: `"never"` still holds every message it held before.
+A session just after a compaction is often under the default. Meridian checks the size
+whenever a message or an idle prompt is due, so one that grows past the setting gets its pings and
+reminder back after a later turn, and messages to it are held again once it is cold. [`wake`](messaging.md#choose-when-a-message-wakes-a-session)
+comes first: with `"never"`, a message to a cold or finished session is held whatever its size.
 
 If your model is cheap enough that you'd rather re-read 200,000 tokens than have pings and held
 messages on Claude, raise it there:
@@ -327,7 +328,7 @@ messages on Claude, raise it there:
 min_warm_tokens = 200000
 ```
 
-To hold messages and send prompts whatever the size, set it to `0`:
+To hold messages to cold sessions and send idle prompts at every size, set it to `0`:
 
 ```bash
 meridian config set idle.min_warm_tokens 0
@@ -336,14 +337,14 @@ meridian config set idle.min_warm_tokens 0
 The size is what the latest response read, cached tokens included, from the harness's own
 record. When Meridian can't tell, it treats the session as large:
 
-| Harness | Right after a compaction, until the next response |
+| Harness | Size used right after a compaction, until the next response |
 | --- | --- |
-| Claude | Estimated as 2.5 times the size Claude records, which runs low |
+| Claude | Estimated as 2.5 times Claude's own count, which is lower than what the next response reads |
 | Codex | Codex's own estimate |
 | OpenCode 2.x, Pi, agy | Unknown |
 
-OpenCode 1.x sessions are always unknown. When a message is held, the error gives the size and the
-setting.
+OpenCode 1.x sessions are always unknown. When a message is held, the error gives the
+setting and the size, or says the size is unknown.
 
 A change to the setting in a config file applies to the next message at once, and to a running
 Claude session's next prompt. A running agy session's reminder and pings keep the setting it
