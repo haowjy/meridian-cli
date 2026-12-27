@@ -3,6 +3,9 @@
 use crate::client::{Client, unexpected};
 use crate::command::{Args, Reply, absolute};
 use meridian::hub::keys::Hash;
+use meridian::image::Image;
+use meridian::service::{self, Description};
+use meridian::transport::Home;
 use meridian::wire::{
     ClientRequest, ClientResponse, HubAnswer, HubCandidate, HubConnection, HubLeft, HubMachine,
     HubMachines, HubPresence, HubProblem, HubRequest, HubStatus, HubTrust,
@@ -14,13 +17,16 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const USAGE: &str = "\
-\x20 meridian-next hub join <address> --token <token> [--ca-cert <path>]
+\x20 meridian-next hub join <address> --token <token> [--ca-cert <path>] [--no-service]
       Join the hub at this address, such as wss://hub.example.com, or ws://127.0.0.1:7447 for one on this
       machine. `hub token create` makes the token, on the hub's machine. If this is cut off, run it again.
+      Meridian's daemon becomes a service of yours, which the system starts, so that this machine stays
+      connected.
       --ca-cert <path>             trust this certificate too, in PEM, for a hub with one of its own
+      --no-service                 don't: the daemon then runs from the next `meridian-next` command on
   meridian-next hub leave
-      Leave the hub and delete this machine's key. It works without the hub too. The machines trusted here
-      stay trusted.
+      Leave the hub, delete this machine's key and remove the service. It works without the hub too. The
+      machines trusted here stay trusted.
   meridian-next hub status
       How the connection stands, what is wrong and what to do about it, and this machine's fingerprint.
   meridian-next hub list
@@ -78,6 +84,46 @@ enum Action {
 pub struct Command {
     action: Action,
     json: bool,
+    /// Joining installs a service.
+    with_service: bool,
+}
+
+/// What the daemon says of this machine, and what only its system knows.
+#[derive(Serialize)]
+struct Standing {
+    #[serde(flatten)]
+    status: HubStatus,
+    service: Option<Description>,
+}
+
+#[derive(Serialize)]
+struct Departure {
+    #[serde(flatten)]
+    left: HubLeft,
+    /// Why the service is still there, if it is.
+    service_not_removed: Option<String>,
+}
+
+/// Have the system keep the daemon running. A machine that joined is in the hub whether or not this works.
+async fn serve(home: &Home) -> Option<HubProblem> {
+    if let Ok(Some(service)) = service::describe(home).await
+        && service.known_to_system
+        && service.running
+    {
+        return None;
+    }
+    let installed = async {
+        let program = Image::own(home)?.path;
+        service::install(home, &program).await
+    };
+    let problem = installed.await.err()?;
+    Some(HubProblem {
+        code: "no_service".to_owned(),
+        message: format!("Meridian's daemon doesn't run as a service: {problem}"),
+        next_step: "This machine joined all the same. To try again, run the same command again: the token still works \
+                    for this machine. With --no-service it isn't tried."
+            .to_owned(),
+    })
 }
 
 fn now() -> u64 {
@@ -96,6 +142,7 @@ impl Command {
         let name = args.remove(0);
         let mut args = Args(args);
         let json = args.flag("--json");
+        let with_service = name == "join" && !args.flag("--no-service");
         let nothing = |args: Args| args.positional("only options").map(|[]| ());
         let ask = match name.as_str() {
             "join" => {
@@ -152,6 +199,7 @@ impl Command {
         Ok(Self {
             action: Action::Ask(ask),
             json,
+            with_service,
         })
     }
 
@@ -183,7 +231,11 @@ impl Command {
                 }),
             }
         };
-        Ok(Self { action, json })
+        Ok(Self {
+            action,
+            json,
+            with_service: false,
+        })
     }
 
     /// The daemon refuses an agent the others too. This says so before anything is asked of a person.
@@ -211,20 +263,49 @@ impl Command {
                 }
             }
         };
-        let answer = ask(client, request.clone()).await?;
+        let mut answer = ask(client, request.clone()).await?;
+        let home = Home::from_environment()?;
+        // Here and not in the daemon, since that is stopped for the service's.
+        if self.with_service
+            && let HubAnswer::Status(status) = &answer
+            && status.kind == "machine"
+        {
+            let problem = serve(&home).await;
+            // Another daemon answers now, and this waits until that is connected.
+            answer = ask(client, HubRequest::Reconnect).await?;
+            if let HubAnswer::Status(status) = &mut answer {
+                status.problems.extend(problem);
+            }
+        }
         let mut code = 0;
-        let text = match (&request, &answer) {
+        let text = match (&request, answer) {
             (_, HubAnswer::Status(status)) => {
                 let is_there = status.connection == HubConnection::Connected;
                 if matches!(request, HubRequest::Reconnect) && !is_there {
                     code = 1;
                 }
-                either(json, &**status, |status| describe_status(&request, status))
+                let service = service::describe(&home).await?;
+                let standing = Standing {
+                    status: *status,
+                    service,
+                };
+                either(json, &standing, |it| describe_status(&request, it))
             }
-            (_, HubAnswer::Left(left)) => either(json, left, describe_left),
-            (_, HubAnswer::Machines(machines)) => either(json, machines, describe_machines),
-            (_, HubAnswer::Trust(trust)) => either(json, trust, |it| describe_trust(&request, it)),
-            (_, HubAnswer::Candidate(_)) => return Err(unexpected(&ClientResponse::Hub(answer))),
+            (_, HubAnswer::Left(left)) => {
+                // Also when there was no hub to leave: what an interrupted one left goes too.
+                let service_not_removed = service::remove(&home).await.err();
+                code = service_not_removed.is_some().into();
+                let departure = Departure {
+                    left,
+                    service_not_removed: service_not_removed.map(|it| it.to_string()),
+                };
+                either(json, &departure, describe_left)
+            }
+            (_, HubAnswer::Machines(machines)) => either(json, &machines, describe_machines),
+            (_, HubAnswer::Trust(trust)) => either(json, &trust, |it| describe_trust(&request, it)),
+            (_, answer @ HubAnswer::Candidate(_)) => {
+                return Err(unexpected(&ClientResponse::Hub(answer)));
+            }
         };
         Ok(Reply { text, code })
     }
@@ -364,7 +445,8 @@ fn describe_admission(status: &HubStatus) -> String {
     text + "\nTo take new work again: meridian-next hub drain --cancel"
 }
 
-fn describe_status(request: &HubRequest, status: &HubStatus) -> String {
+fn describe_status(request: &HubRequest, standing: &Standing) -> String {
+    let Standing { status, service } = standing;
     if let HubRequest::Drain { .. } | HubRequest::CancelDrain = request {
         return describe_admission(status);
     }
@@ -410,14 +492,31 @@ fn describe_status(request: &HubRequest, status: &HubStatus) -> String {
         Some(1) => "Trusts:       1 machine".to_owned(),
         Some(trusted) => format!("Trusts:       {trusted} machines"),
     });
+    lines.push(match service {
+        None => {
+            "Service:      none, so the daemon runs from a `meridian-next` command on".to_owned()
+        }
+        Some(it) if !it.known_to_system => {
+            format!(
+                "Service:      {} is gone from the system; join again to repair it",
+                it.name
+            )
+        }
+        Some(it) if !it.running => format!("Service:      {}, but another daemon runs", it.name),
+        Some(it) => format!("Service:      {}", it.name),
+    });
     lines.push(describe_admission(status));
     if let HubRequest::Join { .. } = request {
         lines.push(String::new());
-        lines.push(
-            "It stays connected as long as Meridian's daemon runs. After a reboot or an upgrade that is from the \
-             next\n`meridian-next` command on, as each of them starts it."
+        lines.push(match service {
+            Some(service) => format!(
+                "Meridian's daemon is a service of yours now, so this machine stays connected.\n{}",
+                service.starts
+            ),
+            None => "It stays connected as long as Meridian's daemon runs. After a reboot or an upgrade that is from \
+                     the next\n`meridian-next` command on, as each of them starts it."
                 .to_owned(),
-        );
+        });
         lines.push(
             "Next, on this machine and the others: `meridian-next hub list`, then `meridian-next hub trust <machine>`."
                 .to_owned(),
@@ -426,9 +525,20 @@ fn describe_status(request: &HubRequest, status: &HubStatus) -> String {
     lines.join("\n")
 }
 
-fn describe_left(left: &HubLeft) -> String {
+fn describe_left(departure: &Departure) -> String {
+    let Departure {
+        left,
+        service_not_removed,
+    } = departure;
+    let service = service_not_removed.as_ref().map(|why| {
+        format!(
+            "Problem: the service of Meridian's daemon couldn't be removed: {why}\n  Run `meridian-next hub leave` again."
+        )
+    });
     if !left.was_joined {
-        return "This machine is in no hub.".to_owned();
+        let mut lines = vec!["This machine is in no hub.".to_owned()];
+        lines.extend(service);
+        return lines.join("\n");
     }
     let mut lines = vec!["Left the hub, and deleted this machine's key.".to_owned()];
     if let Some(why) = &left.hub_not_told {
@@ -452,6 +562,7 @@ fn describe_left(left: &HubLeft) -> String {
          `meridian-next hub trust --replace`."
             .to_owned(),
     );
+    lines.extend(service);
     lines.join("\n")
 }
 

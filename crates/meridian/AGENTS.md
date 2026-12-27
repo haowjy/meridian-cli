@@ -162,6 +162,9 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **Whether a home has a service is said by its mark alone** (`run/service`, `Home::has_service`), never by what
   the system has. The service's daemon runs only for a home with the mark, so what a killed installation or
   removal left in the system starts nothing. Installing writes the mark last; removing deletes it first.
+- **`hub join` installs the service and `hub leave` removes it, from the command line** (`hub_commands/own.rs`), because the
+  daemon that answers is stopped for the service's. Joining succeeds without a service, and says why there is none. A
+  test that joins passes `--no-service`, or it makes a real service of whoever runs it.
 - **`Home::start_daemon` is the one place a daemon is started from.** With a service it starts that. A daemon
   without it comes only when none has come within three seconds: a system may report a start that it never
   made, as Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
@@ -173,6 +176,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **`meridian-next service <home>` is what the system runs**, since launchd and the Task Scheduler give a program all
   that the person has set for every one. It passes on only `Home::environment`: by becoming the daemon, or on
   Windows by staying beside it, because the scheduler starts nothing again.
+- **systemd may forget the unit only once the daemon has stopped** (`systemd::remove`). Without the unit's `KillMode` it ends
+  every spawn that the service's daemon started. `Home::service_turn` keeps anyone from starting it meanwhile.
 - **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so a
   home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
 - `tests/service.rs` makes real services of whoever runs it. When it was killed, look for

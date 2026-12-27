@@ -11,7 +11,7 @@ use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, T
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket;
 use meridian::machine::Machine;
-use meridian::transport;
+use meridian::{service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
 use std::path::PathBuf;
@@ -53,7 +53,7 @@ impl Home {
     }
 
     fn join_with(&self, url: &str, token: &Token) -> Value {
-        let status = self.hub(&["join", url, "--token", &token.text()]);
+        let status = self.hub(&["join", url, "--token", &token.text(), "--no-service"]);
         assert_eq!(status["connection"], "connected", "{status}");
         status
     }
@@ -120,7 +120,7 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         // For one machine: another key would be another machine, and refused.
         let token = hub.token(&[]).text();
         let id = home.id();
-        let mut join = home.command(&["hub", "join", &url, "--token", &token]);
+        let mut join = home.command(&["hub", "join", &url, "--token", &token, "--no-service"]);
         let mut join = join
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -137,7 +137,7 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         enrolled += usize::from(hub.file(&id).exists());
         let config = std::fs::read_to_string(home.file("config.toml")).unwrap();
         configured += usize::from(config.contains("url"));
-        let status = home.hub(&["join", &url, "--token", &token]);
+        let status = home.hub(&["join", &url, "--token", &token, "--no-service"]);
         assert_eq!(status["connection"], "connected", "{status}");
         if let Some(key) = key {
             assert_eq!(key, std::fs::read(home.file("hub/device.key")).unwrap());
@@ -609,4 +609,47 @@ fn an_agent_only_looks() {
         (&after["trusted"], &after["admission"]),
         (&json!(0), &json!("accepting"))
     );
+}
+
+/// Where the system keeps no services for this user, it says so in a `[SKIP <system>]` line and joining still works.
+#[test]
+fn joining_makes_a_service_and_leaving_removes_it() {
+    struct Served(transport::Home);
+    impl Drop for Served {
+        fn drop(&mut self) {
+            if let Err(error) = home::in_runtime(service::remove(&self.0)) {
+                eprintln!("{} is left: {error}", self.0.service_name());
+            }
+        }
+    }
+    let mut hub = Hub::start();
+    let home = machine("laptop");
+    let served = Served(transport::Home::open(home.root.path()).unwrap());
+    let (url, token) = (hub.url(), hub.token(&[]).text());
+    let join = ["join", &url, "--token", &token];
+    let status = home.hub(&join);
+    assert_eq!(status["connection"], "connected", "{status}");
+    if status["service"].is_null() {
+        let problem = &status["problems"][0];
+        assert_eq!(problem["code"], "no_service", "{status}");
+        println!("[SKIP {}] {}", std::env::consts::OS, problem["message"]);
+        home.hub(&["leave"]);
+        return;
+    }
+    assert_eq!(status["service"]["running"], true, "{status}");
+    // The token was for one machine, and this is still that one.
+    let again = home.hub(&join);
+    assert_eq!(again["service"], status["service"]);
+    // It comes back without anybody asking.
+    hub.restart();
+    home.run(&["daemon", "stop"]);
+    let status = home.status();
+    assert_eq!(status["service"]["running"], true, "{status}");
+    let left = home.hub(&["leave"]);
+    assert_eq!(left["was_joined"], true, "{left}");
+    assert!(left["service_not_removed"].is_null(), "{left}");
+    assert!(!served.0.has_service());
+    let status = home.status();
+    assert!(status["service"].is_null(), "{status}");
+    assert_eq!(status["connection"], "not_joined", "{status}");
 }
