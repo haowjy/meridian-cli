@@ -550,3 +550,33 @@ fn rows_show_what_is_set_and_expand_a_harness() {
     assert_eq!(config_row(&config, "nonsense"), None);
     assert_eq!(config_row(&config, "idle"), None);
 }
+
+#[test]
+fn min_warm_tokens_defaults_and_overrides_per_harness() {
+    let base = Files::new().valid();
+    assert_eq!(base.effective_config.idle.min_warm_tokens, 100_000);
+    assert_eq!(base.effective_config.idle_for("claude").min_warm_tokens, 100_000);
+
+    let files = Files::new();
+    files
+        .user("[idle]\nmin_warm_tokens = 250000")
+        .project("[harness.codex.idle]\nmin_warm_tokens = 50000");
+    let config = files.valid();
+    assert_eq!(config.effective_config.idle.min_warm_tokens, 250_000);
+    assert_eq!(
+        config.effective_config.idle_for("claude").min_warm_tokens,
+        250_000
+    );
+    assert_eq!(
+        config.effective_config.idle_for("codex").min_warm_tokens,
+        50_000
+    );
+
+    let row = config_row(&config, "idle.min_warm_tokens").unwrap();
+    assert_eq!(row.value.as_ref().unwrap().as_integer(), Some(250_000));
+    assert_eq!(row.source, "user");
+    let harness_row = config_row(&config, "harness.codex.idle.min_warm_tokens").unwrap();
+    assert_eq!(harness_row.value.as_ref().unwrap().as_integer(), Some(50_000));
+    assert_eq!(harness_row.source, "project");
+    assert!(base.diff(&config).idle_changed);
+}

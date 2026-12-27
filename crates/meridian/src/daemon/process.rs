@@ -152,7 +152,7 @@ impl Daemon {
                 false => recipe.args.clone(),
             },
             model: recipe.model_there().map(str::to_owned),
-            cwd: recipe.cwd.clone(),
+            cwd: crate::strip_verbatim_prefix(&recipe.cwd),
             resume: recipe.resume.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,

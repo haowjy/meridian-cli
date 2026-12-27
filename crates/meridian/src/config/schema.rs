@@ -283,6 +283,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("idle.keepwarm_pings", FlooredCount, number(3), Project, Live, Daemon),
     key("idle.state_reminder", Bool, TRUE, Project, Live, Daemon),
     key("idle.compact_min_tokens", COUNT, number(100_000), Project, Live, Daemon),
+    key("idle.min_warm_tokens", COUNT, number(100_000), Project, Live, Daemon),
     key("harness.<id>.idle.enabled", Bool, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.ttl_seconds", POSITIVE, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.wake", WAKE, UNSET, Project, Live, Daemon).merged(MergeByKey),
@@ -291,6 +292,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("harness.<id>.idle.keepwarm_pings", FlooredCount, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.state_reminder", Bool, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.compact_min_tokens", COUNT, UNSET, Project, Live, Daemon).merged(MergeByKey),
+    key("harness.<id>.idle.min_warm_tokens", COUNT, UNSET, Project, Live, Daemon).merged(MergeByKey),
     // Notifications and hooks.
     key("notify.push_backend", Text, text("ntfy"), UserOnly, Live, Daemon),
     key("notify.email_backend", Text, text("gmail"), UserOnly, Live, Daemon),
@@ -464,6 +466,7 @@ impl MeridianConfig {
         idle.keepwarm_pings = own.keepwarm_pings.unwrap_or(idle.keepwarm_pings);
         idle.state_reminder = own.state_reminder.unwrap_or(idle.state_reminder);
         idle.compact_min_tokens = own.compact_min_tokens.unwrap_or(idle.compact_min_tokens);
+        idle.min_warm_tokens = own.min_warm_tokens.unwrap_or(idle.min_warm_tokens);
         idle
     }
 }
@@ -552,6 +555,7 @@ pub struct IdleConfig {
     pub keepwarm_pings: u32,
     pub state_reminder: bool,
     pub compact_min_tokens: u64,
+    pub min_warm_tokens: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -574,6 +578,7 @@ pub struct IdleOverrides {
     pub keepwarm_pings: Option<u32>,
     pub state_reminder: Option<bool>,
     pub compact_min_tokens: Option<u64>,
+    pub min_warm_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

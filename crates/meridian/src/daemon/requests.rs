@@ -1013,7 +1013,7 @@ impl Daemon {
             program: recipe.program.clone().unwrap_or(plan.program),
             args: plan.args,
             env_remove: plan.env_remove,
-            cwd: recipe.cwd.clone(),
+            cwd: crate::strip_verbatim_prefix(&recipe.cwd),
             warnings,
         };
         let server = match has_server {
