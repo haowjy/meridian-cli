@@ -9,7 +9,8 @@ on:
       - crates/meridian-engine/**
       - crates/meridian-sync/**.md
       - specs/**
-      - tools/ci/**
+      - xtask/**
+      - .cargo/config.toml
       - AGENTS.md
       - .context/**
       - .github/workflows/rust.yml
@@ -28,24 +29,28 @@ jobs:
           # check-context compares with the base branch, and check-specs with the last approval.
           fetch-depth: 0
 
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # For Quint, which runs through npx.
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
           node-version: 22
 
       - name: Test the checks
-        run: node --test tools/ci/test/*.test.mjs
+        run: cargo test --locked -p xtask
 
       - name: Check crate and module boundaries
-        run: node tools/ci/check-layers.mjs
+        run: cargo xtask check-layers
 
       - name: Check the guides' links and names
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: node tools/ci/check-context.mjs ${BASE_REF:+--base "origin/$BASE_REF"}
+        run: cargo xtask check-context ${BASE_REF:+--base "origin/$BASE_REF"}
 
       - name: Check the models against the code
-        run: node tools/ci/check-specs.mjs --all
+        run: cargo xtask check-specs --all
 
   engine:
     strategy:
