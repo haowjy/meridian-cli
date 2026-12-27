@@ -62,10 +62,15 @@ impl Harness for Codex {
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             can_resume: true,
-            can_fork: false,
+            can_fork: true,
             can_join_mid_execution: true,
             can_interrupt: true,
             supports_permissions: true,
+            // A command that it left running may go on.
+            reports_background: false,
+            takes_skills: false,
+            takes_extensions: false,
+            needs_program: false,
             late_results_follow_the_screen: false,
             tui_has_server: true,
             closing_check: true,
@@ -75,13 +80,10 @@ impl Harness for Codex {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        LaunchPlan::new(
-            self.capabilities(),
-            request,
-            "codex",
-            args(request),
-            "CODEX_HOME",
-        )
+        if matches!(request.mode, SessionMode::Fork(_)) && request.model.is_none() {
+            return Err(LaunchError::ForkWithoutModel { cli: self.name() });
+        }
+        LaunchPlan::new(self, request, "codex", args(request), Some("CODEX_HOME"))
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
@@ -116,7 +118,8 @@ struct CodexAdapter {
     link: Link,
     sending: Option<Sending>,
     execution: Option<Execution>,
-    /// The conversation's count so far. Unknown after a resume until Codex says it.
+    /// The conversation's count so far, a fork's with its parent's. Unknown after a resume or a fork until
+    /// Codex says it.
     total: Option<Usage>,
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
@@ -168,7 +171,7 @@ impl CodexAdapter {
         Self {
             total: match request.mode {
                 SessionMode::Fresh => Some(Usage::default()),
-                SessionMode::Resume(_) => None,
+                SessionMode::Resume(_) | SessionMode::Fork(_) => None,
             },
             request: request.clone(),
             link: Link::New,
@@ -234,11 +237,8 @@ impl CodexAdapter {
         if let Some(model) = &request.model {
             params["model"] = json!(model);
         }
-        if let Some(prompt) = &request.system_prompt {
-            params["developerInstructions"] = json!(prompt);
-        }
         if request.lockdown {
-            // A resumed thread otherwise keeps what it was saved with.
+            // A thread with a history otherwise keeps what it was saved with.
             params["sandbox"] = json!("read-only");
             params["approvalPolicy"] = json!("on-request");
             params["approvalsReviewer"] = json!("user");
@@ -247,33 +247,33 @@ impl CodexAdapter {
             params["config"] = json!({ "mcp_servers": mcp_servers });
         }
         let method = match &request.mode {
-            SessionMode::Fresh => "thread/start",
-            SessionMode::Resume(id) => {
-                params["threadId"] = json!(id);
-                params["excludeTurns"] = json!(true);
-                "thread/resume"
+            SessionMode::Fresh => {
+                // Codex takes no notice of it in a thread that has a history.
+                if let Some(prompt) = &request.system_prompt {
+                    params["developerInstructions"] = json!(prompt);
+                }
+                "thread/start"
             }
+            SessionMode::Resume(_) => "thread/resume",
+            SessionMode::Fork(_) => "thread/fork",
         };
+        if let SessionMode::Resume(id) | SessionMode::Fork(id) = &request.mode {
+            params["threadId"] = json!(id);
+            params["excludeTurns"] = json!(true);
+        }
         self.call(THREAD, method, params, out);
     }
 
     fn on_thread(&mut self, result: &Value, error: Option<&str>, out: &mut AdapterStep) {
-        let resumed = match &self.request.mode {
-            SessionMode::Fresh => None,
-            SessionMode::Resume(id) => Some(id.as_str()),
-        };
-        let failure = match resumed {
-            Some(_) => "resume_failed",
-            None => "handshake_failed",
-        };
+        let failure = self.request.mode.failure();
         if let Some(error) = error {
             return self.give_up(failure, error, out);
         }
         let Some(id) = text(result, "/thread/id") else {
             return self.give_up("protocol_changed", "a thread without its ID", out);
         };
-        if resumed.is_some_and(|wanted| wanted != id) {
-            return self.give_up(failure, "Codex opened another thread", out);
+        if let Some(why) = self.request.mode.rejects(id) {
+            return self.give_up(failure, why, out);
         }
         self.link = Link::Ready(id.into());
         let native_id = id.into();
@@ -417,7 +417,7 @@ impl CodexAdapter {
                     out.stream(text(params, "/delta"), true);
                 }
             }
-            "thread/tokenUsage/updated" => self.on_usage(&params["tokenUsage"], out),
+            "thread/tokenUsage/updated" => self.on_usage(params, out),
             "serverRequest/resolved" => {
                 let resolved = &params["requestId"];
                 self.withdraw(|_, permission| permission.rpc_id == *resolved, out);
@@ -476,8 +476,10 @@ impl CodexAdapter {
         }
     }
 
-    /// Codex counts the whole conversation, earlier processes' part too, once per model call.
-    fn on_usage(&mut self, usage: &Value, out: &mut AdapterStep) {
+    /// Codex counts the whole conversation, earlier processes' part too, once per model call. A resumed or
+    /// forked thread begins with its history's last count again, which is of no execution here.
+    fn on_usage(&mut self, params: &Value, out: &mut AdapterStep) {
+        let usage = &params["tokenUsage"];
         let (mut total, mut last) = (Usage::default(), Usage::default());
         total.update(&usage["total"], USAGE);
         last.update(&usage["last"], USAGE);
@@ -489,7 +491,10 @@ impl CodexAdapter {
         spent.input = spent
             .input
             .saturating_sub(spent.cache_read + spent.cache_write);
-        if self.execution.is_some() {
+        let turn_id = text(params, "/turnId");
+        if let Some(execution) = &self.execution
+            && turn_id.is_none_or(|id| id == execution.turn_id)
+        {
             out.respond(spent);
         }
     }

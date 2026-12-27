@@ -62,10 +62,14 @@ impl Harness for Claude {
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             can_resume: true,
-            can_fork: false,
+            can_fork: true,
             can_join_mid_execution: true,
             can_interrupt: true,
             supports_permissions: true,
+            reports_background: true,
+            takes_skills: false,
+            takes_extensions: false,
+            needs_program: false,
             late_results_follow_the_screen: true,
             tui_has_server: false,
             closing_check: false,
@@ -77,11 +81,11 @@ impl Harness for Claude {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut plan = LaunchPlan::new(
-            self.capabilities(),
+            self,
             request,
             "claude",
             args(request),
-            CONFIG_VARIABLE,
+            Some(CONFIG_VARIABLE),
         )?;
         let mut asked = plan.env.iter().rev();
         if asked
@@ -110,10 +114,14 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         .split_whitespace()
         .map(OsString::from)
         .collect();
-    let mut flag = |name: &str, value: OsString| args.extend([name.into(), value]);
-    if let SessionMode::Resume(id) = &request.mode {
-        flag("--resume", id.into());
+    if let SessionMode::Resume(id) | SessionMode::Fork(id) = &request.mode {
+        args.extend(["--resume".into(), id.into()]);
     }
+    if let SessionMode::Fork(_) = &request.mode {
+        // Never with a `--session-id`: given the parent's, Claude goes on in the parent.
+        args.push("--fork-session".into());
+    }
+    let mut flag = |name: &str, value: OsString| args.extend([name.into(), value]);
     if let Some(model) = &request.model {
         flag("--model", model.into());
     }
@@ -135,7 +143,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
 }
 
 struct ClaudeAdapter {
-    resume: Option<String>,
+    mode: SessionMode,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
     sending: Option<String>,
@@ -179,10 +187,7 @@ enum Background {
 impl ClaudeAdapter {
     fn new(request: &LaunchRequest) -> Self {
         Self {
-            resume: match &request.mode {
-                SessionMode::Resume(id) => Some(id.clone()),
-                SessionMode::Fresh => None,
-            },
+            mode: request.mode.clone(),
             native_id: None,
             sending: None,
             execution: None,
@@ -234,16 +239,14 @@ impl ClaudeAdapter {
                 let Some(id) = text(line, "/session_id") else {
                     return self.give_up("protocol_changed", "init without session_id", out);
                 };
-                match (&self.native_id, &self.resume) {
+                match (&self.native_id, self.mode.rejects(id)) {
                     (Some(bound), _) if bound == id => {}
                     (Some(_), _) => {
                         let detail = format!("it went on in another session, {id}");
                         self.give_up("conversation_moved", &detail, out);
                     }
-                    (None, Some(wanted)) if wanted != id => {
-                        self.give_up("resume_failed", "Claude opened another session", out);
-                    }
-                    (None, _) => {
+                    (None, Some(why)) => self.give_up(self.mode.failure(), why, out),
+                    (None, None) => {
                         self.native_id = Some(id.into());
                         let native_id = id.into();
                         out.events.push(HarnessEvent::NativeBound { native_id });
@@ -448,13 +451,14 @@ impl ClaudeAdapter {
         let execution = self.execution.take();
         let ending = outcome(line, execution.as_ref(), out);
         let Some(mut execution) = execution else {
-            // It failed before any execution, as a session that can't be resumed does.
+            // It failed before any execution, as a session that can't be resumed or forked does. The session ID
+            // that such a line has is of none.
             if let (HarnessEvent::ExecutionError { reason, detail, .. }, Some(id)) =
                 (&ending, &self.sending)
             {
-                let reason = match (&self.resume, &self.native_id) {
-                    (Some(_), None) => "resume_failed",
-                    _ => reason,
+                let reason = match (&self.mode, &self.native_id) {
+                    (SessionMode::Fresh, _) | (_, Some(_)) => reason,
+                    (mode, None) => mode.failure(),
                 };
                 let reason = format!(
                     "{reason}: {}",

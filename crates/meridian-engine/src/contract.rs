@@ -43,6 +43,14 @@ pub struct HarnessCapabilities {
     pub can_join_mid_execution: bool,
     pub can_interrupt: bool,
     pub supports_permissions: bool,
+    /// Whether it says that work goes on after an execution, as `background.changed`. Of a CLI that doesn't,
+    /// silence tells nothing.
+    pub reports_background: bool,
+    pub takes_skills: bool,
+    pub takes_extensions: bool,
+    /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
+    /// it with [`AcpProgram`].
+    pub needs_program: bool,
     /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
     /// the one that made the call.
     pub late_results_follow_the_screen: bool,
@@ -62,6 +70,40 @@ pub enum SessionMode {
     Fresh,
     /// This native session. If it can't be resumed that is an error, never a fresh one.
     Resume(String),
+    /// A new session with the history of this native one, which stays as it is and may be running. What it
+    /// was doing then is in the fork as cut off. If it can't be forked that is an error too.
+    Fork(String),
+}
+
+impl SessionMode {
+    /// What it is called when the CLI couldn't open the conversation.
+    pub(crate) fn failure(&self) -> &'static str {
+        match self {
+            Self::Fresh => "handshake_failed",
+            Self::Resume(_) => "resume_failed",
+            Self::Fork(_) => "fork_failed",
+        }
+    }
+
+    /// Why the session that the CLI opened isn't the one asked for. To check before it is reported as bound.
+    pub(crate) fn rejects(&self, opened: &str) -> Option<&'static str> {
+        match self {
+            Self::Resume(wanted) if wanted != opened => Some("it opened another session"),
+            Self::Fork(parent) if parent == opened => {
+                Some("it went on in the session that it should have forked")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// What a launch says of a program that speaks ACP, beside its path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AcpProgram {
+    /// They make it speak ACP on its standard input and output.
+    pub args: Vec<OsString>,
+    /// Holds its account directory. Without one, a launch with an account directory is refused.
+    pub account_variable: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +113,8 @@ pub struct LaunchRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: PathBuf,
-    /// Added to the CLI's own.
+    /// Added to the CLI's own. A conversation keeps the one it began with: with a resume or a fork, a CLI may
+    /// take no notice of this one.
     pub system_prompt: Option<String>,
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
@@ -79,9 +122,13 @@ pub struct LaunchRequest {
     /// The host decides every permission: user settings that let the CLI approve are overridden.
     pub lockdown: bool,
     pub account_dir: Option<PathBuf>,
+    pub skills: Vec<PathBuf>,
+    pub extensions: Vec<PathBuf>,
     pub extra_env: Vec<(OsString, OsString)>,
     /// Absent for the CLI's usual name, looked up on `PATH`.
     pub cli_path: Option<PathBuf>,
+    /// Of the program in `cli_path`, where that is any that speaks ACP.
+    pub acp: Option<AcpProgram>,
     /// As the CLI's `--version` prints it.
     pub cli_version: Option<String>,
 }
@@ -98,8 +145,11 @@ impl LaunchRequest {
             system_prompt_file: None,
             lockdown: false,
             account_dir: None,
+            skills: Vec::new(),
+            extensions: Vec::new(),
             extra_env: Vec::new(),
             cli_path: None,
+            acp: None,
             cli_version: None,
         }
     }
@@ -120,20 +170,18 @@ pub struct LaunchPlan {
 pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
 
 impl LaunchPlan {
-    /// What the launches of all CLIs have in common. `program` is the CLI's usual name, and `account_variable`
-    /// holds its account directory.
+    /// What the launches of all CLIs have in common, with the refusals that follow from what this one can do.
+    /// `program` is the CLI's usual name, and `account_variable` holds its account directory.
     pub(crate) fn new(
-        capabilities: HarnessCapabilities,
+        harness: &dyn Harness,
         request: &LaunchRequest,
         program: &str,
         args: Vec<OsString>,
-        account_variable: &str,
+        account_variable: Option<&str>,
     ) -> Result<Self, LaunchError> {
-        let HarnessCapabilities {
-            min_version: oldest,
-            default_cache_lifetime_secs: cache_lifetime_secs,
-            ..
-        } = capabilities;
+        let cli = harness.name();
+        let can = harness.capabilities();
+        let oldest = can.min_version;
         // One that can't be read is let through: it is newer than what is known here.
         if let Some(found) = &request.cli_version
             && version(found).is_some_and(|found| Some(found) < version(oldest))
@@ -141,17 +189,39 @@ impl LaunchPlan {
             let found = found.clone();
             return Err(LaunchError::UnsupportedVersion { found, oldest });
         }
-        let mut env = request.extra_env.clone();
-        if let Some(dir) = &request.account_dir {
-            env.push((account_variable.into(), dir.into()));
+        if matches!(request.mode, SessionMode::Fork(_)) && !can.can_fork {
+            return Err(LaunchError::ForkUnsupported { cli });
         }
-        let given = request.cli_path.clone();
+        for (setting, refused) in [
+            ("skills", !request.skills.is_empty() && !can.takes_skills),
+            (
+                "extensions",
+                !request.extensions.is_empty() && !can.takes_extensions,
+            ),
+            ("ACP settings", request.acp.is_some() && !can.needs_program),
+            (
+                "an account directory",
+                request.account_dir.is_some() && account_variable.is_none(),
+            ),
+        ] {
+            if refused {
+                return Err(LaunchError::SettingUnsupported { cli, setting });
+            }
+        }
+        let program = match &request.cli_path {
+            Some(given) => given.clone(),
+            None if can.needs_program => return Err(LaunchError::ProgramNotGiven { cli }),
+            None => program.into(),
+        };
+        let account = account_variable.zip(request.account_dir.as_ref());
+        let mut env = request.extra_env.clone();
+        env.extend(account.map(|(variable, dir)| (variable.into(), dir.into())));
         Ok(Self {
-            program: given.unwrap_or_else(|| program.into()),
+            program,
             args,
             env,
             env_remove: vec![NESTED_VARIABLE.into()],
-            cache_lifetime_secs,
+            cache_lifetime_secs: can.default_cache_lifetime_secs,
         })
     }
 }
@@ -159,7 +229,24 @@ impl LaunchPlan {
 /// Why a CLI can't be launched as asked, for whoever asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchError {
-    UnsupportedVersion { found: String, oldest: &'static str },
+    UnsupportedVersion {
+        found: String,
+        oldest: &'static str,
+    },
+    ForkUnsupported {
+        cli: &'static str,
+    },
+    /// The fork would run on the CLI's default model, and not on its parent's.
+    ForkWithoutModel {
+        cli: &'static str,
+    },
+    ProgramNotGiven {
+        cli: &'static str,
+    },
+    SettingUnsupported {
+        cli: &'static str,
+        setting: &'static str,
+    },
 }
 
 impl fmt::Display for LaunchError {
@@ -168,6 +255,20 @@ impl fmt::Display for LaunchError {
             Self::UnsupportedVersion { found, oldest } => {
                 write!(f, "version {found} is too old: {oldest} or later is needed")
             }
+            Self::ForkUnsupported { cli } => write!(f, "{cli} can't fork a session"),
+            Self::ForkWithoutModel { cli } => {
+                write!(
+                    f,
+                    "a fork in {cli} needs a model: it doesn't take its parent's"
+                )
+            }
+            Self::ProgramNotGiven { cli } => {
+                write!(
+                    f,
+                    "{cli} is spoken by many programs, and the launch names none"
+                )
+            }
+            Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
         }
     }
 }
@@ -257,6 +358,33 @@ impl AdapterStep {
         if !known.split_whitespace().any(|it| it == kind) {
             self.report(kind, line);
         }
+    }
+}
+
+/// The system prompt of a CLI that has no setting for one: it goes ahead of a new conversation's first
+/// message. A resumed or forked one has it already.
+#[allow(dead_code, reason = "until such a CLI is registered")]
+#[derive(Debug)]
+pub(crate) struct Preamble(Option<String>);
+
+#[allow(dead_code, reason = "until such a CLI is registered")]
+impl Preamble {
+    pub fn new(request: &LaunchRequest) -> Self {
+        let prompt = request.system_prompt.clone();
+        Self(prompt.filter(|_| request.mode == SessionMode::Fresh))
+    }
+
+    /// The text to send for this message.
+    pub fn before(&self, message: &str) -> String {
+        match &self.0 {
+            Some(prompt) => format!("{prompt}\n\n---\n\n{message}"),
+            None => message.into(),
+        }
+    }
+
+    /// An execution carries a message. Until then one may be refused, and the next needs the prompt again.
+    pub fn arrived(&mut self) {
+        self.0 = None;
     }
 }
 

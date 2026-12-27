@@ -17,7 +17,14 @@ knows no CLI. `adapter.rs`, above them all, registers the CLIs and re-exports wh
 
 **To add a CLI**, write its module and implement `Harness` in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
-`xtask/src/layers.rs` (its layer, `harnesses` and `pure_files`).
+`xtask/src/layers.rs` (its layer, `harnesses` and `pure_files`). Its tests are a module of `tests/adapters/`.
+
+- **`LaunchPlan::new` refuses what the CLI's capabilities leave out**: a fork, skills, extensions, a missing
+  program. A setting that the CLI would ignore in silence is refused in its own `plan_launch`, as
+  `LaunchError::SettingUnsupported`.
+- **Ask `SessionMode::rejects` before reporting `native.bound`.** A CLI may open another session than the one to
+  resume, or go on in the one to fork.
+- **A CLI with no setting for a system prompt** puts it ahead of the first message with `Preamble`.
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
   write is a message that may be sent twice.
@@ -32,6 +39,13 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   `outcome` in `claude.rs` says which.
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
 - **An event's preview is scrubbed** of what names the account. Never report a line another way.
+
+- **A fork during a tool call holds that call with a made-up result**: Claude's says that the session ended, Codex's
+  that the user interrupted it. Neither is true, so the fork's first message has to say that its parent still runs
+  the call.
+- **A conversation keeps the system prompt it began with.** Codex ignores `developerInstructions` in a resumed or
+  forked thread, and Claude a changed `--append-system-prompt` in a fork, both in silence.
+- **A Codex fork needs its parent's rollout for good**, and without a model it runs on the configured one.
 
 - **Claude reports background work as over only after the execution that answers it.** So one that ends while
   `background_running` is set followed work, and a host must count its reply.
@@ -49,7 +63,7 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 
-`tests/core_and_adapters.rs` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
+`tests/adapters/` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
 one when a CLI's protocol changes instead of editing an old one.
 
 `tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated

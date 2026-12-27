@@ -3,6 +3,12 @@
 //! Skipped by default so CI and normal `cargo test` never spend tokens or require installed CLIs.
 //! Run with: `cargo test --locked --test live_clis -- --ignored --nocapture`
 
+#[path = "support/driven_cli.rs"]
+mod driven_cli;
+
+use driven_cli::{DrivenCli, ending};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
+use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptSpec, CleanupOutcome, CliStdio, LaunchMode, RunningCli, cleanup_attempt,
     resolve_executable, start_cli,
@@ -676,5 +682,213 @@ fn live_opencode_serve_stdio() {
     assert!(
         matches!(cleanup, CleanupOutcome::Clean { .. }),
         "{cleanup:?}"
+    );
+}
+
+/// The files that hold this native session, below a CLI's account directory.
+fn session_files(directory: &Path, native_id: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|it| it.is_dir()) {
+            found.extend(session_files(&path, native_id));
+        } else if entry.file_name().to_string_lossy().contains(native_id) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Forks a real session that is idle, one in the middle of a tool call and one that isn't there.
+/// `sessions` is where the CLI saves them, and `bare` resumes one without the engine and asks it something.
+fn check_forks(
+    request: LaunchRequest,
+    sessions: &Path,
+    bare: impl Fn(&str, &str) -> std::process::Command,
+) {
+    let label = request.kind.name();
+    let records = tempfile::tempdir().unwrap();
+    let start = |mode, record: &str| {
+        let request = LaunchRequest {
+            mode,
+            ..request.clone()
+        };
+        DrivenCli::start(&request, &records.path().join(record))
+    };
+    let transcript = |native_id: &str| {
+        let files = session_files(sessions, native_id);
+        let [file] = &files[..] else {
+            panic!("{label}: not one transcript of {native_id}: {files:?}");
+        };
+        fs::read(file).unwrap()
+    };
+    let question =
+        "What is the code word that I told you? Use no tool. Answer with that word alone.";
+
+    let mut parent = start(SessionMode::Fresh, "parent");
+    let told = parent.ask("The code word is HERON-58. Remember it. Answer with OK alone.");
+    told.unwrap();
+    let parent_id = parent.native_id();
+
+    let check_fork = |record: &str| {
+        let before = transcript(&parent_id);
+        let mut fork = start(SessionMode::Fork(parent_id.clone()), record);
+        let answer = fork.ask(question).unwrap();
+        let fork_id = fork.native_id();
+        let usage = fork.events.iter().filter_map(|event| match event {
+            HarnessEvent::ResponseCompleted { .. } => Some(format!("{event:?}")),
+            _ => None,
+        });
+        println!(
+            "[LIVE {OS}] {label} {record} {fork_id}: {answer:?}, {:?}",
+            usage.collect::<Vec<_>>()
+        );
+        fork.end();
+        assert_ne!(fork_id, parent_id);
+        assert!(answer.contains("HERON-58"), "{label} {record}: {answer}");
+        assert!(
+            before == transcript(&parent_id),
+            "{label} {record}: the parent changed"
+        );
+        fork_id
+    };
+    let idle = check_fork("fork-of-idle");
+
+    let from = parent.events.len();
+    parent.send(
+        "Run this exact shell command once, in the foreground, and wait for it: \
+         echo STARTED-1 && sleep 45 && echo FINISHED-1\nThen answer with DONE alone.",
+    );
+    parent.until(from, |event| {
+        matches!(event, HarnessEvent::ToolStart { .. }).then_some(())
+    });
+    parent.listen(Duration::from_secs(4));
+    let busy = check_fork("fork-of-busy");
+    parent.listen(Duration::ZERO);
+    let ended = |event: &HarnessEvent| matches!(event, HarnessEvent::ToolEnd { .. });
+    assert!(
+        !parent.events[from..].iter().any(ended),
+        "{label}: the call ended too soon"
+    );
+    let answer = parent.until(from, ending).unwrap();
+    assert!(answer.contains("DONE"), "{label} parent: {answer}");
+    parent.end();
+    let saved = String::from_utf8_lossy(&transcript(&parent_id)).into_owned();
+    for fork_id in [&idle, &busy] {
+        assert!(
+            !saved.contains(fork_id.as_str()),
+            "{label}: the parent names its fork"
+        );
+        let output = bare(fork_id, question)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let answer = String::from_utf8_lossy(&output.stdout);
+        println!(
+            "[LIVE {OS}] {label} bare resume of {fork_id}: {:?}",
+            answer.trim()
+        );
+        assert!(
+            answer.contains("HERON-58"),
+            "{label} bare resume: {output:?}"
+        );
+    }
+
+    let missing = SessionMode::Fork("01a2b98e-0000-7000-8000-000000000000".into());
+    let mut fork = start(missing, "fork-of-missing");
+    let refusal = fork.ask(question).unwrap_err();
+    println!("[LIVE {OS}] {label} fork of a missing session: {refusal}");
+    assert!(refusal.starts_with("fork_failed: "), "{label}: {refusal}");
+    fork.end();
+}
+
+/// Deletes the sessions that a live test saved in the person's own account: those of its directory.
+struct ClaudeProjectGuard(PathBuf);
+
+impl Drop for ClaudeProjectGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+#[ignore = "live: forks real Claude (haiku) sessions"]
+fn live_claude_fork() {
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    };
+    let Some(program) = find_on_path(names) else {
+        println!("[LIVE {OS}] claude not installed, skipping");
+        return;
+    };
+    // Claude renews its sign-in by replacing the file, which a scratch account would keep to itself.
+    let account = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    let account = account.unwrap_or_else(|| std::env::home_dir().unwrap().join(".claude"));
+    let work = tempfile::tempdir().unwrap();
+    let cwd = fs::canonicalize(work.path()).unwrap();
+    // Claude names a project's directory after its path, with a dash for all but letters and digits.
+    let project = cwd.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    let project = project.replace(|it: char| !it.is_ascii_alphanumeric(), "-");
+    let sessions = account.join("projects").join(project);
+    let _guard = ClaudeProjectGuard(sessions.clone());
+    let mut request = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, cwd.clone());
+    request.model = Some("haiku".into());
+    request.effort = Some("low".into());
+    request.lockdown = true;
+    request.cli_path = Some(program.clone());
+    check_forks(request, &sessions, |native_id, question| {
+        let mut command = std::process::Command::new(&program);
+        command.env_remove("CLAUDECODE").current_dir(&cwd);
+        command.args(["-p", "--model", "haiku", "--effort", "low"]);
+        command.args(["--setting-sources", "", "--resume", native_id, question]);
+        command
+    });
+}
+
+#[test]
+#[ignore = "live: forks real Codex (low reasoning) sessions"]
+fn live_codex_fork() {
+    let names: &[&str] = if cfg!(windows) {
+        &["codex.cmd", "codex.exe"]
+    } else {
+        &["codex"]
+    };
+    let Some(program) = find_on_path(names) else {
+        println!("[LIVE {OS}] codex not installed, skipping");
+        return;
+    };
+    let own = std::env::var_os("CODEX_HOME").map(PathBuf::from);
+    let own = own.unwrap_or_else(|| std::env::home_dir().unwrap().join(".codex"));
+    let account = tempfile::tempdir().unwrap();
+    let sign_in = account.path().join("auth.json");
+    // A link, so that a renewed sign-in reaches the person's own account.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(own.join("auth.json"), sign_in).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(own.join("auth.json"), sign_in).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let model =
+        std::env::var("MERIDIAN_LIVE_CODEX_MODEL").unwrap_or_else(|_| "gpt-5.6-luna".to_owned());
+    let mut request =
+        LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, work.path().into());
+    request.model = Some(model.clone());
+    request.effort = Some("low".into());
+    request.lockdown = true;
+    request.account_dir = Some(account.path().into());
+    request.cli_path = Some(program.clone());
+    check_forks(
+        request,
+        &account.path().join("sessions"),
+        |native_id, question| {
+            let mut command = std::process::Command::new(&program);
+            command
+                .env("CODEX_HOME", account.path())
+                .current_dir(work.path());
+            command.args(["exec", "resume", "--skip-git-repo-check", "-m", &model]);
+            command.args(["-c", "model_reasoning_effort=\"low\"", native_id, question]);
+            command
+        },
     );
 }

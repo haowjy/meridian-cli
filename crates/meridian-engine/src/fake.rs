@@ -26,6 +26,10 @@ impl Harness for Fake {
             can_join_mid_execution: true,
             can_interrupt: true,
             supports_permissions: true,
+            reports_background: true,
+            takes_skills: false,
+            takes_extensions: false,
+            needs_program: false,
             late_results_follow_the_screen: false,
             tui_has_server: false,
             closing_check: false,
@@ -37,15 +41,10 @@ impl Harness for Fake {
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let args = match &request.mode {
             SessionMode::Resume(id) => vec!["--resume".into(), id.into()],
-            SessionMode::Fresh => Vec::new(),
+            // A fork is refused below.
+            SessionMode::Fresh | SessionMode::Fork(_) => Vec::new(),
         };
-        LaunchPlan::new(
-            self.capabilities(),
-            request,
-            "fake_agent",
-            args,
-            "FAKE_HOME",
-        )
+        LaunchPlan::new(self, request, "fake_agent", args, Some("FAKE_HOME"))
     }
 
     fn adapter(&self, _: &LaunchRequest) -> Box<dyn StdioAdapter> {
