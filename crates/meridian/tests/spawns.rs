@@ -1,77 +1,25 @@
 //! Spawns of a fake agent through the command line, with daemons, shims and CLIs killed under them.
 
+#[path = "support/home.rs"]
+mod home;
+
+use home::{Home, LIMIT, kill, text};
 use meridian::ShimLock;
 use meridian::limits::Claim;
 use meridian::transport;
 use meridian::wire::{
-    Accepted, ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, Status,
-    ThreadState,
+    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, Status, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-const LIMIT: Duration = Duration::from_secs(30);
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
 
-/// A home of its own. At the end nothing of it still runs, even after a failure.
-struct Home {
-    root: tempfile::TempDir,
-    /// Where commands run.
-    work: tempfile::TempDir,
-    program: PathBuf,
-}
-
 impl Home {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        std::fs::create_dir(work.path().join(".git")).unwrap();
-        let program = env!("CARGO_BIN_EXE_meridian-next").into();
-        Self {
-            root,
-            work,
-            program,
-        }
-    }
-
-    /// As a person at a shell runs it, though an agent may run these tests.
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.program);
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().contains("MERIDIAN_") {
-                command.env_remove(name);
-            }
-        }
-        command
-            .args(args)
-            .env("MERIDIAN_NEXT_HOME", self.root.path())
-            .current_dir(self.work.path())
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn output(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
-    }
-
-    fn run(&self, args: &[&str]) -> String {
-        let output = self.output(args);
-        let problem = text(&output.stderr);
-        assert!(output.status.success(), "{args:?}: {problem}");
-        text(&output.stdout)
-    }
-
-    fn refusal(&self, args: &[&str]) -> String {
-        let output = self.output(args);
-        let answer = text(&output.stdout);
-        assert_eq!(output.status.code(), Some(1), "{args:?}: {answer}");
-        text(&output.stderr)
-    }
-
     fn start(&self, prompt: &str, agent: &[&str]) -> String {
         self.run(&spawn(prompt, agent))
     }
@@ -84,36 +32,8 @@ impl Home {
         (handle, state)
     }
 
-    fn show(&self, handle: &str) -> ThreadState {
-        serde_json::from_str(&self.run(&["spawn", "show", handle, "--json"])).unwrap()
-    }
-
-    fn wait_until(&self, handle: &str, check: impl Fn(&ThreadState) -> bool) -> ThreadState {
-        let start = Instant::now();
-        loop {
-            let state = self.show(handle);
-            if check(&state) {
-                return state;
-            }
-            assert!(start.elapsed() < LIMIT, "timed out at {state:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    fn end(&self, handle: &str) -> ThreadState {
-        self.wait_until(handle, |state| state.ended)
-    }
-
     fn message(&self, handle: &str, words: &str) -> Accepted {
         serde_json::from_str(&self.run(&["message", handle, words, "--json"])).unwrap()
-    }
-
-    fn state(&self) -> PathBuf {
-        self.root.path().join("state")
-    }
-
-    fn threads(&self) -> PathBuf {
-        self.state().join("projects/default/threads")
     }
 
     fn log(&self, handle: &str) -> PathBuf {
@@ -129,33 +49,6 @@ impl Home {
         }
     }
 
-    fn ask(&self, claim: Claim, key: Option<&str>, request: ClientRequest) -> ClientResponse {
-        in_runtime(async {
-            let home = transport::Home::open(self.root.path()).unwrap();
-            let mut daemon = home.connect().await.unwrap();
-            let hello = ClientHello {
-                build: "test".to_owned(),
-                claim,
-                key: key.map(str::to_owned),
-                request,
-            };
-            let opening = Opening::Client(Box::new(hello));
-            daemon.send(&opening).await.unwrap();
-            daemon.receive().await.unwrap().unwrap()
-        })
-    }
-
-    fn daemon(&self) -> u32 {
-        match self.ask(Claim::Owner, None, ClientRequest::Ping) {
-            ClientResponse::Pong { pid, .. } => pid,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn kill_daemon(&self) {
-        kill(self.daemon());
-    }
-
     /// Only while no daemon runs. Returns where it was.
     fn delete_index(&self) -> PathBuf {
         let index = self.state().join("index-v2.sqlite3");
@@ -167,30 +60,6 @@ impl Home {
         std::fs::remove_file(&index).unwrap();
         index
     }
-
-    fn journal(&self, handle: &str) -> PathBuf {
-        self.threads().join(handle).join("journal.jsonl")
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        // A living shim, even one only just starting, would start the daemon again.
-        for thread in std::fs::read_dir(self.threads()).into_iter().flatten() {
-            let handle = thread.unwrap().file_name().into_string().unwrap();
-            let _ = self.output(&["spawn", "cancel", &handle]);
-        }
-        let _ = self.output(&["daemon", "stop"]);
-    }
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).trim().to_owned()
-}
-
-fn in_runtime<T>(what: impl Future<Output = T>) -> T {
-    let mut runtime = tokio::runtime::Builder::new_current_thread();
-    runtime.enable_all().build().unwrap().block_on(what)
 }
 
 fn spawn<'a>(prompt: &'a str, agent: &[&'a str]) -> Vec<&'a str> {
@@ -198,16 +67,6 @@ fn spawn<'a>(prompt: &'a str, agent: &[&'a str]) -> Vec<&'a str> {
     args.extend(["--prompt", prompt]);
     args.extend(agent.iter().flat_map(|arg| ["--arg", arg]));
     args
-}
-
-fn kill(pid: u32) {
-    let pid = pid.to_string();
-    let killed = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
-    } else {
-        Command::new("kill").args(["-9", &pid]).status()
-    };
-    assert!(killed.unwrap().success());
 }
 
 fn is_free(log: &Path) -> bool {
@@ -805,6 +664,7 @@ fn a_message_to_a_closing_cli_starts_the_next_even_across_a_daemon_restart() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use std::process::Command;
 
     /// The agent's own command line, through the `meridian` it finds on its `PATH`.
     fn nested(prompt: &str, agent: &str) -> String {

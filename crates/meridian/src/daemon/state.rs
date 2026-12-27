@@ -2,7 +2,10 @@
 //! a restarted daemon that reads the same journal and log decides the same.
 
 use crate::limits::Limits;
-use crate::wire::{CommandKind, LeftoverProcess, Permission, ShimCommand, Status, Undelivered};
+use crate::wire::{
+    CommandKind, LeftoverProcess, Permission, ShimCommand, Status, TerminalInfo, Undelivered,
+};
+use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
@@ -53,6 +56,11 @@ pub struct Recipe {
     /// The name of a file in `inputs/`, which is the hash of what it holds.
     pub system_prompt: Option<String>,
     pub resume: Option<String>,
+    #[serde(default)]
+    pub mode: LaunchMode,
+    /// Of a chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalInfo>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -672,6 +680,22 @@ impl State {
             return Some((Outcome::Ok, None));
         }
         Some((Outcome::Failed, Some(problems.join("; "))))
+    }
+
+    /// Whether a person drives its CLI. It has no assignments, and no shim.
+    pub fn is_chat(&self) -> bool {
+        let recipe = self.process.recipe.as_ref();
+        recipe.is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
+    }
+
+    /// How a chat stands, and why it didn't end well.
+    pub fn chat_status(&self) -> (Status, Option<String>) {
+        let code = self.process.exit.as_ref().and_then(|exit| exit.code);
+        match (&self.process.ended, code) {
+            (None, _) => (Status::Running, None),
+            (Some(_), Some(0)) => (Status::Ok, None),
+            (Some(_), _) => (Status::Failed, Some(self.cause_of_death())),
+        }
     }
 
     fn cause_of_death(&self) -> String {

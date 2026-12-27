@@ -259,7 +259,16 @@ impl Daemon {
             self.mark_cancelled(&covers.unwrap_or_default());
         }
         for thread in threads {
-            if thread.borrow().state.process.ended.is_none() {
+            let (ended, is_chat) = {
+                let state = &thread.borrow().state;
+                (state.process.ended.is_some(), state.is_chat())
+            };
+            if ended {
+                continue;
+            }
+            if is_chat {
+                spawn_local(self.clone().supervise_chat(thread));
+            } else {
                 thread.borrow_mut().behind = true;
                 spawn_local(self.clone().supervise(thread, None));
             }

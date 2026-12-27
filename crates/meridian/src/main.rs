@@ -1,12 +1,14 @@
 //! `meridian-next`: the daemon, the shim, and the client of both.
 
 mod attach;
+mod chat;
 mod client;
 
 use client::{ask, hello, show, unexpected};
 use meridian::transport::Home;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, SpawnRequest, Status, ThreadState, WaitEnd,
+    Accepted, ChatStartRequest, ClientRequest, ClientResponse, SpawnRequest, Status, ThreadState,
+    WaitEnd,
 };
 use meridian::{daemon, shim};
 use meridian_engine::adapter::HarnessKind;
@@ -18,6 +20,13 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage:
+  meridian-next [chat] [--harness <claude|codex|fake>] [options]
+      Chat with an agent in this terminal; by default with Claude.
+      --model <name>               which of the harness's models
+      --program <path>             run this instead of the harness's own program
+      --arg <argument>             pass this to it; repeatable
+      --cwd <path>                 where it works; by default here
+      --continue <handle>          go on with an ended chat, in its directory
   meridian-next spawn --harness <claude|codex|fake> --prompt <text> [options]
       Run an agent and print its report.
       --prompt-file <path>         read the prompt from a file, or from stdin with -
@@ -50,6 +59,7 @@ usage:
       Run the daemon here. Every other command starts it when it is needed.
 
 --json prints one JSON object, for every command but attach and daemon.
+A chat exits with its program's code, or with 128 and the number of the signal that ended it.
 Exit codes: 0 done, 1 failed, cancelled or refused, 2 wrong usage, 3 not finished yet.
 State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
 
@@ -133,6 +143,7 @@ impl Args {
 }
 
 enum Action {
+    Chat(ChatStartRequest),
     Spawn {
         request: Box<SpawnRequest>,
         background: bool,
@@ -166,16 +177,26 @@ impl Command {
             ["spawn", ..] => ("spawn", 1),
             [name @ ("message" | "attach"), ..] => (name, 1),
             ["daemon", "stop"] => ("stop daemon", 2),
+            ["chat", ..] => ("chat", 1),
+            [] => ("chat", 0),
+            [option, ..] if option.starts_with("--") => ("chat", 0),
             _ => return Err("unknown command".to_owned()),
         };
         let name = name.to_owned();
         let mut args = Args(args.split_off(length));
         // `--arg` takes whatever follows it, so those go first.
         let mut passed = Vec::new();
-        while name == "spawn"
+        while matches!(name.as_str(), "spawn" | "chat")
             && let Some(arg) = args.value("--arg")?
         {
             passed.push(arg);
+        }
+        if name == "chat" {
+            let action = Action::Chat(parse_chat(args, passed)?);
+            return Ok(Self {
+                action,
+                json: false,
+            });
         }
         let json = args.flag("--json");
         let action = match name.as_str() {
@@ -221,6 +242,7 @@ impl Command {
     async fn run(self) -> io::Result<ExitCode> {
         let json = self.json;
         match self.action {
+            Action::Chat(request) => chat::chat(request, environment()).await,
             Action::Spawn {
                 request,
                 background,
@@ -278,6 +300,54 @@ impl Command {
     }
 }
 
+fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
+    let harness = args.value("--harness")?.map(|name| {
+        let known = HarnessKind::ALL.into_iter().find(|it| it.name() == name);
+        known.ok_or_else(|| format!("--harness is claude, codex or fake, not {name}"))
+    });
+    harness.transpose()
+}
+
+/// The daemon has another working directory.
+fn absolute(path: impl Into<PathBuf>) -> Result<PathBuf, String> {
+    std::path::absolute(path.into()).map_err(|error| error.to_string())
+}
+
+/// A bare name is looked up on `PATH`.
+fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
+    match args.value("--program")?.map(PathBuf::from) {
+        Some(program) if program.components().count() > 1 => Ok(Some(absolute(program)?)),
+        program => Ok(program),
+    }
+}
+
+fn parse_chat(mut args: Args, passed: Vec<String>) -> Result<ChatStartRequest, String> {
+    let resume = args.value("--continue")?;
+    let harness = parse_harness(&mut args)?;
+    let cwd = args.value("--cwd")?;
+    if resume.is_some() && (harness.is_some() || cwd.is_some()) {
+        return Err("a continued chat keeps its harness and directory".to_owned());
+    }
+    let program = parse_program(&mut args)?;
+    let model = args.value("--model")?;
+    let [] = args.positional("only options")?;
+    if harness == Some(HarnessKind::Fake) && program.is_none() {
+        return Err("--harness fake needs a --program".to_owned());
+    }
+    Ok(ChatStartRequest {
+        harness: match resume {
+            Some(_) => None,
+            None => harness.or(Some(HarnessKind::Claude)),
+        },
+        resume,
+        program,
+        args: passed,
+        model,
+        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+        terminal: chat::terminal(),
+    })
+}
+
 fn parse_spawn(mut args: Args, passed: Vec<String>) -> Result<Action, String> {
     let read = |path: String| {
         let text = match path.as_str() {
@@ -288,17 +358,13 @@ fn parse_spawn(mut args: Args, passed: Vec<String>) -> Result<Action, String> {
     };
     let background = args.flag("--bg");
     let resume = args.value("--continue")?;
-    let harness = args.value("--harness")?.map(|name| {
-        let known = HarnessKind::ALL.into_iter().find(|it| it.name() == name);
-        known.ok_or_else(|| format!("--harness is claude, codex or fake, not {name}"))
-    });
-    let harness = harness.transpose()?;
+    let harness = parse_harness(&mut args)?;
     let cwd = args.value("--cwd")?;
     let system_prompt = args.value("--system-prompt-file")?.map(read).transpose()?;
     if resume.is_some() && (harness.is_some() || cwd.is_some() || system_prompt.is_some()) {
         return Err("a continued spawn keeps its harness, directory and instructions".to_owned());
     }
-    let program = args.value("--program")?.map(PathBuf::from);
+    let program = parse_program(&mut args)?;
     let model = args.value("--model")?;
     let prompt = match (args.value("--prompt")?, args.value("--prompt-file")?) {
         (Some(prompt), None) => prompt,
@@ -310,12 +376,6 @@ fn parse_spawn(mut args: Args, passed: Vec<String>) -> Result<Action, String> {
     if harness.is_none() && resume.is_none() {
         return Err("--harness is required".to_owned());
     }
-    // A bare name is looked up on PATH. The daemon has another working directory.
-    let absolute = |path: PathBuf| std::path::absolute(path).map_err(|error| error.to_string());
-    let program = match program {
-        Some(program) if program.components().count() > 1 => Some(absolute(program)?),
-        program => program,
-    };
     let request = SpawnRequest {
         prompt,
         resume,
@@ -324,7 +384,7 @@ fn parse_spawn(mut args: Args, passed: Vec<String>) -> Result<Action, String> {
         args: passed,
         model,
         system_prompt,
-        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()).into())?,
+        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
         env: environment(),
     };
     Ok(Action::Spawn {
@@ -482,7 +542,10 @@ fn print_thread(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io:
             false => format!("Not sent: {}", message.text),
         });
     }
-    if state.status == Status::Failed || !state.undelivered.is_empty() {
+    let is_chat = state.assignment.is_empty();
+    if is_chat && state.ended {
+        lines.push(chat::how_to_continue(handle));
+    } else if state.status == Status::Failed || !state.undelivered.is_empty() {
         lines.push(match state.native_id {
             Some(_) => {
                 format!("To go on with it: meridian-next spawn --continue {handle} --prompt <text>")

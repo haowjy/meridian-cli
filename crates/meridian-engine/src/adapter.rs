@@ -167,9 +167,37 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, UnsupportedVer
         program: request.cli_path.clone().unwrap_or_else(|| name.into()),
         args,
         env,
-        // Set in what a Claude session runs, and Claude won't start inside another.
-        env_remove: vec!["CLAUDECODE".into()],
+        env_remove: vec![crate::claude::NESTED_VARIABLE.into()],
         cache_lifetime_secs,
+    })
+}
+
+/// A CLI that a person drives in their terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuiPlan {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env_remove: Vec<String>,
+}
+
+/// The session is begun under `native_id`, or gone on with when `is_resume`. The error is for the
+/// person.
+pub fn plan_tui(
+    kind: HarnessKind,
+    native_id: &str,
+    is_resume: bool,
+    model: Option<&str>,
+) -> Result<TuiPlan, &'static str> {
+    let args = match kind {
+        HarnessKind::Claude => crate::claude::tui_args(native_id, is_resume, model),
+        HarnessKind::Codex => return Err("Codex interactive chat is not wired yet (Step 3)"),
+        // Any program may stand in for one, so it is told nothing that it could trip over.
+        HarnessKind::Fake => Vec::new(),
+    };
+    Ok(TuiPlan {
+        program: kind.name().into(),
+        args,
+        env_remove: vec![crate::claude::NESTED_VARIABLE.to_owned()],
     })
 }
 

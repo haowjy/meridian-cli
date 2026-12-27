@@ -94,7 +94,7 @@ pub const RULES: Rules = Rules {
             "crates/meridian",
             &[
                 ("command line", &["main"]),
-                ("terminal", &["attach"]),
+                ("terminal", &["attach", "chat"]),
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
                 ("what is said", &["wire"]),

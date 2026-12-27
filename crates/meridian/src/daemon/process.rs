@@ -12,15 +12,18 @@ use crate::wire::{
     BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
     ShimLaunch, now_ms,
 };
-use meridian_engine::{AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record};
+use meridian_engine::{
+    AttemptFile, AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record,
+    read_attempt, wait_for_exit,
+};
 use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::{spawn_blocking, spawn_local};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout, timeout_at};
 
 /// How long a shim has to show itself.
 const CONNECT_LIMIT: Duration = Duration::from_secs(30);
@@ -29,6 +32,11 @@ const TAKE_LIMIT: Duration = Duration::from_secs(10);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// A permission request nobody answers is declined while the conversation's cache is still warm.
 const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
+
+/// How long a client has to start its chat's CLI, and then to say how that exited. A killed one never
+/// does.
+const CHAT_START_LIMIT: Duration = Duration::from_secs(30);
+const CHAT_EXIT_LIMIT: Duration = Duration::from_millis(250);
 
 /// How long an ended process has to be gone.
 const CLEANUP_WAIT: Duration = Duration::from_secs(5);
@@ -312,6 +320,45 @@ impl Daemon {
         }
     }
 
+    /// Follows a chat's process, which its client starts, from its journaled start or from this daemon's
+    /// to its end. Nothing here ends it: it is a person's.
+    pub async fn supervise_chat(self: Rc<Self>, thread: Shared) {
+        while let Err(error) = self.follow_chat(&thread).await {
+            eprintln!("can't follow {}: {error}", thread.borrow().handle);
+            sleep(Duration::from_secs(1)).await;
+        }
+        drop(thread);
+        self.forget_closed();
+    }
+
+    async fn follow_chat(&self, thread: &Shared) -> io::Result<()> {
+        let error = match started_chat(thread).await? {
+            Ok(record) => {
+                exited(record).await?;
+                let changed = thread.borrow().changed.clone();
+                let told = async {
+                    loop {
+                        let change = changed.notified();
+                        if thread.borrow().state.process.exit.is_some() {
+                            break;
+                        }
+                        change.await;
+                    }
+                };
+                let _ = timeout(CHAT_EXIT_LIMIT, told).await;
+                None
+            }
+            Err(why) => Some(why.to_owned()),
+        };
+        let end = ProcessEnd {
+            error,
+            ..ProcessEnd::default()
+        };
+        thread.borrow_mut().end_process(end)?;
+        self.follow_up();
+        Ok(())
+    }
+
     /// The CLI is gone, so what its log says by now is all there is.
     async fn end(&self, thread: &Shared, error: Option<String>, end: ProcessEnd) -> io::Result<()> {
         self.take_in(thread).await?;
@@ -354,6 +401,48 @@ impl Daemon {
         };
         spawn_blocking(move || clean_up(&attempt_id, &record)).await?
     }
+}
+
+/// The record of a chat's CLI, or why there will never be one.
+async fn started_chat(thread: &Shared) -> io::Result<Result<AttemptRecord, &'static str>> {
+    let (attempt_id, path, changed) = {
+        let thread = thread.borrow();
+        let attempt_id = thread.state.process.attempt_id.clone();
+        (attempt_id, thread.record_path(), thread.changed.clone())
+    };
+    let start_by = Instant::now() + CHAT_START_LIMIT;
+    let mut pause = Duration::from_millis(10);
+    let mut why = "the TUI couldn't be started";
+    loop {
+        let change = changed.notified();
+        match read_attempt(&path) {
+            Ok(AttemptFile::Started(record)) => return Ok(Ok(record)),
+            Ok(AttemptFile::Claimed(_)) => return Ok(Err(why)),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(_) if Instant::now() >= start_by => {
+                // Whichever is there first stands: this claim, or the record of a late start.
+                why = "the TUI didn't start in 30 seconds";
+                let (attempt_id, path) = (attempt_id.clone(), path.clone());
+                let claim = move || cleanup_attempt(&attempt_id, &path, Duration::ZERO);
+                let claimed = spawn_blocking(claim).await?;
+                claimed.map_err(io::Error::other)?;
+            }
+            Err(_) => {
+                // Its client says when, unless that was killed or found no daemon.
+                let _ = timeout_at(start_by.min(Instant::now() + pause), change).await;
+                pause = (pause * 2).min(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+/// Waits on a thread of its own: a chat may last for days, and the runtime has few to lend.
+async fn exited(record: AttemptRecord) -> io::Result<()> {
+    const STACK: usize = 64 << 10;
+    let (sender, receiver) = oneshot::channel();
+    let wait = move || sender.send(wait_for_exit(&record));
+    std::thread::Builder::new().stack_size(STACK).spawn(wait)?;
+    receiver.await.map_err(io::Error::other)?
 }
 
 async fn until(moment: Option<Instant>) {

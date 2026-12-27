@@ -91,36 +91,65 @@ fn owned_by_us(pid: u32) -> bool {
     ours.is_ok_and(|ours| uid == Some(&ours))
 }
 
-/// Signal the process born then. The descriptor names one process, so the check and the signal
-/// can't fall on different ones. Whether it was there to signal.
+/// A descriptor of the process born then, or `None` when it is gone. It names that one process, so
+/// what is done with it can't fall on a later one that was given the number.
+fn open(pid: u32, started: u64) -> io::Result<Option<OwnedFd>> {
+    // SAFETY: a plain system call; a descriptor returned is new and nothing else owns it.
+    let fd = unsafe {
+        match libc::syscall(libc::SYS_pidfd_open, pid, 0) {
+            ..0 => {
+                let error = io::Error::last_os_error();
+                return if is_gone(&error) {
+                    Ok(None)
+                } else {
+                    Err(error)
+                };
+            }
+            fd => OwnedFd::from_raw_fd(fd as i32),
+        }
+    };
+    // Looked at only now that the descriptor holds on to whichever process it is.
+    let is_it = running(pid)?.is_some_and(|it| it.started == started);
+    Ok(is_it.then_some(fd))
+}
+
+/// Signal the process born then. Whether it was there to signal.
 pub fn signal(pid: u32, started: u64, signal: i32) -> io::Result<bool> {
-    // SAFETY: plain system calls; a descriptor returned is new and nothing else owns it.
-    unsafe {
-        let fd = libc::syscall(libc::SYS_pidfd_open, pid, 0);
-        if fd < 0 {
-            let error = io::Error::last_os_error();
-            return if is_gone(&error) {
-                Ok(false)
-            } else {
-                Err(error)
-            };
-        }
-        let fd = OwnedFd::from_raw_fd(fd as i32);
-        if running(pid)?.is_none_or(|it| it.started != started) {
-            return Ok(false);
-        }
-        let null = std::ptr::null::<libc::siginfo_t>();
-        let sent = libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, null, 0);
-        if sent < 0 {
-            let error = io::Error::last_os_error();
-            return if is_gone(&error) {
-                Ok(false)
-            } else {
-                Err(error)
-            };
-        }
-        Ok(true)
+    let Some(fd) = open(pid, started)? else {
+        return Ok(false);
+    };
+    let null = std::ptr::null::<libc::siginfo_t>();
+    // SAFETY: a plain system call on an open descriptor.
+    let sent =
+        unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), signal, null, 0) };
+    if sent < 0 {
+        let error = io::Error::last_os_error();
+        return if is_gone(&error) {
+            Ok(false)
+        } else {
+            Err(error)
+        };
     }
+    Ok(true)
+}
+
+/// Its descriptor becomes readable once every thread of the process has ended.
+pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
+    let Some(fd) = open(pid, started)? else {
+        return Ok(());
+    };
+    let mut watched = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `watched` is one entry and outlives the call.
+    while let Err(error) = super::check(unsafe { libc::poll(&mut watched, 1, -1) }) {
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// Async-signal-safe.

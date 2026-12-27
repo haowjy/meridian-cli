@@ -29,6 +29,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, GetFileInformationByHandle, LOCKFILE_EXCLUSIVE_LOCK,
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
 };
+use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
@@ -348,6 +349,16 @@ pub fn raise_file_limit() -> io::Result<()> {
 }
 
 /// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
+/// While a CLI has the console, what is typed to interrupt it reaches this program too. This is a
+/// handler, since a program told to ignore Ctrl-C hands that on to what it starts.
+pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
+    unsafe extern "system" fn swallow(event: u32) -> i32 {
+        i32::from(matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    }
+    // SAFETY: the handler is a function that touches nothing.
+    check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
+}
+
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let link = directory.join(format!("{name}.exe"));
     let temporary = directory.join(format!("{name}.tmp"));

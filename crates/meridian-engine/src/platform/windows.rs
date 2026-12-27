@@ -22,7 +22,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes,
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
+    INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ResumeThread,
     TerminateProcess, WaitForSingleObject,
 };
 
@@ -172,8 +172,12 @@ fn birth(process: &impl AsRawHandle) -> io::Result<String> {
 }
 
 fn has_exited(process: &OwnedHandle) -> io::Result<bool> {
+    exits_within(process, 0)
+}
+
+fn exits_within(process: &OwnedHandle, milliseconds: u32) -> io::Result<bool> {
     // SAFETY: the handle is open.
-    match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), milliseconds) } {
         WAIT_FAILED => Err(io::Error::last_os_error()),
         result => Ok(result == WAIT_OBJECT_0),
     }
@@ -213,6 +217,12 @@ impl Process {
             signal: None,
             killed: 0,
         }))
+    }
+
+    pub fn wait(&self) -> io::Result<ExitOutcome> {
+        exits_within(&self.process, INFINITE)?;
+        let exit = self.exited()?;
+        Ok(exit.expect("it has just been seen to exit"))
     }
 
     pub fn interrupt(&self) -> Result<(), EngineError> {
@@ -255,6 +265,13 @@ fn open_recorded(record: &AttemptRecord) -> io::Result<Option<OwnedHandle>> {
         process => process?,
     };
     Ok((birth(&process)? == record.birth).then_some(process))
+}
+
+pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {
+    match open_recorded(record)? {
+        Some(process) => exits_within(&process, INFINITE).map(drop),
+        None => Ok(()),
+    }
 }
 
 /// The job has normally ended everything already, tools included, so there are no leftovers.

@@ -11,6 +11,9 @@ use std::ffi::OsString;
 
 pub(crate) const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
+/// Set in what a Claude session runs, and Claude won't start inside another.
+pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
+
 /// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
@@ -76,6 +79,17 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
         args.push("--strict-mcp-config".into());
     }
     args
+}
+
+pub(crate) fn tui_args(native_id: &str, is_resume: bool, model: Option<&str>) -> Vec<String> {
+    let session = if is_resume {
+        "--resume"
+    } else {
+        "--session-id"
+    };
+    let model = model.into_iter().flat_map(|model| ["--model", model]);
+    let args = [session, native_id].into_iter().chain(model);
+    args.map(str::to_owned).collect()
 }
 
 pub struct ClaudeAdapter {

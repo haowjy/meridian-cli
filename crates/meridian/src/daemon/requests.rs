@@ -9,11 +9,14 @@ use super::thread::{LogReader, PIECE, Thread, write_whole};
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Claim, refused};
 use crate::platform::ServerStream;
-use crate::transport::{Connection, error, hash};
+use crate::transport::{Connection, error, hash, random_uuid};
 use crate::wire::{
-    Accepted, BUILD, ClientHello, ClientRequest, ClientResponse, CommandKind, Cursor, SpawnRequest,
-    Status, ThreadState, WaitEnd,
+    Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
+    CommandKind, Cursor, SpawnRequest, Status, ThreadState, WaitEnd,
 };
+use meridian_engine::LaunchMode;
+use meridian_engine::adapter::plan_tui;
+use meridian_engine::events::HarnessEvent;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -21,7 +24,7 @@ use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tokio::task::yield_now;
+use tokio::task::{spawn_local, yield_now};
 use tokio::time::sleep;
 
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
@@ -75,7 +78,13 @@ fn depends_on(request: &ClientRequest) -> Option<&str> {
         | ClientRequest::Answer { handle, .. }
         | ClientRequest::Interrupt { handle }
         | ClientRequest::Done { handle } => Some(handle),
-        ClientRequest::Cancel { .. } | ClientRequest::Ping | ClientRequest::DaemonStop => None,
+        // A chat has no log.
+        ClientRequest::ChatStart(_)
+        | ClientRequest::ChatStarted { .. }
+        | ClientRequest::ChatExited { .. }
+        | ClientRequest::Cancel { .. }
+        | ClientRequest::Ping
+        | ClientRequest::DaemonStop => None,
     }
 }
 
@@ -195,7 +204,13 @@ impl Daemon {
             Some((hash, _)) if hash != asked.input_hash => {
                 Err(invalid("this request key was used for something else"))
             }
-            Some((_, answer)) => Ok(Some(serde_json::from_str(&answer)?)),
+            Some((_, answer)) => {
+                let mut answer = serde_json::from_str(&answer)?;
+                if let ClientResponse::ChatLaunch(launch) = &mut answer {
+                    launch.token = self.key.token(&launch.handle, launch.proc_num);
+                }
+                Ok(Some(answer))
+            }
             None => Ok(None),
         }
     }
@@ -219,7 +234,27 @@ impl Daemon {
                 "a message may have 3 MiB at most. Put it in a file and name that",
             ));
         }
+        if matches!(
+            request,
+            ClientRequest::ChatStart(_)
+                | ClientRequest::ChatStarted { .. }
+                | ClientRequest::ChatExited { .. }
+        ) && !asked.caller.is_owner()
+        {
+            return Err(refused("only a person may start a chat"));
+        }
         match request {
+            ClientRequest::ChatStart(request) => self.start_chat(asked, request),
+            ClientRequest::ChatStarted { handle, .. } => {
+                self.thread(&handle)?.borrow().wake();
+                Ok(ClientResponse::Done)
+            }
+            ClientRequest::ChatExited {
+                handle,
+                proc_num,
+                code,
+                signal,
+            } => self.chat_exited(&handle, proc_num, code, signal).await,
             ClientRequest::Spawn(request) if request.resume.is_none() => self.spawn(asked, request),
             ClientRequest::Spawn(request) => self.converse(asked, request, true, true).await,
             ClientRequest::Message {
@@ -281,6 +316,11 @@ impl Daemon {
             ClientRequest::Interrupt { handle } => self.interrupt(asked, &handle),
             ClientRequest::Cancel { handle } => {
                 self.must_be_own(&asked.caller, &handle)?;
+                if self.thread(&handle)?.borrow().state.is_chat() {
+                    return Err(invalid(format!(
+                        "{handle} is a person's chat, which they end in its terminal"
+                    )));
+                }
                 self.cancel(&handle, Some(asked))?;
                 Ok(ClientResponse::Done)
             }
@@ -379,6 +419,8 @@ impl Daemon {
                 limits,
                 system_prompt: system_prompt.transpose()?,
                 resume: None,
+                mode: LaunchMode::Contained,
+                terminal: None,
             },
             message: Message::new(
                 attempt.2.clone(),
@@ -396,6 +438,150 @@ impl Daemon {
         Ok(response)
     }
 
+    /// Journal a process that the client then starts, as nobody but it can: the CLI needs its terminal.
+    fn start_chat(
+        self: &Rc<Self>,
+        asked: &Asked,
+        request: ChatStartRequest,
+    ) -> io::Result<ClientResponse> {
+        let mut created = None;
+        let (native_id, mut recipe) = match &request.resume {
+            Some(handle) => self.continued_chat(asked, handle)?,
+            None => {
+                let (cwd, limits) = asked.caller.chat_limits(&request.cwd)?;
+                created = Some(limits.clone());
+                let recipe = Recipe {
+                    harness: request.harness.ok_or_else(|| invalid("no harness"))?,
+                    program: None,
+                    args: Vec::new(),
+                    model: None,
+                    cwd,
+                    limits,
+                    system_prompt: None,
+                    resume: None,
+                    mode: LaunchMode::NativeTui,
+                    terminal: None,
+                };
+                (random_uuid()?, recipe)
+            }
+        };
+        recipe.program = request.program.or(recipe.program);
+        recipe.model = request.model.or(recipe.model);
+        if !request.args.is_empty() {
+            recipe.args = request.args;
+        }
+        recipe.terminal = Some(request.terminal);
+        let (is_resume, model) = (recipe.resume.is_some(), recipe.model.as_deref());
+        let plan = plan_tui(recipe.harness, &native_id, is_resume, model).map_err(invalid)?;
+
+        let thread = match &request.resume {
+            Some(handle) => self.thread(handle)?,
+            None => Rc::new(RefCell::new(self.next_thread(super::PROJECT, 'c'))),
+        };
+        let handle = thread.borrow().handle.clone();
+        let (proc_num, attempt_id, _) = self.next_attempt(&thread);
+        let mut launch = ChatLaunch {
+            handle: handle.clone(),
+            proc_num,
+            attempt_id: attempt_id.clone(),
+            record_path: thread.borrow().process_file(proc_num, "pid"),
+            token: String::new(),
+            program: recipe.program.clone().unwrap_or(plan.program),
+            args: [plan.args, recipe.args.clone()].concat(),
+            env_remove: plan.env_remove,
+            cwd: recipe.cwd.clone(),
+        };
+        let kept = asked.record(&ClientResponse::ChatLaunch(launch.clone()))?;
+        let mut facts = Vec::new();
+        if let Some(limits) = created {
+            facts.push(Fact::ThreadCreated {
+                handle: handle.clone(),
+                project: super::PROJECT.to_owned(),
+                parent: None,
+                limits,
+            });
+            // The CLI is told it, so it is known from the start.
+            let event = HarnessEvent::NativeBound { native_id };
+            facts.push(Fact::Log { event });
+        }
+        facts.push(Fact::ProcessStarted {
+            proc_num,
+            attempt_id,
+            recipe,
+        });
+        facts.push(Fact::CliAuthorized {
+            build: BUILD.to_owned(),
+        });
+        thread.borrow_mut().record_request(facts, kept)?;
+        self.threads
+            .borrow_mut()
+            .insert(handle.clone(), thread.clone());
+        spawn_local(self.clone().supervise_chat(thread));
+        launch.token = self.key.token(&handle, proc_num);
+        Ok(ClientResponse::ChatLaunch(launch))
+    }
+
+    /// The native session of an ended chat, and how to go on with it.
+    fn continued_chat(&self, asked: &Asked, handle: &str) -> io::Result<(String, Recipe)> {
+        let thread = self.thread(handle)?;
+        let thread = thread.borrow();
+        let state = &thread.state;
+        let (Some(recipe), Some(granted), true) =
+            (&state.process.recipe, &state.granted, state.is_chat())
+        else {
+            return Err(invalid(format!(
+                "{handle} is a spawn; `meridian-next spawn --continue {handle}` wakes it"
+            )));
+        };
+        let Some(end) = &state.process.ended else {
+            return Err(invalid(format!("{handle} is still running")));
+        };
+        let native_id = state.native_id.clone();
+        let native_id = native_id.ok_or_else(|| invalid("no native session"))?;
+        // One whose CLI never ran hasn't begun its session yet.
+        let has_begun = recipe.resume.is_some() || end.error.is_none();
+        let mut recipe = recipe.clone();
+        (recipe.cwd, recipe.limits) = asked.caller.waking_limits(granted, &recipe.cwd, false)?;
+        recipe.resume = has_begun.then(|| native_id.clone());
+        Ok((native_id, recipe))
+    }
+
+    async fn chat_exited(
+        &self,
+        handle: &str,
+        proc_num: u32,
+        code: Option<i32>,
+        signal: Option<i32>,
+    ) -> io::Result<ClientResponse> {
+        let thread = self.thread(handle)?;
+        let changed = thread.borrow().changed.clone();
+        {
+            let mut thread = thread.borrow_mut();
+            let process = &thread.state.process;
+            // It may come after the end, when no daemon ran for a while, or a second time.
+            if thread.state.is_chat() && process.proc_num == proc_num && process.exit.is_none() {
+                let event = HarnessEvent::HarnessExited {
+                    code,
+                    signal,
+                    killed: 0,
+                    error: None,
+                };
+                thread.record(vec![Fact::Log { event }])?;
+            }
+        }
+        // So that whoever saw the chat's command end can continue it at once.
+        loop {
+            let change = changed.notified();
+            {
+                let process = &thread.borrow().state.process;
+                if process.proc_num != proc_num || process.ended.is_some() {
+                    return Ok(ClientResponse::Done);
+                }
+            }
+            change.await;
+        }
+    }
+
     /// Give a thread a message: into the open assignment of a running one, else as a new assignment that
     /// starts its CLI again. `takeover` makes the caller its parent, and wakes a cancelled one.
     async fn converse(
@@ -407,6 +593,12 @@ impl Daemon {
     ) -> io::Result<ClientResponse> {
         let handle = request.resume.as_deref().unwrap_or_default();
         let thread = self.thread(handle)?;
+        if thread.borrow().state.is_chat() {
+            return Err(invalid(format!(
+                "{handle} is a person's chat, which takes no messages yet. They continue it with \
+                 `meridian-next --continue {handle}`"
+            )));
+        }
         let changed = thread.borrow().changed.clone();
         loop {
             let change = changed.notified();
@@ -639,7 +831,7 @@ impl Daemon {
             let reason = {
                 let thread = thread.borrow();
                 let state = &thread.state;
-                match state.status(thread.assignment(Some(assignment))?) {
+                match state.status(thread.assignment(assignment)?) {
                     Status::Ok | Status::Failed | Status::Cancelled => Some(WaitEnd::Finished),
                     _ if !state.process.permissions.is_empty() && !through_permissions => {
                         Some(WaitEnd::Permission)
@@ -691,7 +883,7 @@ impl Daemon {
             // Taken before the lines are read, so they always reach at least as far as it says.
             let (now, latest) = {
                 let thread = thread.borrow();
-                (summary(&thread)?, thread.cursor())
+                (summary(&thread), thread.cursor())
             };
             let last = at.get_or_insert(latest);
             let mut state = match shown.as_ref() == Some(&now) {
@@ -755,14 +947,10 @@ impl Daemon {
 }
 
 /// What a watcher is told of when it changes. The lines say the rest.
-fn summary(thread: &Thread) -> io::Result<(String, Status, bool)> {
-    let assignment = thread.assignment(None)?;
-    let status = thread.state.status(assignment);
-    Ok((
-        assignment.id.clone(),
-        status,
-        thread.state.process.ended.is_some(),
-    ))
+fn summary(thread: &Thread) -> (Option<String>, Status, bool) {
+    let latest = thread.state.assignments.last();
+    let ended = thread.state.process.ended.is_some();
+    (latest.map(|it| it.id.clone()), thread.status(latest), ended)
 }
 
 fn may_control(caller: &Caller, thread: &Shared) -> io::Result<()> {

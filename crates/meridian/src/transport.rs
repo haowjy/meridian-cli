@@ -32,6 +32,16 @@ pub fn random_id() -> io::Result<String> {
     Ok(hex(id))
 }
 
+/// A version 4 UUID, as a CLI takes for a new session's ID.
+pub fn random_uuid() -> io::Result<String> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id)?;
+    id[6] = id[6] & 0x0f | 0x40;
+    id[8] = id[8] & 0x3f | 0x80;
+    let parts = [&id[..4], &id[4..6], &id[6..8], &id[8..10], &id[10..]];
+    Ok(parts.map(hex).join("-"))
+}
+
 pub fn hash(bytes: impl AsRef<[u8]>) -> String {
     hex(Sha256::digest(bytes))
 }

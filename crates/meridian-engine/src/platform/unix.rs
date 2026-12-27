@@ -319,17 +319,38 @@ impl Process {
     pub fn exited(&self) -> io::Result<Option<ExitOutcome>> {
         let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
         // SAFETY: `info` is plain data the kernel fills in; zero is its "nothing exited" answer.
-        let (pid, reason, status) = unsafe {
+        let (reason, status) = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
             check(libc::waitid(libc::P_PID, self.pid, &mut info, flags))?;
-            (info.si_pid(), info.si_code, info.si_status())
+            (info.si_code, info.si_status())
         };
-        let by_exit = reason == libc::CLD_EXITED;
-        Ok((pid != 0).then_some(ExitOutcome {
-            code: by_exit.then_some(status),
-            signal: (!by_exit).then_some(status),
+        let (code, signal) = match reason {
+            libc::CLD_EXITED => (Some(status), None),
+            libc::CLD_KILLED | libc::CLD_DUMPED => (None, Some(status)),
+            // macOS also answers for a child that was suspended and goes on, though not asked to.
+            _ => return Ok(None),
+        };
+        Ok(Some(ExitOutcome {
+            code,
+            signal,
             killed: 0,
         }))
+    }
+
+    /// Collects the exit. Not with `waitid`, which macOS ends when a suspended child goes on.
+    pub fn wait(&self) -> io::Result<ExitOutcome> {
+        let mut status = 0;
+        // SAFETY: `status` outlives the call.
+        while let Err(error) = check(unsafe { libc::waitpid(self.pid as i32, &mut status, 0) }) {
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+        Ok(ExitOutcome {
+            code: libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)),
+            signal: libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status)),
+            killed: 0,
+        })
     }
 
     pub fn interrupt(&self) -> Result<(), EngineError> {
@@ -460,6 +481,13 @@ fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
             started.parse().map_err(|_| io::ErrorKind::InvalidData)?,
         )),
         None => Ok(None),
+    }
+}
+
+pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {
+    match started_this_boot(&record.birth)? {
+        Some(started) => os::wait_for_exit(record.pid, started),
+        None => Ok(()),
     }
 }
 

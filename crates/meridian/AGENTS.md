@@ -66,4 +66,14 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   has to win on.
 - **A file is put in place with `platform::rename`**, never `fs::rename`: on Windows a virus scanner may hold it
   for a moment.
+- **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and
+  relays nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there and never
+  sent to the daemon. A shell with job control takes the terminal back once `meridian-next` is dead, and
+  Claude then exits: only a relay could prevent that.
+- **A chat has no shim, no log and no assignment** (`State::is_chat`). The daemon waits for the process its
+  record names (`supervise_chat`) and never ends it. How it exited only `meridian-next` can say, being its
+  parent, so without that the code stays unknown. The wait has a thread of its own: chats last for days, and
+  would use up the runtime's few blocking ones.
+- **A chat's token is never journaled**, though the answer to `chat_start` is: it is made again for a repeated
+  request.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

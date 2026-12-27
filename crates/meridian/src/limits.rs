@@ -268,6 +268,17 @@ impl Caller {
         Ok((cwd, limits))
     }
 
+    /// Where a person's chat works, and what it gets there. Every level of spawns fits below it.
+    pub fn chat_limits(&self, cwd: &Path) -> io::Result<(PathBuf, Limits)> {
+        let (cwd, limits) = self.child_limits(cwd)?;
+        let remaining_depth = limits.remaining_depth + 1;
+        let limits = Limits {
+            remaining_depth,
+            ..limits
+        };
+        Ok((cwd, limits))
+    }
+
     fn limits_in(&self, cwd: &Path) -> io::Result<Limits> {
         let within = match &self.limits {
             Some(limits) => {

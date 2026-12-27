@@ -54,6 +54,8 @@ core decides changes both and the model. `PROPTEST_CASES=20000` searches longer 
 - **Tools aren't in the CLI's process group.** Claude and Codex give each a session of its own, so
   they are found by parentage while the CLI lives, and by `MERIDIAN_ATTEMPT_ID` after. The second
   kind is listed and never killed.
+- **Never wait for an exit with a blocking `waitid`**: macOS ends it, with success, when a suspended child goes
+  on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and cleanup only while it kills.
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.

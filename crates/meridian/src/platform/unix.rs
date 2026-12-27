@@ -128,6 +128,23 @@ pub fn raise_file_limit() -> io::Result<()> {
     Ok(())
 }
 
+/// While a CLI has the terminal, what is typed to interrupt it reaches this program too. A CLI that is
+/// started meanwhile isn't affected: the engine resets its signals.
+pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
+    let action = if ignored {
+        libc::SIG_IGN
+    } else {
+        libc::SIG_DFL
+    };
+    for signal in [libc::SIGINT, libc::SIGQUIT] {
+        // SAFETY: no handler of this program's is set, so none runs.
+        if unsafe { libc::signal(signal, action) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Make `name` in the directory mean this program.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let temporary = directory.join(format!("{name}.tmp"));

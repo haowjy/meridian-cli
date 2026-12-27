@@ -1,0 +1,155 @@
+//! A Meridian home for one test, and commands run in it as a person at a shell runs them.
+
+use meridian::limits::Claim;
+use meridian::transport;
+use meridian::wire::{ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+pub const LIMIT: Duration = Duration::from_secs(30);
+
+/// A home of its own. At the end nothing of it still runs, even after a failure.
+pub struct Home {
+    pub root: tempfile::TempDir,
+    /// Where commands run.
+    pub work: tempfile::TempDir,
+    pub program: PathBuf,
+}
+
+impl Home {
+    pub fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::create_dir(work.path().join(".git")).unwrap();
+        let program = env!("CARGO_BIN_EXE_meridian-next").into();
+        Self {
+            root,
+            work,
+            program,
+        }
+    }
+
+    /// As a person at a shell runs it, though an agent may run these tests.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.program);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().contains("MERIDIAN_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .args(args)
+            .env("MERIDIAN_NEXT_HOME", self.root.path())
+            .current_dir(self.work.path())
+            .stdin(Stdio::null());
+        command
+    }
+
+    pub fn output(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    pub fn run(&self, args: &[&str]) -> String {
+        let output = self.output(args);
+        let problem = text(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {problem}");
+        text(&output.stdout)
+    }
+
+    pub fn refusal(&self, args: &[&str]) -> String {
+        let output = self.output(args);
+        let answer = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {answer}");
+        text(&output.stderr)
+    }
+
+    pub fn show(&self, handle: &str) -> ThreadState {
+        serde_json::from_str(&self.run(&["spawn", "show", handle, "--json"])).unwrap()
+    }
+
+    pub fn wait_until(&self, handle: &str, check: impl Fn(&ThreadState) -> bool) -> ThreadState {
+        let start = Instant::now();
+        loop {
+            let state = self.show(handle);
+            if check(&state) {
+                return state;
+            }
+            assert!(start.elapsed() < LIMIT, "timed out at {state:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub fn end(&self, handle: &str) -> ThreadState {
+        self.wait_until(handle, |state| state.ended)
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.root.path().join("state")
+    }
+
+    pub fn threads(&self) -> PathBuf {
+        self.state().join("projects/default/threads")
+    }
+
+    pub fn journal(&self, handle: &str) -> PathBuf {
+        self.threads().join(handle).join("journal.jsonl")
+    }
+
+    pub fn ask(&self, claim: Claim, key: Option<&str>, request: ClientRequest) -> ClientResponse {
+        in_runtime(async {
+            let home = transport::Home::open(self.root.path()).unwrap();
+            let mut daemon = home.connect().await.unwrap();
+            let hello = ClientHello {
+                build: "test".to_owned(),
+                claim,
+                key: key.map(str::to_owned),
+                request,
+            };
+            let opening = Opening::Client(Box::new(hello));
+            daemon.send(&opening).await.unwrap();
+            daemon.receive().await.unwrap().unwrap()
+        })
+    }
+
+    pub fn daemon(&self) -> u32 {
+        match self.ask(Claim::Owner, None, ClientRequest::Ping) {
+            ClientResponse::Pong { pid, .. } => pid,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn kill_daemon(&self) {
+        kill(self.daemon());
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        // A living shim, even one only just starting, would start the daemon again.
+        for thread in std::fs::read_dir(self.threads()).into_iter().flatten() {
+            let handle = thread.unwrap().file_name().into_string().unwrap();
+            let _ = self.output(&["spawn", "cancel", &handle]);
+        }
+        let _ = self.output(&["daemon", "stop"]);
+    }
+}
+
+pub fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+fn in_runtime<T>(what: impl Future<Output = T>) -> T {
+    let mut runtime = tokio::runtime::Builder::new_current_thread();
+    runtime.enable_all().build().unwrap().block_on(what)
+}
+
+pub fn kill(pid: u32) {
+    let pid = pid.to_string();
+    let killed = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+    } else {
+        Command::new("kill").args(["-9", &pid]).status()
+    };
+    assert!(killed.unwrap().success());
+}

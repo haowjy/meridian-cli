@@ -35,10 +35,11 @@ pub const ATTEMPT_VARIABLE: &str = "MERIDIAN_ATTEMPT_ID";
 /// How long a CLI gets to end by itself once its stdin closes.
 pub const DEFAULT_GRACE: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchMode {
     /// Run by a program, which ends it.
+    #[default]
     Contained,
     /// Run by a person in their terminal. It outlives the program that started it.
     NativeTui,
@@ -202,6 +203,16 @@ impl RunningCli {
         Ok(outcome)
     }
 
+    /// Block until the CLI exits by itself. For a native TUI: a contained one's tools would be left.
+    pub fn wait(&mut self) -> Result<ExitOutcome, EngineError> {
+        if let Some(outcome) = &self.ended {
+            return Ok(outcome.clone());
+        }
+        let outcome = self.process.wait()?;
+        self.ended = Some(outcome.clone());
+        Ok(outcome)
+    }
+
     /// How the CLI exited, if it has. Its tools may still run until [`end`](Self::end).
     pub fn try_wait(&mut self) -> Result<Option<ExitOutcome>, EngineError> {
         match &self.ended {
@@ -299,6 +310,12 @@ pub fn cleanup_record(
     wait_timeout: Duration,
 ) -> Result<CleanupOutcome, EngineError> {
     Ok(platform::cleanup(record, wait_timeout)?)
+}
+
+/// Block, without polling, until the recorded process has exited: at once if it is gone already. It
+/// needn't be this program's child.
+pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {
+    platform::wait_for_exit(record)
 }
 
 /// This process's own birth, in the terms of [`AttemptRecord::birth`].

@@ -7,6 +7,7 @@
 use meridian_engine::{
     AttemptFile, AttemptSpec, BlockReason, CleanupOutcome, CliStdio, EngineError, LaunchMode,
     Leftover, RunningCli, cleanup_attempt, read_attempt, resolve_executable, start_cli,
+    wait_for_exit,
 };
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -156,6 +157,15 @@ impl Scene {
     }
 
     fn start(&self, attempt: &str, mode: &[&str]) -> Result<Cli, EngineError> {
+        self.start_as(LaunchMode::Contained, attempt, mode)
+    }
+
+    fn start_as(
+        &self,
+        launch: LaunchMode,
+        attempt: &str,
+        mode: &[&str],
+    ) -> Result<Cli, EngineError> {
         let (cli, mut stdio) = start_cli(AttemptSpec {
             attempt_id: self.id(attempt),
             record_path: self.record(attempt),
@@ -163,7 +173,7 @@ impl Scene {
             args: self.cli_args(mode),
             cwd: Some(self.0.path().to_owned()),
             env: self.cli_env(),
-            mode: LaunchMode::Contained,
+            mode: launch,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: false,
@@ -306,6 +316,61 @@ fn clean(outcome: CleanupOutcome) -> (bool, usize, Vec<Leftover>, bool) {
         ),
         other => panic!("not clean: {other:?}"),
     }
+}
+
+#[test]
+fn gate_waiting_for_a_recorded_process_ends_with_it() {
+    let scene = Scene::new();
+    let mut run = scene
+        .start_as(LaunchMode::NativeTui, "a", &["normal"])
+        .unwrap();
+    let record = run.cli.record().clone();
+    // The number alone doesn't make it the recorded process.
+    let mut reused = record.clone();
+    reused.birth.pop();
+    wait_for_exit(&reused).expect("not wait for another process");
+
+    let (sender, ended) = std::sync::mpsc::channel();
+    let watched = record.clone();
+    let watch = std::thread::spawn(move || sender.send(wait_for_exit(&watched)));
+    assert!(ended.recv_timeout(SHORT).is_err(), "it still runs");
+    drop(run.stdio.stdin.take());
+    let waited = ended.recv_timeout(LONG).expect("the exit goes unseen");
+    waited.expect("wait for it");
+    watch.join().unwrap().unwrap();
+    // While nobody has collected it, and once somebody has.
+    wait_for_exit(&record).expect("an exited one");
+    let exit = run.cli.wait().expect("collect it");
+    assert_eq!((exit.code, exit.signal), (Some(0), None));
+    wait_for_exit(&record).expect("one that is gone");
+    report!("a wait for a recorded process ends with it, and never begins for another");
+}
+
+#[test]
+fn gate_waiting_for_a_native_tui_outlasts_its_suspension() {
+    let scene = Scene::new();
+    let mut run = scene
+        .start_as(LaunchMode::NativeTui, "a", &["normal"])
+        .unwrap();
+    let (pid, stdin) = (run.pids[0], run.stdio.stdin.take());
+    freeze(pid, true);
+    freeze(pid, false);
+    std::thread::sleep(SHORT);
+    assert_eq!(run.cli.try_wait().unwrap(), None, "it only paused");
+    let resumed = std::thread::spawn(move || {
+        std::thread::sleep(SHORT);
+        freeze(pid, true);
+        std::thread::sleep(SHORT);
+        freeze(pid, false);
+        std::thread::sleep(SHORT);
+        drop(stdin);
+        Instant::now()
+    });
+    let exit = run.cli.wait().expect("wait for the TUI");
+    let ended = Instant::now();
+    assert!(ended >= resumed.join().unwrap(), "the wait ended early");
+    assert_eq!((exit.code, exit.signal, exit.killed), (Some(0), None, 0));
+    assert_eq!(run.cli.wait().unwrap(), exit, "asked again");
 }
 
 /// Each kind of launch, one of them by a program that has closed its stdin and stdout, with a child that runs on when its shim dies and with one that is held up.

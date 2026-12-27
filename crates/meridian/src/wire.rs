@@ -151,6 +151,20 @@ pub struct ClientHello {
 pub enum ClientRequest {
     Ping,
     Spawn(SpawnRequest),
+    /// Allow this client to start a chat's CLI in its own terminal. Then it tells how that went.
+    ChatStart(ChatStartRequest),
+    /// The attempt's record is there.
+    ChatStarted {
+        handle: String,
+        proc_num: u32,
+    },
+    /// Answered once the process counts as ended. Without a code or a signal, its CLI never ran.
+    ChatExited {
+        handle: String,
+        proc_num: u32,
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
     Show {
         handle: String,
         /// Absent for the latest.
@@ -211,6 +225,42 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatStartRequest {
+    /// Continue this chat. What else is absent stays as it was, and so does its directory.
+    pub resume: Option<String>,
+    pub harness: Option<HarnessKind>,
+    pub program: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub model: Option<String>,
+    pub cwd: PathBuf,
+    pub terminal: TerminalInfo,
+}
+
+/// Where a chat's CLI runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalInfo {
+    Plain,
+    Herdr { id: String, name: Option<String> },
+}
+
+/// The one attempt a client may start. The environment is the client's own to make.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatLaunch {
+    pub handle: String,
+    pub proc_num: u32,
+    pub attempt_id: String,
+    pub record_path: PathBuf,
+    /// For the CLI. It is left out where the answer is kept on disk.
+    pub token: String,
+    pub program: PathBuf,
+    /// The harness's and the person's.
+    pub args: Vec<String>,
+    pub env_remove: Vec<String>,
+    pub cwd: PathBuf,
+}
+
 /// A line of one process's log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -226,6 +276,7 @@ pub enum ClientResponse {
         pid: u32,
     },
     Accepted(Accepted),
+    ChatLaunch(ChatLaunch),
     /// An answer, an interrupt, a cancel or `spawn done` is on disk.
     Done,
     Thread(Box<ThreadState>),
@@ -273,6 +324,7 @@ pub struct ThreadState {
     pub harness: HarnessKind,
     pub model: Option<String>,
     pub native_id: Option<String>,
+    /// Empty for a chat, which has none.
     pub assignment: String,
     pub status: Status,
     /// Why it failed, was cancelled or was interrupted.

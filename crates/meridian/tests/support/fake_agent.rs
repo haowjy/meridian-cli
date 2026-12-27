@@ -6,6 +6,9 @@
 //! and adds what it prints. `--leave-tool` starts a command that outlives this. `--background-ms N` runs
 //! work of its own after the first execution, then says so in one of its own. `--lose-messages` never
 //! says that it read one. `--linger-ms N` keeps it running that long after stdin closes.
+//!
+//! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
+//! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable.
 
 use meridian_engine::adapter::FakeLine;
 use meridian_engine::events::HarnessEvent;
@@ -170,8 +173,62 @@ impl Agent {
     }
 }
 
+/// Not `println!`, which panics once the terminal is gone.
+fn show(line: &str) {
+    let _ = writeln!(stdout(), "{line}");
+}
+
+fn tui(options: &Options) {
+    #[cfg(unix)]
+    show_signals();
+    show(&format!(
+        "READY {} {:?}",
+        std::process::id(),
+        &options.0[1..]
+    ));
+    for line in stdin().lines().map_while(Result::ok) {
+        match line.split_once(' ') {
+            Some(("exit", code)) => std::process::exit(code.parse().expect("a number")),
+            Some(("env", name)) => show(&format!("{name} is {:?}", std::env::var(name).ok())),
+            _ => show(&format!("got: {line}")),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn show_signals() {
+    // SAFETY: the set and the size are plain data that outlive each call. Only this thread runs yet, so
+    // every later one blocks these signals too, and one alone takes them.
+    unsafe {
+        let mut signals: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut signals);
+        libc::sigaddset(&mut signals, libc::SIGINT);
+        libc::sigaddset(&mut signals, libc::SIGWINCH);
+        // Without a handler macOS drops this one, even while it is blocked.
+        extern "C" fn handler(_: i32) {}
+        libc::signal(libc::SIGWINCH, handler as *const () as libc::sighandler_t);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
+        std::thread::spawn(move || {
+            loop {
+                let mut signal = 0;
+                libc::sigwait(&signals, &mut signal);
+                if signal == libc::SIGINT {
+                    show("interrupted");
+                    continue;
+                }
+                let mut size: libc::winsize = std::mem::zeroed();
+                libc::ioctl(0, libc::TIOCGWINSZ, &mut size);
+                show(&format!("window: {}x{}", size.ws_col, size.ws_row));
+            }
+        });
+    }
+}
+
 fn main() {
     let options = Options(std::env::args().collect());
+    if options.has("--tui") {
+        return tui(&options);
+    }
     let mut balloon = vec![0_u8; options.number("--alloc-mb") as usize * 1024 * 1024];
     for page in balloon.chunks_mut(4096) {
         page[0] = 1;

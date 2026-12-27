@@ -11,6 +11,7 @@ use meridian::daemon::state::{
 };
 use meridian::limits::{Limits, Sandbox};
 use meridian::wire::{CommandKind, Status};
+use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
 use meridian_engine::events::HarnessEvent as Event;
@@ -497,6 +498,8 @@ fn recipe() -> Recipe {
         },
         system_prompt: None,
         resume: None,
+        mode: LaunchMode::Contained,
+        terminal: None,
     }
 }
 

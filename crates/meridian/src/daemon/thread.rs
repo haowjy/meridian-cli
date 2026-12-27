@@ -191,7 +191,7 @@ impl Thread {
     fn summarize(&mut self, requests: &[RequestRecord]) -> io::Result<()> {
         let state = &self.state;
         let assignment = state.assignments.last();
-        let status = assignment.map_or(Status::Failed, |assignment| state.status(assignment));
+        let status = self.status(assignment);
         let status = serde_json::json!(status);
         let (recipe, exit) = (state.process.recipe.as_ref(), state.process.exit.as_ref());
         let open = self.journal_length > 0 && state.is_open();
@@ -431,14 +431,27 @@ impl Thread {
         Ok((!parts.is_empty()).then_some(text))
     }
 
-    /// The latest unless it is named.
-    pub fn assignment(&self, id: Option<&str>) -> io::Result<&Assignment> {
-        let mut assignments = self.state.assignments.iter().rev();
-        let found = assignments.find(|it| id.is_none_or(|id| it.id == id));
+    pub fn assignment(&self, id: &str) -> io::Result<&Assignment> {
+        let mut assignments = self.state.assignments.iter();
+        let found = assignments.find(|it| it.id == id);
         found.ok_or_else(|| {
-            let problem = format!("{} has no assignment {}", self.handle, id.unwrap_or("yet"));
+            let problem = match self.state.is_chat() {
+                true => format!(
+                    "{} is a person's chat, which reports to nobody",
+                    self.handle
+                ),
+                false => format!("{} has no assignment {id}", self.handle),
+            };
             error(io::ErrorKind::NotFound, problem)
         })
+    }
+
+    /// With the latest assignment, which only a chat lacks.
+    pub fn status(&self, latest: Option<&Assignment>) -> Status {
+        match latest {
+            Some(assignment) => self.state.status(assignment),
+            None => self.state.chat_status().0,
+        }
     }
 
     pub fn cursor(&self) -> Cursor {
@@ -448,31 +461,40 @@ impl Thread {
         }
     }
 
-    /// One assignment, and `holding` the spawns it waits for.
+    /// One assignment, by default the latest, and `holding` the spawns it waits for.
     pub fn describe(
         &self,
         assignment: Option<&str>,
         holding: Vec<String>,
     ) -> io::Result<ThreadState> {
         let state = &self.state;
-        let found = self.assignment(assignment)?;
+        let found = match assignment {
+            Some(id) => Some(self.assignment(id)?),
+            None => state.assignments.last(),
+        };
         let recipe = state.process.recipe.as_ref();
         let recipe = recipe.ok_or_else(|| error(io::ErrorKind::NotFound, "it never started"))?;
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
-        let settled = found.outcome.is_some();
+        let settled = found.is_some_and(|it| it.outcome.is_some());
         let mut room = Room::new(Room::REPLY);
-        let reason = found.outcome.as_ref().and_then(|(_, it)| it.as_ref());
-        let reason = reason.map(|reason| room.fit(reason, &self.journal_path()));
-        let report = match settled {
-            true => self.report(found, &mut room)?,
-            false => String::new(),
+        let reason = match found {
+            Some(found) => found.outcome.as_ref().and_then(|(_, it)| it.clone()),
+            None => state.chat_status().1,
         };
-        let unfinished_text = self.unfinished_text(found, &mut room)?;
+        let reason = reason.map(|reason| room.fit(&reason, &self.journal_path()));
+        let report = match found {
+            Some(found) if settled => self.report(found, &mut room)?,
+            _ => String::new(),
+        };
+        let unfinished_text = match found {
+            Some(found) => self.unfinished_text(found, &mut room)?,
+            None => String::new(),
+        };
         let mut permissions = state.process.permissions.clone();
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
         }
-        let mut undelivered = State::undelivered(found);
+        let mut undelivered = found.map_or(Vec::new(), State::undelivered);
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
@@ -482,8 +504,8 @@ impl Thread {
             harness: recipe.harness,
             model: recipe.model.clone(),
             native_id: state.native_id.clone(),
-            assignment: found.id.clone(),
-            status: state.status(found),
+            assignment: found.map_or(String::new(), |it| it.id.clone()),
+            status: self.status(found),
             reason,
             report,
             unfinished_text,
