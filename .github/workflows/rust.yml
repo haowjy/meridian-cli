@@ -49,6 +49,16 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: cargo xtask check-context ${BASE_REF:+--base "origin/$BASE_REF"}
 
+      # Quint 0.35.1 would look this up through GitHub's API without a token, and runners share that
+      # limit. It uses the file when it is there. The version is the one that Quint release names.
+      - name: Get Quint's evaluator
+        env:
+          VERSION: v0.8.0
+        run: |
+          mkdir -p ~/.quint/rust-evaluator-$VERSION
+          curl -fsSL --retry 3 "https://github.com/quint-co/quint/releases/download/evaluator%2F$VERSION/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C ~/.quint/rust-evaluator-$VERSION
+
       - name: Check the models against the code
         run: cargo xtask check-specs --all
 

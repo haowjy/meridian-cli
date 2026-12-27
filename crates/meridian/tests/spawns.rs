@@ -1070,7 +1070,9 @@ mod unix {
             assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
             home.kill_daemon();
             for victim in victims {
-                kill(home.shim(victim));
+                // The cancel may have ended it already.
+                let pid = home.shim(victim).to_string();
+                Command::new("kill").args(["-9", &pid]).status().unwrap();
             }
             let status = home.show("p1").status;
             assert!(matches!(status, Status::Cancelling | Status::Cancelled));
