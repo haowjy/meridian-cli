@@ -9,6 +9,8 @@
 //!   hello           ->                      or this, every other time
 //!                   <-        welcome, then a peer or tombstone for each other machine, then peers_end
 //!   status          <->       peer, tombstone      as things change
+//!   leave           ->
+//!                   <-        left          and the connection is over
 //! ```
 //!
 //! Whether the other side lives is asked with WebSocket's own pings, by the machine.
@@ -64,6 +66,8 @@ pub enum MachineFrame {
     },
     /// All of it again, whatever has changed.
     Status(Status),
+    /// After `hello`, which has proved who asks: never let this key in again.
+    Leave,
     #[serde(other, skip_serializing)]
     Unknown,
 }
@@ -85,6 +89,8 @@ pub enum HubFrame {
     Tombstone(Tombstone),
     /// Every machine has been named. One that wasn't is no longer there.
     PeersEnd,
+    /// It is on disk that this machine has left.
+    Left,
     #[serde(other, skip_serializing)]
     Unknown,
 }
@@ -113,7 +119,7 @@ pub enum Admission {
     Accepting,
     /// It finishes what it has and takes nothing new.
     Draining,
-    /// It has finished, and stays away until its owner says otherwise.
+    /// It has finished, and takes nothing new until its owner says otherwise.
     Drained,
 }
 
@@ -156,12 +162,16 @@ pub struct Peer {
     pub status: Status,
 }
 
-/// A machine its owner has revoked. It may enroll again, with another key, and is a peer then.
+/// A machine that was revoked on the hub, or has left it. It may enroll again, with another key, and is a peer
+/// then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tombstone {
     pub machine_id: String,
     pub kind: Kind,
     pub at: u64,
+    /// It said itself that it leaves.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub left: bool,
 }
 
 impl Names {

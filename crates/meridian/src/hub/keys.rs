@@ -596,6 +596,7 @@ mod tests {
                 sig: hello_sig.clone(),
             },
             MachineFrame::Status(status.clone()),
+            MachineFrame::Leave,
         ];
         let hub_frames = [
             HubFrame::Challenge {
@@ -618,8 +619,10 @@ mod tests {
                 machine_id: "ba9876543210".to_owned(),
                 kind: Kind::Sandbox,
                 at: 1_790_000_000,
+                left: true,
             }),
             HubFrame::PeersEnd,
+            HubFrame::Left,
         ];
         let vectors = json!({
             "about": "What crates/meridian/src/hub/keys.rs and frame.rs define. The keys are for tests only.",

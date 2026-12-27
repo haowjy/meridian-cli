@@ -67,11 +67,15 @@
     {
       "at": 1790000000,
       "kind": "sandbox",
+      "left": true,
       "machine_id": "ba9876543210",
       "type": "tombstone"
     },
     {
       "type": "peers_end"
+    },
+    {
+      "type": "left"
     }
   ],
   "hub_id": "c93bed423e5e0d2ef41cf2f1e2988b7140934cc5e3d6bcb33236a8fca2f3ac9b",
@@ -149,6 +153,9 @@
       ],
       "retire_at": 1800000000,
       "type": "status"
+    },
+    {
+      "type": "leave"
     }
   ],
   "signed": {

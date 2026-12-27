@@ -79,6 +79,19 @@ pub struct Welcomed {
     pub named: Named,
 }
 
+impl Welcomed {
+    /// Returns once the hub has it on disk that this machine's key is worth nothing there any more.
+    pub async fn leave(mut self) -> Result<(), Ended> {
+        within(async {
+            self.socket.sender.send(&MachineFrame::Leave).await?;
+            // What it has to say of the other machines comes first.
+            while self.socket.receiver.receive::<HubFrame>().await? != HubFrame::Left {}
+            Ok(())
+        })
+        .await
+    }
+}
+
 impl Greeted {
     /// The key and the identity must be on disk before this, or a lost reply loses the machine. It can be repeated.
     pub async fn enroll(

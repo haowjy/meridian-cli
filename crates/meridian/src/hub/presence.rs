@@ -41,6 +41,9 @@ pub struct Record {
     pub quarantined: bool,
     #[serde(default)]
     pub revoked_at: Option<u64>,
+    /// It was the machine itself that said so.
+    #[serde(default)]
+    pub left: bool,
 }
 
 /// An enrollment token, as its file has it: everything but the token.
@@ -180,6 +183,7 @@ impl Machines {
                 machine_id: id.to_owned(),
                 kind: record.identity.kind,
                 at,
+                left: record.left,
             }));
         }
         let online = *link != Link::Offline;
@@ -278,6 +282,7 @@ impl Machines {
             last_seen: None,
             quarantined: false,
             revoked_at: None,
+            left: false,
         });
         machine.pending = Some(old);
         self.machines.insert(id, machine);
@@ -430,6 +435,19 @@ impl Machines {
         let found = self.machines.get_key_value(who);
         let found = found.or_else(|| named(true)).or_else(|| named(false));
         found.map(|(id, _)| id.clone())
+    }
+
+    /// The machine wants to be here no longer, and says so on its connection, which then ends without a word from
+    /// here. Its key is refused from now on, as a revoked one is.
+    pub fn leave(&mut self, id: &str, conn: Conn, unix: u64) -> bool {
+        let Some(machine) = self.connected(id, conn) else {
+            return false;
+        };
+        machine.record.revoked_at = Some(unix);
+        machine.record.left = true;
+        machine.link = Link::Offline;
+        self.change(id);
+        true
     }
 
     /// False when it was revoked before.

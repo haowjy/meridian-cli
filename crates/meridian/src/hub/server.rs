@@ -330,6 +330,7 @@ impl Hub {
                         drop(machines);
                         self.settle();
                     }
+                    Ok(MachineFrame::Leave) => self.let_go(conn, member).await,
                     Ok(MachineFrame::Unknown) => {}
                     Ok(_) | Err(Ended::BadFrame) => return Ok(Refusal::BadFrame),
                     Err(ended) => return Err(ended),
@@ -346,6 +347,19 @@ impl Hub {
         let mut machines = self.machines.borrow_mut();
         machines.closed(&member.machine_id, conn, heard);
         ended
+    }
+
+    /// The machine closes the connection once it is told. Without that it doesn't count as told.
+    async fn let_go(&self, conn: Conn, member: &Member) {
+        let id = &member.machine_id;
+        if !self.machines.borrow_mut().leave(id, conn, unix()) {
+            return;
+        }
+        self.settle();
+        match self.save(&File::Machine(id.clone())).await {
+            Ok(()) => member.outbox.say(&HubFrame::Left),
+            Err(error) => eprintln!("can't save that {id} has left, and will try again: {error}"),
+        }
     }
 
     fn news_for(&self, member: &Member) -> Option<socket::Data> {
