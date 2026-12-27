@@ -369,9 +369,7 @@ fn references_problems(heading: &str, lines: &[&str], needs_spawns: bool) -> Vec
         if valid && is_spawn_table(table) {
             names_a_spawn |= table.iter().skip(2).any(|row| {
                 let cells = cells(row);
-                cells.len() == SPAWN_COLUMNS.len()
-                    && has_spawn_id(cells[0])
-                    && cells.iter().all(|it| has_words(it))
+                has_spawn_id(cells[0]) && cells.iter().all(|it| has_words(it))
             });
         }
     }
