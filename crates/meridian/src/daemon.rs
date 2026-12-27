@@ -5,7 +5,7 @@ mod index;
 mod process;
 mod requests;
 mod room;
-mod state;
+pub mod state;
 mod thread;
 
 use crate::WorkerLock;

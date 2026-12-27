@@ -66,6 +66,9 @@ uv run ruff check . && uv run ruff format .      # lint, format
 uv run --extra dev python -m pyright --warnings  # types: 0 errors, 0 warnings
 uv run python -m meridian.dev.lints              # source-tree rules
 node tools/atlas/check.mjs docs/atlas/atlas.config.mjs   # the system atlas
+node tools/ci/check-layers.mjs     # Rust crates: dependencies, purity, layers (tools/ci/layers.mjs)
+node tools/ci/check-context.mjs    # Rust guides: links, and names the branch removed
+node tools/ci/check-specs.mjs      # Quint models against the Rust code they describe (specs/README.md)
 ```
 
 The full automated suite skips `live` tests, which use real harness credentials and

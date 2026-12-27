@@ -34,6 +34,8 @@ the Rust rewrite's design folder.
 - **`daemon/state.rs` decides and does no I/O.** What it says must follow from the journal, the log and,
   for a cancel, the journal of the thread it was asked of, so that a restarted daemon says the same.
   `start` and `close` are worked out there; every other command is journaled before it is sent.
+  `tests/state_trace.rs` holds it to that, and to what the engine's core says, over generated lives of a
+  thread. The module is public only for that test.
 - **One journal line is one step.** Facts that must not be seen apart go in one `record` call, with the
   client's request key. A turn's text is written to `answers/` before the line that names it.
 - **A thread is marked open in the index before its journal is written**, since a start reads only those.

@@ -83,7 +83,7 @@ impl Index {
             Ok(None) => {}
             Err(error) => {
                 eprintln!("{error}; it is built again");
-                let _ = fs::rename(&path, path.with_extension("damaged"));
+                let _ = platform::rename(&path, &path.with_extension("damaged"));
             }
         }
         for suffix in ["", "-wal", "-shm"] {

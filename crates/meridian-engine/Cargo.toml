@@ -29,4 +29,5 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
+proptest = "1"
 tempfile = "3"
