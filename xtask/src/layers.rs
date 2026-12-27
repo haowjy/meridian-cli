@@ -51,6 +51,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/codex.rs",
         "crates/meridian-engine/src/core.rs",
         "crates/meridian-engine/src/events.rs",
+        "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/state.rs",
         "crates/meridian/src/hub/frame.rs",
         "crates/meridian/src/hub/keys.rs",
@@ -106,7 +107,9 @@ pub const RULES: Rules = Rules {
                 ("asking the daemon", &["client"]),
                 ("long-lived programs", &["daemon", "shim"]),
                 ("the hub", &["hub"]),
+                ("operation registry", &["registry"]),
                 ("what is said", &["wire"]),
+                ("config and mars", &["config", "mars"]),
                 (
                     "callers, this machine and the running file",
                     &["image", "limits", "machine"],
