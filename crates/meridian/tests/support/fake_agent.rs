@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 fn emit(event: &HarnessEvent) {
     let line = serde_json::to_string(event).expect("an event is JSON");
-    writeln!(stdout(), "{line}").expect("the worker reads this");
+    writeln!(stdout(), "{line}").expect("the shim reads this");
 }
 
 fn say(text: &str) {

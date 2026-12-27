@@ -1,7 +1,7 @@
 [package]
 name = "meridian"
 version = "0.0.0"
-description = "What Meridian's own daemon and workers need from the system"
+description = "What Meridian's own daemon and shims need from the system"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -17,7 +17,7 @@ name = "fake_agent"
 path = "tests/support/fake_agent.rs"
 test = false
 
-# The daemons and the worker that tests/daemon.rs starts and kills.
+# The daemons and the shim that tests/daemon.rs starts and kills.
 [[bin]]
 name = "fake_daemon"
 path = "tests/support/fake_daemon.rs"
@@ -31,7 +31,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-# Never "rt-multi-thread": a thread per core in every worker is what the memory target rules out.
+# Never "rt-multi-thread": a thread per core in every shim is what the memory target rules out.
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]

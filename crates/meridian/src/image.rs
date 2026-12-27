@@ -29,7 +29,7 @@ impl Image {
         let mut path = named.map_or_else(std::env::current_exe, Ok)?;
         // An agent's `meridian` is a link that the daemon makes to what is wanted here.
         let directory = path.parent().map(Path::canonicalize);
-        if matches!(directory, Some(Ok(directory)) if directory == home.shims())
+        if matches!(directory, Some(Ok(directory)) if directory == home.launchers())
             && let Ok(target) = fs::read_link(&path)
         {
             path = target;

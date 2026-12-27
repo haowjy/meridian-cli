@@ -1,6 +1,6 @@
-//! What is said between the daemon, its workers and its clients, one JSON line each.
+//! What is said between the daemon, its shims and its clients, one JSON line each.
 //!
-//! The worker's part is frozen from the first release: a worker keeps its build while the daemon is
+//! The shim's part is frozen from the first release: a shim keeps its build while the daemon is
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
 use crate::limits::Claim;
@@ -19,9 +19,9 @@ pub fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
-/// A worker's whole stdin. It holds secrets and is never written to disk.
+/// A shim's whole stdin. It holds secrets and is never written to disk.
 #[derive(Debug, Serialize, Deserialize)]
-pub struct WorkerLaunch {
+pub struct ShimLaunch {
     pub attempt_id: String,
     pub thread_handle: String,
     pub proc_num: u32,
@@ -39,10 +39,10 @@ pub struct WorkerLaunch {
     pub system_prompt_file: Option<PathBuf>,
     /// The CLI's environment.
     pub env: Vec<(String, String)>,
-    /// Proves to any daemon of this home which attempt the worker runs. The CLI never sees it.
-    pub worker_key: String,
+    /// Proves to any daemon of this home which attempt the shim runs. The CLI never sees it.
+    pub shim_key: String,
     pub home: PathBuf,
-    /// What to start when no daemon answers: the installed program, not the worker's own older one.
+    /// What to start when no daemon answers: the installed program, not the shim's own older one.
     pub daemon_image: PathBuf,
 }
 
@@ -50,18 +50,18 @@ pub struct WorkerLaunch {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Opening {
-    Worker(WorkerHello),
+    Shim(ShimHello),
     Client(Box<ClientHello>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct WorkerHello {
+pub struct ShimHello {
     pub thread_handle: String,
     pub proc_num: u32,
-    pub worker_key: String,
+    pub shim_key: String,
     pub build: String,
-    /// The commands it understands. Every worker knows these five; one added later is sent only to
-    /// a worker that names it.
+    /// The commands it understands. Every shim knows these five; one added later is sent only to
+    /// a shim that names it.
     pub commands: Vec<String>,
 }
 
@@ -71,14 +71,14 @@ pub struct DaemonHello {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct WorkerCommand {
+pub struct ShimCommand {
     pub id: String,
     /// Its place in the attempt's one order. A gap is a command that a cancel made pointless.
     pub seq: u64,
     pub kind: CommandKind,
 }
 
-/// The names in [`CommandKind`], for a worker's greeting.
+/// The names in [`CommandKind`], for a shim's greeting.
 pub const COMMANDS: [&str; 5] = ["start", "message", "answer", "interrupt", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,7 +103,7 @@ pub enum CommandKind {
     Close,
 }
 
-/// All a worker ever tells the daemon on the connection: read my log.
+/// All a shim ever tells the daemon on the connection: read my log.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "notify", rename = "log")]
 pub struct LogNotice {}
@@ -116,13 +116,13 @@ pub struct LogLine {
     pub event: LogEvent,
 }
 
-/// What happened: the engine's events, and what only a worker can say. These alone decide every
+/// What happened: the engine's events, and what only a shim can say. These alone decide every
 /// outcome, so a reader skips any other.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum LogEvent {
-    #[serde(rename = "worker.started")]
-    WorkerStarted {
+    #[serde(rename = "shim.started")]
+    ShimStarted {
         build: String,
         pid: u32,
         birth: String,
@@ -233,7 +233,7 @@ pub enum ClientResponse {
         reason: WaitEnd,
         thread: Box<ThreadState>,
     },
-    /// While attached. `line` is a [`LogLine`], perhaps from a newer worker than the daemon.
+    /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {
         proc_num: u32,
         line: Value,
@@ -281,7 +281,7 @@ pub struct ThreadState {
     pub report: String,
     /// Text of an execution that hasn't finished, or never did. Never the answer.
     pub unfinished_text: String,
-    /// Its worker and CLI are gone and cleaned up after.
+    /// Its shim and CLI are gone and cleaned up after.
     pub ended: bool,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,

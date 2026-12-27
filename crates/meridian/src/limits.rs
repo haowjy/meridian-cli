@@ -349,7 +349,7 @@ impl Caller {
 pub fn child_environment(
     mut env: Vec<(String, String)>,
     home: &Path,
-    shims: &Path,
+    launchers: &Path,
     token: String,
 ) -> io::Result<Vec<(String, String)>> {
     let is = |name: &str, wanted: &str| {
@@ -368,7 +368,7 @@ pub fn child_environment(
         Some(at) => env.swap_remove(at),
         None => ("PATH".to_owned(), "/usr/local/bin:/usr/bin:/bin".to_owned()),
     };
-    let directories = std::iter::once(shims.to_owned()).chain(std::env::split_paths(&path));
+    let directories = std::iter::once(launchers.to_owned()).chain(std::env::split_paths(&path));
     let path = std::env::join_paths(directories).map_err(io::Error::other)?;
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));

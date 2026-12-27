@@ -73,7 +73,7 @@ const CAN_FREEZE: bool = cfg!(unix);
 #[cfg(unix)]
 fn freeze(pid: u32, frozen: bool) {
     let signal = if frozen { libc::SIGSTOP } else { libc::SIGCONT };
-    // SAFETY: the signal goes to a child of the gate's own workers.
+    // SAFETY: the signal goes to a child of the gate's own shims.
     assert_eq!(unsafe { libc::kill(pid as i32, signal) }, 0);
 }
 
@@ -179,10 +179,10 @@ impl Scene {
         })
     }
 
-    fn worker(&self, attempt: &str, launch: &str, mode: &[&str], pause: Option<&str>) -> Worker {
+    fn shim(&self, attempt: &str, launch: &str, mode: &[&str], pause: Option<&str>) -> Shim {
         let mut command = Command::new(FAKE_CLI);
         command
-            .arg("run-worker")
+            .arg("run-shim")
             .arg(self.path("lock"))
             .arg(self.record(attempt))
             .args([&self.id(attempt), launch])
@@ -192,12 +192,12 @@ impl Scene {
             File::create(self.path("pause")).expect("the pause file");
             command.env(pause, self.path("pause"));
         }
-        let mut worker = Worker::spawn(&mut command);
-        numbers(&mut worker.stdout, "LOCKED");
-        worker
+        let mut shim = Shim::spawn(&mut command);
+        numbers(&mut shim.stdout, "LOCKED");
+        shim
     }
 
-    /// Not under the names themselves, or the worker would take itself for a CLI.
+    /// Not under the names themselves, or the shim would take itself for a CLI.
     fn pass_on_cli_env(&self, command: &mut Command) {
         for (name, value) in self.cli_env() {
             if name.to_str().is_some_and(|it| it.starts_with("FAKE_CLI_")) {
@@ -219,28 +219,22 @@ impl Scene {
         pid
     }
 
-    /// Start a CLI held still at `pause`, then kill its worker. Returns the held process, which is
+    /// Start a CLI held still at `pause`, then kill its shim. Returns the held process, which is
     /// frozen if it was to be and otherwise finds out by itself.
-    fn paused_with_dead_worker(
-        &self,
-        attempt: &str,
-        launch: &str,
-        pause: &str,
-        frozen: bool,
-    ) -> u32 {
-        let mut worker = self.worker(attempt, launch, &["ignore-stdin"], Some(pause));
+    fn paused_with_dead_shim(&self, attempt: &str, launch: &str, pause: &str, frozen: bool) -> u32 {
+        let mut shim = self.shim(attempt, launch, &["ignore-stdin"], Some(pause));
         let pid = self.paused("pause");
         assert!(!lock_is_free(&self.path("lock")));
         if frozen {
-            // By now it waits for its worker's word.
+            // By now it waits for its shim's word.
             std::thread::sleep(SHORT);
             freeze(pid, true);
         }
-        worker.kill();
+        shim.kill();
         if frozen {
             assert!(
                 lock_is_free(&self.path("lock")),
-                "a held child holds its dead worker's lock"
+                "a held child holds its dead shim's lock"
             );
             assert!(alive(pid));
         }
@@ -271,26 +265,26 @@ struct Cli {
 }
 
 /// A program that starts a CLI or cleans up after one, for the gate to kill.
-struct Worker {
+struct Shim {
     child: Child,
     stdout: BufReader<ChildStdout>,
 }
 
-impl Worker {
+impl Shim {
     fn spawn(command: &mut Command) -> Self {
         let command = command.stdin(Stdio::null()).stdout(Stdio::piped());
-        let mut child = command.spawn().expect("start a worker");
+        let mut child = command.spawn().expect("start a shim");
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
         Self { child, stdout }
     }
 
     fn kill(&mut self) {
-        self.child.kill().expect("kill the worker");
-        self.child.wait().expect("collect the worker");
+        self.child.kill().expect("kill the shim");
+        self.child.wait().expect("collect the shim");
     }
 }
 
-impl Drop for Worker {
+impl Drop for Shim {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -314,7 +308,7 @@ fn clean(outcome: CleanupOutcome) -> (bool, usize, Vec<Leftover>, bool) {
     }
 }
 
-/// Each kind of launch, one of them by a program that has closed its stdin and stdout, with a child that runs on when its worker dies and with one that is held up.
+/// Each kind of launch, one of them by a program that has closed its stdin and stdout, with a child that runs on when its shim dies and with one that is held up.
 fn held_launches() -> impl Iterator<Item = (&'static str, bool)> {
     let launches: &[_] = if cfg!(unix) {
         &["contained", "native-tui", "native-tui-without-streams"]
@@ -326,10 +320,10 @@ fn held_launches() -> impl Iterator<Item = (&'static str, bool)> {
 }
 
 #[test]
-fn gate_worker_killed_before_publish_claim_wins() {
+fn gate_shim_killed_before_publish_claim_wins() {
     for (launch, frozen) in held_launches() {
         let scene = Scene::new();
-        let child = scene.paused_with_dead_worker("a1", launch, PAUSE_BEFORE, frozen);
+        let child = scene.paused_with_dead_shim("a1", launch, PAUSE_BEFORE, frozen);
         let first = scene.cleanup("a1", LONG);
         let second = scene.cleanup("a1", LONG);
         assert_eq!(first, CleanupOutcome::ClaimedNeverRan);
@@ -351,14 +345,14 @@ fn gate_worker_killed_before_publish_claim_wins() {
 }
 
 #[test]
-fn gate_worker_killed_after_publish_before_go() {
+fn gate_shim_killed_after_publish_before_go() {
     for (launch, frozen) in held_launches() {
         // A native TUI is never killed, so a frozen one would only be waited for.
         if launch != "contained" && frozen {
             continue;
         }
         let scene = Scene::new();
-        let child = scene.paused_with_dead_worker("a1", launch, PAUSE_AFTER, frozen);
+        let child = scene.paused_with_dead_shim("a1", launch, PAUSE_AFTER, frozen);
         let record = read_attempt(&scene.record("a1")).unwrap();
         assert!(matches!(record, AttemptFile::Started(record) if record.pid == child));
         let (was_alive, killed, leftovers, _) = clean(scene.cleanup("a1", LONG));
@@ -378,9 +372,9 @@ fn gate_worker_killed_after_publish_before_go() {
 }
 
 /// A child that inherited the writing end of another launch's go pipe would keep that launch's child
-/// waiting after their worker is dead.
+/// waiting after their shim is dead.
 #[test]
-fn gate_two_launches_at_once_in_one_worker() {
+fn gate_two_launches_at_once_in_one_shim() {
     let start = |scene: &Scene| {
         let mut command = Command::new(FAKE_CLI);
         command
@@ -390,37 +384,37 @@ fn gate_two_launches_at_once_in_one_worker() {
             .args([scene.id("a1"), scene.id("b1")])
             .args(scene.cli_args(&["ignore-stdin"]));
         scene.pass_on_cli_env(&mut command);
-        Worker::spawn(&mut command)
+        Shim::spawn(&mut command)
     };
 
     // The first is held and claimed while the second runs.
     let scene = Scene::new();
     File::create(scene.path("pause")).unwrap();
-    let mut worker = start(&scene);
+    let mut shim = start(&scene);
     let claimed = scene.paused("pause");
-    let running = numbers(&mut worker.stdout, "READY")[0];
+    let running = numbers(&mut shim.stdout, "READY")[0];
     assert_eq!(scene.cleanup("a1", LONG), CleanupOutcome::ClaimedNeverRan);
     fs::remove_file(scene.path("pause")).unwrap();
-    assert_eq!(numbers(&mut worker.stdout, "CLAIMED"), [0; 0]);
+    assert_eq!(numbers(&mut shim.stdout, "CLAIMED"), [0; 0]);
     wait_gone(claimed);
     assert!(alive(running));
-    worker.kill();
+    shim.kill();
     let _ = clean(scene.cleanup("b1", LONG));
     let started = scene.lines("started");
     report!("two at once, first claimed: ran {started:?}");
     assert_eq!(started, [format!("{} {running}", scene.id("b1"))]);
 
-    // Both are held when their worker dies. Each goes although the other is still there.
+    // Both are held when their shim dies. Each goes although the other is still there.
     for frozen in [0, 1] {
         let scene = Scene::new();
         for pause in ["pause", "pause2"] {
             File::create(scene.path(pause)).unwrap();
         }
-        let mut worker = start(&scene);
+        let mut shim = start(&scene);
         let children = [scene.paused("pause"), scene.paused("pause2")];
         std::thread::sleep(SHORT);
         freeze(children[frozen], true);
-        worker.kill();
+        shim.kill();
         wait_gone(children[1 - frozen]);
         if CAN_FREEZE {
             assert!(alive(children[frozen]));
@@ -428,7 +422,7 @@ fn gate_two_launches_at_once_in_one_worker() {
         }
         wait_gone(children[frozen]);
         assert_eq!(scene.lines("started"), [""; 0]);
-        report!("two at once, both held, one frozen: each ended with its worker, none ran");
+        report!("two at once, both held, one frozen: each ended with its shim, none ran");
         for attempt in ["a1", "b1"] {
             assert_eq!(
                 scene.cleanup(attempt, LONG),
@@ -439,13 +433,13 @@ fn gate_two_launches_at_once_in_one_worker() {
 }
 
 #[test]
-fn gate_worker_killed_mid_run_cleanup_and_immediate_retry() {
+fn gate_shim_killed_mid_run_cleanup_and_immediate_retry() {
     let scene = Scene::new();
     for round in 0..5 {
         let (old, new) = (format!("a{round}"), format!("b{round}"));
-        let mut worker = scene.worker(&old, "contained", &["ignore-stdin"], None);
-        let cli = numbers(&mut worker.stdout, "READY")[0];
-        worker.kill();
+        let mut shim = scene.shim(&old, "contained", &["ignore-stdin"], None);
+        let cli = numbers(&mut shim.stdout, "READY")[0];
+        shim.kill();
         let (was_alive, killed, leftovers, _) = clean(scene.cleanup(&old, LONG));
         report!("killed mid-run: CLI was alive={was_alive}, killed {killed}");
         assert!(leftovers.is_empty());
@@ -470,10 +464,10 @@ fn gate_cli_whose_first_thread_exited_is_still_killed() {
     };
     let size = || fs::metadata(&output).map_or(0, |it| it.len());
 
-    let mut worker = scene.worker("a1", "contained", &mode, None);
-    let cli = numbers(&mut worker.stdout, "READY")[0];
+    let mut shim = scene.shim("a1", "contained", &mode, None);
+    let cli = numbers(&mut shim.stdout, "READY")[0];
     looks_dead(cli);
-    worker.kill();
+    shim.kill();
     let before = size();
     wait_for("the CLI to go on writing", || {
         (size() > before).then_some(())
@@ -499,12 +493,12 @@ fn gate_cleanup_killed_midway_and_retried() {
     let delays = [0, 5, 10, 15, 20, 30, 40, 60, 80, 120].map(Some);
     for delay in frozen.into_iter().chain(delays) {
         let scene = Scene::new();
-        let mut worker = scene.worker("a1", "contained", &["spawn-child"], None);
-        let pids = numbers(&mut worker.stdout, "READY");
-        worker.kill();
+        let mut shim = scene.shim("a1", "contained", &["spawn-child"], None);
+        let pids = numbers(&mut shim.stdout, "READY");
+        shim.kill();
         let mut command = Command::new(FAKE_CLI);
         command.arg("run-cleanup").arg(scene.record("a1"));
-        let mut cleaner = Worker::spawn(command.args([&scene.id("a1"), "10000"]));
+        let mut cleaner = Shim::spawn(command.args([&scene.id("a1"), "10000"]));
         numbers(&mut cleaner.stdout, "CLEANING");
         match delay {
             Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
@@ -622,10 +616,10 @@ fn gate_leftover_tools_are_listed_and_not_killed() {
     }
     for mode in modes {
         let scene = Scene::new();
-        let mut worker = scene.worker("a1", "contained", &[mode, "--exit-leader"], None);
-        let pids = numbers(&mut worker.stdout, "READY");
-        // The live worker hasn't collected it, but it runs nothing any more.
-        worker.kill();
+        let mut shim = scene.shim("a1", "contained", &[mode, "--exit-leader"], None);
+        let pids = numbers(&mut shim.stdout, "READY");
+        // The live shim hasn't collected it, but it runs nothing any more.
+        shim.kill();
         wait_gone(pids[0]);
         let tool = pids[1];
         let (was_alive, killed, leftovers, incomplete) = clean(scene.cleanup("a1", LONG));
@@ -676,7 +670,7 @@ fn gate_leftover_tools_are_listed_and_not_killed() {
 #[test]
 fn gate_native_tui_survives_launcher_death_and_cleanup_waits_without_killing() {
     let scene = Scene::new();
-    let mut launcher = scene.worker("a1", "native-tui", &["ignore-stdin"], None);
+    let mut launcher = scene.shim("a1", "native-tui", &["ignore-stdin"], None);
     let tui = numbers(&mut launcher.stdout, "READY")[0];
     // On Windows the native TUI is let go just after it starts running.
     std::thread::sleep(SHORT);

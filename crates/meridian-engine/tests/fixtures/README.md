@@ -16,14 +16,14 @@ as recorded.
 
 Each file in `quint/` is a trace that Quint 0.35.1 made of `specs/`, cut down to its last state and, of
 that, to the attempts' commands, logs and engines. `core_trace.rs` replays them. All but one are the
-scenario of that name in `worker_scenarios.qnt`; `randomRunToExit` is from a random run. From the
+scenario of that name in `shim_scenarios.qnt`; `randomRunToExit` is from a random run. From the
 repository root:
 
 ```sh
 traces=$(mktemp -d)
-npx --yes @informalsystems/quint@0.35.1 test specs/worker_scenarios.qnt --max-samples=1 \
+npx --yes @informalsystems/quint@0.35.1 test specs/shim_scenarios.qnt --max-samples=1 \
   --out-itf="$traces/{test}.itf.json"
-npx --yes @informalsystems/quint@0.35.1 run specs/worker_protocol.qnt --init=initRunning \
+npx --yes @informalsystems/quint@0.35.1 run specs/shim_protocol.qnt --init=initRunning \
   --step=runningStep --max-samples=3000 --max-steps=60 --n-traces=300 --seed=0x1 \
   --out-itf="$traces/random{seq}.itf.json"
 

@@ -1,8 +1,8 @@
-//! A worker outlives its daemon, starts the next one, and holds its lock exactly as long as it lives.
+//! A shim outlives its daemon, starts the next one, and holds its lock exactly as long as it lives.
 //!
 //! `[GATE <system>]` lines say what happened; run with `--nocapture` to see them.
 
-use meridian::{WorkerLock, detach_daemon};
+use meridian::{ShimLock, detach_daemon};
 use std::fs::{self, File};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -71,7 +71,7 @@ fn inheritable_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
 }
 
 #[test]
-fn gate_worker_outlives_daemon_and_starts_daemon() {
+fn gate_shim_outlives_daemon_and_starts_daemon() {
     let directory = tempfile::tempdir().unwrap();
     let path = |name: &str| directory.path().join(name);
     let announced = |name: &str| {
@@ -102,28 +102,28 @@ fn gate_worker_outlives_daemon_and_starts_daemon() {
         assert!(alive(first), "the daemon inherited another launch's pipe");
         report!("the daemon didn't inherit an inheritable pipe");
     }
-    let (worker, _) = announced("worker");
+    let (shim, _) = announced("shim");
     File::create(path("end-daemon1")).unwrap();
     wait_gone(first);
     std::thread::sleep(SHORT);
     report!(
-        "daemon killed: worker alive={}, daemon was in {unit:?}",
-        alive(worker)
+        "daemon killed: shim alive={}, daemon was in {unit:?}",
+        alive(shim)
     );
-    assert!(alive(worker), "the worker died with its daemon");
+    assert!(alive(shim), "the shim died with its daemon");
     let lock = path("lock");
-    assert!(!WorkerLock::is_free(&lock).unwrap());
-    assert!(WorkerLock::try_acquire(&lock).unwrap().is_none());
+    assert!(!ShimLock::is_free(&lock).unwrap());
+    assert!(ShimLock::try_acquire(&lock).unwrap().is_none());
     File::create(path("start-daemon2")).unwrap();
     let (second, unit) = announced("daemon2");
-    report!("the worker started a new daemon, in {unit:?}");
-    File::create(path("end-worker")).unwrap();
-    wait_gone(worker);
+    report!("the shim started a new daemon, in {unit:?}");
+    File::create(path("end-shim")).unwrap();
+    wait_gone(shim);
     std::thread::sleep(SHORT);
-    assert!(alive(second), "the new daemon died with the worker");
+    assert!(alive(second), "the new daemon died with the shim");
     assert!(
-        WorkerLock::is_free(&lock).unwrap(),
-        "the new daemon holds the dead worker's lock"
+        ShimLock::is_free(&lock).unwrap(),
+        "the new daemon holds the dead shim's lock"
     );
     File::create(path("end-daemon2")).unwrap();
     wait_gone(second);

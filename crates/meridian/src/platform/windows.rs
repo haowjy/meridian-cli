@@ -465,10 +465,10 @@ pub async fn connect(_home: &Path, id: &str) -> io::Result<ClientStream> {
     }
 }
 
-/// A worker this program started.
-pub struct WorkerProcess(OwnedHandle);
+/// A shim this program started.
+pub struct ShimProcess(OwnedHandle);
 
-impl WorkerProcess {
+impl ShimProcess {
     /// With `input` as its whole stdin.
     pub fn start(
         image: &Path,
@@ -477,9 +477,9 @@ impl WorkerProcess {
         input: &[u8],
     ) -> io::Result<Self> {
         let (reader, mut writer) = io::pipe()?;
-        let args = ["worker".into()];
+        let args = ["shim".into()];
         let process = start_apart(image, &args, env, reader.into(), stderr.into())?;
-        // It fails only when the worker has died, which `exited` shows.
+        // It fails only when the shim has died, which `exited` shows.
         let _ = writer.write_all(input);
         Ok(Self(process))
     }

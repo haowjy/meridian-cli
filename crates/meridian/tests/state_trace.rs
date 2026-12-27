@@ -1,5 +1,5 @@
 //! The daemon's state over generated lives of one thread: a real `EngineCore` stands in for the
-//! worker, its events reach the state through a log, and all the rest through a journal. No processes,
+//! shim, its events reach the state through a log, and all the rest through a journal. No processes,
 //! no files.
 
 #[path = "../../meridian-engine/tests/support/simulated_cli.rs"]
@@ -37,11 +37,11 @@ enum Op {
     },
     Waive,
     Cancel,
-    /// The next command goes to the worker, which takes it.
+    /// The next command goes to the shim, which takes it.
     Send,
     Cli(Vec<Move>),
-    /// The worker is killed, and its CLI is seen to by whoever cleans up.
-    WorkerDies,
+    /// The shim is killed, and its CLI is seen to by whoever cleans up.
+    ShimDies,
     /// The daemon reads this many lines of the log.
     Read(usize),
     /// The CLI is proved gone.
@@ -64,7 +64,7 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
         1 => Just(Op::Cancel),
         12 => Just(Op::Send),
         14 => moment().prop_map(Op::Cli),
-        1 => Just(Op::WorkerDies),
+        1 => Just(Op::ShimDies),
         12 => (1..12_usize).prop_map(Op::Read),
         3 => Just(Op::EndProcess),
         4 => any::<bool>().prop_map(|holding| Op::FollowUp { holding }),
@@ -94,7 +94,7 @@ struct World {
     log: Vec<Logged>,
     core: EngineCore,
     cli: Cli,
-    worker_lives: bool,
+    shim_lives: bool,
     taken: BTreeSet<u64>,
 }
 
@@ -109,7 +109,7 @@ impl World {
             log: Vec::new(),
             core: EngineCore::new(true, None),
             cli: Cli::new(true),
-            worker_lives: false,
+            shim_lives: false,
             taken: BTreeSet::new(),
         }
     }
@@ -167,7 +167,7 @@ impl World {
                 self.log.clear();
                 self.core = EngineCore::new(can_join, None);
                 self.cli = Cli::new(true);
-                self.worker_lives = true;
+                self.shim_lives = true;
                 self.taken.clear();
             }
             Op::Authorize => {
@@ -216,20 +216,20 @@ impl World {
             }
             Op::Send => self.send(),
             Op::Cli(moves) => {
-                if self.worker_lives && self.core.process != ProcessState::Starting {
+                if self.shim_lives && self.core.process != ProcessState::Starting {
                     let events = self.cli.act(&moves);
-                    self.worker_steps(Input::Events(events));
-                    self.worker_lives = !self.cli.exited;
+                    self.shim_steps(Input::Events(events));
+                    self.shim_lives = !self.cli.exited;
                 }
             }
-            Op::WorkerDies => self.worker_lives = false,
+            Op::ShimDies => self.shim_lives = false,
             Op::Read(lines) => {
                 for _ in 0..lines {
                     self.read_line();
                 }
             }
             Op::EndProcess => {
-                if self.runs() && !self.worker_lives && self.has_read_all() {
+                if self.runs() && !self.shim_lives && self.has_read_all() {
                     let end = ProcessEnd {
                         cancelled: self.state.process.cancelling,
                         ..ProcessEnd::default()
@@ -258,7 +258,7 @@ impl World {
     }
 
     fn send(&mut self) {
-        if !self.worker_lives || !self.state.process.authorized {
+        if !self.shim_lives || !self.state.process.authorized {
             return;
         }
         let Some(command) = self.state.next_command(self.sent) else {
@@ -284,15 +284,15 @@ impl World {
                 target_message_id,
             },
             CommandKind::Close if self.core.process == ProcessState::Starting => {
-                self.worker_lives = false;
+                self.shim_lives = false;
                 Input::Events(self.cli.act(&[Move::Exit]))
             }
             CommandKind::Close => Input::Close,
         };
-        self.worker_steps(input);
+        self.shim_steps(input);
     }
 
-    fn worker_steps(&mut self, input: Input) {
+    fn shim_steps(&mut self, input: Input) {
         let mut next = Some(input);
         while let Some(input) = next.take() {
             let step = self.core.step(input);
@@ -428,7 +428,7 @@ impl World {
         Ok(())
     }
 
-    /// Once it has read all of the log, the daemon knows what the worker does.
+    /// Once it has read all of the log, the daemon knows what the shim does.
     fn check_lockstep(&self) -> Result<(), TestCaseError> {
         let (state, core) = (&self.state, &self.core);
         let known = state
@@ -580,7 +580,7 @@ proptest! {
     })]
 
     #[test]
-    fn the_state_follows_the_worker_and_survives_any_restart(
+    fn the_state_follows_the_shim_and_survives_any_restart(
         can_join in any::<bool>(),
         ops in life(),
     ) {

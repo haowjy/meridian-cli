@@ -109,7 +109,7 @@ pub fn running_image() -> io::Result<PathBuf> {
     }
 }
 
-/// The daemon has a file open for every worker and client, and macOS allows 256 by default.
+/// The daemon has a file open for every shim and client, and macOS allows 256 by default.
 pub fn raise_file_limit() -> io::Result<()> {
     const WANTED: libc::rlim_t = 8192;
     let mut limit = libc::rlimit {
@@ -205,10 +205,10 @@ pub async fn connect(home: &Path, id: &str) -> io::Result<ClientStream> {
     UnixStream::connect(socket(home, id)?).await
 }
 
-/// A worker this program started.
-pub struct WorkerProcess(Child);
+/// A shim this program started.
+pub struct ShimProcess(Child);
 
-impl WorkerProcess {
+impl ShimProcess {
     /// In a session of its own, with `input` as its whole stdin.
     pub fn start(
         image: &Path,
@@ -221,7 +221,7 @@ impl WorkerProcess {
         let name = std::env::args_os().next().unwrap_or_default();
         command
             .arg0(name)
-            .arg("worker")
+            .arg("shim")
             .env_clear()
             .envs(env.iter().map(|(name, value)| (name, value)))
             .stdin(Stdio::piped())
@@ -231,7 +231,7 @@ impl WorkerProcess {
         unsafe { command.pre_exec(|| check(libc::setsid()).map(drop)) };
         let mut child = command.spawn()?;
         if let Some(mut stdin) = child.stdin.take() {
-            // It fails only when the worker has died, which `exited` shows.
+            // It fails only when the shim has died, which `exited` shows.
             let _ = stdin.write_all(input);
         }
         Ok(Self(child))

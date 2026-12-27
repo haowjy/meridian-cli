@@ -1,7 +1,7 @@
-module worker_scenarios {
-  import worker_engine.* from "./worker_engine"
-  import worker_delivery.* from "./worker_delivery"
-  import worker_protocol.* from "./worker_protocol"
+module shim_scenarios {
+  import shim_engine.* from "./shim_engine"
+  import shim_delivery.* from "./shim_delivery"
+  import shim_protocol.* from "./shim_protocol"
 
   action boot(i: int, asks: bool): bool =
     journal(i, asks).then(spawn(i)).then(lockLog(i)).then(connect(i)).then(authorize(i))
@@ -18,10 +18,10 @@ module worker_scenarios {
   action debtReady(asks: bool): bool =
     followA(Claude, false).then(journal(2, asks)).then(startTimeout(2))
 
-  run inProcessWorkerDeathNeedsNoPidTest =
+  run inProcessShimDeathNeedsNoPidTest =
     initAs(InProcess, false).then(boot(1, true)).then(receive(1, 0))
       .expect(at(1).ran and at(1).record == NoRecord)
-      .then(workerDies(1)).then(cleanup(1)).then(finishDead(1))
+      .then(shimDies(1)).then(cleanup(1)).then(finishDead(1))
       .expect(gone(at(1)) and at(1).record == Claimed and safety)
 
   run beforeAuthorizationTest =
@@ -43,7 +43,7 @@ module worker_scenarios {
       .then(exit(1)).then(read(1)).then(read(1)).then(read(1)).then(finishCancel)
       .expect(at(1).taken == Set(2) and not(at(1).ran) and s.cancelComplete and safety)
 
-  run cancelledWorkerDrainsQueuedBTest =
+  run cancelledShimDrainsQueuedBTest =
     openA(Claude, false)
       .then(enqueue(1, Give({ ...ordinary(Request), mayJoin: false }))).then(receive(1, 2))
       .then(disconnect(1)).then(cascade(1)).then(finishes(1, Completed))
@@ -54,7 +54,7 @@ module worker_scenarios {
 
   run cancelCascadeAndLaterWorkTest =
     openA(Claude, false).then(launch(2, true)).then(launch(3, true))
-      .then(cascade(1)).then(daemonDies).then(workerDies(2)).then(restart)
+      .then(cascade(1)).then(daemonDies).then(shimDies(2)).then(restart)
       .then(recovered).then(cleanup(2)).then(finishDead(2)).then(journal(4, false))
       .then(spawn(4)).then(lockLog(4)).then(connect(4)).then(authorize(4))
       .then(receive(4, 0)).then(releaseCli(4))
@@ -156,13 +156,13 @@ module worker_scenarios {
     textWithPermission
       .expect(unfinishedText(at(1)).size() == 2
         and answerFrom(at(1), at(1).cursor - 1, at(1).cursor).size() == 0)
-      .then(workerDies(1)).then(cleanup(1)).then(saveAnswer(1))
+      .then(shimDies(1)).then(cleanup(1)).then(saveAnswer(1))
       .then(daemonDies).then(restart).then(recovered).then(finishDead(1)).then(expireLog(1))
       .expect(at(1).answers.get(5) == Set(6, 8) and at(1).committed == Set(5) and safety)
 
   run finalReadPreservesBufferedCompletionTest =
     textWithPermission.then(connect(1)).then(enqueue(1, Answer)).then(receive(1, 2)).then(read(1))
-      .then(executionEnd(1, Completed)).then(workerDies(1)).then(saveAnswer(1)).then(read(1))
+      .then(executionEnd(1, Completed)).then(shimDies(1)).then(saveAnswer(1)).then(read(1))
       .then(cleanup(1)).then(finishDead(1))
       .expect(at(1).view.mail.get(1).answered and at(1).answers.get(5) == Set(6, 8)
         and at(1).assignment == Ok and safety)
@@ -177,13 +177,13 @@ module worker_scenarios {
 
   action checkUnderway: bool =
     followA(Codex, true).then(closingCheck(1)).then(receive(1, 2)).then(starts(1, 2))
-  run workerDeathWithOnlyIdleCheckTest =
-    checkUnderway.then(workerDies(1)).then(cleanup(1)).then(saveAnswer(1)).then(finishDead(1))
+  run shimDeathWithOnlyIdleCheckTest =
+    checkUnderway.then(shimDies(1)).then(cleanup(1)).then(saveAnswer(1)).then(finishDead(1))
       .expect(at(1).assignment == Ok and safety)
-  run workerDeathAfterCheckStartsWorkTest =
+  run shimDeathAfterCheckStartsWorkTest =
     checkUnderway.then(output(1, CheckWork)).then(read(1))
       .then(background(1, true)).then(read(1))
-      .then(workerDies(1)).then(cleanup(1)).then(saveAnswer(1)).then(finishDead(1))
+      .then(shimDies(1)).then(cleanup(1)).then(saveAnswer(1)).then(finishDead(1))
       .expect(at(1).assignment == AssignmentFailed and safety)
   run closingCheckRechecksBlockerTest =
     checkUnderway.then(output(1, CheckWork)).then(read(1))
@@ -265,7 +265,7 @@ module worker_scenarios {
 
   run unfamiliarEventMidExecutionIsSkippedTest =
     openA(Codex, false).then(output(1, Stream)).then(futureEvent(1)).then(output(1, Stream))
-      .then(executionEnd(1, Completed)).then(workerDies(1)).then(daemonDies).then(restart)
+      .then(executionEnd(1, Completed)).then(shimDies(1)).then(daemonDies).then(restart)
       .then(read(1)).then(read(1)).then(read(1)).then(saveAnswer(1)).then(read(1)).then(recovered)
       .then(cleanup(1)).then(finishDead(1))
       .expect(at(1).assignment == Ok and at(1).answers.get(5) == Set(6, 8) and safety)

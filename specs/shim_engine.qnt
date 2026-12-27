@@ -1,6 +1,6 @@
-// Engine reducer shared by the worker and the daemon's log projection. The
-// worker's stdin write is deliberately NOT a log event or part of this reducer.
-module worker_engine {
+// Engine reducer shared by the shim and the daemon's log projection. The
+// shim's stdin write is deliberately NOT a log event or part of this reducer.
+module shim_engine {
   type Purpose = Request | Note | Check | Report(int)
   type Message = { purpose: Purpose, mayJoin: bool }
   type Command = Start | Give(Message) | Answer | Interrupt(int) | Close
