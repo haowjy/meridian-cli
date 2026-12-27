@@ -188,7 +188,14 @@ fn changelog_problems(root: &Path, body: &str) -> Result<Vec<String>, String> {
     let printed = String::from_utf8_lossy(&done.stderr);
     let problems = printed.lines().map(|line| {
         let problem = line.strip_prefix("error: ").unwrap_or(line);
-        format!("{CHANGELOG}: {}", problem.replacen("stdin:", "line ", 1))
+        let problem = match problem.strip_prefix("stdin:") {
+            Some(at_line) if at_line.starts_with(|it: char| it.is_ascii_digit()) => {
+                format!("line {at_line}")
+            }
+            Some(whole) => whole.trim_start().to_owned(),
+            None => problem.to_owned(),
+        };
+        format!("{CHANGELOG}: {problem}")
     });
     Ok(problems.collect())
 }
