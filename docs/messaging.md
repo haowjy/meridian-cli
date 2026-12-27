@@ -144,7 +144,7 @@ Meridian saves your text and prints the commands that use it, the cheaper one fi
 
 ```console
 $ meridian message p20417 "Rebase and re-run the tests."
-Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation. Add `--wake` to wake it anyway.
+Error: p20417 already finished (succeeded); nothing was sent. Its prompt cache has expired: `--continue` re-reads the whole conversation. Its context is 216,910 tokens, not under `min_warm_tokens` (100,000). Add `--wake` to wake it anyway.
 Use the saved text:
   meridian spawn --from p20417 --prompt-file /home/you/.meridian/projects/example/spawns/p20418/launches/1/unsent-messages/7a4f7b7803a34fda883a0ef051438407.md
 Or:
@@ -257,7 +257,8 @@ the second command is printed.
 A session is cold when it is idle and its prompt cache has expired (`idle.warm_until` in
 `spawn list --json` is in the past). Waking it re-reads the whole conversation at full
 price, so unless [`wake`](#choose-when-a-message-wakes-a-session) is `"always"` or the session
-is [small](notifications.md#small-sessions-may-go-cold), `meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model and what it has cost. It saves the text as above and
+is [small](notifications.md#small-sessions-may-go-cold), `meridian message` sends nothing and fails with kind `cold`, saying how long it has been idle, its model, what it has cost, and its context size against
+`min_warm_tokens` (or that the size is unknown). It saves the text as above and
 prints two commands. Run the first to start fresh from the old context, or the
 second to deliver to the running session despite the cost:
 

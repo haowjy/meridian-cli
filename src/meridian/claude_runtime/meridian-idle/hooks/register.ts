@@ -542,21 +542,19 @@ async function runPrompt(
         deadline,
         () => s.compactions === compactions && (kind === 'reminder' || s.keepwarmOn),
       )
-      if (held === COLD) {
-        await enqueue(s, () => endPromptsTask($, s, armed, COLD))
-        return
-      }
-      if (held !== undefined) {
+      if (held !== undefined && held !== COLD) {
         note($, s, `${kind} skipped: ${held}`)
         return
       }
       const activity = s.lastActivity
       tokens = await readContextTokens($)
       // A draft edit or turn end while the host looked up usage invalidates the quiet check.
-      if (s.lastActivity === activity) break
+      // Too late to send, core still decides: it ends the stretch's prompts, or leaves a small session's owed.
+      if (held === COLD || s.lastActivity === activity) break
     }
     const claimReply = await enqueue(s, async () => {
-      if (s.epoch !== epoch || s.running || s.compacting || s.compactions !== compactions) return undefined
+      // A newer arm moved core's deadline and set its own timer, so this claim would answer for that prompt.
+      if (s.armed !== armed || s.epoch !== epoch || s.running || s.compacting || s.compactions !== compactions) return undefined
       const args = ['keepwarm', 'claim', ...who(armed), '--can-compact']
       if (tokens !== undefined) args.push('--context-tokens', String(Math.floor(tokens)))
       return cli($, s, args)

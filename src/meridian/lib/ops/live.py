@@ -66,7 +66,7 @@ class LiveOutput(BaseModel):
         lines.extend(
             [
                 "",
-                'Message: meridian message <chat_id> "..."  (--wake if COLD)',
+                'Message: meridian message <chat_id> "..."  (add --wake if it is held)',
             ]
         )
         if not self.details:

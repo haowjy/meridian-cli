@@ -555,14 +555,11 @@ class IdleService:
         if context_tokens is not None and context_tokens < 0:
             raise ValueError("context_tokens must be zero or greater")
         policy = resolve_policy(harness, self.config, self.env)
-        if policy.is_small(context_tokens):
-            # The prompt stays owed: a later turn in this stretch schedules it again, and by
-            # then the context may have grown.
-            return ClaimResult(
-                action="skip",
-                reason=f"context {context_tokens} tokens below min_warm_tokens "
-                f"{policy.min_warm_tokens}",
-            )
+        small_reason = (
+            f"context {context_tokens} tokens below min_warm_tokens {policy.min_warm_tokens}"
+            if policy.is_small(context_tokens)
+            else None
+        )
         now_ms = self._now_ms()
         return self._mutate_keepwarm(
             harness,
@@ -575,6 +572,7 @@ class IdleService:
                 compact_min_tokens=policy.compact_min_tokens,
                 now_ms=now_ms,
                 context_tokens=context_tokens,
+                small_reason=small_reason,
                 can_compact=can_compact,
                 compact_unavailable_reason=compact_unavailable_reason,
                 format_prompt=self._format_idle_prompt,

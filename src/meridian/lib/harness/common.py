@@ -216,7 +216,7 @@ def extract_codex_thread_id(payload: dict[str, object]) -> str | None:
 
 def summed_tokens(usage: Mapping[str, object], *keys: str) -> int | None:
     """The token counts under *keys* added up; None when nothing was counted, as in the
-    all-zero usage a harness records for a request that failed."""
+    all-zero usage a harness records for a request that failed, or when one is negative."""
 
     counts = [value for key in keys if type(value := usage.get(key)) is int]
-    return sum(counts) or None
+    return None if any(count < 0 for count in counts) else sum(counts) or None

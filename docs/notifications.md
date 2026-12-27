@@ -342,7 +342,13 @@ record. When Meridian can't tell, it treats the session as large:
 | Codex | Codex's own estimate |
 | OpenCode 2.x, Pi, agy | Unknown |
 
-OpenCode 1.x sessions are always unknown.
+OpenCode 1.x sessions are always unknown. When a message is held, the error gives the size and the
+setting.
+
+A change to the setting in a config file applies to the next message at once, and to a running
+Claude session's next prompt. A running agy session's reminder and pings keep the setting it
+started with until you restart agy. If you set it by environment variable, messages use the value in
+the sender's environment, and prompts the one the session was started with.
 
 ## Keep the cache warm while agents wait
 

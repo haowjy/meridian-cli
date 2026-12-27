@@ -66,8 +66,6 @@ from meridian.lib.message.result import (
 )
 from meridian.lib.message.wake import (
     held_reason,
-    idle_policy,
-    is_small,
     wait_for_answer,
     wait_note,
     wake_finished,
@@ -112,8 +110,8 @@ def _held_if_cold(target: RunTarget, record: SpawnRecord, receiver: Receiver) ->
     now = datetime.now(UTC)
     if datetime.fromisoformat(idle.warm_until) > now:
         return None
-    policy = idle_policy(target, record.harness)
-    if policy.wake == "always" or (policy.wake == "warm" and is_small(target, record, policy)):
+    reason = held_reason(target, record, cache_expired=True)
+    if reason is None:
         return None
     idle_for = _duration_text((now - datetime.fromisoformat(idle.since)).total_seconds())
     cost = record.total_usage.total_cost_usd
@@ -122,7 +120,7 @@ def _held_if_cold(target: RunTarget, record: SpawnRecord, receiver: Receiver) ->
         "cold",
         f"spawn {record.id} is cold: idle for {idle_for}, past its prompt cache's expiry. "
         f"Model {record.model or 'unknown'}; cost so far {cost_text}. Waking it re-reads the whole "
-        "conversation. Nothing was sent.",
+        f"conversation. Nothing was sent. {reason}",
         receiver,
     )
 

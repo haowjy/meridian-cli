@@ -37,6 +37,7 @@ from typing import cast
 from meridian.lib.harness.adapter import TranscriptFileFacts
 from meridian.lib.harness.adapter_base import BaseNativeStoreReader
 from meridian.lib.harness.agy.state import is_safe_id
+from meridian.lib.harness.common import summed_tokens
 from meridian.lib.harness.transcript import (
     INJECTED_ROLE,
     NormalizedTranscriptEvent,
@@ -192,11 +193,9 @@ def context_tokens(transcript: Path) -> int | None:
                 if step.get("type") == "CHECKPOINT":
                     return None
                 if step.get("type") == "PLANNER_RESPONSE":
-                    uncached = step.get("input_tokens")
-                    cached = step.get("cache_read_tokens")
-                    if type(uncached) is int and type(cached) is int:
-                        return uncached + cached
-                    return None
+                    tokens = summed_tokens(step, "input_tokens", "cache_read_tokens")
+                    if tokens is not None:
+                        return tokens
     except OSError:
         pass
     return None

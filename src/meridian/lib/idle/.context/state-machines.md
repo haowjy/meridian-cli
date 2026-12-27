@@ -32,7 +32,8 @@ stateDiagram-v2
   trims stale files with an override down to the override instead of deleting them, and
   deletes stale files without one).
 - **A small session** (under `min_warm_tokens`) still gets the push and the warning.
-  `claim_prompt` answers `skip` and changes nothing, so the prompt stays owed for a later turn.
+  `claim_prompt` answers `skip` and clears only the due time, even past the cold deadline, so the prompt stays
+  owed for a later turn.
 - Change this diagram with `service.py` (`arm`, `return_`, `fire`, `claim_prompt`, `end_prompts`).
 
 **What a rewrite could drop.** Five fields stand in for one stretch state across `IdleState`

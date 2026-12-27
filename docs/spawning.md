@@ -360,7 +360,7 @@ c21568  live-probe    claude-haiku-5-5                -              working    
 c21559  voluma        product-lead (claude-opus-5-5)  -              idle 17m (warm)  -         -
 c21545  meridian-cli  tech-lead (claude-opus-5-5)     session-views  idle 3m (warm)   1 active  -
 
-Message: meridian message <chat_id> "..."  (--wake if COLD)
+Message: meridian message <chat_id> "..."  (add --wake if it is held)
 More: --details (spawn, agent, harness, cwd, attach)
 ```
 

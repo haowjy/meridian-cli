@@ -528,7 +528,7 @@ def cmd_idle_keepwarm_end(
     reason: ReasonOption,
     interactive: InteractiveOption = False,
 ) -> None:
-    """End the active stretch's idle prompts (e.g. auto-compaction or cold deadline)."""
+    """End the active stretch's idle prompts (e.g. after auto-compaction)."""
 
     _json(
         harness,

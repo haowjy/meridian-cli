@@ -678,10 +678,8 @@ def read_context_tokens(session_id: str, db_path: Path) -> int | None:
             message = loads_json_object(str(raw_data)) or {}
             usage = json_object(message.get("tokens")) or {}
             cache = json_object(usage.get("cache")) or {}
-            tokens = (summed_tokens(usage, "input") or 0) + (
-                summed_tokens(cache, "read", "write") or 0
-            )
-            if tokens:
+            tokens = summed_tokens({**cache, "input": usage.get("input")}, "input", "read", "write")
+            if tokens is not None:
                 return tokens
     return None
 

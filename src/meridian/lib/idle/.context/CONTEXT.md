@@ -44,13 +44,17 @@ without a work item needs as much. The notice goes out before keepwarm state is
 updated.
 
 **Small sessions may go cold.** `IdlePolicyConfig.is_small` is the one check: a known context
-size under `min_warm_tokens`. `claim_prompt` asks it for prompts, `message/send.py` for a cold
-running session and `message/wake.py` for a finished spawn. The size is what the latest response
+size under `min_warm_tokens`. `claim_prompt` asks it for prompts, and `held_reason` in `message/wake.py` for a
+message to a cold running session or a finished spawn. The size is what the latest response
 read, cached or not; `NativeStoreReader.read_context_tokens` reads it from each harness's store,
 and Claude's mod reports the same number from its host. It isn't stored in `IdleState`: older
 builds reject a new field, and a stored size would miss a compaction. A small session's claim is
 a `skip`, not an `end`: the reminder stays owed and the slot unspent, so a later turn after the
-context grows schedules the prompt again. The push and the warning don't look at the size.
+context grows schedules the prompt again. It clears `next_prompt_at_ms`, since a past due time
+left there would make a reload retry the prompt, and it comes before the cold check, since being
+late means nothing to a session that may go cold. For the same reason the Claude mod claims even
+past the deadline instead of ending the prompts itself: only core knows whether the size matters.
+The push and the warning don't look at the size.
 
 After a compaction the size is the harness's own figure for the new context, if it has one.
 Claude's `postTokens` counts low: of 394 compactions, the next response read 100,000 or more in
