@@ -96,7 +96,9 @@ packages, such as `explorer` and `web-researcher` from
 instead, see [Built-in agents](reference/configuration.md#built-in-agents).
 
 Omit `-a` for a general bounded task; the child runs with no profile and cannot spawn.
-Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn.
+Use `-a AGENT` to pick a profile and `-m MODEL` to override its model for one spawn. When an
+agent's models carry notes on when to pick each, the list prints them under the agent
+([an example](agents.md#see-your-agents-and-pick-a-model-for-one-run)).
 The built-in doesn't pin a model. Set `default_model` under `[settings]` in `mars.toml` to
 pick your default rather than inheriting the harness's. Set a Mars `[agents.session-miner]`
 overlay to pick a cheaper model for just that agent:
