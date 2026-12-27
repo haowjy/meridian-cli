@@ -84,6 +84,9 @@ impl DrivenCli {
         for line in step.lines_to_write {
             writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
         }
+        if step.request_signal_interrupt {
+            self.cli.interrupt().unwrap();
+        }
         self.events.extend(step.events.iter().cloned());
         for event in step.events {
             if let Event::PermissionOpened { id, .. } = event {
@@ -157,9 +160,17 @@ impl DrivenCli {
         })
     }
 
-    pub fn end(mut self) {
+    /// All that happened, the CLI's exit too.
+    pub fn end(mut self) -> Vec<Event> {
         let stdin = self.stdin.take();
-        self.cli.end(stdin, Duration::from_secs(10)).unwrap();
+        let exit = self.cli.end(stdin, Duration::from_secs(10)).unwrap();
+        // A tool that it left may hold its output open.
+        self.listen(Duration::from_secs(1));
+        let step = self
+            .engine
+            .exited(exit.code, exit.signal, exit.killed, None);
+        self.events.extend(step.events);
+        self.events
     }
 }
 

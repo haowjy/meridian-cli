@@ -1,6 +1,7 @@
 //! The engine without a CLI: its core with each adapter, over recorded and made-up lines. The core by
 //! itself is in `core_trace.rs`. A CLI's own tests are in its module; here are those that hold for several.
 
+mod agy;
 mod claude;
 mod codex;
 mod replay;
@@ -25,6 +26,7 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
             "codex/bad-resume.txt",
             "aaaaaaaa-2222-4111-8111-111111111111",
         ),
+        (HarnessKind::Agy, "agy/bad-resume.txt", "a"),
     ] {
         for (mode, expected) in [
             (SessionMode::Resume("gone".into()), "resume_failed: "),
@@ -126,6 +128,7 @@ fn a_launch_that_cannot_be_as_asked_says_which_cli_and_what() {
     for (kind, cli) in [
         (HarnessKind::Claude, "claude"),
         (HarnessKind::Codex, "codex"),
+        (HarnessKind::Agy, "agy"),
         (HarnessKind::Fake, "fake"),
     ] {
         let skills = refusal(kind, &|it| it.skills.push("/a/skill".into()));

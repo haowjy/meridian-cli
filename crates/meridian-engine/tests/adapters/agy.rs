@@ -1,0 +1,368 @@
+use crate::replay::*;
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::core::{Engine, Input};
+use meridian_engine::events::HarnessEvent as Event;
+use serde_json::{Value, json};
+
+fn agy(recording: &str) -> Run {
+    Run::new(HarnessKind::Agy, SessionMode::Fresh, false, recording)
+}
+
+fn init() -> Value {
+    json!({ "event": "init", "conversation_id": "native", "init": {} })
+}
+
+fn step(kind: &str, state: &str) -> Value {
+    let step = json!({ "conversation_id": "native", "step_index": 1, "step_type": kind,
+        "state": state });
+    json!({ "event": "step_update", "step_update": step })
+}
+
+fn result(changes: Value) -> Value {
+    let mut result = json!({ "conversation_id": "native", "status": "SUCCESS", "response": "ok" });
+    let changes = changes.as_object().unwrap().clone();
+    result.as_object_mut().unwrap().extend(changes);
+    json!({ "event": "result", "result": result })
+}
+
+/// In the middle of an execution that carries `a`.
+fn agy_execution() -> Run {
+    let mut run = agy("");
+    run.feed(init());
+    run.input(message("a", true));
+    run.feed(step("user_input", "DONE"));
+    run.expect(&["sending a", "started a", "bound"]);
+    run.written();
+    run
+}
+
+#[test]
+fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
+    let mode = SessionMode::Resume("native".into());
+    let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
+    request.model = Some("gemini-4-hydrogen-low".into());
+    request.lockdown = true;
+    request.cli_version = Some("1.6.4".into());
+    let plan = plan_launch(&request).unwrap();
+    let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
+    assert_eq!(args[..2], ["-p", ""]);
+    assert_eq!(
+        args[2..].join(" "),
+        "--input-format stream-json --output-format stream-json --no-server \
+         --disable-slash-commands --conversation native --model gemini-4-hydrogen-low \
+         --settings {\"toolPermission\":\"strict\"}"
+    );
+    request.account_dir = Some("/accounts/work".into());
+    let refusal = plan_launch(&request).unwrap_err().to_string();
+    assert_eq!(refusal, "agy can't take an account directory");
+    request.mode = SessionMode::Fork("native".into());
+    let refusal = plan_launch(&request).unwrap_err().to_string();
+    assert_eq!(refusal, "agy can't fork a session");
+}
+
+#[test]
+fn agy_answers_with_a_tool_and_takes_the_next_message_after() {
+    let mut run = agy("agy/reply-tool.txt");
+    run.input(message("a", true));
+    assert_eq!(run.written(), [] as [Value; 0]);
+    run.until("\"ACTIVE\"");
+    let content = json!({ "role": "user", "content": "text of a" });
+    let line = json!({ "event": "user", "message": content });
+    assert_eq!(run.written(), [line]);
+    // It can't join, so it waits for the end.
+    run.input(message("b", true));
+    assert_eq!(run.written(), [] as [Value; 0]);
+    run.rest();
+    assert_eq!(run.usage(), [(12309, 80), (2328, 22), (2148, 8)]);
+    let tools: Vec<_> = run
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::ToolStart { .. } | Event::ToolEnd { .. }))
+        .cloned()
+        .collect();
+    let (id, name) = ("2".to_owned(), "run_command".to_owned());
+    let start = Event::ToolStart {
+        id: id.clone(),
+        name: name.clone(),
+    };
+    let is_error = false;
+    assert_eq!(tools, [start, Event::ToolEnd { id, name, is_error }]);
+    run.expect(&[
+        "sending a",
+        "started a",
+        "bound",
+        "completed hi-from-tool\n",
+        "sending b",
+        "started b",
+        "completed two\n",
+    ]);
+}
+
+#[test]
+fn agy_background_work_is_inside_the_execution() {
+    let mut run = agy("agy/background-subagent.txt");
+    run.input(message("a", true));
+    run.until("\"result\"");
+    run.expect(&[
+        "sending a",
+        "started a",
+        "bound",
+        "completed started\nThe subagent has finished and reported: `SUBDONE`.\n",
+    ]);
+}
+
+#[test]
+fn agy_resumes_and_counts_only_its_own_calls() {
+    let id = "2adbdcc2-bb41-4fb6-8fbb-56cbdf53987a";
+    let mode = SessionMode::Resume(id.into());
+    let mut run = Run::new(HarnessKind::Agy, mode, false, "agy/resume.txt");
+    run.input(message("a", true));
+    run.rest();
+    assert_eq!(run.usage(), [(2452, 23)]);
+    run.expect(&["sending a", "started a", "bound", "completed ZEBRA-41\n"]);
+
+    let mode = SessionMode::Resume("another".into());
+    let mut run = Run::new(HarnessKind::Agy, mode, false, "agy/resume.txt");
+    run.input(message("a", true));
+    run.rest();
+    assert_eq!(run.written(), [] as [Value; 0]);
+    run.expect(&["sending a", "failed a"]);
+}
+
+#[test]
+fn agy_gets_the_system_prompt_with_a_new_conversations_first_message() {
+    let sent = |mode: SessionMode| {
+        let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
+        request.system_prompt = Some("Be brief.".into());
+        let mut engine = Engine::new(adapter(&request), None);
+        engine.input(Input::Opened);
+        engine.stdout_line(&init().to_string());
+        let mut contents = Vec::new();
+        for id in ["a", "b"] {
+            let step = engine.input(message(id, true));
+            let line: Value = serde_json::from_str(&step.lines_to_write[0]).unwrap();
+            contents.push(line["message"]["content"].as_str().unwrap().to_owned());
+            engine.stdout_line(&step_line());
+            engine.stdout_line(&result(json!({})).to_string());
+        }
+        contents
+    };
+    fn step_line() -> String {
+        step("user_input", "DONE").to_string()
+    }
+    let first = "Be brief.\n\n---\n\ntext of a";
+    assert_eq!(sent(SessionMode::Fresh), [first, "text of b"]);
+    let resumed = sent(SessionMode::Resume("native".into()));
+    assert_eq!(resumed, ["text of a", "text of b"]);
+}
+
+#[test]
+fn agy_conversation_without_a_message_is_not_bound() {
+    let mut run = agy("");
+    run.feed(init());
+    run.exit();
+    run.expect(&["exited"]);
+}
+
+#[test]
+fn agy_interrupt_is_a_signal_and_what_comes_after_it_is_never_written() {
+    let mut run = agy("agy/interrupt-tool.txt");
+    run.input(message("a", true));
+    run.until("\"tool\"");
+    run.written();
+    let step = run.engine.input(interrupt(Some("a")));
+    assert!(step.request_signal_interrupt);
+    run.rest();
+    run.input(message("b", true));
+    assert_eq!(run.written(), [] as [Value; 0]);
+    run.exit();
+    run.expect(&[
+        "sending a",
+        "started a",
+        "bound",
+        "cancelled the-interrupt",
+        "sending b",
+        "refused b",
+        "withdrawn b",
+        "exited",
+    ]);
+
+    // Its result was on the way, or its end leaves none, as on Windows.
+    for (last, ending) in [
+        (Some(result(json!({}))), "completed ok"),
+        (None, "cancelled the-interrupt"),
+    ] {
+        let mut run = agy_execution();
+        run.input(interrupt(Some("a")));
+        run.input(message("b", true));
+        if let Some(line) = last {
+            run.feed(line);
+        }
+        run.exit();
+        assert_eq!(run.written(), [] as [Value; 0]);
+        let events = briefs(&run.events);
+        assert!(events.contains(&ending.to_owned()), "{events:?}");
+        assert!(!events.contains(&"unknown b".to_owned()), "{events:?}");
+    }
+}
+
+#[test]
+fn agy_exits_after_a_failure_and_hands_back_what_came_since() {
+    let mut run = agy("agy/model-failure.txt");
+    run.input(message("a", true));
+    run.input(message("b", true));
+    run.rest();
+    run.written();
+    run.input(message("c", true));
+    assert_eq!(run.written(), [] as [Value; 0]);
+    run.exit();
+    run.expect(&[
+        "sending a",
+        "started a",
+        "bound",
+        "completed ok.\n",
+        "sending b",
+        "started b",
+        "error error",
+        "sending c",
+        "refused c",
+        "withdrawn c",
+        "exited",
+    ]);
+}
+
+#[test]
+fn agy_second_result_ends_no_execution() {
+    let mut run = agy("agy/broken-line.txt");
+    run.input(message("a", true));
+    run.input(message("b", true));
+    run.rest();
+    run.exit();
+    // It was written before the second result came, so it may have been read.
+    run.expect(&[
+        "sending a",
+        "started a",
+        "bound",
+        "completed alpha\n",
+        "sending b",
+        "reported result/no_execution",
+        "unknown b",
+        "exited",
+    ]);
+}
+
+#[test]
+fn agy_denies_and_repeats_it_in_every_later_result() {
+    let mut run = agy("agy/denied.txt");
+    for id in ["a", "b", "c", "d"] {
+        run.input(message(id, true));
+        run.until("\"result\"");
+    }
+    let endings: Vec<_> = briefs(&run.events)
+        .into_iter()
+        .filter(|event| event.starts_with("completed") || event.starts_with("error"))
+        .collect();
+    let denied = "error permission_denied";
+    let expected = [denied, "completed one.\n", denied, "completed two.\n"];
+    assert_eq!(endings, expected);
+}
+
+#[test]
+fn agy_results_end_an_execution_as_what_they_say() {
+    let mut run = agy("agy/print-timeout.txt");
+    run.input(message("a", true));
+    run.rest();
+    assert_eq!(briefs(&run.events).last().unwrap(), "error print_timeout");
+
+    let quota = "Individual quota reached. Resets in 3h.";
+    for (changes, expected) in [
+        (json!({ "status": "PARTIAL" }), "error protocol_changed"),
+        (json!({ "status": null }), "error protocol_changed"),
+        (json!({ "response": null }), "error protocol_changed"),
+        (json!({ "finished_reason": "novel" }), "error novel"),
+        (
+            json!({ "status": "ERROR", "error": quota, "finished_reason": "error" }),
+            "error out_of_quota",
+        ),
+        (
+            json!({ "status": "ERROR", "finished_reason": "interrupted" }),
+            "cancelled by itself",
+        ),
+    ] {
+        let mut run = agy_execution();
+        run.feed(result(changes));
+        run.expect(&[expected]);
+    }
+}
+
+#[test]
+fn agy_lines_that_are_not_known_are_reported_and_those_that_changed_end_it() {
+    let mut run = agy_execution();
+    run.feed(json!({ "event": "novelty", "email": "someone@example.com" }));
+    run.feed(json!({ "type": "no_event" }));
+    run.feed(step("novel_step", "DONE"));
+    let mut others = result(json!({}));
+    others["result"]["conversation_id"] = json!("a-subagent");
+    run.feed(others);
+    assert!(!format!("{:?}", run.events).contains("example.com"));
+    run.feed(result(json!({})));
+    run.expect(&[
+        "reported novelty",
+        "reported untyped",
+        "reported step_update/novel_step",
+        "reported result/another_conversation",
+        "completed ok",
+    ]);
+
+    let mut run = agy_execution();
+    run.feed(json!({ "event": "step_update", "step_update": { "step_index": 4 } }));
+    run.expect(&["error protocol_changed"]);
+
+    // It would wait for an answer, and none is known that it reads.
+    let mut run = agy_execution();
+    run.feed(json!({ "event": "control_request", "request_id": "1" }));
+    run.expect(&["reported control_request", "error protocol_changed"]);
+
+    let mut run = agy("");
+    run.input(message("a", true));
+    run.feed(json!({ "event": "init", "init": {} }));
+    run.expect(&["sending a", "failed a"]);
+}
+
+#[test]
+fn agy_silent_at_any_point_is_given_up() {
+    let give_up = |run: &mut Run| {
+        run.tick(0);
+        let step = run.engine.tick(120_000);
+        assert!(step.request_signal_interrupt);
+        run.take(step);
+    };
+    let mut run = agy("");
+    run.input(message("a", true));
+    give_up(&mut run);
+    run.expect(&["sending a", "failed a"]);
+
+    let mut run = agy("");
+    run.feed(init());
+    run.input(message("a", true));
+    give_up(&mut run);
+    run.input(message("b", true));
+    run.expect(&["sending a", "unknown a", "sending b", "failed b"]);
+
+    let mut run = agy_execution();
+    run.input(interrupt(Some("a")));
+    give_up(&mut run);
+    run.expect(&["error protocol_changed"]);
+
+    let mut run = agy_execution();
+    run.feed(result(json!({ "status": "ERROR" })));
+    run.input(message("b", true));
+    give_up(&mut run);
+    run.expect(&["error error", "sending b", "failed b"]);
+
+    // An execution may be silent for as long as its tool runs.
+    let mut run = agy_execution();
+    run.tick(0);
+    run.tick(10_000_000);
+    run.expect(&[]);
+}
