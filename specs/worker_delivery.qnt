@@ -1,5 +1,5 @@
 module worker_delivery {
-  // The child's prompt ID is fixed for this debt. The parent's journal holds
+  // The child's assignment ID is fixed for this debt. The parent's journal holds
   // intent (which reserves the handoff) and consumption; active waits are volatile.
   type Delivery = NoneDue | Reserved | UnknownOnce | Uncertain | Consumed
   type Wait = NoWait | OwedWait | ReadOnly
@@ -13,7 +13,7 @@ module worker_delivery {
     seen: false, wait: NoWait, resolved: 0, receipt: Pending, reply: Pending, replies: 0
   }
   pure def outstanding(d: Debt): bool = d.owed and d.delivery != Consumed
-  // A second unknown fate itself releases the parent's prompt, whether or not anyone
+  // A second unknown fate itself releases the parent's assignment, whether or not anyone
   // reads the report. Until someone does, it shows as one that may not have arrived.
   pure def held(d: Debt): bool = outstanding(d) and d.delivery != Uncertain
   pure def marked(d: Debt): bool = d.delivery == Uncertain and not(d.seen)

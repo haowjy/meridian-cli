@@ -57,9 +57,9 @@ pub fn unexpected(response: &ClientResponse) -> io::Error {
     io::Error::other(format!("unexpected answer {response:?}"))
 }
 
-pub async fn show(handle: &str, prompt: Option<String>) -> io::Result<ThreadState> {
+pub async fn show(handle: &str, assignment: Option<String>) -> io::Result<ThreadState> {
     let handle = handle.to_owned();
-    match ask(ClientRequest::Show { handle, prompt }).await? {
+    match ask(ClientRequest::Show { handle, assignment }).await? {
         ClientResponse::Thread(state) => Ok(*state),
         other => Err(unexpected(&other)),
     }

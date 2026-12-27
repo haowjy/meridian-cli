@@ -3,7 +3,8 @@
 use super::index::{Index, Summary};
 use super::room::Room;
 use super::state::{
-    Answer, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, Prompt, RequestRecord, State,
+    Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, RequestRecord,
+    State,
 };
 use crate::platform::{create_private, rename};
 use crate::transport::error;
@@ -32,7 +33,7 @@ pub struct Thread {
     pub behind: bool,
     /// The last try to take that in failed.
     pub stuck: bool,
-    /// How far a restarted daemon is with reading the running turn's text again, which only the log
+    /// How far a restarted daemon is with reading the running execution's text again, which only the log
     /// has. Until it has got to where the journal ends, the text is short.
     rereading: Option<u64>,
 
@@ -95,8 +96,8 @@ impl Thread {
             self.state.apply(entry);
         }
         self.summarize(&requests)?;
-        let turn = self.state.process.turn.as_ref();
-        self.rereading = turn.map(|turn| turn.started.offset);
+        let execution = self.state.process.execution.as_ref();
+        self.rereading = execution.map(|execution| execution.started.offset);
         Ok((whole > 0).then_some(self))
     }
 
@@ -192,8 +193,8 @@ impl Thread {
 
     fn summarize(&mut self, requests: &[RequestRecord]) -> io::Result<()> {
         let state = &self.state;
-        let prompt = state.prompts.last();
-        let status = prompt.map_or(Status::Failed, |prompt| state.status(prompt));
+        let assignment = state.assignments.last();
+        let status = assignment.map_or(Status::Failed, |assignment| state.status(assignment));
         let status = serde_json::json!(status);
         let (recipe, exit) = (state.process.recipe.as_ref(), state.process.exit.as_ref());
         let open = self.journal_length > 0 && state.is_open();
@@ -287,10 +288,9 @@ impl Thread {
             }
             // The text goes to its own file, and the journal only names it.
             let ended = match &mut event {
-                HarnessEvent::TurnCompleted { text } => Some((text, false)),
-                HarnessEvent::TurnCancelled { text, .. } | HarnessEvent::TurnError { text, .. } => {
-                    Some((text, true))
-                }
+                HarnessEvent::ExecutionCompleted { text } => Some((text, false)),
+                HarnessEvent::ExecutionCancelled { text, .. }
+                | HarnessEvent::ExecutionError { text, .. } => Some((text, true)),
                 _ => None,
             };
             let mut facts = Vec::new();
@@ -306,11 +306,11 @@ impl Thread {
 
     /// Whole on disk before the journal names it. After a crash in between it is written again.
     fn save_answer(&mut self, text: String, unfinished: bool) -> io::Result<Option<Answer>> {
-        let Some(turn) = &self.state.process.turn else {
+        let Some(execution) = &self.state.process.execution else {
             return Ok(None);
         };
         let text = if text.is_empty() {
-            &turn.said.text
+            &execution.said.text
         } else {
             &text
         };
@@ -319,14 +319,14 @@ impl Thread {
         }
         let file = format!(
             "{}-{}.md",
-            self.state.process.proc_num, self.state.process.turns
+            self.state.process.proc_num, self.state.process.executions
         );
         write_whole(&self.directory.join("answers"), &file, text.as_bytes())?;
         Ok(Some(Answer {
             file,
             message_ids: self.state.carried(),
             unfinished,
-            worked: self.state.process.worked || self.state.process.native_work,
+            worked: self.state.process.worked || self.state.process.background,
         }))
     }
 
@@ -351,8 +351,11 @@ impl Thread {
 
     /// The answer to the latest request, then each later one that followed work, whole. Every other
     /// reply gets a line that says where it is.
-    fn report(&self, prompt: &Prompt, room: &mut Room) -> io::Result<String> {
-        let finished = prompt.answers.iter().filter(|answer| !answer.unfinished);
+    fn report(&self, assignment: &Assignment, room: &mut Room) -> io::Result<String> {
+        let finished = assignment
+            .answers
+            .iter()
+            .filter(|answer| !answer.unfinished);
         let finished: Vec<_> = finished.collect();
         let main = finished.iter().rposition(|it| !it.message_ids.is_empty());
         let mut whole = Vec::new();
@@ -365,13 +368,13 @@ impl Thread {
                 others.push(format!("(Another reply: {})", path.display()));
             }
         }
-        let declined = prompt.declined.iter();
+        let declined = assignment.declined.iter();
         let journal = self.journal_path();
         others.extend(declined.map(|what| {
             let what = room.fit(what, &journal);
             format!("(Permission declined: {what})")
         }));
-        let running = prompt.running.iter();
+        let running = assignment.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
         if !others.is_empty() {
             whole.push(others.join("\n"));
@@ -379,31 +382,31 @@ impl Thread {
         Ok(whole.join("\n\n"))
     }
 
-    /// The text of a turn that hasn't finished, or never did.
-    fn unfinished_text(&self, prompt: &Prompt, room: &mut Room) -> io::Result<String> {
-        match (&self.state.process.turn, prompt.answers.last()) {
-            (Some(turn), _) if prompt.outcome.is_none() => {
-                Ok(room.fit(&turn.said.text, &self.log_path()))
+    /// The text of an execution that hasn't finished, or never did.
+    fn unfinished_text(&self, assignment: &Assignment, room: &mut Room) -> io::Result<String> {
+        match (&self.state.process.execution, assignment.answers.last()) {
+            (Some(execution), _) if assignment.outcome.is_none() => {
+                Ok(room.fit(&execution.said.text, &self.log_path()))
             }
             (_, Some(answer)) if answer.unfinished => self.read_answer(answer, room),
             _ => Ok(String::new()),
         }
     }
 
-    /// What to tell an agent whose last turn was cut off, before anything else.
+    /// What to tell an agent whose last execution was cut off, before anything else.
     pub fn notice(&self, leftovers: &ProcessEnd) -> io::Result<Option<String>> {
         let mut parts = Vec::new();
-        if let Some(prompt) = self.state.prompts.last() {
-            let text = self.unfinished_text(prompt, &mut Room::new(Room::NOTICE))?;
-            let interrupted = prompt.messages.iter().any(|message| {
+        if let Some(assignment) = self.state.assignments.last() {
+            let text = self.unfinished_text(assignment, &mut Room::new(Room::NOTICE))?;
+            let cut_short = assignment.messages.iter().any(|message| {
                 matches!(
                     message.state,
                     MessageState::Failed(_) | MessageState::Unknown
                 )
             });
-            let cut_off = match prompt.outcome {
+            let cut_off = match assignment.outcome {
                 Some((Outcome::Cancelled, _)) => true,
-                Some((Outcome::Failed, _)) => interrupted,
+                Some((Outcome::Failed, _)) => cut_short,
                 _ => false,
             };
             if cut_off {
@@ -432,11 +435,11 @@ impl Thread {
     }
 
     /// The latest unless it is named.
-    pub fn prompt(&self, id: Option<&str>) -> io::Result<&Prompt> {
-        let mut prompts = self.state.prompts.iter().rev();
-        let found = prompts.find(|it| id.is_none_or(|id| it.id == id));
+    pub fn assignment(&self, id: Option<&str>) -> io::Result<&Assignment> {
+        let mut assignments = self.state.assignments.iter().rev();
+        let found = assignments.find(|it| id.is_none_or(|id| it.id == id));
         found.ok_or_else(|| {
-            let problem = format!("{} has no prompt {}", self.handle, id.unwrap_or("yet"));
+            let problem = format!("{} has no assignment {}", self.handle, id.unwrap_or("yet"));
             error(io::ErrorKind::NotFound, problem)
         })
     }
@@ -448,10 +451,14 @@ impl Thread {
         }
     }
 
-    /// One prompt, and `holding` the spawns it waits for.
-    pub fn describe(&self, prompt: Option<&str>, holding: Vec<String>) -> io::Result<ThreadState> {
+    /// One assignment, and `holding` the spawns it waits for.
+    pub fn describe(
+        &self,
+        assignment: Option<&str>,
+        holding: Vec<String>,
+    ) -> io::Result<ThreadState> {
         let state = &self.state;
-        let found = self.prompt(prompt)?;
+        let found = self.assignment(assignment)?;
         let recipe = state.process.recipe.as_ref();
         let recipe = recipe.ok_or_else(|| error(io::ErrorKind::NotFound, "it never started"))?;
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
@@ -478,7 +485,7 @@ impl Thread {
             harness: recipe.harness,
             model: recipe.model.clone(),
             native_id: state.native_id.clone(),
-            prompt: found.id.clone(),
+            assignment: found.id.clone(),
             status: state.status(found),
             reason,
             report,
@@ -496,7 +503,7 @@ impl Thread {
     }
 }
 
-/// Whether the journal keeps it. The others only show how a turn goes, and a restarted daemon reads
+/// Whether the journal keeps it. The others only show how an execution goes, and a restarted daemon reads
 /// those of the running one again.
 fn is_kept(event: &HarnessEvent) -> bool {
     !matches!(

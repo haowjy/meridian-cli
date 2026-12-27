@@ -102,7 +102,7 @@ pub fn launch(
             };
             ours[stream] = Some(File::from(our));
             Ok(their)
-        } else if spec.mode == LaunchMode::Primary {
+        } else if spec.mode == LaunchMode::NativeTui {
             own_stream(stream)
         } else {
             null_stream()
@@ -113,7 +113,7 @@ pub fn launch(
     let job = Job::new().map_err(at("contain the CLI"))?;
     let no_window = match spec.mode {
         LaunchMode::Contained => CREATE_NO_WINDOW,
-        LaunchMode::Primary => 0,
+        LaunchMode::NativeTui => 0,
     };
     let created = Creation {
         program: &spec.program,
@@ -134,7 +134,7 @@ pub fn launch(
     }
     let job = match spec.mode {
         LaunchMode::Contained => Some(job),
-        LaunchMode::Primary => {
+        LaunchMode::NativeTui => {
             job.set_limits(0).map_err(at("let the CLI outlive this"))?;
             None
         }
@@ -196,7 +196,7 @@ fn is(error: &io::Error, code: u32) -> bool {
 #[derive(Debug)]
 pub struct Process {
     process: OwnedHandle,
-    /// Absent for a primary, whose job was let go.
+    /// Absent for a native TUI, whose job was let go.
     job: Option<Job>,
 }
 
@@ -215,8 +215,11 @@ impl Process {
         }))
     }
 
-    pub fn stop(&self) -> Result<(), EngineError> {
-        let job = self.job.as_ref().ok_or(EngineError::PrimaryNotStoppable)?;
+    pub fn interrupt(&self) -> Result<(), EngineError> {
+        let job = self
+            .job
+            .as_ref()
+            .ok_or(EngineError::NativeTuiNotInterruptible)?;
         Ok(job.terminate()?)
     }
 
@@ -273,7 +276,7 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
                 reason: if contained {
                     BlockReason::CliWontExit
                 } else {
-                    BlockReason::PrimaryStillRunning
+                    BlockReason::NativeTuiStillRunning
                 },
             }));
         }
@@ -282,7 +285,7 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
         cli_was_alive,
         killed: usize::from(cli_was_alive && contained),
         leftovers: Vec::new(),
-        // Only a primary's tools can outlive it, and nothing here looks for them.
+        // Only a native TUI's tools can outlive it, and nothing here looks for them.
         leftovers_may_be_incomplete: !contained,
     })
 }

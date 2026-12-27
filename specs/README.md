@@ -27,12 +27,12 @@ npx --yes @informalsystems/quint run specs/worker_protocol.qnt \
 ```
 
 Use `--init=initRunning --step=runningStep` to start the search in an
-open turn, or `--init=initOwed --step=owedStep` to start with an owed
+open execution, or `--init=initOwed --step=owedStep` to start with an owed
 report. The seeded states are reachable prefixes of the scenario tests.
 
 - `worker_protocol.qnt`: the daemon journal, socket, worker log and lock,
-  native process, cancel coverage, answers and prompt outcomes.
-- `worker_engine.qnt`: message and turn events interpreted by both log
+  native process, cancel coverage, answers and assignment outcomes.
+- `worker_engine.qnt`: message and execution events interpreted by both log
   writer and log reader.
 - `worker_delivery.qnt`: debt, delivery and keyed wait consumption.
 - `worker_scenarios.qnt`: exact interleavings, including regressions for D48.
@@ -40,10 +40,10 @@ report. The seeded states are reachable prefixes of the scenario tests.
 D48 makes the journaled delivery intent the reservation, numbers its
 command in the same append, and gives headless push reports
 `may_join = false`. This bit says whether the message can join a running
-turn, not whether later messages can join its turn. Only the
+execution, not whether later messages can join its own. Only the
 frozen events decide an outcome, so a reader skips one it doesn't know, in
-the middle of a turn too. A report whose fate is unknown twice releases the
-parent's prompt at that moment and shows as one that may not have arrived
+the middle of an execution too. A report whose fate is unknown twice releases the
+parent's assignment at that moment and shows as one that may not have arrived
 until someone reads it. A cancelled report becomes ready only after final log
 reconciliation; physical cancellation can complete first.
 

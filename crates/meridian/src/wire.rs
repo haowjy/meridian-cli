@@ -79,7 +79,7 @@ pub struct WorkerCommand {
 }
 
 /// The names in [`CommandKind`], for a worker's greeting.
-pub const COMMANDS: [&str; 5] = ["start", "message", "answer", "stop", "close"];
+pub const COMMANDS: [&str; 5] = ["start", "message", "answer", "interrupt", "close"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -87,7 +87,7 @@ pub enum CommandKind {
     Start,
     Message {
         text: String,
-        /// Whether a turn that is already running may take it.
+        /// Whether an execution that is already running may take it.
         may_join: bool,
     },
     /// Of a permission request.
@@ -96,8 +96,8 @@ pub enum CommandKind {
         allow: bool,
         message: Option<String>,
     },
-    Stop {
-        /// Absent for a turn the CLI started by itself.
+    Interrupt {
+        /// Absent for an execution the CLI started by itself.
         target_message_id: Option<String>,
     },
     Close,
@@ -154,12 +154,12 @@ pub enum ClientRequest {
     Show {
         handle: String,
         /// Absent for the latest.
-        prompt: Option<String>,
+        assignment: Option<String>,
     },
-    /// Answered once this prompt has its report, or a permission request is open. It takes nothing.
+    /// Answered once this assignment has its report, or a permission request is open. It takes nothing.
     Wait {
         handle: String,
-        prompt: String,
+        assignment: String,
         timeout_ms: Option<u64>,
         /// Go on waiting while permission requests are open.
         #[serde(default)]
@@ -185,7 +185,7 @@ pub enum ClientRequest {
         message: Option<String>,
     },
     /// End the running reply, and leave the conversation open.
-    Stop {
+    Interrupt {
         handle: String,
     },
     Cancel {
@@ -226,7 +226,7 @@ pub enum ClientResponse {
         pid: u32,
     },
     Accepted(Accepted),
-    /// An answer, a Stop, a cancel or `spawn done` is on disk.
+    /// An answer, an interrupt, a cancel or `spawn done` is on disk.
     Done,
     Thread(Box<ThreadState>),
     Waited {
@@ -249,8 +249,8 @@ pub enum ClientResponse {
 pub struct Accepted {
     pub handle: String,
     pub message: String,
-    pub prompt: String,
-    /// The prompt was open already, and its one report covers this message too.
+    pub assignment: String,
+    /// The assignment was open already, and its one report covers this message too.
     pub joined: bool,
     /// The sender is owed no report.
     pub note: bool,
@@ -264,7 +264,7 @@ pub enum WaitEnd {
     Timeout,
 }
 
-/// How a thread and one of its prompts stand. Texts too long for one line on the wire are cut, and end
+/// How a thread and one of its assignments stand. Texts too long for one line on the wire are cut, and end
 /// by saying where the whole is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ThreadState {
@@ -273,20 +273,20 @@ pub struct ThreadState {
     pub harness: HarnessKind,
     pub model: Option<String>,
     pub native_id: Option<String>,
-    pub prompt: String,
+    pub assignment: String,
     pub status: Status,
-    /// Why it failed, was cancelled or was stopped.
+    /// Why it failed, was cancelled or was interrupted.
     pub reason: Option<String>,
-    /// Put together from the turns that finished. Empty until the prompt has ended.
+    /// Put together from the executions that finished. Empty until the assignment has ended.
     pub report: String,
-    /// Text of a turn that hasn't finished, or never did. Never the answer.
+    /// Text of an execution that hasn't finished, or never did. Never the answer.
     pub unfinished_text: String,
     /// Its worker and CLI are gone and cleaned up after.
     pub ended: bool,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
     pub permissions: Vec<Permission>,
-    /// Spawns whose reports the prompt waits for.
+    /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
     /// Messages the CLI never got, or may not have.
     pub undelivered: Vec<Undelivered>,
@@ -324,7 +324,7 @@ pub struct LeftoverProcess {
 pub enum Status {
     Starting,
     Running,
-    /// Its turn is over; spawns or background commands of its own still run.
+    /// Its execution is over; spawns or background commands of its own still run.
     Waiting,
     /// Asked to end; some CLI may still run.
     Cancelling,

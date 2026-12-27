@@ -73,7 +73,7 @@ fn depends_on(request: &ClientRequest) -> Option<&str> {
         | ClientRequest::Attach { handle, .. }
         | ClientRequest::Message { handle, .. }
         | ClientRequest::Answer { handle, .. }
-        | ClientRequest::Stop { handle }
+        | ClientRequest::Interrupt { handle }
         | ClientRequest::Done { handle } => Some(handle),
         ClientRequest::Cancel { .. } | ClientRequest::Ping | ClientRequest::DaemonStop => None,
     }
@@ -241,18 +241,18 @@ impl Daemon {
                 };
                 self.converse(asked, request, may_join, false).await
             }
-            ClientRequest::Show { handle, prompt } => {
+            ClientRequest::Show { handle, assignment } => {
                 let thread = self.thread(&handle)?;
-                let state = self.describe(&thread, prompt.as_deref())?;
+                let state = self.describe(&thread, assignment.as_deref())?;
                 Ok(ClientResponse::Thread(state))
             }
             ClientRequest::Wait {
                 handle,
-                prompt,
+                assignment,
                 timeout_ms,
                 through_permissions,
             } => {
-                self.wait(&handle, &prompt, timeout_ms, through_permissions)
+                self.wait(&handle, &assignment, timeout_ms, through_permissions)
                     .await
             }
             ClientRequest::Answer {
@@ -278,7 +278,7 @@ impl Daemon {
                 thread.record_request(vec![Fact::Command { command }], asked.record(&done)?)?;
                 Ok(done)
             }
-            ClientRequest::Stop { handle } => self.stop_turn(asked, &handle),
+            ClientRequest::Interrupt { handle } => self.interrupt(asked, &handle),
             ClientRequest::Cancel { handle } => {
                 self.must_be_own(&asked.caller, &handle)?;
                 self.cancel(&handle, Some(asked))?;
@@ -295,9 +295,9 @@ impl Daemon {
         }
     }
 
-    fn describe(&self, thread: &Shared, prompt: Option<&str>) -> io::Result<Box<ThreadState>> {
+    fn describe(&self, thread: &Shared, assignment: Option<&str>) -> io::Result<Box<ThreadState>> {
         let thread = thread.borrow();
-        let state = thread.describe(prompt, self.holding(&thread.handle))?;
+        let state = thread.describe(assignment, self.holding(&thread.handle))?;
         Ok(Box::new(state))
     }
 
@@ -362,7 +362,7 @@ impl Daemon {
         let accepted = Accepted {
             handle: handle.clone(),
             message: attempt.2.clone(),
-            prompt: attempt.2.clone(),
+            assignment: attempt.2.clone(),
             joined: false,
             note: false,
         };
@@ -401,7 +401,7 @@ impl Daemon {
         Ok(response)
     }
 
-    /// Give a thread a message: into the open prompt of a running one, else as a new prompt that
+    /// Give a thread a message: into the open assignment of a running one, else as a new assignment that
     /// starts its CLI again. `takeover` makes the caller its parent, and wakes a cancelled one.
     async fn converse(
         self: &Rc<Self>,
@@ -431,11 +431,11 @@ impl Daemon {
                         check_control(caller, state.process.recipe.as_ref())?;
                     }
                     let id = state.next_id();
-                    let prompt = state.open_prompt().map(|it| it.id.clone());
+                    let assignment = state.open_assignment().map(|it| it.id.clone());
                     let response = ClientResponse::Accepted(Accepted {
                         handle: handle.to_owned(),
                         message: id.clone(),
-                        prompt: prompt.unwrap_or_default(),
+                        assignment: assignment.unwrap_or_default(),
                         joined: true,
                         note,
                     });
@@ -525,7 +525,7 @@ impl Daemon {
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
             message: attempt.2.clone(),
-            prompt: attempt.2.clone(),
+            assignment: attempt.2.clone(),
             joined: false,
             note,
         });
@@ -556,17 +556,17 @@ impl Daemon {
         Ok(response)
     }
 
-    fn stop_turn(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
+    fn interrupt(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
         let thread = self.controlled(asked, handle)?;
         let done = ClientResponse::Done;
         {
             let mut thread = thread.borrow_mut();
             if thread.state.is_closing() {
-                return Err(invalid(format!("{handle} has nothing left to stop")));
+                return Err(invalid(format!("{handle} has nothing left to interrupt")));
             }
-            let fact = match thread.state.stop_target() {
+            let fact = match thread.state.interrupt_target() {
                 Some(command) => Fact::Command { command },
-                None => Fact::PromptStopped,
+                None => Fact::AssignmentInterrupted,
             };
             thread.record_request(vec![fact], asked.record(&done)?)?;
         }
@@ -606,10 +606,10 @@ impl Daemon {
         }
         let thread = self.thread(handle)?;
         may_control(&asked.caller, &thread)?;
-        if thread.borrow().state.open_prompt().is_none() {
-            return Err(invalid(format!("{handle} has no open prompt")));
+        if thread.borrow().state.open_assignment().is_none() {
+            return Err(invalid(format!("{handle} has no open assignment")));
         }
-        // First, so that a crash in between leaves the prompt open, and doing it again finishes it.
+        // First, so that a crash in between leaves the assignment open, and doing it again finishes it.
         for spawn in self.holding(handle) {
             self.cancel(&spawn, None)?;
         }
@@ -617,7 +617,7 @@ impl Daemon {
         let record = asked.record(&done)?;
         thread
             .borrow_mut()
-            .record_request(vec![Fact::PromptWaived], record)?;
+            .record_request(vec![Fact::AssignmentWaived], record)?;
         self.follow_up();
         Ok(done)
     }
@@ -625,7 +625,7 @@ impl Daemon {
     async fn wait(
         &self,
         handle: &str,
-        prompt: &str,
+        assignment: &str,
         timeout_ms: Option<u64>,
         through_permissions: bool,
     ) -> io::Result<ClientResponse> {
@@ -644,7 +644,7 @@ impl Daemon {
             let reason = {
                 let thread = thread.borrow();
                 let state = &thread.state;
-                match state.status(thread.prompt(Some(prompt))?) {
+                match state.status(thread.assignment(Some(assignment))?) {
                     Status::Ok | Status::Failed | Status::Cancelled => Some(WaitEnd::Finished),
                     _ if !state.process.permissions.is_empty() && !through_permissions => {
                         Some(WaitEnd::Permission)
@@ -654,7 +654,7 @@ impl Daemon {
                 }
             };
             if let Some(reason) = reason {
-                let thread = self.describe(&thread, Some(prompt))?;
+                let thread = self.describe(&thread, Some(assignment))?;
                 return Ok(ClientResponse::Waited { reason, thread });
             }
             tokio::select! {
@@ -690,7 +690,7 @@ impl Daemon {
         };
         let mut shown = None;
         let mut at = after;
-        let mut turn_began = Instant::now();
+        let mut piece_began = Instant::now();
         loop {
             let change = changed.notified();
             // Taken before the lines are read, so they always reach at least as far as it says.
@@ -730,9 +730,9 @@ impl Daemon {
                                 let line = ClientResponse::Line { proc_num, line };
                                 connection.send(&line).await?;
                             }
-                            if turn_began.elapsed() > PIECE {
+                            if piece_began.elapsed() > PIECE {
                                 yield_now().await;
-                                turn_began = Instant::now();
+                                piece_began = Instant::now();
                             }
                         }
                         offset = log.offset;
@@ -761,10 +761,10 @@ impl Daemon {
 
 /// What a watcher is told of when it changes. The lines say the rest.
 fn summary(thread: &Thread) -> io::Result<(String, Status, bool)> {
-    let prompt = thread.prompt(None)?;
-    let status = thread.state.status(prompt);
+    let assignment = thread.assignment(None)?;
+    let status = thread.state.status(assignment);
     Ok((
-        prompt.id.clone(),
+        assignment.id.clone(),
         status,
         thread.state.process.ended.is_some(),
     ))

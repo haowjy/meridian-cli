@@ -17,9 +17,9 @@ fn message(id: &str, may_join: bool) -> Input {
     }
 }
 
-fn stop(target: Option<&str>) -> Input {
-    Input::Stop {
-        stop_id: "the-stop".into(),
+fn interrupt(target: Option<&str>) -> Input {
+    Input::Interrupt {
+        interrupt_id: "the-interrupt".into(),
         target_message_id: target.map(str::to_owned),
     }
 }
@@ -33,8 +33,8 @@ fn brief(event: &Event) -> Option<String> {
         }
         Event::ToolStart { .. } | Event::ToolEnd { .. } => return None,
         Event::NativeBound { .. } => "bound".into(),
-        Event::TurnStarted { message_ids } => format!("started {}", ids(message_ids)),
-        Event::TurnJoined { message_ids } => format!("joined {}", ids(message_ids)),
+        Event::ExecutionStarted { message_ids } => format!("started {}", ids(message_ids)),
+        Event::ExecutionJoined { message_ids } => format!("joined {}", ids(message_ids)),
         Event::MessageSending { id } => format!("sending {id}"),
         Event::MessageRefused { id } => format!("refused {id}"),
         Event::MessageFailed { id, .. } => format!("failed {id}"),
@@ -42,12 +42,15 @@ fn brief(event: &Event) -> Option<String> {
         Event::MessageWithdrawn { id } => format!("withdrawn {id}"),
         Event::PermissionOpened { tool, .. } => format!("asks {tool}"),
         Event::PermissionClosed { decision, .. } => format!("closed {decision}"),
-        Event::NativeWorkChanged { running } => format!("native work {running}"),
-        Event::TurnCompleted { text } => format!("completed {text}"),
-        Event::TurnCancelled { stop_id, .. } => {
-            format!("cancelled {}", stop_id.as_deref().unwrap_or("by itself"))
+        Event::BackgroundChanged { running } => format!("background {running}"),
+        Event::ExecutionCompleted { text } => format!("completed {text}"),
+        Event::ExecutionCancelled { interrupt_id, .. } => {
+            format!(
+                "cancelled {}",
+                interrupt_id.as_deref().unwrap_or("by itself")
+            )
         }
-        Event::TurnError { reason, .. } => format!("error {reason}"),
+        Event::ExecutionError { reason, .. } => format!("error {reason}"),
         Event::HarnessExited { .. } => "exited".into(),
         Event::UnknownMessage { kind, .. } => format!("reported {kind}"),
     })
@@ -177,7 +180,7 @@ impl Run {
 }
 
 #[test]
-fn claude_joins_a_message_into_the_running_turn() {
+fn claude_joins_a_message_into_the_running_execution() {
     let mut run = Run::claude("claude/midturn.txt");
     let (a, b) = (
         "aaaaaaaa-1111-4000-8000-00000000000a",
@@ -202,13 +205,13 @@ fn claude_joins_a_message_into_the_running_turn() {
 }
 
 #[test]
-fn claude_asks_and_a_stop_withdraws_the_request() {
+fn claude_asks_and_an_interrupt_withdraws_the_request() {
     let mut run = Run::claude("claude/interrupt.txt");
     run.input(message("u-turn-1", true));
     run.until("can_use_tool");
     let id = run.engine.core.permissions.first().unwrap().clone();
     run.written();
-    run.input(stop(Some("u-turn-1")));
+    run.input(interrupt(Some("u-turn-1")));
     assert_eq!(run.written()[0]["request"]["subtype"], "interrupt");
     run.until("\"result\"");
     let (allow, message_text) = (true, None);
@@ -226,7 +229,7 @@ fn claude_asks_and_a_stop_withdraws_the_request() {
         "bound",
         "asks Write",
         "closed withdrawn",
-        "cancelled the-stop",
+        "cancelled the-interrupt",
         "sending u-turn-2",
         "started u-turn-2",
         "completed plum",
@@ -245,7 +248,7 @@ fn claude_is_answered() {
     run.until("\"result\"");
     assert!(briefs(&run.events).contains(&"closed deny".to_owned()));
 
-    let mut run = Run::claude("claude/join-and-stop.txt");
+    let mut run = Run::claude("claude/join-and-interrupt.txt");
     run.input(message("11111111-1111-4111-8111-111111111111", true));
     run.until("can_use_tool");
     run.written();
@@ -258,9 +261,9 @@ fn claude_is_answered() {
 }
 
 #[test]
-fn claude_starts_the_message_a_stopped_turn_never_read() {
+fn claude_starts_the_message_an_interrupted_execution_never_read() {
     let ids = ["1", "2", "3", "4"].map(|n| n.repeat(8) + "-1111-4111-8111-111111111111");
-    let mut run = Run::claude("claude/join-and-stop.txt");
+    let mut run = Run::claude("claude/join-and-interrupt.txt");
     run.input(message(&ids[0], true));
     run.until("can_use_tool");
     run.answer(true);
@@ -270,20 +273,20 @@ fn claude_starts_the_message_a_stopped_turn_never_read() {
     run.input(message(&ids[2], false));
     run.until("\"started\"");
     run.input(message(&ids[3], true));
-    run.input(stop(Some(&ids[2])));
+    run.input(interrupt(Some(&ids[2])));
     run.rest();
     run.expect(&[
         &format!("sending {}", ids[2]),
         &format!("started {}", ids[2]),
         &format!("sending {}", ids[3]),
-        "cancelled the-stop",
+        "cancelled the-interrupt",
         &format!("started {}", ids[3]),
         "completed joined-late",
     ]);
 }
 
 #[test]
-fn claude_background_work_ends_with_the_turn_that_answers_it() {
+fn claude_background_work_ends_with_the_execution_that_answers_it() {
     let mut run = Run::claude("claude/background.txt");
     run.input(message("11111111-2222-4111-8111-111111111111", true));
     run.until("\"terminal_reason\"");
@@ -292,17 +295,17 @@ fn claude_background_work_ends_with_the_turn_that_answers_it() {
     assert!(run.engine.core.is_idle());
     let events = briefs(&run.events);
     let expected = [
-        "native work true",
+        "background true",
         "completed INTERIM",
         "started ",
         "completed FINISHED-77",
-        "native work false",
+        "background false",
     ];
     assert_eq!(events[events.len() - 5..], expected);
 }
 
-/// A Claude process with a turn that carries `a`.
-fn claude_turn() -> Run {
+/// A Claude process with an execution that carries `a`.
+fn claude_execution() -> Run {
     let mut run = Run::claude("");
     run.input(message("a", true));
     run.feed(json!({ "type": "command_lifecycle", "command_uuid": "a", "state": "started" }));
@@ -329,25 +332,25 @@ fn background(tasks: Value) -> Value {
 
 #[test]
 fn claude_background_work_that_nothing_answers_ends_after_a_quiet_time() {
-    let mut run = claude_turn();
+    let mut run = claude_execution();
     run.feed(background(json!([{ "task_id": "t", "ambient": true }])));
     run.expect(&[]);
     run.feed(background(json!([{ "task_id": "t" }])));
     run.feed(claude_result(json!({})));
     run.tick(1_000);
     run.tick(60_000);
-    run.expect(&["native work true", "completed report"]);
+    run.expect(&["background true", "completed report"]);
     run.feed(background(json!([])));
     run.tick(61_000);
     run.tick(65_900);
     run.expect(&[]);
     run.tick(66_000);
-    run.expect(&["native work false"]);
+    run.expect(&["background false"]);
 }
 
 #[test]
 fn claude_gets_an_answer_to_a_request_it_is_not_known_to_make() {
-    let mut run = claude_turn();
+    let mut run = claude_execution();
     let request = json!({ "subtype": "brand_new", "email": "user@example.com" });
     run.feed(json!({ "type": "control_request", "request_id": "r", "request": request }));
     let response = &run.written()[0]["response"];
@@ -360,7 +363,7 @@ fn claude_gets_an_answer_to_a_request_it_is_not_known_to_make() {
 }
 
 #[test]
-fn claude_results_end_a_turn_as_what_they_say() {
+fn claude_results_end_an_execution_as_what_they_say() {
     let long = "x".repeat(10_000);
     for (changes, expected) in [
         (json!({}), vec!["completed report"]),
@@ -397,7 +400,7 @@ fn claude_results_end_a_turn_as_what_they_say() {
             vec!["error error_max_turns"],
         ),
     ] {
-        let mut run = claude_turn();
+        let mut run = claude_execution();
         run.feed(claude_result(changes));
         run.expect(&expected);
     }
@@ -405,7 +408,7 @@ fn claude_results_end_a_turn_as_what_they_say() {
 
 #[test]
 fn claude_out_of_quota_says_when_it_resets() {
-    let mut run = claude_turn();
+    let mut run = claude_execution();
     let window = json!({ "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1797 });
     run.feed(json!({ "type": "rate_limit_event", "rate_limit_info": window }));
     let content = json!([{ "type": "text", "text": "You've hit your limit" }]);
@@ -414,7 +417,7 @@ fn claude_out_of_quota_says_when_it_resets() {
     run.feed(claude_result(
         json!({ "is_error": true, "stop_reason": "stop_sequence" }),
     ));
-    let Event::TurnError { reason, detail, .. } = run.events.last().unwrap() else {
+    let Event::ExecutionError { reason, detail, .. } = run.events.last().unwrap() else {
         panic!("{:?}", run.events);
     };
     assert_eq!(reason, "out_of_quota");
@@ -425,14 +428,14 @@ fn claude_out_of_quota_says_when_it_resets() {
 }
 
 #[test]
-fn a_stop_claude_never_answers_fails_the_turn() {
-    let mut run = claude_turn();
-    run.input(stop(Some("a")));
+fn an_interrupt_claude_never_answers_fails_the_execution() {
+    let mut run = claude_execution();
+    run.input(interrupt(Some("a")));
     run.tick(0);
     run.tick(29_999);
     run.expect(&[]);
     let step = run.engine.tick(30_000);
-    assert!(step.request_signal_stop);
+    assert!(step.request_signal_interrupt);
     assert_eq!(briefs(&step.events), ["error protocol_changed"]);
     run.input(message("b", true));
     run.expect(&["sending b", "failed b"]);
@@ -483,9 +486,9 @@ const CODEX_IDS: [&str; 5] = [
 ];
 
 #[test]
-fn codex_opens_joins_and_loses_a_message_accepted_just_before_a_stop() {
+fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     let [a, b, c, d, e] = CODEX_IDS;
-    let recording = "codex/join-and-stop.txt";
+    let recording = "codex/join-and-interrupt.txt";
     let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, recording);
     run.input(message(a, true));
     run.until("requestApproval");
@@ -514,7 +517,7 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_a_stop() {
         (&steer["method"], &steer["id"]),
         (&json!("turn/steer"), &json!(b))
     );
-    // Codex's answer to it isn't yet proof that the turn read it.
+    // Codex's answer to it isn't yet proof that the execution read it.
     run.until(&format!("\"id\": \"{b}\""));
     run.expect(&["closed allow", &format!("sending {b}")]);
     run.until("turn/completed");
@@ -523,7 +526,7 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_a_stop() {
     run.input(message(c, true));
     run.until(&format!("\"id\": \"{c}\", \"result\""));
     run.input(message(d, true));
-    run.input(stop(Some(c)));
+    run.input(interrupt(Some(c)));
     assert_eq!(run.written().pop().unwrap()["method"], "turn/interrupt");
     run.until("turn/completed");
     run.input(message(e, true));
@@ -533,7 +536,7 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_a_stop() {
         &format!("started {c}"),
         &format!("sending {d}"),
         &format!("unknown {d}"),
-        "cancelled the-stop",
+        "cancelled the-interrupt",
         &format!("sending {e}"),
         &format!("started {e}"),
         "completed after",
@@ -541,7 +544,7 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_a_stop() {
 }
 
 #[test]
-fn codex_message_refused_at_a_turns_end_starts_the_next() {
+fn codex_message_refused_at_an_executions_end_starts_the_next() {
     let (a, b) = (
         "aaaaaaaa-8881-4111-8111-111111111111",
         "bbbbbbbb-8881-4111-8111-111111111111",
@@ -553,7 +556,7 @@ fn codex_message_refused_at_a_turns_end_starts_the_next() {
     run.written();
     run.input(message(b, true));
     run.rest();
-    // Codex says so only after the turn's end.
+    // Codex says so only after the execution's end.
     run.expect(&[
         &format!("sending {b}"),
         "completed one",
@@ -569,7 +572,7 @@ fn codex_message_refused_at_a_turns_end_starts_the_next() {
 
 #[test]
 fn codex_usage_is_each_calls_own_even_after_a_resume() {
-    let mut run = Run::codex("codex/join-and-stop.txt");
+    let mut run = Run::codex("codex/join-and-interrupt.txt");
     // Without the lockdown there is no `config/read`, and its recorded reply changes nothing.
     run.input(message(CODEX_IDS[0], true));
     run.until("turn/completed");
@@ -585,7 +588,7 @@ fn codex_usage_is_each_calls_own_even_after_a_resume() {
 }
 
 /// A Codex process with the turn `t`, which carries `a`.
-fn codex_turn() -> Run {
+fn codex_execution() -> Run {
     let mut run = Run::codex("");
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
@@ -602,7 +605,7 @@ fn codex_end(turn: Value) -> Value {
 
 #[test]
 fn codex_gets_an_answer_to_every_request() {
-    let mut run = codex_turn();
+    let mut run = codex_execution();
     run.feed(json!({ "id": 7, "method": "brand/new", "params": {} }));
     let answer = &run.written()[0];
     assert_eq!(
@@ -631,7 +634,7 @@ fn codex_gets_an_answer_to_every_request() {
         assert_eq!(run.written()[0]["result"], expected, "{method}");
     }
     run.events.clear();
-    // One Codex takes back, and one its turn leaves behind.
+    // One Codex takes back, and one its execution leaves behind.
     run.feed(json!({ "id": 8, "method": "item/fileChange/requestApproval", "params": { "turnId": "t" } }));
     let resolved = json!({ "threadId": "th", "requestId": 8 });
     run.feed(json!({ "method": "serverRequest/resolved", "params": resolved }));
@@ -642,10 +645,10 @@ fn codex_gets_an_answer_to_every_request() {
 }
 
 #[test]
-fn codex_ends_a_turn_as_what_it_says() {
+fn codex_ends_an_execution_as_what_it_says() {
     let spent = json!({ "message": "limit", "codexErrorInfo": "usageLimitExceeded" });
     let dropped = json!({ "message": "gone", "codexErrorInfo": { "httpConnectionFailed": {} } });
-    for (turn, expected) in [
+    for (execution, expected) in [
         (
             json!({ "id": "t", "status": "failed", "error": spent }),
             "error out_of_quota",
@@ -664,12 +667,12 @@ fn codex_ends_a_turn_as_what_it_says() {
             "cancelled by itself",
         ),
     ] {
-        let mut run = codex_turn();
+        let mut run = codex_execution();
         // A subagent's thread, on the same connection.
         let other = json!({ "id": "u", "status": "completed" });
         let params = json!({ "threadId": "other", "turn": other });
         run.feed(json!({ "method": "turn/completed", "params": params }));
-        run.feed(codex_end(turn));
+        run.feed(codex_end(execution));
         run.expect(&[expected]);
     }
 }

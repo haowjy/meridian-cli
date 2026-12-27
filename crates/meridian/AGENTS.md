@@ -19,7 +19,7 @@ the Rust rewrite's design folder.
 - **The worker is the engine's host** (`meridian-engine`'s `core::Engine`): all it adds is the log, the pipes
   and the connection. A step's events are in the log before its lines go to the CLI, and one step is one
   write. An event exists once, in the engine's `events.rs`; `LogEvent` adds only what a worker alone knows.
-- **After `harness.exited` a prompt ends only with its process.** Until cleanup is done nobody can say why the
+- **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
   CLI died, and the lines just before it look like an ordinary failure.
 - **The daemon leaves by itself once the path it was launched from holds another file** (`image.rs`), and
   finishes handing out launches first: no other daemon has those environments. It watches that path with its
@@ -37,14 +37,14 @@ the Rust rewrite's design folder.
   `tests/state_trace.rs` holds it to that, and to what the engine's core says, over generated lives of a
   thread. The module is public only for that test.
 - **One journal line is one step.** Facts that must not be seen apart go in one `record` call, with the
-  client's request key. A turn's text is written to `answers/` before the line that names it.
+  client's request key. An execution's text is written to `answers/` before the line that names it.
 - **A thread is marked open in the index before its journal is written**, since a start reads only those.
   `Thread::append` is the one place that writes a journal, and does both.
 - **Clients are answered once the open threads' journals are read; logs come after.** A log is read in
   pieces of 2 ms, one piece at a time for all threads (`Daemon::take_in`), because one long log would
   hold up everyone. Until `Thread::behind` is false the state is old: a request about that thread waits
   (`caught_up`), all but a cancel, and nothing is decided from it (`follow_up`).
-- **What follows from a change is worked out from how things stand** (`Daemon::follow_up`: prompts that end,
+- **What follows from a change is worked out from how things stand** (`Daemon::follow_up`: assignments that end,
   cancels that are complete), never in the path that saw the change. A write can fail, and that path runs
   once. Only a process's own end is tried again by its supervisor.
 - **No text from an agent goes on the wire uncut.** A line there has 4 MiB at most, and one that is

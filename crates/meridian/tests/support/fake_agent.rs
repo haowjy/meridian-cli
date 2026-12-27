@@ -1,11 +1,11 @@
-//! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one turn,
-//! `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
+//! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one
+//! execution, `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
 //!
-//! `--hold-ms N` keeps each turn open that long, using no CPU. `--alloc-mb N` holds that much memory.
-//! `--permission` asks in the middle of each turn. `--run C` runs a shell command in each turn and adds
-//! what it prints. `--leave-tool` starts a command that outlives this. `--background-ms N` runs work of
-//! its own after the first turn, then says so in a turn of its own. `--lose-messages` never says that it
-//! read one. `--linger-ms N` keeps it running that long after stdin closes.
+//! `--hold-ms N` keeps each execution open that long, using no CPU. `--alloc-mb N` holds that much
+//! memory. `--permission` asks in the middle of each execution. `--run C` runs a shell command in each
+//! and adds what it prints. `--leave-tool` starts a command that outlives this. `--background-ms N` runs
+//! work of its own after the first execution, then says so in one of its own. `--lose-messages` never
+//! says that it read one. `--linger-ms N` keeps it running that long after stdin closes.
 
 use meridian_engine::adapter::FakeLine;
 use meridian_engine::events::HarnessEvent;
@@ -72,13 +72,13 @@ impl Agent {
         }
     }
 
-    fn turn(&mut self, message: Option<Message>, background: bool) -> Result<(), Closed> {
+    fn execute(&mut self, message: Option<Message>, background: bool) -> Result<(), Closed> {
         let mut text = match &message {
             Some(message) => format!("echo: {}", message.text),
             None => "the background work is done".to_owned(),
         };
         let message_ids = message.into_iter().map(|message| message.id).collect();
-        emit(&HarnessEvent::TurnStarted { message_ids });
+        emit(&HarnessEvent::ExecutionStarted { message_ids });
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
@@ -108,9 +108,9 @@ impl Agent {
                     emit(&HarnessEvent::PermissionClosed { id, decision });
                     if allow { " [allowed]" } else { " [denied]" }.to_owned()
                 }
-                Some(FakeLine::Stop) => {
-                    let (stop_id, text) = (None, String::new());
-                    emit(&HarnessEvent::TurnCancelled { stop_id, text });
+                Some(FakeLine::Interrupt) => {
+                    let (interrupt_id, text) = (None, String::new());
+                    emit(&HarnessEvent::ExecutionCancelled { interrupt_id, text });
                     return Ok(());
                 }
                 Some(FakeLine::Message {
@@ -119,7 +119,7 @@ impl Agent {
                     join: true,
                 }) => {
                     let message_ids = vec![id];
-                    emit(&HarnessEvent::TurnJoined { message_ids });
+                    emit(&HarnessEvent::ExecutionJoined { message_ids });
                     format!(" + {text}")
                 }
                 Some(FakeLine::Message { id, text, .. }) => {
@@ -131,9 +131,9 @@ impl Agent {
             text += &part;
         }
         if background {
-            emit(&HarnessEvent::NativeWorkChanged { running: true });
+            emit(&HarnessEvent::BackgroundChanged { running: true });
         }
-        emit(&HarnessEvent::TurnCompleted { text });
+        emit(&HarnessEvent::ExecutionCompleted { text });
         Ok(())
     }
 
@@ -147,7 +147,7 @@ impl Agent {
         let mut background_until = None;
         loop {
             if let Some(message) = self.waiting.pop_front() {
-                self.turn(Some(message), background > 0)?;
+                self.execute(Some(message), background > 0)?;
                 if background > 0 {
                     background_until = Some(Instant::now() + Duration::from_millis(background));
                     background = 0;
@@ -162,8 +162,8 @@ impl Agent {
                 Some(_) => {}
                 None => {
                     background_until = None;
-                    self.turn(None, false)?;
-                    emit(&HarnessEvent::NativeWorkChanged { running: false });
+                    self.execute(None, false)?;
+                    emit(&HarnessEvent::BackgroundChanged { running: false });
                 }
             }
         }

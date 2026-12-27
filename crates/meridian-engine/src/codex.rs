@@ -11,7 +11,7 @@ use std::ffi::OsString;
 
 /// How long Codex may take over a request. Resuming a long conversation takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
-const STOP_LIMIT_MS: u64 = 30_000;
+const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
 /// Our own requests' IDs. A message's request carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
@@ -35,7 +35,7 @@ const QUOTA: &str = "usageLimitExceeded apiKeySpendLimitExceeded projectSpendLim
 /// How `usageLimitExceeded` begins when the plan never had Codex.
 const PLAN_WITHOUT_CODEX: &str = "To use Codex with your ChatGPT plan";
 
-/// Known, and nothing the engine reports. A final `error` comes again with the turn's end.
+/// Known, and nothing the engine reports. A final `error` comes again with the execution's end.
 const IGNORED: &str = "error warning configWarning deprecationNotice guardianWarning \
     thread/started thread/status/changed thread/name/updated thread/settings/updated \
     thread/goal/updated thread/goal/cleared thread/compacted thread/closed \
@@ -52,7 +52,7 @@ pub(crate) fn capabilities() -> HarnessCapabilities {
     HarnessCapabilities {
         can_resume: true,
         can_fork: false,
-        can_join_mid_turn: true,
+        can_join_mid_execution: true,
         can_interrupt: true,
         supports_permissions: true,
         closing_check: true,
@@ -87,12 +87,12 @@ pub struct CodexAdapter {
     request: LaunchRequest,
     link: Link,
     sending: Option<Sending>,
-    turn: Option<Turn>,
+    execution: Option<Execution>,
     /// The conversation's count so far. Unknown after a resume until Codex says it.
     total: Option<Usage>,
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
-    /// Runs while Codex owes a reply, or a stopped turn its end.
+    /// Runs while Codex owes a reply, or an interrupted execution its end.
     reply_timer: Timer,
 }
 
@@ -106,7 +106,7 @@ enum Link {
     Broken(String),
 }
 
-/// The one message no turn carries yet.
+/// The one message no execution carries yet.
 enum Sending {
     /// Not written: the thread isn't open.
     Held { id: String, text: String },
@@ -117,14 +117,15 @@ enum Sending {
 }
 
 #[derive(Default)]
-struct Turn {
-    id: String,
-    stopping: bool,
+struct Execution {
+    /// Codex calls an execution a turn.
+    turn_id: String,
+    interrupting: bool,
     /// The last whole message.
     answer: String,
     /// Messages whose text came in pieces. The whole text comes again.
     streamed: BTreeSet<String>,
-    /// A part of the turn that couldn't be read.
+    /// A part of the execution that couldn't be read.
     changed: Option<&'static str>,
 }
 
@@ -144,7 +145,7 @@ impl CodexAdapter {
             request: request.clone(),
             link: Link::New,
             sending: None,
-            turn: None,
+            execution: None,
             permissions: BTreeMap::new(),
             phase: Phase::default(),
             reply_timer: Timer::Off,
@@ -263,9 +264,9 @@ impl CodexAdapter {
             "clientUserMessageId": id,
             "input": [{ "type": "text", "text": text }],
         });
-        let method = match self.turn.as_ref().filter(|_| join) {
-            Some(turn) => {
-                params["expectedTurnId"] = json!(turn.id);
+        let method = match self.execution.as_ref().filter(|_| join) {
+            Some(execution) => {
+                params["expectedTurnId"] = json!(execution.turn_id);
                 let id = id.clone();
                 let accepted = false;
                 self.sending = Some(Sending::Steer { id, accepted });
@@ -304,7 +305,7 @@ impl CodexAdapter {
                     self.give_up("protocol_changed", "turn/start without a turn's ID", out);
                 }
             }
-            // Codex took nothing: the turn just ended, or is of a kind that takes no message.
+            // Codex took nothing: the execution just ended, or is of a kind that takes no message.
             (Some(Sending::Steer { id: sent, .. }), Some(_)) if sent == id => {
                 self.sending = None;
                 out.events
@@ -312,7 +313,7 @@ impl CodexAdapter {
             }
             (Some(Sending::Steer { id: sent, accepted }), None) if sent == id => {
                 *accepted = true;
-                if self.turn.is_none() {
+                if self.execution.is_none() {
                     self.settle_steer(out);
                 }
             }
@@ -320,7 +321,7 @@ impl CodexAdapter {
         }
     }
 
-    /// A message accepted into a turn that ended without reading it. One still unanswered may
+    /// A message accepted into an execution that ended without reading it. One still unanswered may
     /// yet be refused, and then it can be sent again.
     fn settle_steer(&mut self, out: &mut AdapterStep) {
         if let Some(Sending::Steer { id, accepted: true }) = &self.sending {
@@ -330,28 +331,34 @@ impl CodexAdapter {
         }
     }
 
-    /// A turn starts, or the running one takes the message.
+    /// An execution starts, or the running one takes the message.
     fn enter(&mut self, turn_id: &str, message: Option<String>, out: &mut AdapterStep) {
         if message.is_some() {
             self.sending = None;
         }
         let message_ids: Vec<_> = message.into_iter().collect();
-        if self.turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
+        if self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.turn_id == turn_id)
+        {
             if !message_ids.is_empty() {
-                out.events.push(HarnessEvent::TurnJoined { message_ids });
+                out.events
+                    .push(HarnessEvent::ExecutionJoined { message_ids });
             }
             return;
         }
-        self.turn = Some(Turn {
-            id: turn_id.into(),
+        self.execution = Some(Execution {
+            turn_id: turn_id.into(),
             ..Default::default()
         });
-        out.events.push(HarnessEvent::TurnStarted { message_ids });
+        out.events
+            .push(HarnessEvent::ExecutionStarted { message_ids });
     }
 
     fn on_notification(&mut self, method: &str, line: &Value, out: &mut AdapterStep) {
         let params = &line["params"];
-        // One connection carries every thread, a subagent's too. A resume may repeat old turns.
+        // One connection carries every thread, a subagent's too. A resume may repeat old executions.
         let Link::Ready(thread_id) = &self.link else {
             return;
         };
@@ -369,16 +376,16 @@ impl CodexAdapter {
             "item/started" => self.on_item(params, true, out),
             "item/completed" => self.on_item(params, false, out),
             "item/agentMessage/delta" => {
-                if let Some(turn) = &mut self.turn {
+                if let Some(execution) = &mut self.execution {
                     let id = text(params, "/itemId").unwrap_or_default();
-                    if !turn.streamed.contains(id) {
-                        turn.streamed.insert(id.into());
+                    if !execution.streamed.contains(id) {
+                        execution.streamed.insert(id.into());
                     }
                     out.stream(text(params, "/delta"), false);
                 }
             }
             "item/reasoning/textDelta" | "item/reasoning/summaryTextDelta" => {
-                if self.turn.is_some() {
+                if self.execution.is_some() {
                     out.stream(text(params, "/delta"), true);
                 }
             }
@@ -407,17 +414,19 @@ impl CodexAdapter {
             }
             return;
         }
-        let Some(turn) = &mut self.turn else { return };
+        let Some(execution) = &mut self.execution else {
+            return;
+        };
         match kind {
             "agentMessage" if !started => match text(item, "/text") {
                 Some(whole) => {
                     let id = text(item, "/id").unwrap_or_default();
-                    if !turn.streamed.remove(id) {
+                    if !execution.streamed.remove(id) {
                         out.stream(Some(whole), false);
                     }
-                    turn.answer = whole.into();
+                    execution.answer = whole.into();
                 }
-                None => turn.changed = Some("agentMessage without text"),
+                None => execution.changed = Some("agentMessage without text"),
             },
             "contextCompaction" => self.phase.compacting = started,
             _ if TOOLS.split_whitespace().any(|tool| tool == kind) => {
@@ -452,22 +461,27 @@ impl CodexAdapter {
         spent.input = spent
             .input
             .saturating_sub(spent.cache_read + spent.cache_write);
-        if self.turn.is_some() {
+        if self.execution.is_some() {
             out.respond(spent);
         }
     }
 
     fn on_turn_completed(&mut self, ended: &Value, out: &mut AdapterStep) {
         let id = text(ended, "/id");
-        let Some(turn) = self.turn.take_if(|turn| id.is_none_or(|id| turn.id == id)) else {
+        let Some(execution) = self
+            .execution
+            .take_if(|execution| id.is_none_or(|id| execution.turn_id == id))
+        else {
             return;
         };
         let changed = |what: &str| failed("protocol_changed", Some(format!("Codex: {what}")));
-        let ending = match (text(ended, "/status"), turn.changed) {
-            (Some("completed"), None) => HarnessEvent::TurnCompleted { text: turn.answer },
+        let ending = match (text(ended, "/status"), execution.changed) {
+            (Some("completed"), None) => HarnessEvent::ExecutionCompleted {
+                text: execution.answer,
+            },
             (Some("completed"), Some(what)) => changed(what),
-            (Some("interrupted"), _) => HarnessEvent::TurnCancelled {
-                stop_id: None,
+            (Some("interrupted"), _) => HarnessEvent::ExecutionCancelled {
+                interrupt_id: None,
                 text: String::new(),
             },
             (Some("failed"), _) => {
@@ -486,10 +500,10 @@ impl CodexAdapter {
             (Some(status), _) => changed(&format!("the turn's unknown status {status}")),
             (None, _) => changed("turn/completed without a status"),
         };
-        self.end_turn(&turn.id, ending, out);
+        self.end_execution(&execution.turn_id, ending, out);
     }
 
-    fn end_turn(&mut self, turn_id: &str, ending: HarnessEvent, out: &mut AdapterStep) {
+    fn end_execution(&mut self, turn_id: &str, ending: HarnessEvent, out: &mut AdapterStep) {
         self.settle_steer(out);
         self.withdraw(|_, it| text(&it.params, "/turnId") == Some(turn_id), out);
         out.events.push(ending);
@@ -539,7 +553,7 @@ impl CodexAdapter {
         });
     }
 
-    /// End the turn as failed and take nothing more from this process.
+    /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
         let broken = format!("{reason}: {detail}");
         match self.sending.take() {
@@ -552,12 +566,12 @@ impl CodexAdapter {
             }
             None => {}
         }
-        if let Some(turn) = self.turn.take() {
+        if let Some(execution) = self.execution.take() {
             let ending = failed(reason, Some(format!("Codex: {detail}")));
-            self.end_turn(&turn.id, ending, out);
+            self.end_execution(&execution.turn_id, ending, out);
         }
         self.link = Link::Broken(broken);
-        out.request_signal_stop = true;
+        out.request_signal_interrupt = true;
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
@@ -566,11 +580,17 @@ impl CodexAdapter {
             Some(_) => true,
             None => false,
         };
-        if !owed && !self.turn.as_ref().is_some_and(|turn| turn.stopping) {
+        if !owed
+            && !self
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.interrupting)
+        {
             self.reply_timer = Timer::Off;
         }
         let asking = !self.permissions.is_empty();
-        self.phase.update(self.turn.is_some(), asking, &mut out);
+        self.phase
+            .update(self.execution.is_some(), asking, &mut out);
         out
     }
 }
@@ -661,13 +681,13 @@ impl StdioAdapter for CodexAdapter {
         self.finish(out)
     }
 
-    fn on_stop(&mut self) -> AdapterStep {
+    fn on_interrupt(&mut self) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let (Some(turn), Link::Ready(thread_id)) = (&mut self.turn, &self.link) {
-            turn.stopping = true;
-            let params = json!({ "threadId": thread_id, "turnId": turn.id });
+        if let (Some(execution), Link::Ready(thread_id)) = (&mut self.execution, &self.link) {
+            execution.interrupting = true;
+            let params = json!({ "threadId": thread_id, "turnId": execution.turn_id });
             self.call(INTERRUPT, "turn/interrupt", params, &mut out);
-            self.reply_timer = Timer::Armed(STOP_LIMIT_MS);
+            self.reply_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
         }
         out
     }

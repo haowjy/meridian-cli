@@ -27,7 +27,7 @@ use tokio::time::{Instant, interval, sleep, sleep_until, timeout_at};
 /// Without a daemon, how long a CLI may do nothing before it is closed.
 const ALONE_LIMIT: Duration = Duration::from_secs(60);
 
-/// Text of a turn is logged at most this long after it came.
+/// Text of an execution is logged at most this long after it came.
 const TEXT_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How much is kept of what the CLI wrote to stderr: its end.
@@ -370,8 +370,8 @@ impl Worker {
             // It fails when the CLI has closed its stdin; its end says the rest.
             let _ = input.send(line + "\n");
         }
-        if step.request_signal_stop
-            && let Err(error) = cli.stop()
+        if step.request_signal_interrupt
+            && let Err(error) = cli.interrupt()
         {
             eprintln!("can't interrupt the CLI: {error}");
         }
@@ -383,7 +383,7 @@ impl Worker {
             Cli::Running { cli, .. } => matches!(cli.try_wait(), Ok(Some(_))),
             _ => false,
         };
-        // A turn may be silent for long, but one that asks waits for an answer only a daemon brings.
+        // An execution may be silent for long, but one that asks waits for an answer only a daemon brings.
         let core = &self.engine.core;
         if let Some(since) = &mut self.alone_since
             && !core.is_idle()
@@ -434,8 +434,8 @@ impl Worker {
                 allow,
                 message,
             },
-            CommandKind::Stop { target_message_id } => Input::Stop {
-                stop_id: id,
+            CommandKind::Interrupt { target_message_id } => Input::Interrupt {
+                interrupt_id: id,
                 target_message_id,
             },
         };

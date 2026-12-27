@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 /// One that makes no sense at that moment does nothing.
 #[derive(Debug, Clone)]
 pub enum Move {
-    /// A turn takes up the message it was given.
+    /// An execution takes up the message it was given.
     Carry,
-    /// A turn starts by itself.
+    /// An execution starts by itself.
     Begin,
     Refuse,
     Fail,
@@ -58,20 +58,20 @@ pub fn moment() -> impl Strategy<Value = Vec<Move>> {
 
 #[derive(Debug, Default)]
 pub struct Cli {
-    /// Codex's adapter closes a turn's questions with it. Claude's waits to be told.
-    questions_end_with_turn: bool,
+    /// Codex's adapter closes an execution's questions with it. Claude's waits to be told.
+    questions_end_with_execution: bool,
     pub exited: bool,
     given: Option<String>,
-    in_turn: bool,
+    in_execution: bool,
     working: bool,
     asking: BTreeSet<String>,
     said: u32,
 }
 
 impl Cli {
-    pub fn new(questions_end_with_turn: bool) -> Self {
+    pub fn new(questions_end_with_execution: bool) -> Self {
         Self {
-            questions_end_with_turn,
+            questions_end_with_execution,
             ..Self::default()
         }
     }
@@ -90,7 +90,7 @@ impl Cli {
                 let id = id.clone();
                 Some(Event::PermissionClosed { id, decision })
             }
-            Action::Stop | Action::CloseStdin => None,
+            Action::Interrupt | Action::CloseStdin => None,
         }
     }
 
@@ -110,15 +110,15 @@ impl Cli {
             Move::Carry => {
                 let Some(id) = self.given.take() else { return };
                 let message_ids = vec![id];
-                out.push(match std::mem::replace(&mut self.in_turn, true) {
-                    true => Event::TurnJoined { message_ids },
-                    false => Event::TurnStarted { message_ids },
+                out.push(match std::mem::replace(&mut self.in_execution, true) {
+                    true => Event::ExecutionJoined { message_ids },
+                    false => Event::ExecutionStarted { message_ids },
                 });
             }
-            Move::Begin if !self.in_turn => {
-                self.in_turn = true;
+            Move::Begin if !self.in_execution => {
+                self.in_execution = true;
                 let message_ids = Vec::new();
-                out.push(Event::TurnStarted { message_ids });
+                out.push(Event::ExecutionStarted { message_ids });
             }
             Move::Refuse => out.extend(self.given.take().map(|id| Event::MessageRefused { id })),
             Move::Fail => out.extend(self.given.take().map(|id| {
@@ -126,35 +126,35 @@ impl Cli {
                 Event::MessageFailed { id, reason }
             })),
             Move::Lose => out.extend(self.given.take().map(|id| Event::MessageUnknown { id })),
-            Move::Complete | Move::Cancel | Move::Break if self.in_turn => {
-                self.in_turn = false;
-                while self.questions_end_with_turn && !self.asking.is_empty() {
+            Move::Complete | Move::Cancel | Move::Break if self.in_execution => {
+                self.in_execution = false;
+                while self.questions_end_with_execution && !self.asking.is_empty() {
                     self.withdraw(out);
                 }
                 let text = "the adapter's".into();
                 out.push(match it {
-                    Move::Complete => Event::TurnCompleted { text },
-                    Move::Cancel => Event::TurnCancelled {
-                        stop_id: None,
+                    Move::Complete => Event::ExecutionCompleted { text },
+                    Move::Cancel => Event::ExecutionCancelled {
+                        interrupt_id: None,
                         text,
                     },
-                    _ => Event::TurnError {
+                    _ => Event::ExecutionError {
                         reason: "api_error".into(),
                         detail: None,
                         text,
                     },
                 });
             }
-            Move::Say { reasoning } if self.in_turn => {
+            Move::Say { reasoning } if self.in_execution => {
                 let text = format!("[{}]", self.number());
                 let reasoning = *reasoning;
                 out.push(Event::Stream { text, reasoning });
             }
-            Move::UseTool if self.in_turn => out.push(Event::ToolStart {
+            Move::UseTool if self.in_execution => out.push(Event::ToolStart {
                 id: format!("tool-{}", self.number()),
                 name: "Bash".into(),
             }),
-            Move::Ask if self.in_turn => {
+            Move::Ask if self.in_execution => {
                 let id = format!("ask-{:03}", self.number());
                 self.asking.insert(id.clone());
                 out.push(Event::PermissionOpened {
@@ -167,7 +167,7 @@ impl Cli {
             Move::Work(running) if *running != self.working => {
                 self.working = *running;
                 let running = *running;
-                out.push(Event::NativeWorkChanged { running });
+                out.push(Event::BackgroundChanged { running });
             }
             Move::Mumble => out.push(Event::UnknownMessage {
                 kind: "new".into(),

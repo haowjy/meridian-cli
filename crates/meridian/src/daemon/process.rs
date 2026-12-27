@@ -24,7 +24,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 /// How long a worker has to show itself.
 const CONNECT_LIMIT: Duration = Duration::from_secs(30);
-/// How long it has to take a Stop or a close, and then to have closed.
+/// How long it has to take an interrupt or a close, and then to have closed.
 const TAKE_LIMIT: Duration = Duration::from_secs(10);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// A permission request nobody answers is declined while the conversation's cache is still warm.

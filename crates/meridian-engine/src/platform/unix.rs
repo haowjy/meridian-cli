@@ -332,7 +332,7 @@ impl Process {
         }))
     }
 
-    pub fn stop(&self) -> Result<(), EngineError> {
+    pub fn interrupt(&self) -> Result<(), EngineError> {
         os::signal(self.pid, self.started, libc::SIGINT)?;
         Ok(())
     }
@@ -488,7 +488,7 @@ pub fn cleanup(record: &AttemptRecord, timeout: Duration) -> io::Result<CleanupO
             reason: if contained {
                 BlockReason::CliWontExit
             } else {
-                BlockReason::PrimaryStillRunning
+                BlockReason::NativeTuiStillRunning
             },
         }));
     }
