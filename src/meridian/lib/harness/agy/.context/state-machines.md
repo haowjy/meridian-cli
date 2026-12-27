@@ -38,8 +38,8 @@ stateDiagram-v2
 - `PreInvocation` checks the child-result stamp outside the sandbox. It re-reads owed
   rows for its own conversation and delivers only finished results. It shares
   `spawn collect`'s byte budget and acknowledgement record, includes reports for
-  current launches as well as past ones, and splits reports across steps under
-  `agy`'s 48 KiB per-step limit with the `spawn ack` instruction in its own step. If a wait took the results
+  current launches as well as past ones, and splits reports into steps under the
+  40 KiB cap (`agy` truncates at 48 KiB) with the `spawn ack` instruction in its own step. If a wait took the results
   after the stamp, the hook no longer delivers them. A stale stamp can still wake
   the session in the time between the wait and the next poll. If the hook cannot read
   or record the delivery, it leaves the stamp for the next model call. The re-armed
