@@ -76,8 +76,8 @@ impl Home {
         self.run(&spawn(prompt, agent))
     }
 
-    /// Start an agent whose turn takes `hold`, and wait until it runs.
-    fn start_turn(&self, prompt: &str, hold: &str, agent: &[&str]) -> (String, ThreadState) {
+    /// Start an agent whose execution takes `hold`, and wait until it runs.
+    fn start_execution(&self, prompt: &str, hold: &str, agent: &[&str]) -> (String, ThreadState) {
         let handle = self.start(prompt, &[&["--hold-ms", hold], agent].concat());
         let state = self.wait_until(&handle, |state| !state.unfinished_text.is_empty());
         assert_eq!(state.status, Status::Running);
@@ -270,11 +270,11 @@ impl Attached {
 #[test]
 fn a_spawn_outlives_its_daemon_and_a_dead_worker_is_cleaned_up_after() {
     let home = Home::new();
-    let (handle, before) = home.start_turn("one", "3000", &[]);
+    let (handle, before) = home.start_execution("one", "3000", &[]);
     assert_eq!(handle, "p1");
     assert_eq!(home.run(&["daemon", "stop"]), "stopped");
     assert!(!is_free(&home.log(&handle)), "the worker died with it");
-    // This starts the next daemon, which reads the turn back from the log.
+    // This starts the next daemon, which reads the execution back from the log.
     let after = home.show(&handle);
     assert_eq!(after.status, Status::Running);
     assert_eq!(after.native_id, before.native_id);
@@ -285,12 +285,12 @@ fn a_spawn_outlives_its_daemon_and_a_dead_worker_is_cleaned_up_after() {
     assert_eq!(state.report, "echo: one");
     assert_eq!(state.exit_code, Some(0));
 
-    let (handle, _) = home.start_turn("two", "10000", &[]);
+    let (handle, _) = home.start_execution("two", "10000", &[]);
     assert_eq!(handle, "p2", "the new daemon counts on from the old one");
     kill(home.worker(&handle));
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Failed);
-    assert_eq!(state.reason.as_deref(), Some("interrupted"));
+    assert_eq!(state.reason.as_deref(), Some("process_exited"));
     assert_eq!(state.report, "");
     assert_eq!(
         state.unfinished_text, "echo: two",
@@ -307,7 +307,7 @@ fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon
     let mut late = Attached::new(&home, &handle);
     late.wait_for("/allow ask-1");
     home.kill_daemon();
-    // The request came in the middle of the turn, after text that is saved nowhere but in the log.
+    // The request came in the middle of the execution, after text that is saved nowhere but in the log.
     let state = home.show(&handle);
     assert_eq!(state.unfinished_text, "echo: one");
     assert_eq!(state.permissions.len(), 1);
@@ -325,7 +325,7 @@ fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon
 }
 
 #[test]
-fn wait_takes_nothing_and_stays_with_its_prompt() {
+fn wait_takes_nothing_and_stays_with_its_assignment() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "300"]);
     let wait = ["spawn", "wait", &handle, "--json"];
@@ -351,21 +351,21 @@ fn wait_takes_nothing_and_stays_with_its_prompt() {
         assert_eq!(done.report, report);
     }
 
-    let (handle, _) = home.start_turn("slow", "4000", &[]);
+    let (handle, _) = home.start_execution("slow", "4000", &[]);
     let output = home.output(&["spawn", "wait", &handle, "--timeout", "0", "--json"]);
     assert_eq!(output.status.code(), Some(3));
     let state = home.show(&handle);
     assert_eq!(state.status, Status::Running, "a timeout cancels nothing");
     let accepted = home.message(&handle, "more");
     assert!(accepted.joined);
-    assert_eq!(accepted.prompt, state.prompt);
+    assert_eq!(accepted.assignment, state.assignment);
     let ended = home.run(&["spawn", "wait", &handle]);
     assert_eq!(ended, "echo: slow + more", "one report covers both");
     let next = home.message(&handle, "again");
-    assert!(!next.joined && next.prompt != accepted.prompt);
+    assert!(!next.joined && next.assignment != accepted.assignment);
     let old = ClientRequest::Show {
         handle: handle.clone(),
-        prompt: Some(accepted.prompt),
+        assignment: Some(accepted.assignment),
     };
     match home.ask(Claim::Owner, None, old) {
         ClientResponse::Thread(state) => assert_eq!(state.report, ended),
@@ -379,7 +379,7 @@ fn starting_reads_open_threads_only_and_a_lost_index_is_built_again() {
     let home = Home::new();
     home.start("closed", &[]);
     home.end("p1");
-    let (running, _) = home.start_turn("open", "5000", &[]);
+    let (running, _) = home.start_execution("open", "5000", &[]);
     let journal = home.threads().join("p1/journal.jsonl");
     let whole = std::fs::read(&journal).unwrap();
     home.kill_daemon();
@@ -408,7 +408,7 @@ fn a_saved_report_needs_neither_the_index_nor_the_log() {
     home.start("finished", &[]);
     home.end("p1");
     for (handle, prompt) in [("p2", "killed"), ("p3", "recovered")] {
-        home.start_turn(prompt, "20000", &[]);
+        home.start_execution(prompt, "20000", &[]);
         kill(home.worker(handle));
         assert_eq!(home.end(handle).status, Status::Failed);
     }
@@ -532,11 +532,11 @@ fn an_older_worker_with_a_question_and_a_message_open_finishes_both_with_a_new_d
     assert_eq!(command["type"], "answer");
     assert_eq!(command["request_id"], "ask-1");
     write(serde_json::json!({"type": "permission.closed", "id": "ask-1", "decision": "allow"}));
-    write(serde_json::json!({"type": "turn.completed", "text": "one, allowed"}));
+    write(serde_json::json!({"type": "execution.completed", "text": "one, allowed"}));
     for (id, text) in [(&two, "the second"), (&three, "the third")] {
         write(serde_json::json!({"type": "message.sending", "id": id}));
-        write(serde_json::json!({"type": "turn.started", "message_ids": [id]}));
-        write(serde_json::json!({"type": "turn.completed", "text": text}));
+        write(serde_json::json!({"type": "execution.started", "message_ids": [id]}));
+        write(serde_json::json!({"type": "execution.completed", "text": text}));
     }
     drop(take);
     drop(receive);
@@ -623,7 +623,7 @@ fn a_repeated_request_does_nothing_more() {
 }
 
 #[test]
-fn a_cli_that_cannot_start_fails_the_prompt_and_returns_the_message() {
+fn a_cli_that_cannot_start_fails_the_assignment_and_returns_the_message() {
     let home = Home::new();
     let args = ["spawn", "--harness", "fake", "--prompt", "one"];
     let output = home.output(&[&args[..], &["--program", "no-such-program", "--json"]].concat());
@@ -639,7 +639,7 @@ fn a_cli_that_cannot_start_fails_the_prompt_and_returns_the_message() {
         last.event,
         LogEvent::Harness(HarnessEvent::HarnessExited { error: Some(_), .. })
     );
-    assert!(failed && !log.contains("turn."), "{log}");
+    assert!(failed && !log.contains("execution."), "{log}");
     let refusal = home.refusal(&["message", "p1", "again"]);
     assert!(refusal.contains("nothing to continue"), "{refusal}");
 }
@@ -663,19 +663,19 @@ fn a_message_that_may_have_been_read_is_never_ok_and_never_sent_again() {
 }
 
 #[test]
-fn a_stop_ends_the_reply_and_what_waits_runs_next() {
+fn an_interrupt_ends_the_reply_and_what_waits_runs_next() {
     let home = Home::new();
-    let (handle, _) = home.start_turn("one", "20000", &[]);
+    let (handle, _) = home.start_execution("one", "20000", &[]);
     home.run(&["message", &handle, "two", "--may-join=false"]);
     let mut attached = Attached::new(&home, &handle);
-    attached.type_line("/stop");
+    attached.type_line("/interrupt");
     attached.wait_for("echo: two");
-    attached.type_line("/stop");
+    attached.type_line("/interrupt");
     let (succeeded, seen) = attached.finish();
     assert!(!succeeded, "{seen}");
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Cancelled);
-    assert_eq!(state.reason.as_deref(), Some("stopped"));
+    assert_eq!(state.reason.as_deref(), Some("interrupted"));
     assert_eq!(
         home.message(&handle, "three").handle,
         handle,
@@ -684,9 +684,9 @@ fn a_stop_ends_the_reply_and_what_waits_runs_next() {
 }
 
 #[test]
-fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_a_turn() {
+fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_an_execution() {
     let home = Home::new();
-    let (handle, _) = home.start_turn("one", "20000", &[]);
+    let (handle, _) = home.start_execution("one", "20000", &[]);
     let worker = home.worker(&handle);
     home.kill_daemon();
     kill(worker);
@@ -697,7 +697,7 @@ fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_a_turn() {
     let events = [
         serde_json::json!({"type": "from.the.future", "outcome": "failed"}),
         serde_json::json!({"type": "stream", "text": " and more"}),
-        serde_json::json!({"type": "turn.completed", "text": ""}),
+        serde_json::json!({"type": "execution.completed", "text": ""}),
     ];
     for (line, event) in (written.lines().count() + 1..).zip(events) {
         let line = serde_json::json!({"line": line, "ts_ms": 0, "new": true, "event": event});
@@ -709,14 +709,14 @@ fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_a_turn() {
 }
 
 #[test]
-fn an_install_mid_turn_replaces_the_daemon_and_nothing_else() {
+fn an_install_mid_execution_replaces_the_daemon_and_nothing_else() {
     let mut home = Home::new();
     let installed = home.work.path().join("installed.exe");
     let next = home.work.path().join("next.exe");
     std::fs::copy(&home.program, &installed).unwrap();
     std::fs::copy(&home.program, &next).unwrap();
     home.program = installed.clone();
-    let (handle, before) = home.start_turn("one", "9000", &[]);
+    let (handle, before) = home.start_execution("one", "9000", &[]);
     let queued = home.run(&["message", &handle, "two", "--may-join=false", "--json"]);
     let queued: Accepted = serde_json::from_str(&queued).unwrap();
     let (worker, old) = (home.worker(&handle), home.daemon());
@@ -737,7 +737,7 @@ fn an_install_mid_turn_replaces_the_daemon_and_nothing_else() {
     assert_eq!(home.worker(&handle), worker);
     let log = std::fs::read_to_string(home.log(&handle)).unwrap();
     assert!(log.contains("echo: one + three"), "{log}");
-    for id in [&queued.prompt, &queued.message, &joined.message] {
+    for id in [&queued.assignment, &queued.message, &joined.message] {
         let sending = format!("{{\"type\":\"message.sending\",\"id\":\"{id}\"}}");
         assert_eq!(log.matches(&sending).count(), 1, "{log}");
     }
@@ -746,7 +746,7 @@ fn an_install_mid_turn_replaces_the_daemon_and_nothing_else() {
 #[test]
 fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
     let home = Home::new();
-    let (handle, _) = home.start_turn("one", "20000", &[]);
+    let (handle, _) = home.start_execution("one", "20000", &[]);
     let worker = home.worker(&handle);
     home.kill_daemon();
     kill(worker);
@@ -756,7 +756,7 @@ fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
     }
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Failed);
-    assert_eq!(state.reason.as_deref(), Some("interrupted"));
+    assert_eq!(state.reason.as_deref(), Some("process_exited"));
     assert_eq!(state.unfinished_text, "echo: one");
     let again = ["spawn", "--continue", &handle, "--prompt", "two"];
     let report = home.run(&[&again[..], &["--arg", "--none"]].concat());
@@ -970,7 +970,7 @@ mod unix {
     }
 
     #[test]
-    fn a_prompt_whose_end_could_not_be_written_ends_once_it_can_be() {
+    fn an_assignment_whose_end_could_not_be_written_ends_once_it_can_be() {
         let home = Home::new();
         let child = nested("two", "--arg --hold-ms --arg 2000");
         home.start("one", &["--run", &child]);
@@ -1092,7 +1092,7 @@ mod unix {
     }
 
     #[test]
-    fn a_prompt_waits_for_its_spawns_until_it_is_told_to_finish() {
+    fn an_assignment_waits_for_its_spawns_until_it_is_told_to_finish() {
         let home = Home::new();
         let child = nested("two", "--arg --hold-ms --arg 20000");
         home.start("one", &["--run", &child]);
@@ -1117,7 +1117,7 @@ mod unix {
     #[test]
     fn what_a_killed_cli_left_running_is_named_to_the_person_and_the_agent() {
         let home = Home::new();
-        let (handle, state) = home.start_turn("one", "20000", &["--leave-tool"]);
+        let (handle, state) = home.start_execution("one", "20000", &["--leave-tool"]);
         kill(cli(&state));
         let state = home.end(&handle);
         assert_eq!(state.status, Status::Failed);
@@ -1182,7 +1182,7 @@ mod unix {
         let state = home.wait_until(&handle, long);
         assert_eq!(state.status, Status::Running);
         assert!(state.unfinished_text.contains("[Cut here."));
-        // It gets the end of the turn as well, which has all of the text once more.
+        // It gets the end of the execution as well, which has all of the text once more.
         let (succeeded, seen) = Attached::new(&home, &handle).finish();
         assert!(succeeded && seen.contains("aaaa"), "{} bytes", seen.len());
 

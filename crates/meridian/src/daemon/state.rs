@@ -4,7 +4,7 @@
 use crate::limits::Limits;
 use crate::wire::{CommandKind, LeftoverProcess, Permission, Status, Undelivered, WorkerCommand};
 use meridian_engine::adapter::HarnessKind;
-use meridian_engine::core::TurnText;
+use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -78,25 +78,25 @@ pub enum Fact {
     /// From here on a CLI may be running.
     #[serde(rename = "cli.authorized")]
     CliAuthorized { build: String },
-    /// The next command. It joins the open prompt or opens one.
+    /// The next command. It joins the open assignment or opens one.
     #[serde(rename = "message.accepted")]
     Message(Message),
     /// The next command, when it isn't a message.
     #[serde(rename = "command")]
     Command { command: CommandKind },
-    /// Copied from the log. Of a turn's text it keeps none: that is in the answer.
+    /// Copied from the log. Of an execution's text it keeps none: that is in the answer.
     #[serde(rename = "log")]
     Log { event: HarnessEvent },
     #[serde(rename = "answer.saved")]
     Answer(Answer),
-    /// Stopped between turns.
-    #[serde(rename = "prompt.stopped")]
-    PromptStopped,
-    /// `spawn done`: nothing but its own messages keeps the prompt open.
-    #[serde(rename = "prompt.waived")]
-    PromptWaived,
-    #[serde(rename = "prompt.ended")]
-    PromptEnded {
+    /// Interrupted between executions.
+    #[serde(rename = "assignment.interrupted")]
+    AssignmentInterrupted,
+    /// `spawn done`: nothing but its own messages keeps the assignment open.
+    #[serde(rename = "assignment.waived")]
+    AssignmentWaived,
+    #[serde(rename = "assignment.ended")]
+    AssignmentEnded {
         outcome: Outcome,
         reason: Option<String>,
         /// Spawns it had started that still ran.
@@ -143,7 +143,7 @@ pub struct Message {
     #[serde(skip)]
     pub state: MessageState,
     #[serde(skip)]
-    stop_asked: bool,
+    interrupt_asked: bool,
 }
 
 impl Message {
@@ -163,7 +163,7 @@ impl Message {
             notice,
             may_join,
             state: MessageState::Waiting,
-            stop_asked: false,
+            interrupt_asked: false,
         }
     }
 }
@@ -172,11 +172,11 @@ impl Message {
 pub enum MessageState {
     #[default]
     Waiting,
-    /// It is being given to the CLI, or was, and no turn is known to carry it.
+    /// It is being given to the CLI, or was, and no execution is known to carry it.
     Sending,
-    InTurn,
+    InExecution,
     Answered,
-    Stopped,
+    Interrupted,
     Failed(String),
     Unknown,
     NotSent,
@@ -184,16 +184,16 @@ pub enum MessageState {
 
 impl MessageState {
     fn is_settled(&self) -> bool {
-        !matches!(self, Self::Waiting | Self::Sending | Self::InTurn)
+        !matches!(self, Self::Waiting | Self::Sending | Self::InExecution)
     }
 }
 
-/// The saved text of one turn.
+/// The saved text of one execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Answer {
     /// In the thread's `answers/`.
     pub file: String,
-    /// What it answers. None in a turn the CLI started by itself.
+    /// What it answers. None in an execution the CLI started by itself.
     pub message_ids: Vec<String>,
     pub unfinished: bool,
     /// The agent did something since its last answer, beyond writing this one.
@@ -201,14 +201,14 @@ pub struct Answer {
 }
 
 #[derive(Debug)]
-pub struct Prompt {
+pub struct Assignment {
     /// The message that opened it.
     pub id: String,
     pub messages: Vec<Message>,
     pub answers: Vec<Answer>,
     pub waived: bool,
-    stopped: bool,
-    /// A turn the CLI started by itself failed.
+    interrupted: bool,
+    /// An execution the CLI started by itself failed.
     failure: Option<String>,
     /// Permission requests that were declined.
     pub declined: Vec<String>,
@@ -217,11 +217,11 @@ pub struct Prompt {
 }
 
 #[derive(Debug)]
-pub struct Turn {
+pub struct Execution {
     /// The text is always read again from here: a line in its middle, such as a permission request,
     /// moves the journal's position past text that isn't saved yet.
     pub started: Position,
-    pub said: TurnText,
+    pub said: ExecutionText,
 }
 
 #[derive(Debug)]
@@ -239,7 +239,7 @@ pub struct State {
     pub created_ms: u64,
     pub updated_ms: u64,
     pub native_id: Option<String>,
-    pub prompts: Vec<Prompt>,
+    pub assignments: Vec<Assignment>,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -260,11 +260,11 @@ pub struct ProcessState {
     pub exit: Option<Exit>,
     /// How far its log was read.
     pub read: Position,
-    pub turn: Option<Turn>,
-    pub turns: u32,
+    pub execution: Option<Execution>,
+    pub executions: u32,
     pub worked: bool,
-    /// Until the turn that answers it has ended.
-    pub native_work: bool,
+    /// Until the execution that answers it has ended.
+    pub background: bool,
     pub permissions: Vec<Permission>,
     commands: BTreeMap<u64, CommandKind>,
     last_seq: u64,
@@ -332,14 +332,16 @@ impl State {
                 let may_join = message.may_join;
                 let command = CommandKind::Message { text, may_join };
                 self.process.commands.insert(self.process.last_seq, command);
-                match self.prompts.last_mut() {
-                    Some(prompt) if prompt.outcome.is_none() => prompt.messages.push(message),
-                    _ => self.prompts.push(Prompt {
+                match self.assignments.last_mut() {
+                    Some(assignment) if assignment.outcome.is_none() => {
+                        assignment.messages.push(message)
+                    }
+                    _ => self.assignments.push(Assignment {
                         id: message.id.clone(),
                         messages: vec![message],
                         answers: Vec::new(),
                         waived: false,
-                        stopped: false,
+                        interrupted: false,
                         failure: None,
                         declined: Vec::new(),
                         outcome: None,
@@ -350,11 +352,11 @@ impl State {
             Fact::Command { command } => {
                 self.process.last_seq += 1;
                 match &command {
-                    CommandKind::Stop {
+                    CommandKind::Interrupt {
                         target_message_id: Some(id),
                     } => {
                         if let Some(message) = self.message(id) {
-                            message.stop_asked = true;
+                            message.interrupt_asked = true;
                         }
                     }
                     CommandKind::Answer {
@@ -369,19 +371,23 @@ impl State {
             Fact::Log { event } => self.see(event, ts_ms),
             Fact::Answer(answer) => {
                 self.process.worked = false;
-                if let Some(prompt) = self.prompts.last_mut() {
-                    prompt.answers.push(answer);
+                if let Some(assignment) = self.assignments.last_mut() {
+                    assignment.answers.push(answer);
                 }
             }
-            Fact::PromptStopped => self.on_open_prompt(|prompt| prompt.stopped = true),
-            Fact::PromptWaived => self.on_open_prompt(|prompt| prompt.waived = true),
-            Fact::PromptEnded {
+            Fact::AssignmentInterrupted => {
+                self.on_open_assignment(|assignment| assignment.interrupted = true)
+            }
+            Fact::AssignmentWaived => {
+                self.on_open_assignment(|assignment| assignment.waived = true)
+            }
+            Fact::AssignmentEnded {
                 outcome,
                 reason,
                 running,
-            } => self.on_open_prompt(|prompt| {
-                prompt.outcome = Some((outcome, reason));
-                prompt.running = running;
+            } => self.on_open_assignment(|assignment| {
+                assignment.outcome = Some((outcome, reason));
+                assignment.running = running;
             }),
             Fact::ProcessEnded(end) => {
                 self.settle();
@@ -396,21 +402,21 @@ impl State {
 
     /// Take in an event of the log.
     pub fn see(&mut self, event: HarnessEvent, ts_ms: u64) {
-        if let Some(turn) = &mut self.process.turn {
-            turn.said.take_in(&event);
+        if let Some(execution) = &mut self.process.execution {
+            execution.said.take_in(&event);
         }
         match event {
             HarnessEvent::NativeBound { native_id } => self.native_id = Some(native_id),
-            HarnessEvent::TurnStarted { message_ids } => {
-                self.process.turns += 1;
-                self.process.turn = Some(Turn {
+            HarnessEvent::ExecutionStarted { message_ids } => {
+                self.process.executions += 1;
+                self.process.execution = Some(Execution {
                     started: self.process.read,
-                    said: TurnText::default(),
+                    said: ExecutionText::default(),
                 });
-                self.set(&message_ids, &MessageState::InTurn);
+                self.set(&message_ids, &MessageState::InExecution);
             }
-            HarnessEvent::TurnJoined { message_ids } => {
-                self.set(&message_ids, &MessageState::InTurn)
+            HarnessEvent::ExecutionJoined { message_ids } => {
+                self.set(&message_ids, &MessageState::InExecution)
             }
             HarnessEvent::MessageSending { id } => self.set(&[id], &MessageState::Sending),
             HarnessEvent::MessageRefused { id } => self.set(&[id], &MessageState::Waiting),
@@ -420,14 +426,14 @@ impl State {
             HarnessEvent::MessageUnknown { id } => self.set(&[id], &MessageState::Unknown),
             HarnessEvent::MessageWithdrawn { id } => {
                 if let Some(message) = self.message(&id) {
-                    message.state = match message.stop_asked {
-                        true => MessageState::Stopped,
+                    message.state = match message.interrupt_asked {
+                        true => MessageState::Interrupted,
                         false => MessageState::NotSent,
                     };
                 }
             }
             HarnessEvent::ToolStart { .. } => self.process.worked = true,
-            HarnessEvent::NativeWorkChanged { running } => self.process.native_work = running,
+            HarnessEvent::BackgroundChanged { running } => self.process.background = running,
             HarnessEvent::PermissionOpened { id, tool, detail } => {
                 self.process.permissions.push(Permission {
                     id,
@@ -439,17 +445,19 @@ impl State {
             HarnessEvent::PermissionClosed { id, .. } => {
                 self.process.permissions.retain(|it| it.id != id)
             }
-            HarnessEvent::TurnCompleted { .. } => self.end_turn(&MessageState::Answered),
-            HarnessEvent::TurnCancelled { .. } => self.end_turn(&MessageState::Stopped),
-            HarnessEvent::TurnError { reason, detail, .. } => {
+            HarnessEvent::ExecutionCompleted { .. } => self.end_execution(&MessageState::Answered),
+            HarnessEvent::ExecutionCancelled { .. } => {
+                self.end_execution(&MessageState::Interrupted)
+            }
+            HarnessEvent::ExecutionError { reason, detail, .. } => {
                 let reason = match detail {
                     Some(detail) => format!("{reason}: {detail}"),
                     None => reason,
                 };
-                if self.process.turn.is_some() && self.carried().is_empty() {
-                    self.on_open_prompt(|prompt| prompt.failure = Some(reason.clone()));
+                if self.process.execution.is_some() && self.carried().is_empty() {
+                    self.on_open_assignment(|assignment| assignment.failure = Some(reason.clone()));
                 }
-                self.end_turn(&MessageState::Failed(reason));
+                self.end_execution(&MessageState::Failed(reason));
             }
             HarnessEvent::HarnessExited {
                 code,
@@ -471,18 +479,18 @@ impl State {
         }
     }
 
-    fn end_turn(&mut self, state: &MessageState) {
+    fn end_execution(&mut self, state: &MessageState) {
         let carried = self.carried();
         self.set(&carried, state);
-        self.process.turn = None;
+        self.process.execution = None;
         self.process.permissions.clear();
     }
 
     /// The process is gone, so what hasn't settled never will.
     fn settle(&mut self) {
-        self.end_turn(&MessageState::Failed("interrupted".to_owned()));
-        self.on_open_prompt(|prompt| {
-            for message in &mut prompt.messages {
+        self.end_execution(&MessageState::Failed("process_exited".to_owned()));
+        self.on_open_assignment(|assignment| {
+            for message in &mut assignment.messages {
                 message.state = match message.state {
                     MessageState::Sending => MessageState::Unknown,
                     MessageState::Waiting => MessageState::NotSent,
@@ -500,21 +508,21 @@ impl State {
         if !allow {
             let why = message.map_or(String::new(), |message| format!(" ({message})"));
             let declined = format!("{}{why}", permission.tool);
-            self.on_open_prompt(|prompt| prompt.declined.push(declined));
+            self.on_open_assignment(|assignment| assignment.declined.push(declined));
         }
     }
 
-    pub fn open_prompt(&self) -> Option<&Prompt> {
-        self.prompts.last().filter(|it| it.outcome.is_none())
+    pub fn open_assignment(&self) -> Option<&Assignment> {
+        self.assignments.last().filter(|it| it.outcome.is_none())
     }
 
-    fn on_open_prompt(&mut self, change: impl FnOnce(&mut Prompt)) {
-        let last = self.prompts.last_mut();
+    fn on_open_assignment(&mut self, change: impl FnOnce(&mut Assignment)) {
+        let last = self.assignments.last_mut();
         last.filter(|it| it.outcome.is_none()).map(change);
     }
 
     fn message(&mut self, id: &str) -> Option<&mut Message> {
-        let messages = &mut self.prompts.last_mut()?.messages;
+        let messages = &mut self.assignments.last_mut()?.messages;
         messages.iter_mut().find(|message| message.id == id)
     }
 
@@ -526,40 +534,40 @@ impl State {
         }
     }
 
-    /// The messages in the running turn.
+    /// The messages in the running execution.
     pub fn carried(&self) -> Vec<String> {
         let messages = self
-            .open_prompt()
-            .map_or(&[][..], |prompt| &prompt.messages);
+            .open_assignment()
+            .map_or(&[][..], |assignment| &assignment.messages);
         let carried = messages
             .iter()
-            .filter(|it| it.state == MessageState::InTurn);
+            .filter(|it| it.state == MessageState::InExecution);
         carried.map(|message| message.id.clone()).collect()
     }
 
-    /// What a Stop ends: the running turn, or else the next message. `None` between turns.
-    pub fn stop_target(&self) -> Option<CommandKind> {
-        let messages = &self.open_prompt()?.messages;
-        let target = match &self.process.turn {
+    /// What an interrupt ends: the running execution, or else the next message. `None` between executions.
+    pub fn interrupt_target(&self) -> Option<CommandKind> {
+        let messages = &self.open_assignment()?.messages;
+        let target = match &self.process.execution {
             Some(_) => self.carried().into_iter().next(),
             None => {
                 let next = messages.iter().find(|it| !it.state.is_settled());
                 Some(next?.id.clone())
             }
         };
-        Some(CommandKind::Stop {
+        Some(CommandKind::Interrupt {
             target_message_id: target,
         })
     }
 
     /// Whether its CLI is to end: it has nothing left to do, or was cancelled.
     pub fn is_closing(&self) -> bool {
-        self.process.cancelling || self.open_prompt().is_none()
+        self.process.cancelling || self.open_assignment().is_none()
     }
 
     /// Whether anything about it may still change by itself.
     pub fn is_open(&self) -> bool {
-        self.process.ended.is_none() || self.open_prompt().is_some() || self.cancel.is_some()
+        self.process.ended.is_none() || self.open_assignment().is_some() || self.cancel.is_some()
     }
 
     fn command_id(&self, seq: u64) -> String {
@@ -571,9 +579,9 @@ impl State {
         self.command_id(self.process.last_seq + 1)
     }
 
-    /// The threads the prompt's report goes to.
-    pub fn owed_to(prompt: &Prompt) -> impl Iterator<Item = &str> {
-        let owed = prompt.messages.iter().filter(|message| message.owed);
+    /// The threads the assignment's report goes to.
+    pub fn owed_to(assignment: &Assignment) -> impl Iterator<Item = &str> {
+        let owed = assignment.messages.iter().filter(|message| message.owed);
         owed.map(|message| message.from.as_str())
     }
 
@@ -592,36 +600,36 @@ impl State {
         (seq > sent).then_some(WorkerCommand { id, seq, kind })
     }
 
-    /// The Stop or close that the worker should be quick to take.
+    /// The interrupt or close that the worker should be quick to take.
     pub fn urgent(&self) -> Option<u64> {
         if self.is_closing() {
             let close = self.process.last_seq + 1;
             return (self.process.read.taken < close).then_some(close);
         }
-        let is_stop = |kind: &CommandKind| matches!(kind, CommandKind::Stop { .. });
+        let is_interrupt = |kind: &CommandKind| matches!(kind, CommandKind::Interrupt { .. });
         let mut commands = self.process.commands.iter();
         commands
-            .find(|(_, kind)| is_stop(kind))
+            .find(|(_, kind)| is_interrupt(kind))
             .map(|(seq, _)| *seq)
     }
 
-    /// How the open prompt ends now, if it does. `holding` are the spawns whose reports it waits for.
+    /// How the open assignment ends now, if it does. `holding` are the spawns whose reports it waits for.
     pub fn ending(&self, holding: &[String]) -> Option<(Outcome, Option<String>)> {
-        let prompt = self.open_prompt()?;
+        let assignment = self.open_assignment()?;
         // What a cancelled CLI still finished belongs in the report, so its log is read out first.
         // One that exited has a cause of death, known once it is cleaned up after.
         let ending = self.process.cancelling || self.process.exit.is_some();
         if ending && self.process.ended.is_none() {
             return None;
         }
-        let is = |wanted: fn(&Message) -> bool| prompt.messages.iter().any(wanted);
+        let is = |wanted: fn(&Message) -> bool| assignment.messages.iter().any(wanted);
         let answered = is(|it| it.state == MessageState::Answered);
-        let stopped = prompt.stopped || is(|it| it.state == MessageState::Stopped);
-        let stop_counts = prompt.stopped
-            || is(|it| it.state == MessageState::Stopped && it.owed)
-            || (stopped && !answered);
-        let mut problems: Vec<String> = prompt.failure.iter().cloned().collect();
-        for message in &prompt.messages {
+        let interrupted = assignment.interrupted || is(|it| it.state == MessageState::Interrupted);
+        let interrupt_counts = assignment.interrupted
+            || is(|it| it.state == MessageState::Interrupted && it.owed)
+            || (interrupted && !answered);
+        let mut problems: Vec<String> = assignment.failure.iter().cloned().collect();
+        for message in &assignment.messages {
             let problem = match &message.state {
                 MessageState::Failed(reason) => reason.clone(),
                 MessageState::Unknown => "nobody can tell if it read a message".to_owned(),
@@ -632,32 +640,32 @@ impl State {
                 problems.push(problem);
             }
         }
-        let held = !prompt.waived && (self.process.native_work || !holding.is_empty());
+        let held = !assignment.waived && (self.process.background || !holding.is_empty());
         if let Some(end) = &self.process.ended {
             if end.cancelled {
                 return Some((Outcome::Cancelled, Some("cancelled".to_owned())));
             }
-            if held && problems.is_empty() && !stopped {
+            if held && problems.is_empty() && !interrupted {
                 let mut waited: Vec<&str> = holding.iter().map(String::as_str).collect();
-                if self.process.native_work {
+                if self.process.background {
                     waited.push("a command of its own");
                 }
                 problems.push(format!("it was waiting for {}", waited.join(", ")));
             }
             if !problems.is_empty() {
                 // Said by the cause already.
-                problems.retain(|problem| problem != "interrupted");
+                problems.retain(|problem| problem != "process_exited");
                 problems.insert(0, self.cause_of_death());
             }
         } else {
-            let settled = prompt.messages.iter().all(|it| it.state.is_settled());
-            let ends_early = !problems.is_empty() || stopped;
-            if self.process.turn.is_some() || !settled || (held && !ends_early) {
+            let settled = assignment.messages.iter().all(|it| it.state.is_settled());
+            let ends_early = !problems.is_empty() || interrupted;
+            if self.process.execution.is_some() || !settled || (held && !ends_early) {
                 return None;
             }
         }
-        if stop_counts {
-            problems.insert(0, "stopped".to_owned());
+        if interrupt_counts {
+            problems.insert(0, "interrupted".to_owned());
             return Some((Outcome::Cancelled, Some(problems.join("; "))));
         }
         if problems.is_empty() {
@@ -677,30 +685,30 @@ impl State {
             return error;
         }
         match exit.map_or((None, None), |exit| (exit.signal, exit.code)) {
-            (Some(9), _) => "interrupted: the CLI was killed (signal 9). When nobody did that, the machine often ran out of memory".to_owned(),
-            (Some(signal), _) => format!("interrupted: signal {signal} ended the CLI"),
-            (None, Some(code)) => format!("interrupted: the CLI exited with code {code}"),
-            (None, None) => "interrupted".to_owned(),
+            (Some(9), _) => "process_exited: the CLI was killed (signal 9). When nobody did that, the machine often ran out of memory".to_owned(),
+            (Some(signal), _) => format!("process_exited: signal {signal} ended the CLI"),
+            (None, Some(code)) => format!("process_exited: the CLI exited with code {code}"),
+            (None, None) => "process_exited".to_owned(),
         }
     }
 
-    pub fn status(&self, prompt: &Prompt) -> Status {
-        match prompt.outcome {
+    pub fn status(&self, assignment: &Assignment) -> Status {
+        match assignment.outcome {
             // Its own CLI may be gone, and one below it not yet.
             _ if self.cancel.is_some() => Status::Cancelling,
             Some((Outcome::Ok, _)) => Status::Ok,
             Some((Outcome::Failed, _)) => Status::Failed,
             Some((Outcome::Cancelled, _)) => Status::Cancelled,
             None if self.process.cancelling => Status::Cancelling,
-            None if self.process.turn.is_some() => Status::Running,
-            None if prompt.messages.iter().all(|it| it.state.is_settled()) => Status::Waiting,
+            None if self.process.execution.is_some() => Status::Running,
+            None if assignment.messages.iter().all(|it| it.state.is_settled()) => Status::Waiting,
             None => Status::Starting,
         }
     }
 
-    pub fn undelivered(prompt: &Prompt) -> Vec<Undelivered> {
+    pub fn undelivered(assignment: &Assignment) -> Vec<Undelivered> {
         let mut undelivered = Vec::new();
-        for message in &prompt.messages {
+        for message in &assignment.messages {
             if matches!(message.state, MessageState::Unknown | MessageState::NotSent) {
                 undelivered.push(Undelivered {
                     message: message.id.clone(),

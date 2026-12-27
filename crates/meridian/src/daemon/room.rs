@@ -11,7 +11,7 @@ impl Room {
     pub const REPLY: usize = 1 << 20;
     /// For one line of a log.
     pub const LINE: usize = 2 << 20;
-    /// For what an agent is told of its own cut-off turn.
+    /// For what an agent is told of its own cut-off execution.
     pub const NOTICE: usize = 64 << 10;
 
     pub fn new(bytes: usize) -> Self {

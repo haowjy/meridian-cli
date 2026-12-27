@@ -31,7 +31,7 @@ enum Op {
         may_join: bool,
         owed: bool,
     },
-    Stop,
+    Interrupt,
     Answer {
         allow: bool,
     },
@@ -58,7 +58,7 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
         2 => any::<bool>().prop_map(|owed| Op::Start { owed }),
         3 => Just(Op::Authorize),
         5 => any::<(bool, bool)>().prop_map(|(may_join, owed)| Op::Message { may_join, owed }),
-        2 => Just(Op::Stop),
+        2 => Just(Op::Interrupt),
         2 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::Waive),
         1 => Just(Op::Cancel),
@@ -150,7 +150,7 @@ impl World {
         match op {
             Op::Start { owed } => {
                 let state = &self.state;
-                if self.runs() || state.open_prompt().is_some() || state.cancel.is_some() {
+                if self.runs() || state.open_assignment().is_some() || state.cancel.is_some() {
                     return;
                 }
                 let proc_num = state.process.proc_num + 1;
@@ -182,11 +182,11 @@ impl World {
                     self.record(vec![message]);
                 }
             }
-            Op::Stop => {
+            Op::Interrupt => {
                 if !self.state.is_closing() {
-                    let command = self.state.stop_target();
-                    let stop = command.map(|command| Fact::Command { command });
-                    self.record(vec![stop.unwrap_or(Fact::PromptStopped)]);
+                    let command = self.state.interrupt_target();
+                    let interrupt = command.map(|command| Fact::Command { command });
+                    self.record(vec![interrupt.unwrap_or(Fact::AssignmentInterrupted)]);
                 }
             }
             Op::Answer { allow } => {
@@ -203,8 +203,8 @@ impl World {
                 self.record(vec![Fact::Command { command }]);
             }
             Op::Waive => {
-                if self.state.open_prompt().is_some() {
-                    self.record(vec![Fact::PromptWaived]);
+                if self.state.open_assignment().is_some() {
+                    self.record(vec![Fact::AssignmentWaived]);
                 }
             }
             Op::Cancel => {
@@ -240,7 +240,7 @@ impl World {
             Op::FollowUp { holding } => {
                 let running = Vec::from_iter(holding.then(|| "t2".to_owned()));
                 if let Some((outcome, reason)) = self.state.ending(&running) {
-                    self.record(vec![Fact::PromptEnded {
+                    self.record(vec![Fact::AssignmentEnded {
                         outcome,
                         reason,
                         running,
@@ -279,8 +279,8 @@ impl World {
                 allow,
                 message,
             } => Input::Answer { id, allow, message },
-            CommandKind::Stop { target_message_id } => Input::Stop {
-                stop_id: id,
+            CommandKind::Interrupt { target_message_id } => Input::Interrupt {
+                interrupt_id: id,
                 target_message_id,
             },
             CommandKind::Close if self.core.process == ProcessState::Starting => {
@@ -387,24 +387,24 @@ impl World {
         let process = &state.process;
         prop_assert_eq!(
             state.is_closing(),
-            process.cancelling || state.open_prompt().is_none()
+            process.cancelling || state.open_assignment().is_none()
         );
-        for prompt in &state.prompts {
+        for assignment in &state.assignments {
             if state.cancel.is_some() {
-                prop_assert_eq!(state.status(prompt), Status::Cancelling);
+                prop_assert_eq!(state.status(assignment), Status::Cancelling);
             }
         }
         if process.ended.is_some() {
-            prop_assert!(process.turn.is_none() && process.permissions.is_empty());
+            prop_assert!(process.execution.is_none() && process.permissions.is_empty());
             prop_assert!(!process.cancelling);
         }
-        let Some(prompt) = state.open_prompt() else {
+        let Some(assignment) = state.open_assignment() else {
             return Ok(());
         };
-        let unsettled = prompt.messages.iter().any(|it| {
+        let unsettled = assignment.messages.iter().any(|it| {
             matches!(
                 it.state,
-                MessageState::Waiting | MessageState::Sending | MessageState::InTurn
+                MessageState::Waiting | MessageState::Sending | MessageState::InExecution
             )
         });
         for holding in [vec![], vec!["t2".to_owned()]] {
@@ -417,12 +417,12 @@ impl World {
                 prop_assert!(ending.is_none());
             }
             if let Some((outcome, _)) = ending {
-                prop_assert!(process.turn.is_none() && !unsettled);
-                let held = !prompt.waived && (process.native_work || !holding.is_empty());
-                // A Stop ends one that still waits, even when all it stopped was a note.
-                let stopped = prompt.messages.iter();
-                let stopped = stopped.filter(|it| it.state == MessageState::Stopped);
-                prop_assert!(!held || outcome != Outcome::Ok || stopped.count() > 0);
+                prop_assert!(process.execution.is_none() && !unsettled);
+                let held = !assignment.waived && (process.background || !holding.is_empty());
+                // An interrupt ends one that still waits, even when all it interrupted was a note.
+                let interrupted = assignment.messages.iter();
+                let interrupted = interrupted.filter(|it| it.state == MessageState::Interrupted);
+                prop_assert!(!held || outcome != Outcome::Ok || interrupted.count() > 0);
             }
         }
         Ok(())
@@ -431,7 +431,10 @@ impl World {
     /// Once it has read all of the log, the daemon knows what the worker does.
     fn check_lockstep(&self) -> Result<(), TestCaseError> {
         let (state, core) = (&self.state, &self.core);
-        let known = state.prompts.iter().flat_map(|prompt| &prompt.messages);
+        let known = state
+            .assignments
+            .iter()
+            .flat_map(|assignment| &assignment.messages);
         let mut told = 0;
         for message in known {
             let Some(entry) = core.message(&message.id) else {
@@ -443,34 +446,37 @@ impl World {
             let same = match entry.state {
                 Told::Waiting => message.state == MessageState::Waiting,
                 Told::Sending => message.state == MessageState::Sending,
-                Told::Started => message.state == MessageState::InTurn,
+                Told::Started => message.state == MessageState::InExecution,
                 Told::Unknown => message.state == MessageState::Unknown,
                 Told::Failed => matches!(message.state, MessageState::Failed(_)),
                 Told::Withdrawn => {
-                    matches!(message.state, MessageState::Stopped | MessageState::NotSent)
+                    matches!(
+                        message.state,
+                        MessageState::Interrupted | MessageState::NotSent
+                    )
                 }
                 Told::Ended => matches!(
                     message.state,
-                    MessageState::Answered | MessageState::Stopped | MessageState::Failed(_)
+                    MessageState::Answered | MessageState::Interrupted | MessageState::Failed(_)
                 ),
             };
             prop_assert!(same, "{:?} is {:?}", entry, message.state);
         }
         prop_assert_eq!(told, core.messages.len());
         // In the order they were sent there, and joined it here.
-        let turn = core.turn.as_ref();
+        let execution = core.execution.as_ref();
         let carried = BTreeSet::from_iter(state.carried());
-        let members = turn.map_or(&[][..], |turn| &turn.message_ids);
+        let members = execution.map_or(&[][..], |execution| &execution.message_ids);
         prop_assert_eq!(carried, BTreeSet::from_iter(members.iter().cloned()));
-        prop_assert_eq!(state.process.turn.is_some(), turn.is_some());
+        prop_assert_eq!(state.process.execution.is_some(), execution.is_some());
         let asks: BTreeSet<_> = permissions(state).collect();
         let open = core.permissions.difference(&self.answered);
         prop_assert_eq!(asks, open.cloned().collect::<BTreeSet<_>>());
         let exited = core.process == ProcessState::None;
         prop_assert_eq!(state.process.exit.is_some(), exited);
-        // The core's is over with its CLI. The daemon keeps it: the prompt was waiting for that work.
+        // The core's is over with its CLI. The daemon keeps it: the assignment was waiting for that work.
         if !exited {
-            prop_assert_eq!(state.process.native_work, core.native_work_running);
+            prop_assert_eq!(state.process.background, core.background_running);
         }
         Ok(())
     }
@@ -544,24 +550,24 @@ fn permissions(state: &State) -> impl Iterator<Item = String> {
 
 /// All that the daemon would say and do.
 fn view(state: &State, sent: u64) -> String {
-    let prompts = state.prompts.iter().map(|prompt| {
-        let messages = prompt.messages.iter().map(|it| (&it.id, &it.state));
+    let assignments = state.assignments.iter().map(|assignment| {
+        let messages = assignment.messages.iter().map(|it| (&it.id, &it.state));
         (
-            state.status(prompt),
+            state.status(assignment),
             messages.collect::<Vec<_>>(),
-            State::undelivered(prompt),
-            (&prompt.declined, &prompt.outcome, prompt.waived),
+            State::undelivered(assignment),
+            (&assignment.declined, &assignment.outcome, assignment.waived),
         )
     });
     format!(
         "{:#?}",
         (
-            prompts.collect::<Vec<_>>(),
+            assignments.collect::<Vec<_>>(),
             [state.ending(&[]), state.ending(&["t2".to_owned()])],
             [state.next_command(0), state.next_command(sent)],
-            (state.urgent(), state.stop_target(), state.carried()),
+            (state.urgent(), state.interrupt_target(), state.carried()),
             (state.is_closing(), state.is_open(), last_seq(state)),
-            (state.process.read, state.process.native_work),
+            (state.process.read, state.process.background),
             permissions(state).collect::<Vec<_>>(),
         )
     )

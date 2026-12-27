@@ -36,10 +36,10 @@ impl HarnessKind {
 pub struct HarnessCapabilities {
     pub can_resume: bool,
     pub can_fork: bool,
-    pub can_join_mid_turn: bool,
+    pub can_join_mid_execution: bool,
     pub can_interrupt: bool,
     pub supports_permissions: bool,
-    /// Whether a prompt's report is checked against the request once, before it ends.
+    /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
     /// Absent where nothing says how long the CLI's cache lives.
     pub default_cache_lifetime_secs: Option<u64>,
@@ -127,7 +127,7 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
         HarnessKind::Fake => HarnessCapabilities {
             can_resume: true,
             can_fork: false,
-            can_join_mid_turn: true,
+            can_join_mid_execution: true,
             can_interrupt: true,
             supports_permissions: true,
             closing_check: false,
@@ -196,19 +196,19 @@ pub struct AdapterStep {
     pub lines_to_write: Vec<String>,
     pub events: Vec<HarnessEvent>,
     /// The CLI took no notice of its own protocol, or has none for this: signal it.
-    pub request_signal_stop: bool,
+    pub request_signal_interrupt: bool,
 }
 
 pub trait StdioAdapter: Send {
     fn capabilities(&self) -> HarnessCapabilities;
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep;
-    /// `join_active` puts it into the turn that is running.
+    /// `join_active` puts it into the execution that is running.
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep;
     /// Nothing, when the request is no longer open.
     fn on_answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>)
     -> AdapterStep;
-    /// Stop the running turn.
-    fn on_stop(&mut self) -> AdapterStep;
+    /// Interrupt the running execution.
+    fn on_interrupt(&mut self) -> AdapterStep;
     /// Called every second or so, with a clock that only goes forward.
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep;
     /// Only what the CLI's end tells about messages: the core settles the rest.
@@ -237,7 +237,7 @@ pub enum FakeLine {
         id: String,
         allow: bool,
     },
-    Stop,
+    Interrupt,
 }
 
 struct FakeAdapter;
@@ -273,8 +273,8 @@ impl StdioAdapter for FakeAdapter {
         tell_fake(&FakeLine::Answer { id, allow })
     }
 
-    fn on_stop(&mut self) -> AdapterStep {
-        tell_fake(&FakeLine::Stop)
+    fn on_interrupt(&mut self) -> AdapterStep {
+        tell_fake(&FakeLine::Interrupt)
     }
 
     fn on_tick(&mut self, _: u64) -> AdapterStep {
@@ -334,7 +334,7 @@ impl AdapterStep {
 
 /// The core fills in the text.
 pub(crate) fn failed(reason: &str, detail: Option<String>) -> HarnessEvent {
-    HarnessEvent::TurnError {
+    HarnessEvent::ExecutionError {
         reason: reason.into(),
         detail: detail.filter(|detail| !detail.is_empty()),
         text: String::new(),
@@ -377,8 +377,8 @@ pub(crate) struct Phase {
 
 impl Phase {
     /// Report the phase if it changed.
-    pub fn update(&mut self, turn_running: bool, asking: bool, out: &mut AdapterStep) {
-        let phase = match (turn_running, self.compacting, asking) {
+    pub fn update(&mut self, execution_running: bool, asking: bool, out: &mut AdapterStep) {
+        let phase = match (execution_running, self.compacting, asking) {
             (false, ..) => None,
             (_, true, _) => Some("compacting"),
             (_, _, true) => Some("waiting"),
@@ -390,7 +390,7 @@ impl Phase {
                 phase: phase.into(),
             }));
         }
-        self.compacting &= turn_running;
+        self.compacting &= execution_running;
     }
 }
 

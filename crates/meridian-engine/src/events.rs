@@ -10,11 +10,11 @@ const PREVIEW_CHARS: usize = 500;
 pub enum HarnessEvent {
     #[serde(rename = "native.bound")]
     NativeBound { native_id: String },
-    /// No message IDs when the CLI started the turn itself.
-    #[serde(rename = "turn.started")]
-    TurnStarted { message_ids: Vec<String> },
-    #[serde(rename = "turn.joined")]
-    TurnJoined { message_ids: Vec<String> },
+    /// No message IDs when the CLI started the execution itself.
+    #[serde(rename = "execution.started")]
+    ExecutionStarted { message_ids: Vec<String> },
+    #[serde(rename = "execution.joined")]
+    ExecutionJoined { message_ids: Vec<String> },
     #[serde(rename = "message.sending")]
     MessageSending { id: String },
     /// The CLI didn't take it, so it waits again.
@@ -62,19 +62,19 @@ pub enum HarnessEvent {
     /// `allow`, `deny` or `withdrawn`.
     #[serde(rename = "permission.closed")]
     PermissionClosed { id: String, decision: String },
-    #[serde(rename = "native_work.changed")]
-    NativeWorkChanged { running: bool },
+    #[serde(rename = "background.changed")]
+    BackgroundChanged { running: bool },
     /// `text` is the CLI's final answer.
-    #[serde(rename = "turn.completed")]
-    TurnCompleted { text: String },
+    #[serde(rename = "execution.completed")]
+    ExecutionCompleted { text: String },
     /// `text` is what had arrived by then, here and in an error.
-    #[serde(rename = "turn.cancelled")]
-    TurnCancelled {
-        stop_id: Option<String>,
+    #[serde(rename = "execution.cancelled")]
+    ExecutionCancelled {
+        interrupt_id: Option<String>,
         text: String,
     },
-    #[serde(rename = "turn.error")]
-    TurnError {
+    #[serde(rename = "execution.error")]
+    ExecutionError {
         reason: String,
         detail: Option<String>,
         text: String,

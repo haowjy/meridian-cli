@@ -256,7 +256,7 @@ impl Daemon {
             let thread = thread.borrow();
             for asker in thread
                 .state
-                .open_prompt()
+                .open_assignment()
                 .into_iter()
                 .flat_map(State::owed_to)
             {
@@ -275,7 +275,7 @@ impl Daemon {
         self.waits().remove(handle).unwrap_or_default()
     }
 
-    /// End every prompt that nothing keeps open, then complete every cancel whose CLIs are gone. Called
+    /// End every assignment that nothing keeps open, then complete every cancel whose CLIs are gone. Called
     /// after any change. It goes by how things stand, not by what changed, so the next call also does
     /// what an earlier one couldn't write.
     fn follow_up(&self) {
@@ -301,7 +301,7 @@ impl Daemon {
                 }
                 let running = waits.remove(&thread.handle).unwrap_or_default();
                 if let Some((outcome, reason)) = thread.state.ending(&running) {
-                    let ended = Fact::PromptEnded {
+                    let ended = Fact::AssignmentEnded {
                         outcome,
                         reason,
                         running,

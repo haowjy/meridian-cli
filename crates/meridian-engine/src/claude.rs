@@ -11,9 +11,9 @@ use std::ffi::OsString;
 
 pub(crate) const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
-/// How long after its background work Claude may start the turn that answers it. Seen: 1.7 s.
+/// How long after its background work Claude may start the execution that answers it. Seen: 1.7 s.
 const QUIET_MS: u64 = 5_000;
-const STOP_LIMIT_MS: u64 = 30_000;
+const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
 const USAGE: [&str; 4] = [
     "input_tokens",
@@ -38,7 +38,7 @@ pub(crate) fn capabilities() -> HarnessCapabilities {
     HarnessCapabilities {
         can_resume: true,
         can_fork: false,
-        can_join_mid_turn: true,
+        can_join_mid_execution: true,
         can_interrupt: true,
         supports_permissions: true,
         closing_check: false,
@@ -81,17 +81,17 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
 pub struct ClaudeAdapter {
     resume: Option<String>,
     native_id: Option<String>,
-    /// Written, and no turn carries it yet.
+    /// Written, and no execution carries it yet.
     sending: Option<String>,
-    turn: Option<Turn>,
+    execution: Option<Execution>,
     /// Open requests, with the tool's input: allowing one sends it back.
     permissions: BTreeMap<String, Value>,
     /// Running tool calls' names.
     tools: BTreeMap<String, String>,
     phase: Phase,
-    work: NativeWork,
-    stop_timer: Timer,
-    stops: u32,
+    background: Background,
+    interrupt_timer: Timer,
+    interrupts: u32,
     /// The limit of a plan that is used up, as last reported.
     spent: Option<Value>,
     /// Why this process can't be used any more.
@@ -99,10 +99,10 @@ pub struct ClaudeAdapter {
 }
 
 #[derive(Default)]
-struct Turn {
+struct Execution {
     /// It started after background work ended, so it is the one that answers it.
-    follows_work: bool,
-    stopping: bool,
+    follows_background: bool,
+    interrupting: bool,
     /// The model call being streamed.
     response: Option<Usage>,
     any_response: bool,
@@ -112,11 +112,11 @@ struct Turn {
     api_error: Option<(String, String)>,
 }
 
-/// Work the CLI does between turns, such as a background command.
-enum NativeWork {
+/// Work the CLI does between executions, such as a background command.
+enum Background {
     None,
     Running,
-    /// It ended, and Claude may be about to start a turn over it.
+    /// It ended, and Claude may be about to start an execution over it.
     Settling(Timer),
 }
 
@@ -129,13 +129,13 @@ impl ClaudeAdapter {
             },
             native_id: None,
             sending: None,
-            turn: None,
+            execution: None,
             permissions: BTreeMap::new(),
             tools: BTreeMap::new(),
             phase: Phase::default(),
-            work: NativeWork::None,
-            stop_timer: Timer::Off,
-            stops: 0,
+            background: Background::None,
+            interrupt_timer: Timer::Off,
+            interrupts: 0,
             spent: None,
             broken: None,
         }
@@ -143,7 +143,7 @@ impl ClaudeAdapter {
 
     fn on_line(&mut self, line: &Value, out: &mut AdapterStep) {
         let kind = text(line, "/type").unwrap_or("untyped");
-        // A subagent's own messages. Its result reaches the turn as a tool's.
+        // A subagent's own messages. Its result reaches the execution as a tool's.
         let nested = text(line, "/parent_tool_use_id").is_some();
         match kind {
             "system" => self.on_system(line, out),
@@ -170,9 +170,9 @@ impl ClaudeAdapter {
 
     fn on_system(&mut self, line: &Value, out: &mut AdapterStep) {
         match text(line, "/subtype").unwrap_or("untyped") {
-            // Claude's first line of every turn, but after `started` for a turn of ours.
+            // Claude's first line of every execution, but after `started` for an execution of ours.
             "init" => {
-                if self.turn.is_none() {
+                if self.execution.is_none() {
                     self.enter(None, out);
                 }
                 let Some(id) = text(line, "/session_id") else {
@@ -192,18 +192,18 @@ impl ClaudeAdapter {
                 let tasks = line["tasks"].as_array().map_or(&[][..], Vec::as_slice);
                 // Ambient ones are Claude's own, and never end in an answer.
                 let running = tasks.iter().any(|task| task["ambient"] != true);
-                match (&self.work, running) {
-                    (NativeWork::None, true) => {
-                        self.work = NativeWork::Running;
-                        out.events.push(HarnessEvent::NativeWorkChanged { running });
+                match (&self.background, running) {
+                    (Background::None, true) => {
+                        self.background = Background::Running;
+                        out.events.push(HarnessEvent::BackgroundChanged { running });
                     }
-                    (NativeWork::Settling(_), true) => self.work = NativeWork::Running,
-                    (NativeWork::Running, false) => {
-                        let timer = match self.turn {
+                    (Background::Settling(_), true) => self.background = Background::Running,
+                    (Background::Running, false) => {
+                        let timer = match self.execution {
                             Some(_) => Timer::Off,
                             None => Timer::Armed(QUIET_MS),
                         };
-                        self.work = NativeWork::Settling(timer);
+                        self.background = Background::Settling(timer);
                     }
                     _ => {}
                 }
@@ -223,7 +223,7 @@ impl ClaudeAdapter {
                 let message = self.sending.take();
                 self.enter(message, out);
             }
-            "started" if self.turn.is_none() => self.enter(None, out),
+            "started" if self.execution.is_none() => self.enter(None, out),
             // One that ends without having started was dropped.
             _ if ours => {
                 self.sending = None;
@@ -236,39 +236,43 @@ impl ClaudeAdapter {
         }
     }
 
-    /// A turn starts, or the running one takes the message.
+    /// An execution starts, or the running one takes the message.
     fn enter(&mut self, message: Option<String>, out: &mut AdapterStep) {
         let message_ids: Vec<_> = message.into_iter().collect();
-        if self.turn.is_some() {
-            out.events.push(HarnessEvent::TurnJoined { message_ids });
+        if self.execution.is_some() {
+            out.events
+                .push(HarnessEvent::ExecutionJoined { message_ids });
             return;
         }
-        let mut turn = Turn::default();
-        if let NativeWork::Settling(timer) = &mut self.work {
+        let mut execution = Execution::default();
+        if let Background::Settling(timer) = &mut self.background {
             *timer = Timer::Off;
-            turn.follows_work = true;
+            execution.follows_background = true;
         }
-        self.turn = Some(turn);
-        out.events.push(HarnessEvent::TurnStarted { message_ids });
+        self.execution = Some(execution);
+        out.events
+            .push(HarnessEvent::ExecutionStarted { message_ids });
     }
 
     fn on_stream(&mut self, event: &Value, out: &mut AdapterStep) {
-        let Some(turn) = &mut self.turn else { return };
+        let Some(execution) = &mut self.execution else {
+            return;
+        };
         match text(event, "/type") {
             Some("message_start") => {
-                turn.finish_response(out);
-                turn.streamed = None;
+                execution.finish_response(out);
+                execution.streamed = None;
                 let mut usage = Usage::default();
                 usage.update(&event["message"]["usage"], USAGE);
-                turn.response = Some(usage);
-                turn.streamed = text(event, "/message/id").map(str::to_owned);
+                execution.response = Some(usage);
+                execution.streamed = text(event, "/message/id").map(str::to_owned);
             }
             Some("message_delta") => {
-                if let Some(usage) = &mut turn.response {
+                if let Some(usage) = &mut execution.response {
                     usage.update(&event["usage"], USAGE);
                 }
             }
-            Some("message_stop") => turn.finish_response(out),
+            Some("message_stop") => execution.finish_response(out),
             Some("content_block_delta") => {
                 let (piece, reasoning) = match text(event, "/delta/type") {
                     Some("text_delta") => (text(event, "/delta/text"), false),
@@ -283,14 +287,16 @@ impl ClaudeAdapter {
 
     fn on_assistant(&mut self, line: &Value, out: &mut AdapterStep) {
         let api_error = self.api_error(line);
-        let Some(turn) = &mut self.turn else { return };
+        let Some(execution) = &mut self.execution else {
+            return;
+        };
         let Some(blocks) = line["message"]["content"].as_array() else {
             return self.give_up("protocol_changed", "assistant without content", out);
         };
-        let streamed =
-            turn.streamed.is_some() && turn.streamed.as_deref() == text(line, "/message/id");
+        let streamed = execution.streamed.is_some()
+            && execution.streamed.as_deref() == text(line, "/message/id");
         let silent = streamed || api_error.is_some();
-        turn.api_error = api_error;
+        execution.api_error = api_error;
         for block in blocks {
             match text(block, "/type") {
                 Some("text") if !silent => out.stream(text(block, "/text"), false),
@@ -376,11 +382,11 @@ impl ClaudeAdapter {
     }
 
     fn on_result(&mut self, line: &Value, out: &mut AdapterStep) {
-        let turn = self.turn.take();
-        let ending = outcome(line, turn.as_ref(), out);
-        let Some(mut turn) = turn else {
-            // It failed before any turn, as a session that can't be resumed does.
-            if let (HarnessEvent::TurnError { reason, detail, .. }, Some(id)) =
+        let execution = self.execution.take();
+        let ending = outcome(line, execution.as_ref(), out);
+        let Some(mut execution) = execution else {
+            // It failed before any execution, as a session that can't be resumed does.
+            if let (HarnessEvent::ExecutionError { reason, detail, .. }, Some(id)) =
                 (&ending, &self.sending)
             {
                 let reason = match (&self.resume, &self.native_id) {
@@ -395,50 +401,51 @@ impl ClaudeAdapter {
                 self.sending = None;
                 out.events.push(HarnessEvent::MessageFailed { id, reason });
             } else {
-                out.report("result/no_turn", line);
+                out.report("result/no_execution", line);
             }
             return;
         };
-        turn.finish_response(out);
-        if !turn.any_response && line["usage"].is_object() {
+        execution.finish_response(out);
+        if !execution.any_response && line["usage"].is_object() {
             let mut usage = Usage::default();
             usage.update(&line["usage"], USAGE);
             out.respond(usage);
         }
-        self.end_turn(turn, ending, out);
+        self.end_execution(execution, ending, out);
     }
 
-    fn end_turn(&mut self, turn: Turn, ending: HarnessEvent, out: &mut AdapterStep) {
+    fn end_execution(&mut self, execution: Execution, ending: HarnessEvent, out: &mut AdapterStep) {
         out.events.push(ending);
         self.tools.clear();
-        self.stop_timer = Timer::Off;
-        if let NativeWork::Settling(timer) = &mut self.work {
-            if turn.follows_work {
-                self.work = NativeWork::None;
+        self.interrupt_timer = Timer::Off;
+        if let Background::Settling(timer) = &mut self.background {
+            if execution.follows_background {
+                self.background = Background::None;
                 let running = false;
-                out.events.push(HarnessEvent::NativeWorkChanged { running });
+                out.events.push(HarnessEvent::BackgroundChanged { running });
             } else {
                 *timer = Timer::Armed(QUIET_MS);
             }
         }
     }
 
-    /// End the turn as failed and take nothing more from this process.
+    /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
-        if let Some(turn) = self.turn.take() {
+        if let Some(execution) = self.execution.take() {
             let ending = failed(reason, Some(format!("Claude: {detail}")));
-            self.end_turn(turn, ending, out);
+            self.end_execution(execution, ending, out);
         }
         if let Some(id) = self.sending.take() {
             out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.broken = Some(format!("{reason}: {detail}"));
-        out.request_signal_stop = true;
+        out.request_signal_interrupt = true;
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
         let asking = !self.permissions.is_empty();
-        self.phase.update(self.turn.is_some(), asking, &mut out);
+        self.phase
+            .update(self.execution.is_some(), asking, &mut out);
         out
     }
 }
@@ -473,7 +480,7 @@ impl StdioAdapter for ClaudeAdapter {
             "message": { "role": "user", "content": text },
         });
         if !join_active {
-            // Claude may start a turn itself before it reads this. That one mustn't take it.
+            // Claude may start an execution itself before it reads this. That one mustn't take it.
             line["priority"] = json!("later");
         }
         self.sending = Some(id);
@@ -505,15 +512,15 @@ impl StdioAdapter for ClaudeAdapter {
         self.finish(out)
     }
 
-    fn on_stop(&mut self) -> AdapterStep {
+    fn on_interrupt(&mut self) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let Some(turn) = &mut self.turn {
-            turn.stopping = true;
-            self.stop_timer = Timer::Armed(STOP_LIMIT_MS);
-            self.stops += 1;
+        if let Some(execution) = &mut self.execution {
+            execution.interrupting = true;
+            self.interrupt_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
+            self.interrupts += 1;
             let line = json!({
                 "type": "control_request",
-                "request_id": format!("stop-{}", self.stops),
+                "request_id": format!("interrupt-{}", self.interrupts),
                 "request": { "subtype": "interrupt" },
             });
             out.write(line);
@@ -523,21 +530,25 @@ impl StdioAdapter for ClaudeAdapter {
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.stop_timer.fired(now_ms) {
-            self.give_up("protocol_changed", "a Stop didn't end the turn", &mut out);
+        if self.interrupt_timer.fired(now_ms) {
+            self.give_up(
+                "protocol_changed",
+                "an interrupt didn't end the execution",
+                &mut out,
+            );
         }
-        if let NativeWork::Settling(timer) = &mut self.work
+        if let Background::Settling(timer) = &mut self.background
             && timer.fired(now_ms)
         {
-            self.work = NativeWork::None;
+            self.background = Background::None;
             let running = false;
-            out.events.push(HarnessEvent::NativeWorkChanged { running });
+            out.events.push(HarnessEvent::BackgroundChanged { running });
         }
         self.finish(out)
     }
 }
 
-impl Turn {
+impl Execution {
     fn finish_response(&mut self, out: &mut AdapterStep) {
         if let Some(usage) = self.response.take() {
             self.any_response = true;
@@ -546,24 +557,24 @@ impl Turn {
     }
 }
 
-/// How a `result` line ends its turn. Only what is known to mean success does.
-fn outcome(line: &Value, turn: Option<&Turn>, out: &mut AdapterStep) -> HarnessEvent {
+/// How a `result` line ends its execution. Only what is known to mean success does.
+fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -> HarnessEvent {
     let changed = |what: &str| failed("protocol_changed", Some(format!("Claude: result {what}")));
     let (Some(subtype), Some(is_error)) = (text(line, "/subtype"), line["is_error"].as_bool())
     else {
         return changed("without subtype or is_error");
     };
     let ended = text(line, "/terminal_reason");
-    let stopping = turn.is_some_and(|turn| turn.stopping);
+    let interrupting = execution.is_some_and(|execution| execution.interrupting);
     if ended.is_some_and(|reason| reason.starts_with("aborted"))
-        || (stopping && subtype == "error_during_execution")
+        || (interrupting && subtype == "error_during_execution")
     {
-        return HarnessEvent::TurnCancelled {
-            stop_id: None,
+        return HarnessEvent::ExecutionCancelled {
+            interrupt_id: None,
             text: String::new(),
         };
     }
-    let api_error = turn.and_then(|turn| turn.api_error.clone());
+    let api_error = execution.and_then(|execution| execution.api_error.clone());
     let answer = text(line, "/result");
     match subtype {
         "success" => {}
@@ -585,7 +596,7 @@ fn outcome(line: &Value, turn: Option<&Turn>, out: &mut AdapterStep) -> HarnessE
     };
     let stop_reason = text(line, "/stop_reason");
     if is_error {
-        // Claude also sets it on some turns that end well: their text is the agent's own report.
+        // Claude also sets it on some executions that end well: their text is the agent's own report.
         let ended_well = api_error.is_none()
             && line["api_error_status"].is_null()
             && stop_reason == Some("end_turn")
@@ -597,8 +608,8 @@ fn outcome(line: &Value, turn: Option<&Turn>, out: &mut AdapterStep) -> HarnessE
         }
         out.report("result/is_error", line);
     }
-    // The answer isn't the reason: it is what the turn had said by then.
-    let cut_off = |reason: &str| HarnessEvent::TurnError {
+    // The answer isn't the reason: it is what the execution had said by then.
+    let cut_off = |reason: &str| HarnessEvent::ExecutionError {
         reason: reason.into(),
         detail: None,
         text: answer.into(),
@@ -607,7 +618,7 @@ fn outcome(line: &Value, turn: Option<&Turn>, out: &mut AdapterStep) -> HarnessE
         (Some(reason), _) if reason != "completed" => cut_off(reason),
         (_, None | Some("end_turn" | "stop_sequence" | "tool_use")) => {
             let text = answer.into();
-            HarnessEvent::TurnCompleted { text }
+            HarnessEvent::ExecutionCompleted { text }
         }
         (_, Some(reason @ ("refusal" | "max_tokens" | "model_context_window_exceeded"))) => {
             cut_off(reason)

@@ -12,22 +12,22 @@ use it too. Only `crates/meridian` uses it yet, in its worker. Design: the Rust 
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
   write is a message that may be sent twice.
-- **Record the step's events, not the adapter's.** The core adds the Stop's ID and the text so far.
-- **Only the adapter says a message can no longer start.** The core can't settle it at a turn's end:
-  Claude starts it as its next turn, and Codex may refuse it only after `turn/completed`, which means it
+- **Record the step's events, not the adapter's.** The core adds the interrupt's ID and the text so far.
+- **Only the adapter says a message can no longer start.** The core can't settle it at an execution's end:
+  Claude starts it as its next one, and Codex may refuse it only after `turn/completed`, which means it
   can be sent again.
-- **A message that starts a turn goes to Claude as `priority: "later"`**, or a turn Claude starts by itself
+- **A message that starts an execution goes to Claude as `priority: "later"`**, or one Claude starts by itself
   in between would take it.
 - **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise.
-- **Only a result known to mean success completes a turn.** Claude sets `is_error` on some good reports;
+- **Only a result known to mean success completes an execution.** Claude sets `is_error` on some good reports;
   `outcome` in `claude.rs` says which.
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
 - **An event's preview is scrubbed** of what names the account. Never report a line another way.
 
-- **Claude reports background work as over only after the turn that answers it.** So a turn that ends while
-  `native_work` runs followed work, and a host must count its reply.
+- **Claude reports background work as over only after the execution that answers it.** So one that ends while
+  `background_running` is set followed work, and a host must count its reply.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
-  so its spawn tests exercise joining, Stop and permission requests as they are.
+  so its spawn tests exercise joining, interrupts and permission requests as they are.
 
 `tests/core_and_adapters.rs` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
 one when a CLI's protocol changes instead of editing an old one.

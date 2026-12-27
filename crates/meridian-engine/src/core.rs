@@ -1,4 +1,5 @@
-//! One CLI process's conversation: its messages, its turn, Stop. No I/O, and nothing of any one CLI.
+//! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
+//! one CLI.
 
 use crate::adapter::{AdapterStep, StdioAdapter};
 use crate::events::HarnessEvent;
@@ -16,7 +17,7 @@ pub enum ProcessState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageState {
     Waiting,
-    /// Given to the CLI, and no turn carries it yet. At most one message is.
+    /// Given to the CLI, and no execution carries it yet. At most one message is.
     Sending,
     Started,
     Ended,
@@ -30,24 +31,24 @@ pub struct MessageEntry {
     pub id: String,
     /// Empty once the message can't be sent again.
     pub text: String,
-    /// Whether a turn that is already running may take it.
+    /// Whether an execution that is already running may take it.
     pub may_join: bool,
     pub state: MessageState,
-    /// The Stop that came while it was being sent. A turn that starts with it is stopped.
-    stopped_by: Option<String>,
-    /// The running turn wouldn't take it, so it waits for that turn's end.
+    /// The interrupt that came while it was being sent. An execution that starts with it is interrupted.
+    interrupted_by: Option<String>,
+    /// The running execution wouldn't take it, so it waits for that execution's end.
     turned_away: bool,
 }
 
-/// What the CLI has said in a turn so far.
+/// What the CLI has said in an execution so far.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct TurnText {
+pub struct ExecutionText {
     pub text: String,
     /// A tool call or a new response came since, so what follows is a new paragraph.
     paragraph_ended: bool,
 }
 
-impl TurnText {
+impl ExecutionText {
     pub fn take_in(&mut self, event: &HarnessEvent) {
         match event {
             HarnessEvent::Stream {
@@ -68,13 +69,13 @@ impl TurnText {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Turn {
+pub struct Execution {
     pub message_ids: Vec<String>,
     /// The CLI started it itself, though a message may have joined it since.
     pub began_alone: bool,
-    pub said: TurnText,
-    pub stopping: bool,
-    pub stop_id: Option<String>,
+    pub said: ExecutionText,
+    pub interrupting: bool,
+    pub interrupt_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,9 +88,9 @@ pub enum Input {
         text: String,
         may_join: bool,
     },
-    Stop {
-        stop_id: String,
-        /// Absent for a turn the CLI started itself and, as far as is known, no message has joined.
+    Interrupt {
+        interrupt_id: String,
+        /// Absent for an execution the CLI started itself and, as far as is known, no message has joined.
         target_message_id: Option<String>,
     },
     Answer {
@@ -109,7 +110,7 @@ pub enum Action {
         text: String,
         join_active: bool,
     },
-    Stop,
+    Interrupt,
     Answer {
         id: String,
         allow: bool,
@@ -129,24 +130,24 @@ pub struct CoreStep {
 pub struct EngineCore {
     pub process: ProcessState,
     pub messages: Vec<MessageEntry>,
-    pub turn: Option<Turn>,
-    pub native_work_running: bool,
+    pub execution: Option<Execution>,
+    pub background_running: bool,
     /// The open ones.
     pub permissions: BTreeSet<String>,
     pub cache_lifetime_secs: Option<u64>,
-    can_join_mid_turn: bool,
+    can_join_mid_execution: bool,
 }
 
 impl EngineCore {
-    pub fn new(can_join_mid_turn: bool, cache_lifetime_secs: Option<u64>) -> Self {
+    pub fn new(can_join_mid_execution: bool, cache_lifetime_secs: Option<u64>) -> Self {
         Self {
             process: ProcessState::Starting,
             messages: Vec::new(),
-            turn: None,
-            native_work_running: false,
+            execution: None,
+            background_running: false,
             permissions: BTreeSet::new(),
             cache_lifetime_secs,
-            can_join_mid_turn,
+            can_join_mid_execution,
         }
     }
 
@@ -154,11 +155,11 @@ impl EngineCore {
         self.messages.iter().find(|message| message.id == id)
     }
 
-    /// Nothing is running or about to, so the last turn's text is final.
+    /// Nothing is running or about to, so the last execution's text is final.
     pub fn is_idle(&self) -> bool {
         let pending = [MessageState::Waiting, MessageState::Sending];
-        self.turn.is_none()
-            && !self.native_work_running
+        self.execution.is_none()
+            && !self.background_running
             && !self.messages.iter().any(|it| pending.contains(&it.state))
     }
 
@@ -172,15 +173,15 @@ impl EngineCore {
                     text,
                     may_join,
                     state: MessageState::Waiting,
-                    stopped_by: None,
+                    interrupted_by: None,
                     turned_away: false,
                 });
             }
             Input::Message { .. } => {}
-            Input::Stop {
-                stop_id,
+            Input::Interrupt {
+                interrupt_id,
                 target_message_id,
-            } => self.stop(stop_id, target_message_id, &mut out),
+            } => self.interrupt(interrupt_id, target_message_id, &mut out),
             Input::Answer { id, allow, message } if self.permissions.contains(&id) => {
                 out.actions.push(Action::Answer { id, allow, message });
             }
@@ -199,11 +200,11 @@ impl EngineCore {
         out
     }
 
-    fn stop(&mut self, stop_id: String, target: Option<String>, out: &mut CoreStep) {
+    fn interrupt(&mut self, interrupt_id: String, target: Option<String>, out: &mut CoreStep) {
         let Some(id) = target else {
             // Whoever asked may not have known yet of a message that joined it.
-            if self.turn.as_ref().is_some_and(|it| it.began_alone) {
-                self.stop_turn(stop_id, out);
+            if self.execution.as_ref().is_some_and(|it| it.began_alone) {
+                self.interrupt_execution(interrupt_id, out);
             }
             return;
         };
@@ -213,36 +214,40 @@ impl EngineCore {
         match message.state {
             MessageState::Waiting => self.emit(HarnessEvent::MessageWithdrawn { id }, out),
             MessageState::Sending => {
-                message.stopped_by.get_or_insert(stop_id);
+                message.interrupted_by.get_or_insert(interrupt_id);
             }
-            MessageState::Started => self.stop_turn(stop_id, out),
+            MessageState::Started => self.interrupt_execution(interrupt_id, out),
             _ => {}
         }
     }
 
-    fn stop_turn(&mut self, stop_id: String, out: &mut CoreStep) {
-        if let Some(turn) = self.turn.as_mut().filter(|turn| !turn.stopping) {
-            turn.stopping = true;
-            turn.stop_id = Some(stop_id);
-            out.actions.push(Action::Stop);
+    fn interrupt_execution(&mut self, interrupt_id: String, out: &mut CoreStep) {
+        if let Some(execution) = self
+            .execution
+            .as_mut()
+            .filter(|execution| !execution.interrupting)
+        {
+            execution.interrupting = true;
+            execution.interrupt_id = Some(interrupt_id);
+            out.actions.push(Action::Interrupt);
         }
     }
 
     /// Take in an adapter's event, with what follows from it.
     fn take(&mut self, mut event: HarnessEvent, out: &mut CoreStep) {
         match &mut event {
-            HarnessEvent::TurnCancelled { stop_id, text } => {
-                if let Some(turn) = &mut self.turn {
-                    *stop_id = turn.stop_id.take();
-                    *text = std::mem::take(&mut turn.said.text);
+            HarnessEvent::ExecutionCancelled { interrupt_id, text } => {
+                if let Some(execution) = &mut self.execution {
+                    *interrupt_id = execution.interrupt_id.take();
+                    *text = std::mem::take(&mut execution.said.text);
                 }
             }
             // Without any that arrived, what the adapter has stays.
-            HarnessEvent::TurnError { text, .. } => {
-                if let Some(turn) = &mut self.turn
-                    && !turn.said.text.is_empty()
+            HarnessEvent::ExecutionError { text, .. } => {
+                if let Some(execution) = &mut self.execution
+                    && !execution.said.text.is_empty()
                 {
-                    *text = std::mem::take(&mut turn.said.text);
+                    *text = std::mem::take(&mut execution.said.text);
                 }
             }
             HarnessEvent::HarnessExited { .. } => self.settle_all(out),
@@ -250,17 +255,19 @@ impl EngineCore {
         }
         self.emit(event.clone(), out);
         match event {
-            HarnessEvent::TurnStarted { message_ids }
-            | HarnessEvent::TurnJoined { message_ids } => {
-                let stopped = message_ids
+            HarnessEvent::ExecutionStarted { message_ids }
+            | HarnessEvent::ExecutionJoined { message_ids } => {
+                let interrupted = message_ids
                     .iter()
-                    .find_map(|id| self.message(id)?.stopped_by.clone());
-                if let Some(stop_id) = stopped {
-                    self.stop_turn(stop_id, out);
+                    .find_map(|id| self.message(id)?.interrupted_by.clone());
+                if let Some(interrupt_id) = interrupted {
+                    self.interrupt_execution(interrupt_id, out);
                 }
             }
             HarnessEvent::MessageRefused { id }
-                if self.message(&id).is_some_and(|it| it.stopped_by.is_some()) =>
+                if self
+                    .message(&id)
+                    .is_some_and(|it| it.interrupted_by.is_some()) =>
             {
                 self.emit(HarnessEvent::MessageWithdrawn { id }, out);
             }
@@ -291,13 +298,13 @@ impl EngineCore {
         for event in unsettled {
             self.emit(event, out);
         }
-        if self.turn.is_some() {
-            let interrupted = HarnessEvent::TurnError {
-                reason: "interrupted".into(),
+        if self.execution.is_some() {
+            let exited = HarnessEvent::ExecutionError {
+                reason: "process_exited".into(),
                 detail: None,
                 text: String::new(),
             };
-            self.take(interrupted, out);
+            self.take(exited, out);
         }
     }
 
@@ -308,22 +315,22 @@ impl EngineCore {
 
     /// The state after an event, as replaying a log does it. Decides nothing.
     pub fn apply(&mut self, event: &HarnessEvent) {
-        if let Some(turn) = &mut self.turn {
-            turn.said.take_in(event);
+        if let Some(execution) = &mut self.execution {
+            execution.said.take_in(event);
         }
         match event {
-            HarnessEvent::TurnStarted { message_ids } => {
-                self.turn = Some(Turn {
+            HarnessEvent::ExecutionStarted { message_ids } => {
+                self.execution = Some(Execution {
                     began_alone: message_ids.is_empty(),
-                    ..Turn::default()
+                    ..Execution::default()
                 });
                 self.carry(message_ids);
             }
-            HarnessEvent::TurnJoined { message_ids } => self.carry(message_ids),
+            HarnessEvent::ExecutionJoined { message_ids } => self.carry(message_ids),
             HarnessEvent::MessageSending { id } => self.set(id, MessageState::Sending),
             HarnessEvent::MessageRefused { id } => {
                 self.set(id, MessageState::Waiting);
-                let turned_away = self.turn.is_some();
+                let turned_away = self.execution.is_some();
                 if let Some(message) = self.messages.iter_mut().find(|it| it.id == *id) {
                     message.turned_away = turned_away;
                 }
@@ -337,11 +344,11 @@ impl EngineCore {
             HarnessEvent::PermissionClosed { id, .. } => {
                 self.permissions.remove(id);
             }
-            HarnessEvent::NativeWorkChanged { running } => self.native_work_running = *running,
-            HarnessEvent::TurnCompleted { .. }
-            | HarnessEvent::TurnCancelled { .. }
-            | HarnessEvent::TurnError { .. } => {
-                for id in self.turn.take().unwrap_or_default().message_ids {
+            HarnessEvent::BackgroundChanged { running } => self.background_running = *running,
+            HarnessEvent::ExecutionCompleted { .. }
+            | HarnessEvent::ExecutionCancelled { .. }
+            | HarnessEvent::ExecutionError { .. } => {
+                for id in self.execution.take().unwrap_or_default().message_ids {
                     self.set(&id, MessageState::Ended);
                 }
                 for message in &mut self.messages {
@@ -350,7 +357,7 @@ impl EngineCore {
             }
             HarnessEvent::HarnessExited { .. } => {
                 self.process = ProcessState::None;
-                self.native_work_running = false;
+                self.background_running = false;
             }
             _ => {}
         }
@@ -360,8 +367,8 @@ impl EngineCore {
         for id in message_ids {
             self.set(id, MessageState::Started);
         }
-        if let Some(turn) = &mut self.turn {
-            turn.message_ids.extend_from_slice(message_ids);
+        if let Some(execution) = &mut self.execution {
+            execution.message_ids.extend_from_slice(message_ids);
         }
     }
 
@@ -374,17 +381,20 @@ impl EngineCore {
         }
     }
 
-    /// The CLI holds at most one message no turn carries, so the rest can still be withdrawn.
+    /// The CLI holds at most one message no execution carries, so the rest can still be withdrawn.
     fn send_next(&mut self, out: &mut CoreStep) {
-        let stopping = self.turn.as_ref().is_some_and(|turn| turn.stopping);
+        let interrupting = self
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.interrupting);
         let sending = |it: &MessageEntry| it.state == MessageState::Sending;
-        if self.process != ProcessState::Open || stopping || self.messages.iter().any(sending) {
+        if self.process != ProcessState::Open || interrupting || self.messages.iter().any(sending) {
             return;
         }
-        let join_active = self.turn.is_some();
+        let join_active = self.execution.is_some();
         let next = self.messages.iter().find(|it| {
             it.state == MessageState::Waiting
-                && (!join_active || (self.can_join_mid_turn && it.may_join && !it.turned_away))
+                && (!join_active || (self.can_join_mid_execution && it.may_join && !it.turned_away))
         });
         if let Some((id, text)) = next.map(|it| (it.id.clone(), it.text.clone())) {
             self.emit(HarnessEvent::MessageSending { id: id.clone() }, out);
@@ -402,7 +412,7 @@ impl EngineCore {
 pub struct EngineStep {
     pub events: Vec<HarnessEvent>,
     pub lines_to_write: Vec<String>,
-    pub request_signal_stop: bool,
+    pub request_signal_interrupt: bool,
     pub close_stdin: bool,
 }
 
@@ -414,7 +424,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(adapter: Box<dyn StdioAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
-        let can_join = adapter.capabilities().can_join_mid_turn;
+        let can_join = adapter.capabilities().can_join_mid_execution;
         Self {
             core: EngineCore::new(can_join, cache_lifetime_secs),
             adapter,
@@ -434,7 +444,7 @@ impl Engine {
                         text,
                         join_active,
                     } => self.adapter.on_send_message(&id, &text, join_active),
-                    Action::Stop => self.adapter.on_stop(),
+                    Action::Interrupt => self.adapter.on_interrupt(),
                     Action::Answer { id, allow, message } => {
                         self.adapter
                             .on_answer_permission(&id, allow, message.as_deref())
@@ -484,7 +494,7 @@ impl Engine {
             let next = self.input(input);
             out.events = next.events;
             out.lines_to_write.extend(next.lines_to_write);
-            out.request_signal_stop |= next.request_signal_stop;
+            out.request_signal_interrupt |= next.request_signal_interrupt;
             out.close_stdin = next.close_stdin;
         }
         out
@@ -494,7 +504,7 @@ impl Engine {
 impl EngineStep {
     fn absorb(&mut self, step: AdapterStep) -> Option<Input> {
         self.lines_to_write.extend(step.lines_to_write);
-        self.request_signal_stop |= step.request_signal_stop;
+        self.request_signal_interrupt |= step.request_signal_interrupt;
         (!step.events.is_empty()).then_some(Input::Events(step.events))
     }
 }

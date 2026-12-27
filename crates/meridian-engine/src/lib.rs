@@ -41,7 +41,7 @@ pub enum LaunchMode {
     /// Run by a program, which ends it.
     Contained,
     /// Run by a person in their terminal. It outlives the program that started it.
-    Primary,
+    NativeTui,
 }
 
 #[derive(Debug, Clone)]
@@ -56,7 +56,7 @@ pub struct AttemptSpec {
     /// The CLI's whole environment, to which only [`ATTEMPT_VARIABLE`] is added.
     pub env: Vec<(OsString, OsString)>,
     pub mode: LaunchMode,
-    /// A stream that isn't piped is the terminal's for a primary, and empty for a contained CLI.
+    /// A stream that isn't piped is the terminal's for a native TUI, and empty for a contained CLI.
     pub stdin_piped: bool,
     pub stdout_piped: bool,
     pub stderr_piped: bool,
@@ -75,12 +75,12 @@ pub enum EngineError {
         step: &'static str,
         source: io::Error,
     },
-    /// The CLI hasn't exited: a primary, which is never made to, or one that survived being killed.
+    /// The CLI hasn't exited: a native TUI, which is never made to, or one that survived being killed.
     StillRunning {
         pid: u32,
     },
-    /// Windows can only end a CLI, never interrupt it, and a primary is its person's to end.
-    PrimaryNotStoppable,
+    /// Windows can only end a CLI, never interrupt it, and a native TUI is its person's to end.
+    NativeTuiNotInterruptible,
     /// The file at the record's path belongs to another attempt.
     WrongAttempt {
         found: String,
@@ -101,8 +101,8 @@ impl fmt::Display for EngineError {
             }
             Self::Start { step, source } => write!(f, "couldn't {step}: {source}"),
             Self::StillRunning { pid } => write!(f, "process {pid} is still running"),
-            Self::PrimaryNotStoppable => {
-                write!(f, "a person's session can't be stopped on Windows")
+            Self::NativeTuiNotInterruptible => {
+                write!(f, "a person's session can't be interrupted on Windows")
             }
             Self::WrongAttempt { found } => write!(f, "the record is attempt {found}'s"),
             Self::Io(error) => error.fmt(f),
@@ -127,7 +127,7 @@ pub struct ExitOutcome {
     pub killed: usize,
 }
 
-/// A CLI this program started. Dropping a contained one ends it at once; a primary runs on.
+/// A CLI this program started. Dropping a contained one ends it at once; a native TUI runs on.
 #[derive(Debug)]
 pub struct RunningCli {
     record: AttemptRecord,
@@ -174,18 +174,18 @@ impl RunningCli {
         &self.record
     }
 
-    /// Stop the turn of a CLI that has no message for it: an interrupt on Unix, which it may
-    /// survive, and its end on Windows. On Windows a primary is left alone instead, and this is
-    /// [`EngineError::PrimaryNotStoppable`].
-    pub fn stop(&self) -> Result<(), EngineError> {
+    /// Interrupt the execution of a CLI that has no message for it: a signal on Unix, which it may
+    /// survive, and its end on Windows. On Windows a native TUI is left alone instead, and this is
+    /// [`EngineError::NativeTuiNotInterruptible`].
+    pub fn interrupt(&self) -> Result<(), EngineError> {
         if self.ended.is_some() {
             return Ok(());
         }
-        self.process.stop()
+        self.process.interrupt()
     }
 
     /// Close `stdin`, give the CLI `grace` to exit, then kill it and the tools it left. Something must
-    /// keep reading its output meanwhile, or it may block on that. A primary is only waited for.
+    /// keep reading its output meanwhile, or it may block on that. A native TUI is only waited for.
     pub fn end(
         &mut self,
         stdin: Option<File>,
@@ -257,7 +257,7 @@ pub enum BlockReason {
     /// It was killed and hasn't exited.
     CliWontExit,
     /// It is a person's session, which only they end.
-    PrimaryStillRunning,
+    NativeTuiStillRunning,
 }
 
 /// Make sure the attempt's CLI is gone and can never run. Only for an attempt whose program is dead.

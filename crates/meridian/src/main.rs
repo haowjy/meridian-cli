@@ -35,10 +35,10 @@ usage:
       Wait for the report of what it is working on now, by default 1800 seconds. It also returns when
       the spawn asks for permission. It cancels nothing and can be repeated.
   meridian-next message <handle> <text> [--may-join=false]
-      Tell it something. A working spawn reads it in its running turn, or after that with
+      Tell it something. A working spawn reads it in its running execution, or after that with
       --may-join=false. An ended one starts again.
   meridian-next attach <handle>
-      Watch it. Each line typed is a message; /stop ends its reply, /allow <id> and /deny <id> answer a
+      Watch it. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id> answer a
       permission request.
   meridian-next spawn cancel <handle>
       End it and every spawn below it, and wait until they are gone.
@@ -231,8 +231,8 @@ impl Command {
                 Ok(ExitCode::SUCCESS)
             }
             Action::Wait { handle, timeout } => {
-                let prompt = show(&handle, None).await?.prompt;
-                let waited = wait(&handle, &prompt, Some(timeout), false).await?;
+                let assignment = show(&handle, None).await?.assignment;
+                let waited = wait(&handle, &assignment, Some(timeout), false).await?;
                 print_waited(&waited, json)
             }
             Action::Message {
@@ -253,12 +253,12 @@ impl Command {
             }
             Action::Attach(handle) => attach::attach(handle, environment()).await,
             Action::Cancel(handle) => {
-                let prompt = show(&handle, None).await?.prompt;
+                let assignment = show(&handle, None).await?.assignment;
                 let request = ClientRequest::Cancel {
                     handle: handle.clone(),
                 };
                 done(request).await?;
-                let waited = wait(&handle, &prompt, Some(CANCEL_WAIT), true).await?;
+                let waited = wait(&handle, &assignment, Some(CANCEL_WAIT), true).await?;
                 print_thread(&waited.1, json, Some(waited.0))?;
                 Ok(match waited.0 {
                     WaitEnd::Finished => ExitCode::SUCCESS,
@@ -360,10 +360,10 @@ async fn done(request: ClientRequest) -> io::Result<()> {
     }
 }
 
-/// On this prompt alone, whatever the thread is asked next, and across daemons.
+/// On this assignment alone, whatever the thread is asked next, and across daemons.
 async fn wait(
     handle: &str,
-    prompt: &str,
+    assignment: &str,
     timeout: Option<Duration>,
     through_permissions: bool,
 ) -> io::Result<(WaitEnd, ThreadState)> {
@@ -372,14 +372,14 @@ async fn wait(
         let left = timeout.map(|timeout| timeout.saturating_sub(begun.elapsed()));
         let request = ClientRequest::Wait {
             handle: handle.to_owned(),
-            prompt: prompt.to_owned(),
+            assignment: assignment.to_owned(),
             timeout_ms: left.map(|left| left.as_millis() as u64),
             through_permissions,
         };
         match ask(request).await {
             Ok(ClientResponse::Waited { reason, thread }) => return Ok((reason, *thread)),
             Ok(other) => return Err(unexpected(&other)),
-            // The next daemon knows the prompt too.
+            // The next daemon knows the assignment too.
             Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
             Err(error) => return Err(error),
         }
@@ -396,7 +396,7 @@ async fn spawn(request: SpawnRequest, background: bool, json: bool) -> io::Resul
         return Ok(ExitCode::SUCCESS);
     }
     eprintln!("{} started", accepted.handle);
-    let waited = wait(&accepted.handle, &accepted.prompt, None, false).await?;
+    let waited = wait(&accepted.handle, &accepted.assignment, None, false).await?;
     print_waited(&waited, json)
 }
 
@@ -408,7 +408,7 @@ fn print_accepted(accepted: &Accepted, may_join: bool, json: bool) {
     let handle = &accepted.handle;
     let what = match (accepted.joined, may_join) {
         (true, true) => "It joins the work under way, whose one report covers both",
-        (true, false) => "It waits for the next turn, and one report covers both",
+        (true, false) => "It waits for the next execution, and one report covers both",
         (false, _) => "It starts the spawn again",
     };
     println!("Sent to {handle}. {what}.");

@@ -317,9 +317,9 @@ fn clean(outcome: CleanupOutcome) -> (bool, usize, Vec<Leftover>, bool) {
 /// Each kind of launch, one of them by a program that has closed its stdin and stdout, with a child that runs on when its worker dies and with one that is held up.
 fn held_launches() -> impl Iterator<Item = (&'static str, bool)> {
     let launches: &[_] = if cfg!(unix) {
-        &["contained", "primary", "primary-without-streams"]
+        &["contained", "native-tui", "native-tui-without-streams"]
     } else {
-        &["contained", "primary"]
+        &["contained", "native-tui"]
     };
     let frozen = [false, true].into_iter().filter(|it| CAN_FREEZE || !it);
     frozen.flat_map(|frozen| launches.iter().map(move |launch| (*launch, frozen)))
@@ -353,7 +353,7 @@ fn gate_worker_killed_before_publish_claim_wins() {
 #[test]
 fn gate_worker_killed_after_publish_before_go() {
     for (launch, frozen) in held_launches() {
-        // A primary is never killed, so a frozen one would only be waited for.
+        // A native TUI is never killed, so a frozen one would only be waited for.
         if launch != "contained" && frozen {
             continue;
         }
@@ -601,12 +601,12 @@ fn gate_ending_a_cli_ends_its_tools() {
 }
 
 #[test]
-fn gate_stop_signals_the_cli() {
+fn gate_interrupt_signals_the_cli() {
     let scene = Scene::new();
     let mut cli = scene.start("a1", &["ignore-stdin"]).unwrap();
-    cli.cli.stop().unwrap();
+    cli.cli.interrupt().unwrap();
     let outcome = wait_for("the CLI to stop", || cli.cli.try_wait().unwrap());
-    report!("stopped: {outcome:?}");
+    report!("interrupted: {outcome:?}");
     assert_eq!(cfg!(unix), outcome.signal == Some(2));
     cli.cli.end(None, LONG).unwrap();
 }
@@ -674,27 +674,27 @@ fn gate_leftover_tools_are_listed_and_not_killed() {
 }
 
 #[test]
-fn gate_primary_survives_launcher_death_and_cleanup_waits_without_killing() {
+fn gate_native_tui_survives_launcher_death_and_cleanup_waits_without_killing() {
     let scene = Scene::new();
-    let mut launcher = scene.worker("a1", "primary", &["ignore-stdin"], None);
-    let primary = numbers(&mut launcher.stdout, "READY")[0];
-    // On Windows the primary is let go just after it starts running.
+    let mut launcher = scene.worker("a1", "native-tui", &["ignore-stdin"], None);
+    let tui = numbers(&mut launcher.stdout, "READY")[0];
+    // On Windows the native TUI is let go just after it starts running.
     std::thread::sleep(SHORT);
     launcher.kill();
     std::thread::sleep(SHORT);
-    assert!(alive(primary), "the primary died with its launcher");
+    assert!(alive(tui), "the native TUI died with its launcher");
     let CleanupOutcome::Blocked(blocked) = scene.cleanup("a1", SHORT) else {
-        panic!("cleanup didn't wait for the primary");
+        panic!("cleanup didn't wait for the native TUI");
     };
-    report!("primary outlived its launcher; cleanup says {blocked:?}");
-    assert_eq!((blocked.pid, blocked.attempt_id), (primary, scene.id("a1")));
-    assert_eq!(blocked.reason, BlockReason::PrimaryStillRunning);
-    assert!(alive(primary), "cleanup killed the primary");
+    report!("native TUI outlived its launcher; cleanup says {blocked:?}");
+    assert_eq!((blocked.pid, blocked.attempt_id), (tui, scene.id("a1")));
+    assert_eq!(blocked.reason, BlockReason::NativeTuiStillRunning);
+    assert!(alive(tui), "cleanup killed the native TUI");
     scene.release_tools();
     let (was_alive, killed, leftovers, _) = clean(scene.cleanup("a1", LONG));
-    report!("primary exited: was alive={was_alive}, killed {killed}");
+    report!("native TUI exited: was alive={was_alive}, killed {killed}");
     assert_eq!((killed, leftovers), (0, vec![]));
-    wait_gone(primary);
+    wait_gone(tui);
     fs::remove_file(scene.path("exit")).unwrap();
     #[cfg(windows)]
     {
@@ -705,7 +705,7 @@ fn gate_primary_survives_launcher_death_and_cleanup_waits_without_killing() {
             args: vec!["ignore-stdin".into()],
             cwd: None,
             env: scene.cli_env(),
-            mode: LaunchMode::Primary,
+            mode: LaunchMode::NativeTui,
             stdin_piped: false,
             stdout_piped: true,
             stderr_piped: false,
@@ -713,8 +713,11 @@ fn gate_primary_survives_launcher_death_and_cleanup_waits_without_killing() {
         .unwrap();
         let mut stdout = BufReader::new(stdio.stdout.unwrap());
         let pid = numbers(&mut stdout, "READY")[0];
-        assert!(matches!(cli.stop(), Err(EngineError::PrimaryNotStoppable)));
-        assert!(alive(pid), "stop() killed a primary on Windows");
+        assert!(matches!(
+            cli.interrupt(),
+            Err(EngineError::NativeTuiNotInterruptible)
+        ));
+        assert!(alive(pid), "interrupt() killed a native TUI on Windows");
         scene.release_tools();
         let _ = cli.end(None, LONG).unwrap();
         wait_gone(pid);

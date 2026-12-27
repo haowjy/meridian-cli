@@ -221,11 +221,11 @@ fn worker(lock: &Path, record: &Path, attempt: &str, mode: &str, args: &[OsStrin
     let mut spec = spec(record, attempt, image, args);
     let contained = mode == "contained";
     if !contained {
-        spec.mode = LaunchMode::Primary;
+        spec.mode = LaunchMode::NativeTui;
     }
     (spec.stdin_piped, spec.stdout_piped) = (contained, contained);
     #[cfg(unix)]
-    if mode == "primary-without-streams" {
+    if mode == "native-tui-without-streams" {
         // SAFETY: nothing here uses either again before this program is killed.
         unsafe {
             libc::close(0);
