@@ -700,7 +700,7 @@ impl Replay {
             assert_eq!(asks, flag("permission"), "permission: {history}");
             let exited = core.process == ProcessState::None;
             assert_eq!(exited, flag("exited"), "exited: {history}");
-            // A dead CLI's work is over for the core. The model keeps it for the prompt's outcome.
+            // A dead CLI's work is over for the core. The model keeps it for the assignment's outcome.
             let works = flag("background") && !exited;
             assert_eq!(core.background_running, works, "background: {history}");
         }
