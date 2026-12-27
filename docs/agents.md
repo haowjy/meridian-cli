@@ -41,8 +41,8 @@ run` means no model on the list can. The bracket comes from cached data: a model
 still fail at launch, and `meridian spawn subagents NAME` then says why.
 
 An agent whose models carry a [`when` note](#change-an-agents-models) lists those notes under it, so
-you can match the model to the task without another command. Here a `coder` that lists `opus`, `neon`
-and `helium`, plus `astra` on request:
+you can match the model to the task without another command. In a project with a `coder` that lists
+`opus`, `neon` and `helium`, plus `astra` on request, it looks like this:
 
 ```
 - coder [opus; backups neon, helium]: Spawn for open-ended or harder implementation ...
@@ -55,10 +55,10 @@ For a fix round you would add `-m neon`. A model marked `(on request)` never run
 `-m`, so it isn't in the bracket. `helium` has no `when`, so it has no line, and neither does a model
 that can't run here.
 
-Under the agents, each alias offered above appears once with its `description` and `note`
-from `[models.NAME]` in Mars config: what the model is like whichever agent runs it. A
-bracket can also name a raw model ID, such as `opencode-go/deepseek-v4.1-flash`; it has no alias,
-so it has no description and no line in the key.
+Under the agents, each alias named above, on-request ones included, appears once with its
+`description` and `note` from `[models.NAME]` in Mars config: what the model is like whichever
+agent runs it. A bracket can also name a raw model ID, such as `opencode-go/deepseek-v4.1-flash`; it
+has no alias, so it has no description and no line in the key.
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
 one only when nobody will steer it.
 
@@ -151,8 +151,8 @@ models = [
 
 A plain name after `"..."` is a backup, tried last. `no-fallback = true` makes the entry
 on-request: it is never the default and never a fallback. `when` is what a lead agent reads to
-decide whether to ask for it, and `meridian spawn subagents` prints it under the agent. Give an
-on-request model one: without it, only `meridian spawn subagents explorer` shows the model. A note that holds for a model wherever it runs (a quota, a privacy
+decide whether to ask for it, and `meridian spawn subagents` prints it under the agent. Give every
+on-request model a `when`: without it, that list leaves the model out. A note that holds for a model wherever it runs (a quota, a privacy
 rule) goes on the alias instead: `[models.opus]` with `note = "Team quota: at most 3 at once"`.
 
 **Let the CLI write it.** These commands write the same lines and keep the file's comments:

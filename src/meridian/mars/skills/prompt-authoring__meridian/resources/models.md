@@ -22,8 +22,8 @@ An entry is a name (an alias, or a model ID) or a mapping with `model` and any o
 - `when`: one line on which tasks to pick this model for, on this agent.
 - `no-fallback: true`: on request only. Not allowed on the first entry.
 - `effort`, `sandbox`, `approval`, `network`, `append-instructions`: settings that apply
-  when this model runs. `effort`, `sandbox`, `approval` and `network` override the
-  profile's top-level value.
+  when this model runs. The first four override the profile's top-level
+  value; `append-instructions` adds its text to the system prompt.
 
 Before choosing a model, see what an agent lists now and what can run here with
 `meridian spawn subagents NAME`, the aliases this project resolves with
@@ -40,9 +40,9 @@ on-request model with none doesn't show there at all.
 
 - Name the tasks, in the words a caller would use for them: "Fix rounds and polish", not
   "Fast and literal". What a model is like on any agent belongs in its alias's
-  `description`, which the same list prints once.
-- Write one where the choice matters. An agent whose models are interchangeable backups
-  needs none, and each one costs every caller a line.
+  `description`, which `meridian spawn subagents` prints once, below the agents.
+- Give every on-request model one. For the default and backups, write one only where the
+  choice matters: interchangeable backups need none, and each note costs every caller a line.
 - Make the notes on one agent distinguish its models from each other. Two that claim the
   same task leave the caller guessing.
 
@@ -70,8 +70,8 @@ model-policies:
     override: {effort: high}
 ```
 
-A package whose profiles use `models` needs `requires-mars` `>=0.42.0` (`>=0.52.0` with
-`append-instructions`).
+A package whose profiles use `models` needs `requires-mars = ">=0.42.0"` (`>=0.52.0` with
+`append-instructions`) under `[package]` in its `mars.toml`.
 
 ## Which Harnesses Can Run It
 
@@ -103,9 +103,10 @@ min_mars_version = "0.42.0"
 models = ["...", {model = "fable", no-fallback = true, when = "Rare full step-back review."}]
 ```
 
-`"..."` stands for the list below this file, so the agent keeps following its package; a list
-without it replaces the package's. `model = "sonnet"` instead moves Sonnet to the front and
-keeps the old default as the first backup. An entry with no `when` keeps the one from below.
+`"..."` stands for the package's list, with any changes from `~/.mars/config.toml`, so the
+agent keeps following its package; a list without it replaces that one. `model = "sonnet"`
+instead moves Sonnet to the front and keeps the old default as the first backup. An entry
+with no `when` keeps the package's.
 
 `[models.ALIAS]` defines or pins an alias and can carry its `description`, `note` and
 `prompting`. Confirm the result with `meridian spawn subagents NAME`, or with the dry run,
