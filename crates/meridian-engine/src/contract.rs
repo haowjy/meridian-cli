@@ -1,0 +1,355 @@
+//! What every CLI's module implements, with the types and helpers they share. None of it knows a CLI, and
+//! none of it does I/O.
+
+use crate::events::HarnessEvent;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::ffi::OsString;
+use std::fmt;
+use std::path::PathBuf;
+
+/// `adapter.rs` says which module each one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessKind {
+    Claude,
+    Codex,
+    /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
+    Fake,
+}
+
+/// One coding CLI, run without a screen.
+pub trait Harness: Sync {
+    /// What a person calls it by.
+    fn name(&self) -> &'static str;
+    /// What it sets in every shell command: the conversation that the command belongs to. Of a subagent's,
+    /// the one that started it.
+    fn session_variable(&self) -> Option<&'static str>;
+    fn capabilities(&self) -> HarnessCapabilities;
+    /// Most of it is [`LaunchPlan::new`]'s.
+    fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter>;
+    /// Why a spawn's CLI can't be given this message, for whoever sends it. The adapter refuses it too.
+    fn refuses_message(&self, _text: &str) -> Option<&'static str> {
+        None
+    }
+}
+
+/// What this adapter can do with its CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HarnessCapabilities {
+    pub can_resume: bool,
+    pub can_fork: bool,
+    pub can_join_mid_execution: bool,
+    pub can_interrupt: bool,
+    pub supports_permissions: bool,
+    /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
+    /// the one that made the call.
+    pub late_results_follow_the_screen: bool,
+    /// Whether a TUI is a client of a server that Meridian has to run beside it. The server then names
+    /// each new conversation itself, and what it says tells where the TUI is.
+    pub tui_has_server: bool,
+    /// Whether an assignment's report is checked against the request once, before it ends.
+    pub closing_check: bool,
+    /// Absent where nothing says how long the CLI's cache lives.
+    pub default_cache_lifetime_secs: Option<u64>,
+    /// The oldest version it was recorded with.
+    pub min_version: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionMode {
+    Fresh,
+    /// This native session. If it can't be resumed that is an error, never a fresh one.
+    Resume(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchRequest {
+    pub kind: HarnessKind,
+    pub mode: SessionMode,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub cwd: PathBuf,
+    /// Added to the CLI's own.
+    pub system_prompt: Option<String>,
+    /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
+    /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
+    pub system_prompt_file: Option<PathBuf>,
+    /// The host decides every permission: user settings that let the CLI approve are overridden.
+    pub lockdown: bool,
+    pub account_dir: Option<PathBuf>,
+    pub extra_env: Vec<(OsString, OsString)>,
+    /// Absent for the CLI's usual name, looked up on `PATH`.
+    pub cli_path: Option<PathBuf>,
+    /// As the CLI's `--version` prints it.
+    pub cli_version: Option<String>,
+}
+
+impl LaunchRequest {
+    pub fn new(kind: HarnessKind, mode: SessionMode, cwd: PathBuf) -> Self {
+        Self {
+            kind,
+            mode,
+            model: None,
+            effort: None,
+            cwd,
+            system_prompt: None,
+            system_prompt_file: None,
+            lockdown: false,
+            account_dir: None,
+            extra_env: Vec::new(),
+            cli_path: None,
+            cli_version: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchPlan {
+    pub program: PathBuf,
+    pub args: Vec<OsString>,
+    /// Set on top of the environment the host gives the CLI.
+    pub env: Vec<(OsString, OsString)>,
+    pub env_remove: Vec<OsString>,
+    pub cache_lifetime_secs: Option<u64>,
+}
+
+/// Set in what a Claude session runs, and Claude won't start inside another. Any CLI may be started from
+/// inside Claude and start one itself, so it is removed for all of them.
+pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
+
+impl LaunchPlan {
+    /// What the launches of all CLIs have in common. `program` is the CLI's usual name, and `account_variable`
+    /// holds its account directory.
+    pub(crate) fn new(
+        capabilities: HarnessCapabilities,
+        request: &LaunchRequest,
+        program: &str,
+        args: Vec<OsString>,
+        account_variable: &str,
+    ) -> Result<Self, LaunchError> {
+        let HarnessCapabilities {
+            min_version: oldest,
+            default_cache_lifetime_secs: cache_lifetime_secs,
+            ..
+        } = capabilities;
+        // One that can't be read is let through: it is newer than what is known here.
+        if let Some(found) = &request.cli_version
+            && version(found).is_some_and(|found| Some(found) < version(oldest))
+        {
+            let found = found.clone();
+            return Err(LaunchError::UnsupportedVersion { found, oldest });
+        }
+        let mut env = request.extra_env.clone();
+        if let Some(dir) = &request.account_dir {
+            env.push((account_variable.into(), dir.into()));
+        }
+        let given = request.cli_path.clone();
+        Ok(Self {
+            program: given.unwrap_or_else(|| program.into()),
+            args,
+            env,
+            env_remove: vec![NESTED_VARIABLE.into()],
+            cache_lifetime_secs,
+        })
+    }
+}
+
+/// Why a CLI can't be launched as asked, for whoever asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchError {
+    UnsupportedVersion { found: String, oldest: &'static str },
+}
+
+impl fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnsupportedVersion { found, oldest } => {
+                write!(f, "version {found} is too old: {oldest} or later is needed")
+            }
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {}
+
+/// `codex-cli 0.180.0` and `2.1.358 (Claude Code)` alike.
+fn version(text: &str) -> Option<Vec<u64>> {
+    text.split_whitespace().find_map(|word| {
+        let release = word.split(['-', '+']).next()?;
+        release.split('.').map(|part| part.parse().ok()).collect()
+    })
+}
+
+/// The host records the events before it writes the lines.
+#[derive(Debug, Default, PartialEq)]
+pub struct AdapterStep {
+    /// Without their newline.
+    pub lines_to_write: Vec<String>,
+    pub events: Vec<HarnessEvent>,
+    /// The CLI took no notice of its own protocol, or has none for this: signal it.
+    pub request_signal_interrupt: bool,
+}
+
+pub trait StdioAdapter: Send {
+    fn capabilities(&self) -> HarnessCapabilities;
+    fn on_stdout_line(&mut self, line: &str) -> AdapterStep;
+    /// `join_active` puts it into the execution that is running.
+    fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep;
+    /// Nothing, when the request is no longer open.
+    fn on_answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>)
+    -> AdapterStep;
+    /// Interrupt the running execution.
+    fn on_interrupt(&mut self) -> AdapterStep;
+    /// Called every second or so, with a clock that only goes forward.
+    fn on_tick(&mut self, now_ms: u64) -> AdapterStep;
+    /// Only what the CLI's end tells about messages: the core settles the rest.
+    fn on_process_exit(&mut self, _code: Option<i32>, _signal: Option<i32>) -> AdapterStep {
+        AdapterStep::default()
+    }
+}
+
+impl AdapterStep {
+    /// A line of the CLI's, or nothing and an event that says so.
+    pub(crate) fn parse(&mut self, line: &str) -> Option<Value> {
+        let parsed = serde_json::from_str(line).ok().filter(Value::is_object);
+        if parsed.is_none() && !line.trim().is_empty() {
+            // Half a JSON line can't be scrubbed, so only plain text is shown.
+            let shown = match line.trim_start().starts_with(['{', '[']) {
+                true => format!("{} bytes of broken JSON", line.len()),
+                false => line.to_owned(),
+            };
+            self.report("unreadable", &json!(shown));
+        }
+        parsed
+    }
+
+    pub(crate) fn write(&mut self, line: Value) {
+        self.lines_to_write.push(line.to_string());
+    }
+
+    pub(crate) fn stream(&mut self, piece: Option<&str>, reasoning: bool) {
+        if let Some(text) = piece.filter(|piece| !piece.is_empty()) {
+            let text = text.into();
+            self.events.push(HarnessEvent::Stream { text, reasoning });
+        }
+    }
+
+    /// A model call finished. One that was cut off before it counted anything didn't.
+    pub(crate) fn respond(&mut self, usage: Usage) {
+        if usage != Usage::default() {
+            self.events.push(HarnessEvent::ResponseCompleted {
+                input_tokens: usage.input,
+                output_tokens: usage.output,
+                cache_read_tokens: usage.cache_read,
+                cache_write_tokens: usage.cache_write,
+            });
+        }
+    }
+
+    pub(crate) fn report(&mut self, kind: &str, line: &Value) {
+        self.events.push(HarnessEvent::unknown(kind, line));
+    }
+
+    /// `known` lists, between spaces, what the CLI writes and the engine has no use for.
+    pub(crate) fn report_unless(&mut self, known: &str, kind: &str, line: &Value) {
+        if !known.split_whitespace().any(|it| it == kind) {
+            self.report(kind, line);
+        }
+    }
+}
+
+/// The core fills in the text.
+pub(crate) fn failed(reason: &str, detail: Option<String>) -> HarnessEvent {
+    HarnessEvent::ExecutionError {
+        reason: reason.into(),
+        detail: detail.filter(|detail| !detail.is_empty()),
+        text: String::new(),
+    }
+}
+
+pub(crate) fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
+    value.pointer(pointer)?.as_str()
+}
+
+/// A deadline set without a clock at hand: it runs from the first tick after.
+#[derive(Debug, Default)]
+pub(crate) enum Timer {
+    #[default]
+    Off,
+    Armed(u64),
+    Due(u64),
+}
+
+impl Timer {
+    /// True once, when the time is up.
+    pub fn fired(&mut self, now_ms: u64) -> bool {
+        match *self {
+            Self::Armed(limit_ms) => *self = Self::Due(now_ms + limit_ms),
+            Self::Due(at) if now_ms >= at => {
+                *self = Self::Off;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Phase {
+    pub compacting: bool,
+    last: Option<&'static str>,
+}
+
+impl Phase {
+    /// Report the phase if it changed.
+    pub fn update(&mut self, execution_running: bool, asking: bool, out: &mut AdapterStep) {
+        let phase = match (execution_running, self.compacting, asking) {
+            (false, ..) => None,
+            (_, true, _) => Some("compacting"),
+            (_, _, true) => Some("waiting"),
+            _ => Some("generating"),
+        };
+        if phase != self.last {
+            self.last = phase;
+            out.events.extend(phase.map(|phase| HarnessEvent::Phase {
+                phase: phase.into(),
+            }));
+        }
+        self.compacting &= execution_running;
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    /// Take over the counts that are there, named in the order of the fields.
+    pub fn update(&mut self, counts: &Value, names: [&str; 4]) {
+        let fields = [
+            &mut self.input,
+            &mut self.output,
+            &mut self.cache_read,
+            &mut self.cache_write,
+        ];
+        for (field, name) in fields.into_iter().zip(names) {
+            *field = counts[name].as_u64().unwrap_or(*field);
+        }
+    }
+
+    pub fn since(self, before: Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(before.input),
+            output: self.output.saturating_sub(before.output),
+            cache_read: self.cache_read.saturating_sub(before.cache_read),
+            cache_write: self.cache_write.saturating_sub(before.cache_write),
+        }
+    }
+}

@@ -7,13 +7,16 @@
 //! may still write to it.
 
 pub mod adapter;
-pub mod claude;
-pub mod codex;
+mod claude;
+mod codex;
+mod contract;
 pub mod core;
 pub mod events;
+mod fake;
 mod platform;
 mod record;
 mod resolve;
+mod tui;
 #[cfg(windows)]
 pub mod windows_process;
 

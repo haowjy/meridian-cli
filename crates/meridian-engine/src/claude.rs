@@ -1,18 +1,15 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
-use crate::adapter::{
-    AdapterStep, HarnessCapabilities, LaunchRequest, Phase, SessionMode, StdioAdapter, Timer,
-    TuiRequest, Usage, failed, text,
+use crate::contract::{
+    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, Phase,
+    SessionMode, StdioAdapter, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-pub(crate) const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
-
-/// Set in what a Claude session runs, and Claude won't start inside another.
-pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
+const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
 /// They go on in another conversation, headless too. Those that a headless Claude doesn't take today are
 /// here as well: a spawn is bound to its conversation for good.
@@ -51,23 +48,63 @@ const IGNORED: &str = "rate_limit_event control_response tool_progress tool_use_
 /// In the message of a spend limit set on an API organization, which has no field of its own.
 const API_SPEND_LIMIT: &str = "reached your specified API usage limits";
 
-pub(crate) fn capabilities() -> HarnessCapabilities {
-    HarnessCapabilities {
-        can_resume: true,
-        can_fork: false,
-        can_join_mid_execution: true,
-        can_interrupt: true,
-        supports_permissions: true,
-        late_results_follow_the_screen: true,
-        tui_has_server: false,
-        closing_check: false,
-        // An hour on some accounts. The shorter one is never wrong about a warm cache.
-        default_cache_lifetime_secs: Some(300),
-        min_version: "2.1.345",
+pub(crate) struct Claude;
+
+impl Harness for Claude {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn session_variable(&self) -> Option<&'static str> {
+        Some("CLAUDE_CODE_SESSION_ID")
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            can_resume: true,
+            can_fork: false,
+            can_join_mid_execution: true,
+            can_interrupt: true,
+            supports_permissions: true,
+            late_results_follow_the_screen: true,
+            tui_has_server: false,
+            closing_check: false,
+            // An hour on some accounts. The shorter one is never wrong about a warm cache.
+            default_cache_lifetime_secs: Some(300),
+            min_version: "2.1.345",
+        }
+    }
+
+    fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+        let mut plan = LaunchPlan::new(
+            self.capabilities(),
+            request,
+            "claude",
+            args(request),
+            CONFIG_VARIABLE,
+        )?;
+        let mut asked = plan.env.iter().rev();
+        if asked
+            .find(|(name, _)| name == CACHE_VARIABLE)
+            .is_some_and(|(_, lifetime)| lifetime == "1h")
+        {
+            plan.cache_lifetime_secs = Some(3600);
+        }
+        Ok(plan)
+    }
+
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+        Box::new(ClaudeAdapter::new(request))
+    }
+
+    fn refuses_message(&self, text: &str) -> Option<&'static str> {
+        let command = text.split_whitespace().next()?;
+        let moves = MOVES.contains(&command);
+        moves.then_some("a headless spawn cannot move to another conversation")
     }
 }
 
-pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
+fn args(request: &LaunchRequest) -> Vec<OsString> {
     let mut args: Vec<OsString> = "-p --input-format stream-json --output-format stream-json \
         --verbose --include-partial-messages --permission-prompt-tool stdio"
         .split_whitespace()
@@ -97,67 +134,7 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
     args
 }
 
-pub(crate) fn refuses_message(text: &str) -> Option<&'static str> {
-    let command = text.split_whitespace().next()?;
-    let moves = MOVES.contains(&command);
-    moves.then_some("a headless spawn cannot move to another conversation")
-}
-
-/// The hooks that tell Meridian which conversation is on the screen, and which one a call of its tool
-/// comes from. Claude starts them itself, without a shell, so each is a child of the TUI's own process.
-/// The MCP server can't tell by itself: its environment names the first conversation for good.
-fn hooks(meridian: &str) -> Value {
-    let hook = |event: &str| {
-        json!([{
-            "type": "command",
-            "command": meridian,
-            "args": ["hook", "claude", event],
-            "timeout": 30,
-        }])
-    };
-    json!({ "hooks": {
-        "SessionStart": [{ "hooks": hook("session-start") }],
-        "PreToolUse": [{
-            "matcher": "mcp__meridian__meridian",
-            "hooks": hook("pre-tool-use"),
-        }],
-    }})
-}
-
-/// The person's own arguments go after these.
-pub(crate) fn tui_args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
-    let TuiRequest {
-        native_id,
-        model,
-        meridian,
-        passed,
-        ..
-    } = *request;
-    let native_id = native_id.ok_or("Claude needs an ID for its session")?;
-    let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
-    if passed.iter().any(is_settings) {
-        return Err(
-            "Claude takes one --settings, and Meridian's hooks are in it. Put yours in \
-             .claude/settings.local.json",
-        );
-    }
-    let server = json!({ "command": meridian, "args": ["mcp"] });
-    let servers = json!({ "mcpServers": { "meridian": server } }).to_string();
-    let settings = hooks(meridian).to_string();
-    let session = if request.is_resume {
-        "--resume"
-    } else {
-        "--session-id"
-    };
-    let model = model.into_iter().flat_map(|model| ["--model", model]);
-    // The first takes every argument up to the next option.
-    let ours = ["--mcp-config", &servers, "--settings", &settings];
-    let args = ours.into_iter().chain([session, native_id]).chain(model);
-    let args = args.map(str::to_owned);
-    Ok(args.chain(passed.iter().cloned()).collect())
-}
-
-pub struct ClaudeAdapter {
+struct ClaudeAdapter {
     resume: Option<String>,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
@@ -200,7 +177,7 @@ enum Background {
 }
 
 impl ClaudeAdapter {
-    pub fn new(request: &LaunchRequest) -> Self {
+    fn new(request: &LaunchRequest) -> Self {
         Self {
             resume: match &request.mode {
                 SessionMode::Resume(id) => Some(id.clone()),
@@ -538,7 +515,7 @@ impl ClaudeAdapter {
 
 impl StdioAdapter for ClaudeAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
-        capabilities()
+        Claude.capabilities()
     }
 
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
@@ -558,7 +535,7 @@ impl StdioAdapter for ClaudeAdapter {
             out.events.push(HarnessEvent::MessageFailed { id, reason });
             return out;
         }
-        if let Some(reason) = refuses_message(text) {
+        if let Some(reason) = Claude.refuses_message(text) {
             let reason = reason.to_owned();
             out.events.push(HarnessEvent::MessageFailed { id, reason });
             return out;

@@ -2,7 +2,7 @@
 //! itself is in `core_trace.rs`.
 
 use meridian_engine::adapter::{
-    HarnessKind, LaunchRequest, SessionMode, adapter, capabilities, plan_launch,
+    HarnessKind, LaunchError, LaunchRequest, SessionMode, adapter, capabilities, plan_launch,
 };
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
@@ -755,9 +755,11 @@ fn launches_say_what_was_asked() {
          --include-partial-messages --permission-prompt-tool stdio --resume native --model haiku"
     );
     assert_eq!(env, [("CLAUDE_CONFIG_DIR".into(), "/accounts/work".into())]);
-    request.cli_version = Some("2.1.99 (Claude Code)".into());
+    let found = "2.1.99 (Claude Code)".to_owned();
+    request.cli_version = Some(found.clone());
     let oldest = capabilities(HarnessKind::Claude).min_version;
-    assert_eq!(plan_launch(&request).unwrap_err().oldest, oldest);
+    let too_old = LaunchError::UnsupportedVersion { found, oldest };
+    assert_eq!(plan_launch(&request).unwrap_err(), too_old);
 
     let mut request = LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, "/work".into());
     request.cli_version = Some("codex-cli 0.180.0".into());

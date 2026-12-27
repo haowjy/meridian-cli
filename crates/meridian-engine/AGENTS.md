@@ -8,8 +8,16 @@ command line plan a chat's TUI. Design: the Rust rewrite's
 
 ## Driving it
 
-`core.rs` decides, `claude.rs` and `codex.rs` translate, and neither does I/O: the host feeds
-`core::Engine` lines, commands and a clock, and carries out what each step returns.
+`core.rs` decides, each CLI's module (`claude.rs`, `codex.rs`) translates, and neither does I/O: the host
+feeds `core::Engine` lines, commands and a clock, and carries out what each step returns.
+
+`contract.rs` holds what a CLI's module implements (`Harness`, `StdioAdapter`) and the helpers they share, and
+knows no CLI. `adapter.rs`, above them all, registers the CLIs and re-exports what a host uses. `tui.rs` and
+`tui/` hold what only a person's TUI needs, which a CLI without one leaves alone.
+
+**To add a CLI**, write its module and implement `Harness` in it, building the launch with `LaunchPlan::new`.
+Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
+`xtask/src/layers.rs` (its layer, `harnesses` and `pure_files`).
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
   write is a message that may be sent twice.
@@ -30,13 +38,13 @@ command line plan a chat's TUI. Design: the Rust rewrite's
 - **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
   such message, and an `init` with another session ID ends the process: a spawn has one conversation for good.
 - **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
-- **A Codex TUI's conversations are read from its requests and their answers** (`codex::TuiLink`). A side
+- **A Codex TUI's conversations are read from its requests and their answers** (`TuiLink` in `tui/codex.rs`). A side
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
   execution goes on in a conversation the TUI has left.
-- **A Codex chat refuses the person's own sandbox and approval arguments** (`codex::restricts`). Meridian's
+- **A Codex chat refuses the person's own sandbox and approval arguments** (`restricts` in `tui/codex.rs`). Meridian's
   tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
-- **`codex app-server` picks its own port and says so on stderr** (`codex::server_port`). One that Meridian
+- **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.

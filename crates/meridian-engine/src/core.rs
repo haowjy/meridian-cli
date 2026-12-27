@@ -1,7 +1,7 @@
 //! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
 //! one CLI.
 
-use crate::adapter::{AdapterStep, StdioAdapter};
+use crate::contract::{AdapterStep, StdioAdapter};
 use crate::events::HarnessEvent;
 use std::collections::{BTreeSet, VecDeque};
 
