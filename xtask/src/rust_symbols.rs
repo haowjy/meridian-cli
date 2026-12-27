@@ -190,8 +190,14 @@ fn lexeme(rest: &str) -> Option<(Option<Kind>, usize)> {
 /// Every token but comments.
 pub fn tokenize(source: &str) -> Result<Vec<Token<'_>>, String> {
     let mut tokens = Vec::new();
-    let mut at = 0;
+    let mut at = source
+        .strip_prefix('\u{feff}')
+        .map_or(0, |_| '\u{feff}'.len_utf8());
     let mut line = 1;
+    // A Rust shebang (`#!` not followed by `[`) at the start of a file runs to the end of the line.
+    if source[at..].starts_with("#!") && !source[at + 2..].trim_start().starts_with('[') {
+        at += run_of(&source[at..], |it| it != '\n');
+    }
     while at < source.len() {
         let (kind, length) = lexeme(&source[at..])
             .ok_or_else(|| format!("line {line}: can't read the Rust token that starts here"))?;
@@ -277,6 +283,9 @@ fn skip_prefix<'t, 'a>(tokens: &'t [Token<'a>], at: usize) -> (Vec<&'t [Token<'a
     while text(tokens, i) == "#" {
         let is_inner = text(tokens, i + 1) == "!";
         let open = i + 1 + usize::from(is_inner);
+        if text(tokens, open) != "[" {
+            break;
+        }
         let end = group_end(tokens, open);
         if !is_inner {
             attributes.push(between(tokens, open + 1, end - 1));
@@ -923,9 +932,11 @@ pub fn module_declarations<'a>(tokens: &[Token<'a>]) -> Vec<ModuleDeclaration<'a
                 let from = before.iter().rposition(|it| matches!(it.text, ";" | "}"));
                 let attributes = &before[from.map_or(0, |at| at + 1)..];
                 let files = attributes.windows(3).filter_map(|it| {
-                    let is_path = it[0].text == "path" && it[1].text == "=";
-                    let file = it[2].text;
-                    is_path.then(|| file.get(1..file.len() - 1)).flatten()
+                    let is_path =
+                        it[0].text == "path" && it[1].text == "=" && it[2].kind == Kind::String;
+                    is_path
+                        .then(|| it[2].text.strip_prefix('"')?.strip_suffix('"'))
+                        .flatten()
                 });
                 modules.push(ModuleDeclaration {
                     name: tokens[i + 1].name(),
@@ -1102,5 +1113,33 @@ where
       };
     }";
         assert_eq!(production(in_macro), ["crate::a", "crate::b"]);
+    }
+
+    #[test]
+    fn hash_bang_without_bracket_and_multibyte_utf8_do_not_break_scanning() {
+        let source = r###"#!/usr/bin/env rust-script
+// café 🦀
+/* 日本語 /* 🦀 */ */
+fn café() {
+    let s = "café \"🦀\"";
+    let r = r#"日本語 "🦀""#;
+    let c1 = 'é';
+    let c2 = '🦀';
+    let c3 = '\u{1f980}';
+    let _ = (s, r, c1, c2, c3);
+}
+macro_rules! m {
+    () => { #[allow(unused)] #!not_an_attr };
+}
+fn after() { std::io::stdin(); }
+"###;
+        assert!(hash(source, "café").is_some());
+        assert!(hash(source, "after").is_some());
+        assert_eq!(
+            paths(&production_tokens(source).unwrap()),
+            ["std::io::stdin"]
+        );
+        assert!(tokenize("#!").is_ok());
+        assert!(symbols_in(&tokenize("#!").unwrap()).is_empty());
     }
 }

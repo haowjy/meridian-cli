@@ -167,10 +167,29 @@ fn skip_space(text: &str, at: usize) -> usize {
 /// The end of a link after its href: maybe a title, then `)`.
 fn link_end(text: &str, at: usize) -> Option<usize> {
     let mut end = skip_space(text, at);
-    if end > at && text[end..].starts_with(['"', '\'']) {
-        let title = end + 1;
-        let quote = title + text[title..].find(['"', '\''])?;
-        end = skip_space(text, quote + 1);
+    if end > at
+        && let Some(quote) = text[end..]
+            .chars()
+            .next()
+            .filter(|it| matches!(it, '"' | '\''))
+    {
+        let mut cursor = end + 1;
+        let mut closed = None;
+        while let Some(ch) = text[cursor..].chars().next() {
+            if ch == '\\' {
+                cursor += 1;
+                if let Some(escaped) = text[cursor..].chars().next() {
+                    cursor += escaped.len_utf8();
+                }
+                continue;
+            }
+            if ch == quote {
+                closed = Some(cursor);
+                break;
+            }
+            cursor += ch.len_utf8();
+        }
+        end = skip_space(text, closed? + 1);
     }
     text[end..].starts_with(')').then_some(end + 1)
 }
@@ -372,33 +391,41 @@ fn tag_ids(text: &str) -> Vec<&str> {
     let mut at = 0;
     while let Some(start) = text[at..].find('<').map(|it| at + it + 1) {
         at = start;
-        let name = text[start..].find(|it: char| !it.is_ascii_alphabetic());
-        let name = name.unwrap_or(text.len() - start);
-        if name == 0 || text[start + name..].starts_with(is_word) {
+        if !text[start..].starts_with(|it: char| it.is_ascii_alphabetic()) {
             continue;
         }
-        let tag_end = text[start..].find('>').map_or(text.len(), |it| start + it);
-        let attributes = start + name;
-        let ids_here = text[attributes..tag_end.max(attributes)].char_indices();
-        let mut ids_here = ids_here.filter_map(|(i, _)| {
-            let i = attributes + i;
-            if text[..i].ends_with(is_word) {
+        let name = text[start..]
+            .find(|it: char| !(it.is_ascii_alphanumeric() || it == '-'))
+            .unwrap_or(text.len() - start);
+        if text[start + name..].starts_with(is_word) {
+            continue;
+        }
+        let Some(tag_end) = text[start + name..].find('>').map(|it| start + name + it) else {
+            continue;
+        };
+        let attributes = &text[start + name..tag_end];
+        let mut ids_here = attributes.char_indices().filter_map(|(i, _)| {
+            if !attributes[..i].ends_with(char::is_whitespace) {
                 return None;
             }
             let is = |word: &str| {
-                let found = text.get(i..i + word.len());
+                let found = attributes.get(i..i + word.len());
                 found
                     .is_some_and(|it| it.eq_ignore_ascii_case(word))
                     .then_some(i + word.len())
             };
-            let value = is("id=").or_else(|| is("name="))?;
-            let value = text[value..].strip_prefix(['"', '\''])?;
-            let length = value.find(['"', '\'']).filter(|length| *length > 0)?;
-            Some((&value[..length], text.len() - value.len() + length + 1))
+            let value_at = is("id=").or_else(|| is("name="))?;
+            let quote = attributes[value_at..]
+                .chars()
+                .next()
+                .filter(|it| matches!(it, '"' | '\''))?;
+            let rest = &attributes[value_at + 1..];
+            let length = rest.find(quote).filter(|length| *length > 0)?;
+            Some(&rest[..length])
         });
-        if let Some((id, end)) = ids_here.next_back() {
+        if let Some(id) = ids_here.next_back() {
             ids.push(id);
-            at = end;
+            at = tag_end + 1;
         }
     }
     ids
@@ -820,6 +847,42 @@ mod tests {
         assert_eq!(
             repository.problems(None),
             ["AGENTS.md:3: broken link: specs/GONE.md"]
+        );
+    }
+
+    #[test]
+    fn html_tag_anchors_and_link_title_quotes_are_handled() {
+        assert_eq!(
+            tag_ids(
+                r#"<h2 id="sec">Title</h2>
+<a name="foo'bar"></a>
+<a id="unclosed> text "bleed"</a>
+<div data-id="ignored"></div>
+<span id='single' name="last"></span>"#
+            ),
+            ["sec", "foo'bar", "last"]
+        );
+
+        let page = [
+            r#"[ok](specs/README.md#sec "it's fine")"#,
+            r#"[bad1](specs/GONE.md "it's broken")"#,
+            r#"[bad2](specs/GONE.md 'say "hi"')"#,
+            r#"[bad3](specs/GONE.md "say \"escaped\"")"#,
+        ];
+        let repository = Repository::new(
+            "html-and-titles",
+            &[
+                ("AGENTS.md", &page.join("\n")),
+                ("specs/README.md", r#"<h2 id="sec">Section</h2>"#),
+            ],
+        );
+        assert_eq!(
+            repository.problems(None),
+            [
+                "AGENTS.md:2: broken link: specs/GONE.md",
+                "AGENTS.md:3: broken link: specs/GONE.md",
+                "AGENTS.md:4: broken link: specs/GONE.md",
+            ]
         );
     }
 }

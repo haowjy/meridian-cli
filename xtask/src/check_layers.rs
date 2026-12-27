@@ -113,7 +113,7 @@ fn dependency_table(section: &str) -> Option<&str> {
 /// The value of `package = "..."`, which a renamed dependency has.
 fn package_name(code: &str) -> Option<&str> {
     code.match_indices("package").find_map(|(at, word)| {
-        if code[..at].ends_with(is_word) {
+        if code[..at].ends_with(|it| is_word(it) || it == '-') {
             return None;
         }
         let value = code[at + word.len()..].trim_start().strip_prefix('=')?;
@@ -611,7 +611,9 @@ one = { version = "1", features = [
     "x", # tokio = 1
 ] }
 two.workspace = true
-alias = { package = "three", version = "1" }
+alias = { package = "three", version = "1" } # package = "tokio"
+my-package = "1.0"
+# package = "tokio"
 [target.'cfg(unix)'.dev-dependencies]
 four_b = "1"
 [build-dependencies.five]
@@ -620,7 +622,10 @@ version = "1"
 six = []"#;
         let found = cargo_dependencies(manifest);
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["one", "two", "three", "four-b", "five"]);
+        assert_eq!(
+            names,
+            ["one", "two", "three", "my-package", "four-b", "five"]
+        );
         assert_has(
             &problems(&[("Cargo.toml", "[dev-dependencies]\ntokio = \"1\"")]),
             "not depend on `tokio`",

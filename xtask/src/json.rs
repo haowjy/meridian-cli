@@ -324,3 +324,72 @@ impl Parser<'_> {
         Ok(unit)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_preserves_order_numbers_escapes_and_surrogates() {
+        let input = r#"{
+  "z": null,
+  "a": true,
+  "b": false,
+  "num": -1.25e+10,
+  "empty": [],
+  "obj": {},
+  "text": "line1\n\t\"\\\/\b\f\r\u0001café\uD83D\uDE00",
+  "list": [
+    0,
+    "ok"
+  ]
+}"#;
+        let parsed = Json::parse(input).unwrap();
+        assert_eq!(parsed.number("num").unwrap(), "-1.25e+10");
+        assert_eq!(
+            parsed.text("text").unwrap(),
+            "line1\n\t\"\\/\u{8}\u{c}\r\u{1}café😀"
+        );
+        let formatted = parsed.pretty();
+        let reparsed = Json::parse(&formatted).unwrap();
+        assert_eq!(reparsed.pretty(), formatted);
+    }
+
+    #[test]
+    fn set_updates_in_place_or_appends() {
+        let mut value = Json::parse(r#"{"a": 1, "b": 2}"#).unwrap();
+        value.set("a", Json::Number("10".to_owned()));
+        value.set("c", Json::Bool(true));
+        assert_eq!(
+            value.pretty(),
+            "{\n  \"a\": 10,\n  \"b\": 2,\n  \"c\": true\n}"
+        );
+    }
+
+    #[test]
+    fn malformed_inputs_are_rejected() {
+        for bad in [
+            "",
+            "{",
+            "[1,]",
+            r#"{"a": 1,}"#,
+            r#"{"a" 1}"#,
+            "01",
+            "-",
+            "1.",
+            "1e+",
+            "truefalse",
+            "1 2",
+            r#""unclosed"#,
+            "\"raw\nnewline\"",
+            r#""\q""#,
+            r#""\u123""#,
+            r#""\uD83D""#,
+            r#""\uD83D\u0041""#,
+            r#""\uDC00""#,
+            "\"\\uéé\"",
+        ] {
+            assert!(Json::parse(bad).is_err(), "expected error for {bad:?}");
+        }
+    }
+}
