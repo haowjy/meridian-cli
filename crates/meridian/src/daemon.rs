@@ -45,7 +45,8 @@ struct Daemon {
     index: Rc<Index>,
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
-    last_number: Cell<u64>,
+    last_spawn: Cell<u64>,
+    last_chat: Cell<u64>,
     /// Held by whoever reads a piece of a log, until everyone else has had a turn.
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
@@ -80,7 +81,8 @@ pub fn run(home: Home) -> io::Result<()> {
         starting: Cell::new(0),
         index: index.clone(),
         threads: RefCell::default(),
-        last_number: Cell::new(0),
+        last_spawn: Cell::new(0),
+        last_chat: Cell::new(0),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
@@ -90,7 +92,8 @@ pub fn run(home: Home) -> io::Result<()> {
         daemon.index_everything()?;
     }
     index.ready()?;
-    daemon.last_number.set(index.last_number()?);
+    daemon.last_spawn.set(index.last_number('p')?);
+    daemon.last_chat.set(index.last_number('c')?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         // Shims being started, and dead ones cleaned up after.
@@ -169,21 +172,40 @@ impl Daemon {
         }
     }
 
-    fn unread_thread(&self, project: &str, number: u64) -> Thread {
+    fn unread_thread(&self, project: &str, handle: String) -> Thread {
         let directory = self.home.root.join("state").join("projects").join(project);
-        Thread::new(&directory, project, number, self.index.clone())
+        Thread::new(&directory, project, handle, self.index.clone())
+    }
+
+    fn next_thread(&self, project: &str, prefix: char) -> Thread {
+        let last = match prefix {
+            'p' => &self.last_spawn,
+            'c' => &self.last_chat,
+            other => panic!("unexpected thread handle prefix: {other}"),
+        };
+        // The index may have lost sight of one.
+        let mut next = last.get() + 1;
+        loop {
+            let thread = self.unread_thread(project, format!("{prefix}{next}"));
+            if !thread.is_on_disk() {
+                last.set(next);
+                return thread;
+            }
+            next += 1;
+        }
     }
 
     fn index_everything(&self) -> io::Result<()> {
         let projects = self.home.root.join("state").join("projects");
         for project in names_in(&projects)? {
             for handle in names_in(&projects.join(&project).join("threads"))? {
-                let number = handle.strip_prefix('p').and_then(|it| it.parse().ok());
-                let Some(number) = number else { continue };
-                if let Err(error) = self.unread_thread(&project, number).load(0) {
+                if handle.starts_with('.') {
+                    continue;
+                }
+                if let Err(error) = self.unread_thread(&project, handle.clone()).load(0) {
                     eprintln!("{error}");
-                    // So that its number stays taken, and whoever asks for it is told.
-                    self.index.add_unreadable(number, &project)?;
+                    // So that its handle stays taken, and whoever asks for it is told.
+                    self.index.add_unreadable(&handle, &project)?;
                 }
             }
         }
@@ -191,9 +213,7 @@ impl Daemon {
     }
 
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {
-        let number = found.handle.trim_start_matches('p').parse();
-        let number = number.map_err(io::Error::other)?;
-        let thread = self.unread_thread(&found.project, number);
+        let thread = self.unread_thread(&found.project, found.handle.clone());
         let thread = thread.load(found.offset)?;
         Ok(thread.map(|thread| self.add(thread)))
     }

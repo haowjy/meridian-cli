@@ -350,12 +350,7 @@ impl Daemon {
         let harness = request.harness.ok_or_else(|| invalid("no harness"))?;
         let (cwd, limits) = asked.caller.child_limits(&request.cwd)?;
         let system_prompt = request.system_prompt.map(|text| self.keep_input(&text));
-        // The index may have lost sight of one.
-        let mut threads = (self.last_number.get() + 1..)
-            .map(|number| self.unread_thread(super::PROJECT, number))
-            .filter(|thread| !thread.is_on_disk());
-        let thread = threads.next().expect("there is a next one");
-        self.last_number.set(thread.number);
+        let thread = self.next_thread(super::PROJECT, 'p');
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);

@@ -21,7 +21,6 @@ use tokio::sync::Notify;
 pub const PIECE: Duration = Duration::from_millis(2);
 
 pub struct Thread {
-    pub number: u64,
     pub handle: String,
     directory: PathBuf,
     project: String,
@@ -46,10 +45,8 @@ pub struct Thread {
 
 impl Thread {
     /// Not on disk until its first entry is.
-    pub fn new(project_directory: &Path, project: &str, number: u64, index: Rc<Index>) -> Self {
-        let handle = format!("p{number}");
+    pub fn new(project_directory: &Path, project: &str, handle: String, index: Rc<Index>) -> Self {
         Self {
-            number,
             directory: project_directory.join("threads").join(&handle),
             handle,
             project: project.to_owned(),
@@ -159,7 +156,7 @@ impl Thread {
         facts: Vec<Fact>,
     ) -> io::Result<()> {
         if !self.marked_open {
-            self.index.mark_open(self.number, &self.project)?;
+            self.index.mark_open(&self.handle, &self.project)?;
             self.marked_open = true;
         }
         if self.journal_length == 0 {
@@ -200,7 +197,7 @@ impl Thread {
         let open = self.journal_length > 0 && state.is_open();
         self.index.update(
             &Summary {
-                number: self.number,
+                handle: &self.handle,
                 project: &self.project,
                 parent: state.parent.as_deref(),
                 status: status.as_str().unwrap_or_default(),

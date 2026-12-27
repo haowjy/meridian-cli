@@ -9,12 +9,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
-    number INTEGER PRIMARY KEY,
-    handle TEXT NOT NULL UNIQUE,
+    handle TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     parent TEXT,
     status TEXT NOT NULL,
@@ -27,7 +26,7 @@ CREATE TABLE threads (
     exit_code INTEGER,
     exit_signal INTEGER
 );
-CREATE INDEX open_threads ON threads (number) WHERE open;
+CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE TABLE requests (
     caller TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -59,7 +58,7 @@ pub struct Found {
 }
 
 pub struct Summary<'a> {
-    pub number: u64,
+    pub handle: &'a str,
     pub project: &'a str,
     pub parent: Option<&'a str>,
     pub status: &'a str,
@@ -161,9 +160,14 @@ impl Index {
         self.set(STOPPED, "")
     }
 
-    pub fn last_number(&self) -> io::Result<u64> {
-        let query = "SELECT coalesce(max(number), 0) FROM threads";
-        let number = self.database.query_row(query, [], |row| row.get(0));
+    pub fn last_number(&self, prefix: char) -> io::Result<u64> {
+        let query = "SELECT coalesce(max(CAST(SUBSTR(handle, 2) AS INTEGER)), 0)
+            FROM threads
+            WHERE SUBSTR(handle, 1, 1) = ?1
+              AND LENGTH(handle) > 1
+              AND SUBSTR(handle, 2) NOT GLOB '*[^0-9]*'";
+        let prefix = prefix.to_string();
+        let number = self.database.query_row(query, [prefix], |row| row.get(0));
         number.map_err(failed)
     }
 
@@ -206,22 +210,22 @@ impl Index {
 
     /// Committed before anything is written to a thread's journal, so that a killed daemon leaves
     /// only open threads behind.
-    pub fn mark_open(&self, number: u64, project: &str) -> io::Result<()> {
+    pub fn mark_open(&self, handle: &str, project: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
-            (number, handle, project, status, open, journal_offset, created_at, updated_at)
-            VALUES (?1, 'p' || ?1, ?2, 'starting', 1, 0, 0, 0)
-            ON CONFLICT (number) DO UPDATE SET open = 1";
+            (handle, project, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, ?2, 'starting', 1, 0, 0, 0)
+            ON CONFLICT (handle) DO UPDATE SET open = 1";
         let done = self.database.prepare_cached(statement);
-        let done = done.and_then(|mut statement| statement.execute(params![number, project]));
+        let done = done.and_then(|mut statement| statement.execute(params![handle, project]));
         done.map(drop).map_err(failed)
     }
 
     /// One whose journal can't be read, found while everything is indexed again.
-    pub fn add_unreadable(&self, number: u64, project: &str) -> io::Result<()> {
+    pub fn add_unreadable(&self, handle: &str, project: &str) -> io::Result<()> {
         let statement = "INSERT INTO threads
-            (number, handle, project, status, open, journal_offset, created_at, updated_at)
-            VALUES (?1, 'p' || ?1, ?2, 'unreadable', 0, 0, 0, 0)";
-        let done = self.database.execute(statement, params![number, project]);
+            (handle, project, status, open, journal_offset, created_at, updated_at)
+            VALUES (?1, ?2, 'unreadable', 0, 0, 0, 0)";
+        let done = self.database.execute(statement, params![handle, project]);
         done.map(drop).map_err(failed)
     }
 
@@ -239,10 +243,10 @@ impl Index {
             done.map_err(failed)?;
         }
         let statement = "INSERT OR REPLACE INTO threads VALUES
-            (?1, 'p' || ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+            (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
-            thread.number,
+            thread.handle,
             thread.project,
             thread.parent,
             thread.status,
@@ -257,5 +261,67 @@ impl Index {
         ]);
         done.map_err(failed)?;
         transaction.map_or(Ok(()), |it| it.commit().map_err(failed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(handle: &str, open: bool, offset: u64) -> Summary<'_> {
+        Summary {
+            handle,
+            project: "default",
+            parent: None,
+            status: "running",
+            harness: Some("claude"),
+            model: None,
+            open,
+            journal_offset: offset,
+            created_ms: 1,
+            updated_ms: 2,
+            exit_code: None,
+            exit_signal: None,
+        }
+    }
+
+    #[test]
+    fn handles_with_different_prefixes_coexist() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, empty) = Index::open(dir.path()).unwrap();
+        assert!(empty);
+        assert_eq!(index.last_number('p').unwrap(), 0);
+        assert_eq!(index.last_number('c').unwrap(), 0);
+
+        index.mark_open("p1", "default").unwrap();
+        index.mark_open("c1", "default").unwrap();
+        index.update(&summary("p1", true, 10), &[]).unwrap();
+        index.update(&summary("c1", true, 20), &[]).unwrap();
+        index.update(&summary("p12", false, 30), &[]).unwrap();
+        index.update(&summary("c5", false, 40), &[]).unwrap();
+        index.add_unreadable("pfoo", "default").unwrap();
+        index.add_unreadable("p", "default").unwrap();
+        index.add_unreadable("c9x", "default").unwrap();
+
+        let p1 = index.find("p1").unwrap().unwrap();
+        assert_eq!(p1.handle, "p1");
+        assert_eq!(p1.offset, 10);
+
+        let c1 = index.find("c1").unwrap().unwrap();
+        assert_eq!(c1.handle, "c1");
+        assert_eq!(c1.offset, 20);
+
+        assert_eq!(index.last_number('p').unwrap(), 12);
+        assert_eq!(index.last_number('c').unwrap(), 5);
+        assert_eq!(index.last_number('x').unwrap(), 0);
+
+        let mut open: Vec<_> = index
+            .open_threads()
+            .unwrap()
+            .into_iter()
+            .map(|found| found.handle)
+            .collect();
+        open.sort();
+        assert_eq!(open, vec!["c1", "p1"]);
     }
 }
