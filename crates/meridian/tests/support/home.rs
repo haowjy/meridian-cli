@@ -1,8 +1,9 @@
 //! A Meridian home for one test, and commands run in it as a person at a shell runs them.
 
-use meridian::limits::Claim;
+use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -32,9 +33,14 @@ impl Home {
 
     /// As a person at a shell runs it, though an agent may run these tests.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.program);
+        self.command_of(&self.program, args)
+    }
+
+    pub fn command_of(&self, program: impl AsRef<OsStr>, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().contains("MERIDIAN_") {
+            let text = name.to_string_lossy();
+            if text.contains("MERIDIAN_") || text.ends_with("_SESSION_ID") {
                 command.env_remove(name);
             }
         }
@@ -97,12 +103,26 @@ impl Home {
     }
 
     pub fn ask(&self, claim: Claim, key: Option<&str>, request: ClientRequest) -> ClientResponse {
+        let origin = Origin {
+            claim,
+            conversations: Vec::new(),
+            from_mcp: false,
+        };
+        self.ask_as(origin, key, request)
+    }
+
+    pub fn ask_as(
+        &self,
+        origin: Origin,
+        key: Option<&str>,
+        request: ClientRequest,
+    ) -> ClientResponse {
         in_runtime(async {
             let home = transport::Home::open(self.root.path()).unwrap();
             let mut daemon = home.connect().await.unwrap();
             let hello = ClientHello {
                 build: "test".to_owned(),
-                claim,
+                origin,
                 key: key.map(str::to_owned),
                 request,
             };

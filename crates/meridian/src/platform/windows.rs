@@ -31,6 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
+use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
@@ -348,7 +349,6 @@ pub fn raise_file_limit() -> io::Result<()> {
     Ok(())
 }
 
-/// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
 /// While a CLI has the console, what is typed to interrupt it reaches this program too. This is a
 /// handler, since a program told to ignore Ctrl-C hands that on to what it starts.
 pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
@@ -359,6 +359,7 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
 }
 
+/// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let link = directory.join(format!("{name}.exe"));
     let temporary = directory.join(format!("{name}.tmp"));
@@ -439,6 +440,14 @@ impl Listener {
         let next = serve_pipe(&self.name, false)?;
         Ok(std::mem::replace(&mut self.next, next))
     }
+}
+
+/// The program at the other end.
+pub fn client_pid(stream: &ServerStream) -> io::Result<u32> {
+    let mut pid = 0;
+    // SAFETY: the pipe is open and `pid` outlives the call.
+    check(unsafe { GetNamedPipeClientProcessId(stream.as_raw_handle(), &mut pid) })?;
+    Ok(pid)
 }
 
 fn serve_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {

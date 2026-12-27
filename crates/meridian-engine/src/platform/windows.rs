@@ -14,6 +14,9 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -265,6 +268,35 @@ fn open_recorded(record: &AttemptRecord) -> io::Result<Option<OwnedHandle>> {
         process => process?,
     };
     Ok((birth(&process)? == record.birth).then_some(process))
+}
+
+pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
+    // While it is open here, no other process is given its number.
+    let Some(parent) = open_recorded(record)? else {
+        return Ok(false);
+    };
+    Ok(!has_exited(&parent)? && parent_of(pid)? == Some(record.pid))
+}
+
+fn parent_of(pid: u32) -> io::Result<Option<u32>> {
+    // SAFETY: the snapshot is a new handle, and `entry` says how long it is and outlives each call.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let snapshot = own(snapshot)?;
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = size_of_val(&entry) as u32;
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut entry);
+        while more != 0 {
+            if entry.th32ProcessID == pid {
+                return Ok(Some(entry.th32ParentProcessID));
+            }
+            more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
+        }
+    }
+    Ok(None)
 }
 
 pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {

@@ -1,5 +1,5 @@
-//! What differs between the systems. Each side offers `launch`, `cleanup`, `wait_for_exit` and
-//! `Process`; nothing outside this module asks which system it is on.
+//! What differs between the systems. Each side offers `launch`, `cleanup`, `wait_for_exit`,
+//! `is_child_of` and `Process`; nothing outside this module asks which system it is on.
 
 #[cfg(unix)]
 mod unix;

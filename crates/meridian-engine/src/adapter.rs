@@ -29,6 +29,16 @@ impl HarnessKind {
             Self::Fake => "fake",
         }
     }
+
+    /// What it sets in every shell command: the conversation that the command belongs to. Of a subagent's,
+    /// the one that started it.
+    pub fn session_variable(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => Some("CLAUDE_CODE_SESSION_ID"),
+            Self::Codex => Some("CODEX_SESSION_ID"),
+            Self::Fake => None,
+        }
+    }
 }
 
 /// What this adapter can do with its CLI.
@@ -39,6 +49,9 @@ pub struct HarnessCapabilities {
     pub can_join_mid_execution: bool,
     pub can_interrupt: bool,
     pub supports_permissions: bool,
+    /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
+    /// the one that made the call.
+    pub late_results_follow_the_screen: bool,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
     /// Absent where nothing says how long the CLI's cache lives.
@@ -130,6 +143,7 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
             can_join_mid_execution: true,
             can_interrupt: true,
             supports_permissions: true,
+            late_results_follow_the_screen: false,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "0",
@@ -180,19 +194,70 @@ pub struct TuiPlan {
     pub env_remove: Vec<String>,
 }
 
-/// The session is begun under `native_id`, or gone on with when `is_resume`. The error is for the
-/// person.
+/// The conversations that a call of Meridian's MCP tool names, by the harness that would have named it
+/// there. What a harness's hook added to the arguments is taken out of them.
+pub fn conversations_of_call(params: &mut Value) -> Vec<(HarnessKind, String)> {
+    let arguments = params.get_mut("arguments").and_then(Value::as_object_mut);
+    let stamp = arguments.and_then(|it| it.remove(crate::claude::STAMP));
+    let named = [
+        (HarnessKind::Claude, stamp.as_ref().and_then(Value::as_str)),
+        (HarnessKind::Codex, text(params, "/_meta/sessionId")),
+    ];
+    let named = named.into_iter();
+    named
+        .filter_map(|(kind, id)| Some((kind, id?.to_owned())))
+        .collect()
+}
+
+/// What a hook of Claude's is told, and what it has to answer.
+pub struct ClaudeHook {
+    pub session_id: String,
+    /// For its stdout, once the daemon knows the conversation.
+    pub answer: Option<Value>,
+    /// The conversation is now on the screen.
+    pub shown: bool,
+}
+
+/// `None` for an event or a payload that isn't known.
+pub fn read_claude_hook(event: &str, payload: &Value) -> Option<ClaudeHook> {
+    let session_id = text(payload, "/session_id").filter(|id| !id.is_empty())?;
+    let (shown, answer) = match event {
+        "session-start" => (true, None),
+        "pre-tool-use" => {
+            let mut input = payload["tool_input"].as_object()?.clone();
+            // Over whatever the model put there.
+            input.insert(crate::claude::STAMP.to_owned(), json!(session_id));
+            // Without a decision, so that it still needs the permission it needed before.
+            let output = json!({ "hookEventName": "PreToolUse", "updatedInput": input });
+            (false, Some(json!({ "hookSpecificOutput": output })))
+        }
+        _ => return None,
+    };
+    Some(ClaudeHook {
+        session_id: session_id.to_owned(),
+        answer,
+        shown,
+    })
+}
+
+/// The session is begun under `native_id`, or gone on with when `is_resume`. `meridian` is the program
+/// that its hooks and its MCP server run, and `passed` are the person's own arguments. The error is for
+/// the person.
 pub fn plan_tui(
     kind: HarnessKind,
     native_id: &str,
     is_resume: bool,
     model: Option<&str>,
+    meridian: &str,
+    passed: &[String],
 ) -> Result<TuiPlan, &'static str> {
     let args = match kind {
-        HarnessKind::Claude => crate::claude::tui_args(native_id, is_resume, model),
+        HarnessKind::Claude => {
+            crate::claude::tui_args(native_id, is_resume, model, meridian, passed)?
+        }
         HarnessKind::Codex => return Err("Codex interactive chat is not wired yet (Step 3)"),
         // Any program may stand in for one, so it is told nothing that it could trip over.
-        HarnessKind::Fake => Vec::new(),
+        HarnessKind::Fake => passed.to_vec(),
     };
     Ok(TuiPlan {
         program: kind.name().into(),

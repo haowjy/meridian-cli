@@ -5,6 +5,7 @@
 //! own environment.
 
 use crate::transport::{HOME_VARIABLE, error};
+use meridian_engine::adapter::HarnessKind;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -96,6 +97,45 @@ pub enum Claim {
         token: String,
         session: PythonCaller,
     },
+}
+
+/// Where a request comes from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Origin {
+    pub claim: Claim,
+    /// Every conversation that something here names, by the harness that would have named it. A harness's
+    /// variable is handed on to what runs below it, another harness included, so only the daemon knows
+    /// which of them counts.
+    #[serde(default)]
+    pub conversations: Vec<(HarnessKind, String)>,
+    /// It was asked through the `meridian` tool, which a sandboxed agent can use too.
+    #[serde(default)]
+    pub from_mcp: bool,
+}
+
+impl Origin {
+    /// Of a command in a shell.
+    pub fn from_environment() -> io::Result<Self> {
+        let named = HarnessKind::ALL.into_iter().filter_map(|harness| {
+            let id = std::env::var(harness.session_variable()?).ok()?;
+            (!id.is_empty()).then_some((harness, id))
+        });
+        Ok(Self {
+            claim: Claim::from_environment()?,
+            conversations: named.collect(),
+            from_mcp: false,
+        })
+    }
+
+    /// Of a call of the `meridian` tool. Its server's environment names the conversation that the server
+    /// was started in, whichever one calls.
+    pub fn of_mcp_call(conversations: Vec<(HarnessKind, String)>) -> io::Result<Self> {
+        Ok(Self {
+            claim: Claim::from_environment()?,
+            conversations,
+            from_mcp: true,
+        })
+    }
 }
 
 /// A session that Python Meridian started.

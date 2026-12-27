@@ -318,6 +318,12 @@ pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {
     platform::wait_for_exit(record)
 }
 
+/// Whether the recorded process still runs and is the parent of the process with this PID, which must be
+/// held from exiting meanwhile.
+pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
+    platform::is_child_of(pid, record)
+}
+
 /// This process's own birth, in the terms of [`AttemptRecord::birth`].
 pub fn own_birth() -> io::Result<String> {
     platform::own_birth()

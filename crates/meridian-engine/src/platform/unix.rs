@@ -484,6 +484,12 @@ fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
     }
 }
 
+pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
+    let parent = os::running(record.pid)?.map(|it| it.started);
+    let is_it = parent.is_some() && parent == started_this_boot(&record.birth)?;
+    Ok(is_it && os::running(pid)?.is_some_and(|it| it.ppid == record.pid))
+}
+
 pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {
     match started_this_boot(&record.birth)? {
         Some(started) => os::wait_for_exit(record.pid, started),

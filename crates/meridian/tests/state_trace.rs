@@ -125,6 +125,7 @@ impl World {
             ts_ms: self.clock,
             log,
             request: None,
+            process: None,
             facts,
         };
         self.journal.push(serde_json::to_string(&entry).unwrap());

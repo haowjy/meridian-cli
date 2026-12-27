@@ -26,6 +26,9 @@ use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust re
 
 - **Claude reports background work as over only after the execution that answers it.** So one that ends while
   `background_running` is set followed work, and a host must count its reply.
+- **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
+  such message, and an `init` with another session ID ends the process: a spawn has one conversation for good.
+- **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

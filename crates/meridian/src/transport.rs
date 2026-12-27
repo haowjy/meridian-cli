@@ -269,6 +269,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
     }
 
+    pub fn stream(&self) -> &S {
+        self.stream.get_ref()
+    }
+
     pub async fn send(&mut self, message: &impl Serialize) -> io::Result<()> {
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');

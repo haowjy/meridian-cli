@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -24,9 +24,11 @@ CREATE TABLE threads (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     exit_code INTEGER,
-    exit_signal INTEGER
+    exit_signal INTEGER,
+    native_id TEXT
 );
 CREATE INDEX open_threads ON threads (handle) WHERE open;
+CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
 CREATE TABLE requests (
     caller TEXT NOT NULL,
     key TEXT NOT NULL,
@@ -70,6 +72,7 @@ pub struct Summary<'a> {
     pub updated_ms: u64,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
+    pub native_id: Option<&'a str>,
 }
 
 impl Index {
@@ -185,6 +188,15 @@ impl Index {
         found.optional().map_err(failed)
     }
 
+    /// The thread of a harness's own conversation.
+    pub fn find_by_native(&self, harness: &str, native_id: &str) -> io::Result<Option<Found>> {
+        let query = "SELECT handle, project, journal_offset FROM threads
+            WHERE harness = ? AND native_id = ? ORDER BY created_at LIMIT 1";
+        let values = [harness, native_id];
+        let found = self.database.query_row(query, values, Self::found);
+        found.optional().map_err(failed)
+    }
+
     pub fn open_threads(&self) -> io::Result<Vec<Found>> {
         let query = "SELECT handle, project, journal_offset FROM threads WHERE open";
         let mut query = self.database.prepare(query).map_err(failed)?;
@@ -243,7 +255,7 @@ impl Index {
             done.map_err(failed)?;
         }
         let statement = "INSERT OR REPLACE INTO threads VALUES
-            (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)";
+            (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -258,6 +270,7 @@ impl Index {
             thread.updated_ms,
             thread.exit_code,
             thread.exit_signal,
+            thread.native_id,
         ]);
         done.map_err(failed)?;
         transaction.map_or(Ok(()), |it| it.commit().map_err(failed))
@@ -282,6 +295,7 @@ mod tests {
             updated_ms: 2,
             exit_code: None,
             exit_signal: None,
+            native_id: None,
         }
     }
 

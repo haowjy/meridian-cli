@@ -2,7 +2,7 @@
 //! and cleaning up after it.
 
 use super::state::{Fact, Message, ProcessEnd, Recipe, RequestRecord, first_message_id};
-use super::thread::LogReader;
+use super::thread::{LogReader, Thread};
 use super::{Daemon, Shared};
 use crate::ShimLock;
 use crate::limits::{child_environment, refused};
@@ -322,8 +322,8 @@ impl Daemon {
 
     /// Follows a chat's process, which its client starts, from its journaled start or from this daemon's
     /// to its end. Nothing here ends it: it is a person's.
-    pub async fn supervise_chat(self: Rc<Self>, thread: Shared) {
-        while let Err(error) = self.follow_chat(&thread).await {
+    pub async fn supervise_chat(self: Rc<Self>, thread: Shared, proc_num: u32) {
+        while let Err(error) = self.follow_chat(&thread, proc_num).await {
             eprintln!("can't follow {}: {error}", thread.borrow().handle);
             sleep(Duration::from_secs(1)).await;
         }
@@ -331,15 +331,19 @@ impl Daemon {
         self.forget_closed();
     }
 
-    async fn follow_chat(&self, thread: &Shared) -> io::Result<()> {
-        let error = match started_chat(thread).await? {
+    async fn follow_chat(&self, thread: &Shared, proc_num: u32) -> io::Result<()> {
+        let error = match started_chat(thread, proc_num).await? {
             Ok(record) => {
                 exited(record).await?;
                 let changed = thread.borrow().changed.clone();
                 let told = async {
                     loop {
                         let change = changed.notified();
-                        if thread.borrow().state.process.exit.is_some() {
+                        let runs = |thread: &Thread| {
+                            let process = thread.state.running_process(proc_num);
+                            process.is_some_and(|it| it.exit.is_none())
+                        };
+                        if !runs(&thread.borrow()) {
                             break;
                         }
                         change.await;
@@ -354,9 +358,8 @@ impl Daemon {
             error,
             ..ProcessEnd::default()
         };
-        thread.borrow_mut().end_process(end)?;
-        self.follow_up();
-        Ok(())
+        let ended = vec![Fact::ProcessEnded(end)];
+        thread.borrow_mut().record_of(proc_num, ended)
     }
 
     /// The CLI is gone, so what its log says by now is all there is.
@@ -404,11 +407,16 @@ impl Daemon {
 }
 
 /// The record of a chat's CLI, or why there will never be one.
-async fn started_chat(thread: &Shared) -> io::Result<Result<AttemptRecord, &'static str>> {
+async fn started_chat(
+    thread: &Shared,
+    proc_num: u32,
+) -> io::Result<Result<AttemptRecord, &'static str>> {
     let (attempt_id, path, changed) = {
         let thread = thread.borrow();
-        let attempt_id = thread.state.process.attempt_id.clone();
-        (attempt_id, thread.record_path(), thread.changed.clone())
+        let process = thread.state.running_process(proc_num);
+        let attempt_id = process.map(|it| it.attempt_id.clone()).unwrap_or_default();
+        let path = thread.process_file(proc_num, "pid");
+        (attempt_id, path, thread.changed.clone())
     };
     let start_by = Instant::now() + CHAT_START_LIMIT;
     let mut pause = Duration::from_millis(10);

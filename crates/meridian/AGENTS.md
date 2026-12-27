@@ -76,4 +76,20 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   would use up the runtime's few blocking ones.
 - **A chat's token is never journaled**, though the answer to `chat_start` is: it is made again for a repeated
   request.
+- **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's
+  journal says what the process has `held` and what it has `shown`. Held decides who a call may act as, shown
+  only what counts as open: never use one for the other. A late hook may be wrong about the screen.
+- **A thread can have more than one running process** (`State::moved_on`): once its TUI shows another
+  conversation, the chat can be opened again. Find a chat's process by its number (`State::running_process`), and
+  write about one with `Thread::record_of`. `State::process` is the last one, which may not be the one meant.
+- **Whether a chat is open is asked of all running TUIs** (`Daemon::open_in`), never of its own process, which
+  may be elsewhere. A chat that began in another chat's TUI has none: its `thread.created` carries the recipe.
+- **Every call from a TUI names its conversation** (`Origin::conversations`), and one that names none is
+  refused, even when the TUI has been in only one: hooks may be off, and then nobody knows that it moved.
+  Limits come from the process, whichever conversation is named.
+- **`meridian-next mcp` never takes the conversation from its environment**, which names the one that Claude
+  started the server in, for good. Claude's `PreToolUse` hook writes it into the call.
+- **A conversation is reported only by a child of the recorded TUI**, which the daemon asks the system about. So
+  the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
+- **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

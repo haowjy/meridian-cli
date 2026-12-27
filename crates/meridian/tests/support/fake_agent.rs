@@ -9,12 +9,19 @@
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
 //! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable.
+//!
+//! Given `--settings` and `--mcp-config`, it runs their hooks and their MCP server as Claude does, and
+//! prints what comes of each as one line of JSON. `move ID` goes to another conversation. `cli [...]` runs
+//! Meridian with these arguments as a shell command of the present one, and `cli-as ID [...]` as one that
+//! began in an earlier one. `tool {...}` calls the `meridian` tool with this input, `bare-tool {...}` does so
+//! as if the hook had failed, and `mcp {...}` sends the server this whole request.
 
 use meridian_engine::adapter::FakeLine;
 use meridian_engine::events::HarnessEvent;
+use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{Write, stdin, stdout};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Write, stdin, stdout};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -178,7 +185,122 @@ fn show(line: &str) {
     let _ = writeln!(stdout(), "{line}");
 }
 
+/// The parts of Claude's TUI that Meridian's hooks and MCP server meet.
+struct Claude {
+    session: String,
+    settings: Value,
+    server: Value,
+    /// Its MCP server's stdin.
+    tool: Option<ChildStdin>,
+    calls: u32,
+}
+
+impl Claude {
+    fn new(options: &Options) -> Self {
+        let json = |name| {
+            let value = options.value(name).map(serde_json::from_str);
+            value.map_or(Value::Null, |value| value.expect("JSON"))
+        };
+        let session = options.value("--session-id");
+        let session = session.or(options.value("--resume")).unwrap_or_default();
+        Self {
+            session: session.to_owned(),
+            settings: json("--settings"),
+            server: json("--mcp-config")["mcpServers"]["meridian"].take(),
+            tool: None,
+            calls: 0,
+        }
+    }
+
+    fn command(&self, told: &Value, session: &str) -> Command {
+        let mut command = Command::new(told["command"].as_str().expect("a program"));
+        let args = told["args"].as_array().into_iter().flatten();
+        command
+            .args(args.filter_map(Value::as_str))
+            .env("CLAUDE_CODE_SESSION_ID", session);
+        command
+    }
+
+    /// What the hook answers, if anything.
+    fn hook(&self, event: &str, mut payload: Value) -> Option<Value> {
+        let hook = &self.settings["hooks"][event][0]["hooks"][0];
+        payload["session_id"] = json!(self.session);
+        payload["hook_event_name"] = json!(event);
+        let mut command = self.command(hook, &self.session);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = command.spawn().expect("the hook");
+        let mut stdin = child.stdin.take().expect("it is piped");
+        write!(stdin, "{payload}").expect("the hook reads this");
+        drop(stdin);
+        let output = child.wait_with_output().expect("the hook ends");
+        serde_json::from_slice(&output.stdout).ok()
+    }
+
+    /// One command line at it. False when it isn't one of these.
+    fn act(&mut self, line: &str) -> bool {
+        let (name, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match name {
+            "move" => {
+                self.session = rest.to_owned();
+                let answer = self.hook("SessionStart", json!({}));
+                show(&json!({ "moved": answer }).to_string());
+            }
+            "cli" => self.run(&self.session, rest),
+            "cli-as" => {
+                let (session, args) = rest.split_once(' ').expect("a session and arguments");
+                self.run(session, args);
+            }
+            "tool" => {
+                let input: Value = serde_json::from_str(rest).expect("JSON");
+                let answer = self.hook("PreToolUse", json!({ "tool_input": input }));
+                let updated = answer.map(|mut it| it["hookSpecificOutput"]["updatedInput"].take());
+                self.call(updated.unwrap_or(input));
+            }
+            "bare-tool" => self.call(serde_json::from_str(rest).expect("JSON")),
+            "mcp" => self.send(rest),
+            _ => return false,
+        }
+        true
+    }
+
+    fn run(&self, session: &str, args: &str) {
+        let args: Value = serde_json::from_str(args).expect("JSON");
+        let told = json!({ "command": self.server["command"], "args": args });
+        let output = self.command(&told, session).output().expect("Meridian");
+        let text = [output.stdout, output.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        show(&json!({ "ran": text.trim(), "code": output.status.code() }).to_string());
+    }
+
+    fn call(&mut self, input: Value) {
+        self.calls += 1;
+        let params = json!({ "name": "meridian", "arguments": input });
+        let (id, method) = (self.calls, "tools/call");
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.send(&request.to_string());
+    }
+
+    /// The answer is printed whenever it comes.
+    fn send(&mut self, request: &str) {
+        if self.tool.is_none() {
+            // As Claude's: it names the conversation that the server was started in, for good.
+            let mut command = self.command(&self.server, &self.session);
+            command.stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut server = command.spawn().expect("the MCP server");
+            let lines = BufReader::new(server.stdout.take().expect("it is piped")).lines();
+            self.tool = server.stdin.take();
+            std::thread::spawn(move || {
+                lines.map_while(Result::ok).for_each(|line| show(&line));
+                let _ = server.wait();
+            });
+        }
+        let tool = self.tool.as_mut().expect("it was just started");
+        writeln!(tool, "{request}").expect("the MCP server reads this");
+    }
+}
+
 fn tui(options: &Options) {
+    let mut claude = Claude::new(options);
     #[cfg(unix)]
     show_signals();
     show(&format!(
@@ -190,6 +312,7 @@ fn tui(options: &Options) {
         match line.split_once(' ') {
             Some(("exit", code)) => std::process::exit(code.parse().expect("a number")),
             Some(("env", name)) => show(&format!("{name} is {:?}", std::env::var(name).ok())),
+            _ if claude.act(&line) => {}
             _ => show(&format!("got: {line}")),
         }
     }

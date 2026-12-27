@@ -349,6 +349,48 @@ fn claude_background_work_that_nothing_answers_ends_after_a_quiet_time() {
 }
 
 #[test]
+fn claude_is_never_told_to_go_to_another_conversation() {
+    for text in [
+        "/clear",
+        " \n/clear now",
+        "/new",
+        "/reset",
+        "/resume x",
+        "/branch",
+    ] {
+        let mut run = Run::claude("");
+        run.input(Input::Message {
+            id: "m1".into(),
+            text: text.into(),
+            may_join: true,
+        });
+        assert!(run.written.is_empty(), "{text}");
+        let reason = "a headless spawn cannot move to another conversation".to_owned();
+        let id = "m1".to_owned();
+        assert_eq!(
+            run.events.last(),
+            Some(&Event::MessageFailed { id, reason })
+        );
+    }
+    let mut run = Run::claude("");
+    run.input(Input::Message {
+        id: "m1".into(),
+        text: "/clearly not a command".into(),
+        may_join: true,
+    });
+    assert_eq!(run.written.len(), 1);
+}
+
+#[test]
+fn claude_in_another_session_ends_the_execution_and_keeps_the_first_one() {
+    let mut run = claude_execution();
+    run.feed(json!({ "type": "system", "subtype": "init", "session_id": "s" }));
+    run.expect(&[]);
+    run.feed(json!({ "type": "system", "subtype": "init", "session_id": "another" }));
+    run.expect(&["error conversation_moved"]);
+}
+
+#[test]
 fn claude_gets_an_answer_to_a_request_it_is_not_known_to_make() {
     let mut run = claude_execution();
     let request = json!({ "subtype": "brand_new", "email": "user@example.com" });

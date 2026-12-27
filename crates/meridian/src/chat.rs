@@ -1,7 +1,8 @@
 //! A chat: the CLI has this terminal to itself, and this program waits beside it. Nothing passes through
 //! here, so the CLI runs on when this program is killed.
 
-use crate::client::{ask, unexpected};
+use crate::client::{Client, unexpected};
+use crate::command::how_to_continue;
 use meridian::ignore_interrupts;
 use meridian::limits::child_environment;
 use meridian::transport::Home;
@@ -15,9 +16,13 @@ use std::time::Duration;
 /// How long herdr gets to name the terminal. The chat starts without a name otherwise.
 const NAME_LIMIT: Duration = Duration::from_millis(500);
 
-pub async fn chat(request: ChatStartRequest, env: Vec<(String, String)>) -> io::Result<ExitCode> {
+pub async fn chat(
+    client: &Client,
+    request: ChatStartRequest,
+    env: Vec<(String, String)>,
+) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
-    let launch = match ask(ClientRequest::ChatStart(request)).await? {
+    let launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
         other => return Err(unexpected(&other)),
     };
@@ -39,7 +44,7 @@ pub async fn chat(request: ChatStartRequest, env: Vec<(String, String)>) -> io::
             ignore_interrupts(false)?;
             // Nothing can start under this attempt any more, so the daemon needn't wait for it.
             let _ = cleanup_attempt(&attempt_id, &record_path, Duration::ZERO);
-            let _ = ask(exited(None, None)).await;
+            let _ = client.ask(exited(None, None)).await;
             return Err(error);
         }
     };
@@ -49,10 +54,10 @@ pub async fn chat(request: ChatStartRequest, env: Vec<(String, String)>) -> io::
         handle: handle.clone(),
         proc_num,
     };
-    let _ = ask(started).await;
+    let _ = client.ask(started).await;
     let exit = cli.wait().map_err(io::Error::other)?;
     ignore_interrupts(false)?;
-    let _ = ask(exited(exit.code, exit.signal)).await;
+    let _ = client.ask(exited(exit.code, exit.signal)).await;
     if io::stdout().is_terminal() {
         eprintln!("\n{}", how_to_continue(&handle));
     }
@@ -60,10 +65,6 @@ pub async fn chat(request: ChatStartRequest, env: Vec<(String, String)>) -> io::
     // Windows has codes that don't fit.
     let code = code.and_then(|code| u8::try_from(code).ok());
     Ok(code.unwrap_or(1).into())
-}
-
-pub fn how_to_continue(handle: &str) -> String {
-    format!("To continue: meridian-next --continue {handle}")
 }
 
 fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Result<AttemptSpec> {

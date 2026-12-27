@@ -1,0 +1,145 @@
+//! `meridian-next mcp`: the `meridian` tool, for the agent whose harness starts this. JSON-RPC, a line each,
+//! on stdin and stdout.
+
+use crate::client::Client;
+use crate::command::{Command, USAGE, asks_for_help};
+use meridian::limits::Origin;
+use meridian_engine::adapter::conversations_of_call;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::process::ExitCode;
+use tokio::sync::mpsc;
+use tokio::task::{AbortHandle, LocalSet, spawn_local};
+
+const PROTOCOL: &str = "2025-11-25";
+const METHOD_NOT_FOUND: i32 = -32601;
+const INVALID_PARAMS: i32 = -32602;
+const PARSE_ERROR: i32 = -32700;
+
+/// Until the harness closes stdin. Calls run side by side: one may wait for an hour.
+pub async fn serve() -> io::Result<ExitCode> {
+    let (sender, mut lines) = mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let serve = async {
+        let mut calls: HashMap<String, AbortHandle> = HashMap::new();
+        while let Some(line) = lines.recv().await {
+            calls.retain(|_, call| !call.is_finished());
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(mut request) = serde_json::from_str::<Value>(&line) else {
+                fail(&Value::Null, PARSE_ERROR, "this isn't JSON")?;
+                continue;
+            };
+            let id = request["id"].take();
+            let method = request["method"].as_str().unwrap_or_default().to_owned();
+            let params = request["params"].take();
+            match method.as_str() {
+                "tools/call" if !id.is_null() => {
+                    let key = id.to_string();
+                    let call = spawn_local(async move {
+                        if let Err(error) = answer_call(&id, params).await {
+                            eprintln!("meridian-next: can't answer a call: {error}");
+                        }
+                    });
+                    calls.insert(key, call.abort_handle());
+                }
+                // Whoever leaves before the daemon's answer has asked for nothing.
+                "notifications/cancelled" => {
+                    if let Some(call) = calls.remove(&params["requestId"].to_string()) {
+                        call.abort();
+                    }
+                }
+                _ if id.is_null() => {}
+                "initialize" => {
+                    let version = params["protocolVersion"].as_str().unwrap_or(PROTOCOL);
+                    let result = json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "meridian", "version": meridian::wire::BUILD },
+                    });
+                    succeed(&id, result)?;
+                }
+                "ping" => succeed(&id, json!({}))?,
+                "tools/list" => succeed(&id, json!({ "tools": [tool()] }))?,
+                _ => fail(&id, METHOD_NOT_FOUND, &format!("no method {method}"))?,
+            }
+        }
+        Ok(ExitCode::SUCCESS)
+    };
+    LocalSet::new().run_until(serve).await
+}
+
+fn say(message: Value) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{message}")?;
+    out.flush()
+}
+
+fn succeed(id: &Value, result: Value) -> io::Result<()> {
+    say(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn fail(id: &Value, code: i32, message: &str) -> io::Result<()> {
+    let error = json!({ "code": code, "message": message });
+    say(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+}
+
+fn tool() -> Value {
+    json!({
+        "name": "meridian",
+        "description": "Start other agents, wait for their reports and send them messages. `args` are \
+            the words of one command, such as [\"spawn\", \"show\", \"p1\"]. Start with [\"-h\"], which lists \
+            the commands.",
+        "inputSchema": {
+            "type": "object",
+            "properties": { "args": { "type": "array", "items": { "type": "string" } } },
+            "required": ["args"],
+        },
+    })
+}
+
+async fn answer_call(id: &Value, mut params: Value) -> io::Result<()> {
+    if params["name"] != "meridian" {
+        return fail(id, INVALID_PARAMS, "the only tool here is meridian");
+    }
+    let conversations = conversations_of_call(&mut params);
+    let args = params["arguments"]["args"].take();
+    let Ok(args) = serde_json::from_value::<Vec<String>>(args) else {
+        return fail(id, INVALID_PARAMS, "args is a list of words");
+    };
+    let (text, is_error) = perform(args, Origin::of_mcp_call(conversations)).await;
+    let content = json!([{ "type": "text", "text": text }]);
+    succeed(id, json!({ "content": content, "isError": is_error }))
+}
+
+async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool) {
+    if asks_for_help(&args) {
+        return (USAGE.to_owned(), false);
+    }
+    let command = match Command::parse(args, false) {
+        Ok(command) => command,
+        Err(problem) => {
+            return (
+                format!("{problem}. This tool takes these commands:\n{USAGE}"),
+                true,
+            );
+        }
+    };
+    let reply = match origin {
+        Ok(origin) => command.perform(&Client { origin }).await,
+        Err(error) => Err(error),
+    };
+    match reply {
+        // One that hasn't finished yet is no error: the text says how it stands.
+        Ok(reply) => (reply.text, matches!(reply.code, 1 | 2)),
+        Err(error) => (error.to_string(), true),
+    }
+}

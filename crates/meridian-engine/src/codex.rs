@@ -55,6 +55,7 @@ pub(crate) fn capabilities() -> HarnessCapabilities {
         can_join_mid_execution: true,
         can_interrupt: true,
         supports_permissions: true,
+        late_results_follow_the_screen: false,
         closing_check: true,
         default_cache_lifetime_secs: None,
         min_version: "0.179.0",

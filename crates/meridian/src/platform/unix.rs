@@ -218,6 +218,13 @@ impl Drop for Listener {
     }
 }
 
+/// The program at the other end.
+pub fn client_pid(stream: &ServerStream) -> io::Result<u32> {
+    let pid = stream.peer_cred()?.pid();
+    let pid = pid.and_then(|pid| u32::try_from(pid).ok());
+    pid.ok_or_else(|| io::Error::other("the system doesn't say who is asking"))
+}
+
 pub async fn connect(home: &Path, id: &str) -> io::Result<ClientStream> {
     UnixStream::connect(socket(home, id)?).await
 }

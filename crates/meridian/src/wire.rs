@@ -3,7 +3,7 @@
 //! The shim's part is frozen from the first release: a shim keeps its build while the daemon is
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
-use crate::limits::Claim;
+use crate::limits::Origin;
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -140,7 +140,8 @@ pub enum LogEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClientHello {
     pub build: String,
-    pub claim: Claim,
+    #[serde(flatten)]
+    pub origin: Origin,
     /// Repeating a request with its key gives the first attempt's answer and does nothing more.
     pub key: Option<String>,
     pub request: ClientRequest,
@@ -164,6 +165,12 @@ pub enum ClientRequest {
         proc_num: u32,
         code: Option<i32>,
         signal: Option<i32>,
+    },
+    /// A TUI's own hook says that the TUI is in this conversation, and with `shown` that it is on the
+    /// screen. Answered once that is on disk.
+    ReportConversation {
+        native_id: String,
+        shown: bool,
     },
     Show {
         handle: String,
@@ -283,6 +290,13 @@ pub enum ClientResponse {
     Waited {
         reason: WaitEnd,
         thread: Box<ThreadState>,
+        /// The caller's TUI went on in another conversation, which may be given this instead.
+        #[serde(default)]
+        caller_moved: bool,
+    },
+    ConversationReported {
+        handle: String,
+        conflicted_with: Vec<String>,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {
@@ -333,7 +347,7 @@ pub struct ThreadState {
     pub report: String,
     /// Text of an execution that hasn't finished, or never did. Never the answer.
     pub unfinished_text: String,
-    /// Its shim and CLI are gone and cleaned up after.
+    /// Its shim and CLI are gone and cleaned up after. Of a chat: no TUI shows it.
     pub ended: bool,
     pub exit_code: Option<i32>,
     pub exit_signal: Option<i32>,
@@ -347,6 +361,12 @@ pub struct ThreadState {
     pub leftovers_may_be_incomplete: bool,
     /// The last log line this takes in.
     pub cursor: Cursor,
+    /// Of a chat whose own TUI runs on: the conversation that it shows instead.
+    #[serde(default)]
+    pub moved_to: Option<String>,
+    /// The threads whose programs have the same conversation open as this one's.
+    #[serde(default)]
+    pub conflicted_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

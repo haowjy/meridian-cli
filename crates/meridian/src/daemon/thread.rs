@@ -137,7 +137,13 @@ impl Thread {
 
     /// On disk first, then in effect.
     pub fn record(&mut self, facts: Vec<Fact>) -> io::Result<()> {
-        self.append(None, None, facts)
+        self.append(None, None, None, facts)
+    }
+
+    /// About a process that may not be the last one.
+    pub fn record_of(&mut self, proc_num: u32, facts: Vec<Fact>) -> io::Result<()> {
+        let earlier = (proc_num != self.state.process.proc_num).then_some(proc_num);
+        self.append(None, None, earlier, facts)
     }
 
     /// The effect of a client's request, which its answer is kept with.
@@ -146,13 +152,14 @@ impl Thread {
         facts: Vec<Fact>,
         request: Option<RequestRecord>,
     ) -> io::Result<()> {
-        self.append(None, request, facts)
+        self.append(None, request, None, facts)
     }
 
     fn append(
         &mut self,
         log: Option<Position>,
         request: Option<RequestRecord>,
+        process: Option<u32>,
         facts: Vec<Fact>,
     ) -> io::Result<()> {
         if !self.marked_open {
@@ -167,6 +174,7 @@ impl Thread {
             ts_ms: now_ms(),
             log,
             request,
+            process,
             facts,
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
@@ -209,6 +217,7 @@ impl Thread {
                 updated_ms: state.updated_ms,
                 exit_code: exit.and_then(|it| it.code),
                 exit_signal: exit.and_then(|it| it.signal),
+                native_id: state.native_id.as_deref(),
             },
             requests,
         )?;
@@ -296,7 +305,7 @@ impl Thread {
                 facts.extend(answer.map(Fact::Answer));
             }
             facts.push(Fact::Log { event });
-            self.append(Some(position), None, facts)?;
+            self.append(Some(position), None, None, facts)?;
         }
         Ok(true)
     }
@@ -518,6 +527,8 @@ impl Thread {
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
             cursor: self.cursor(),
+            moved_to: None,
+            conflicted_with: Vec::new(),
         })
     }
 }

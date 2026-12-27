@@ -67,9 +67,9 @@
       "crates/meridian-engine/src/core.rs#EngineCore::send_next": "f13391b837f4abb36da7558e793b6f683e467dbde968eca4fdbb961d8aaf8cd5",
       "crates/meridian-engine/src/core.rs#MessageState": "8ce319bb35a8db640a608d76e5635354a24114d4cc84bdd470a34508231d0f97",
       "crates/meridian-engine/src/core.rs#ProcessState": "c5c381074f80396ee71c05a4008ac6f539fe98ebca73bc72fdd4b6ce5e986e34",
-      "crates/meridian/src/daemon/state.rs#State::apply": "99ec0f6e8640a1546968c8023507874f000a7a22bcffacab480f67245fe02f4a",
-      "crates/meridian/src/daemon/state.rs#State::apply_fact": "6c713d0ebc0820ed5d5dac9b0baaf2a563f12b1efcfd0127ccbf3961200e8584",
-      "crates/meridian/src/daemon/state.rs#State::see": "d2f0e4fa9540a9a4cd8482381f6e08276b61cd60d0fec913a7ef50592710c692",
+      "crates/meridian/src/daemon/state.rs#State::apply": "dae77b46664b563a626bdb84e4890461d043ae45a9ff6916909bd4cd51c583be",
+      "crates/meridian/src/daemon/state.rs#State::apply_fact": "e02c978d0fbf2b59d5ebcc047cef40cba9e1f8f3d41a78fcafb19974a4ef5fc8",
+      "crates/meridian/src/daemon/state.rs#State::see": "18e3244605c3ad30b79f04773b1185cb3dd3a01ca938a9475005648878394ebe",
       "crates/meridian/src/daemon/state.rs#State::end_execution": "801e3acd77beb856d9a867f31ead4735c4051efb3d560f44adf8c97cec755126",
       "crates/meridian/src/daemon/state.rs#State::settle": "47e8edba796ed1b84c4c716b3843513e4bf0ff2412f4bd9910c3562449be87d6",
       "crates/meridian/src/daemon/state.rs#State::set": "cffeeb9bb860ed07dea3581f618edfe5e4df1af6e0be2a031d93a117cf429d28",
@@ -79,7 +79,7 @@
       "crates/meridian/src/daemon/state.rs#MessageState": "3ec4e1d4e7e9a82a79453915603d9da6885c73decfcf0b3d25b63dd15bfc5928",
       "crates/meridian/src/daemon/state.rs#MessageState::is_settled": "9c46f10aebcdd9a30919f082d0a06f14078c2a88e8c34b33b99f2814cd587afb"
     },
-    "fingerprint": "86659d97d1c894a7c4a4ef8b269f57f067ade72af890d75da5dd53bcb8409b6f",
+    "fingerprint": "bccdacb26304fb03e0dee02f1d9afdc6d77c116265e0c4ba5da3ac43d40ec78e",
     "specFingerprint": "d47221e8d013c856cca90b2a608f1e272b23e88471e340ba13c0c1d4e3b94f89"
   }
 }

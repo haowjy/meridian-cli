@@ -259,18 +259,18 @@ impl Daemon {
             self.mark_cancelled(&covers.unwrap_or_default());
         }
         for thread in threads {
-            let (ended, is_chat) = {
+            let running: Vec<_> = {
                 let state = &thread.borrow().state;
-                (state.process.ended.is_some(), state.is_chat())
+                let running = state.running().map(|it| (it.proc_num, it.is_tui()));
+                running.collect()
             };
-            if ended {
-                continue;
-            }
-            if is_chat {
-                spawn_local(self.clone().supervise_chat(thread));
-            } else {
-                thread.borrow_mut().behind = true;
-                spawn_local(self.clone().supervise(thread, None));
+            for (proc_num, is_tui) in running {
+                if is_tui {
+                    spawn_local(self.clone().supervise_chat(thread.clone(), proc_num));
+                } else {
+                    thread.borrow_mut().behind = true;
+                    spawn_local(self.clone().supervise(thread.clone(), None));
+                }
             }
         }
         self.follow_up();
@@ -381,6 +381,49 @@ impl Daemon {
                 thread.wake();
             }
         }
+    }
+
+    /// The programs that have this conversation open, by the thread that each was started for: a TUI while
+    /// it shows it, and a spawn's CLI.
+    fn open_in(&self, handle: &str) -> Vec<String> {
+        let mut open_in = Vec::new();
+        for thread in self.threads.borrow().values() {
+            let thread = thread.borrow();
+            for process in thread.state.running() {
+                let shown = process.shown.as_ref().map(|it| &it.thread);
+                if shown.unwrap_or(&thread.handle) == handle {
+                    open_in.push(thread.handle.clone());
+                }
+            }
+        }
+        open_in.sort();
+        open_in
+    }
+
+    /// The threads whose programs have a conversation open that this one is, or that its own TUI shows.
+    fn conflicts(&self, handle: &str) -> Vec<String> {
+        let thread = self.threads.borrow().get(handle).cloned();
+        let mut conversations = vec![handle.to_owned()];
+        if let Some(thread) = thread {
+            let thread = thread.borrow();
+            let shown = thread.state.running().filter_map(|it| it.shown.as_ref());
+            conversations.extend(shown.map(|it| it.thread.clone()));
+        }
+        conversations.sort();
+        conversations.dedup();
+        let mut others = Vec::new();
+        for conversation in conversations {
+            let mut open_in = self.open_in(&conversation);
+            if open_in.len() > 1 {
+                if let Some(own) = open_in.iter().position(|it| it == handle) {
+                    open_in.remove(own);
+                }
+                others.append(&mut open_in);
+            }
+        }
+        others.sort();
+        others.dedup();
+        others
     }
 
     /// Whether `handle` is a spawn of `above`, at any depth.

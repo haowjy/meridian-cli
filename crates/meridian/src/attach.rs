@@ -1,7 +1,7 @@
 //! `attach`: a spawn's text as it comes, and lines typed at it.
 
-use crate::client::{ask, open, unexpected};
-use crate::describe;
+use crate::client::{Client, unexpected};
+use crate::command::describe;
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
 };
@@ -11,7 +11,11 @@ use std::process::ExitCode;
 use tokio::sync::mpsc;
 
 /// Until its input has ended and the spawn has nothing more to do. A person ends it with Ctrl-C.
-pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<ExitCode> {
+pub async fn attach(
+    client: &Client,
+    handle: String,
+    env: Vec<(String, String)>,
+) -> io::Result<ExitCode> {
     let (sender, mut typed) = mpsc::channel(1);
     std::thread::spawn(move || {
         for line in io::stdin().lines().map_while(Result::ok) {
@@ -29,7 +33,7 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
             handle: handle.clone(),
             after: view.last,
         };
-        let mut daemon = open(request, None).await?;
+        let mut daemon = client.open(request, None).await?;
         // The first answer is the thread as it stands; what the view has already isn't shown again.
         loop {
             tokio::select! {
@@ -47,7 +51,7 @@ pub async fn attach(handle: String, env: Vec<(String, String)>) -> io::Result<Ex
                     Ok(None) | Err(_) => break,
                 },
                 line = typed.recv(), if typing && view.state.is_some() => match line {
-                    Some(line) => match act(&handle, &line, &env).await {
+                    Some(line) => match act(client, &handle, &line, &env).await {
                         Ok(ClientResponse::Accepted(accepted)) => {
                             let shown = view.state.as_ref().map(|it| it.assignment.clone());
                             before = shown.filter(|it| *it != accepted.assignment);
@@ -81,7 +85,12 @@ fn is_over(state: &ThreadState) -> bool {
     settled && state.ended
 }
 
-async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<ClientResponse> {
+async fn act(
+    client: &Client,
+    handle: &str,
+    line: &str,
+    env: &[(String, String)],
+) -> io::Result<ClientResponse> {
     let handle = handle.to_owned();
     let answer = |request_id: &str, allow| ClientRequest::Answer {
         handle: handle.clone(),
@@ -105,7 +114,7 @@ async fn act(handle: &str, line: &str, env: &[(String, String)]) -> io::Result<C
             env: env.to_vec(),
         },
     };
-    ask(request).await
+    client.ask(request).await
 }
 
 /// The agent's text goes to stdout and everything about it to stderr.
