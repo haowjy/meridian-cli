@@ -52,6 +52,7 @@ from meridian.lib.harness.agy.state import (
     write_private_json,
     write_seen,
 )
+from meridian.lib.harness.agy.steps import inject_reply, system_message_step
 from meridian.lib.harness.agy.user_settings import agy_user_settings
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.user_settings import ensure_user_settings
@@ -59,14 +60,6 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.mux import current_mux_terminal
 
 _ERROR_LOG_LIMIT = 256 * 1024
-
-
-def system_message_step(text: str) -> dict[str, Any]:
-    return {"systemMessage": {"systemMessage": text}}
-
-
-def inject_reply(texts: list[str]) -> str:
-    return json.dumps({"injectSteps": [system_message_step(text) for text in texts]})
 
 
 def run_hook(event: str, agy_pid: int, payload_text: str) -> str | None:
@@ -129,7 +122,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
     injections: list[dict[str, object]] = []
     try:
         for entry in turn_queue.claim(conversation, transcript, proc_dir=proc_dir):
-            texts.append(entry.render())
+            texts.extend(entry.render_steps())
             if entry.kind == "peer":
                 injections.append({"offset": entry.offset, "kind": "wake"})
             elif entry.kind == "prompt":
@@ -142,8 +135,8 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             from meridian.lib.harness.agy.child_results import collect_for_turn
 
             configure_logging()
-            if (delivery := collect_for_turn(proc_dir, conversation)) is not None:
-                texts.append(delivery)
+            if delivery_steps := collect_for_turn(proc_dir, conversation):
+                texts.extend(delivery_steps)
                 injections.append(
                     {"offset": turn_queue.transcript_size(transcript), "kind": "wake"}
                 )

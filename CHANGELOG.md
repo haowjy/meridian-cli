@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.5] - 2026-12-27
+
+### Fixed
+- `agy` primary sessions no longer lose the tail of child-result deliveries or peer messages larger than 48 KiB: `PreInvocation` hook injections split into UTF-8-safe steps of at most 40 KiB, the `spawn ack` instruction (telling the model to acknowledge delivered child results via `mcp_meridian_meridian`) rides in its own step, and queued messages are confirmed by tail markers so a truncated step is never marked delivered.
+
 ## [0.44.4] - 2026-12-27
 
 ### Changed
