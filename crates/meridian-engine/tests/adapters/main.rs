@@ -1,6 +1,7 @@
 //! The engine without a CLI: its core with each adapter, over recorded and made-up lines. The core by
 //! itself is in `core_trace.rs`. A CLI's own tests are in its module; here are those that hold for several.
 
+mod acp;
 mod claude;
 mod codex;
 mod replay;
@@ -25,6 +26,7 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
             "codex/bad-resume.txt",
             "aaaaaaaa-2222-4111-8111-111111111111",
         ),
+        (HarnessKind::Acp, "acp/bad-resume.txt", "a"),
     ] {
         for (mode, expected) in [
             (SessionMode::Resume("gone".into()), "resume_failed: "),
@@ -33,7 +35,10 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
             let mut run = Run::new(kind, mode, false, recording);
             run.input(message(id, true));
             run.rest();
-            let started = |line: &Value| line["method"] == "thread/start";
+            let started = |line: &Value| {
+                ["thread/start", "session/new"]
+                    .contains(&line["method"].as_str().unwrap_or_default())
+            };
             assert!(!run.written().iter().any(started));
             let failure = run.events.last().unwrap();
             assert!(

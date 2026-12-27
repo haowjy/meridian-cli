@@ -30,6 +30,7 @@ macro_rules! register {
 register! {
     Claude => crate::claude::Claude,
     Codex => crate::codex::Codex,
+    Acp => crate::acp::Acp,
     Fake => crate::fake::Fake,
 }
 

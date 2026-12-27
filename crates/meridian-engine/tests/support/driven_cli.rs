@@ -22,6 +22,8 @@ pub struct DrivenCli {
     stderr: Option<JoinHandle<String>>,
     started: Instant,
     pub events: Vec<Event>,
+    /// How every request for permission is answered.
+    pub allows: bool,
 }
 
 /// A CLI may take a message whose ID it has seen before for one that it has read, so none comes twice.
@@ -74,12 +76,12 @@ impl DrivenCli {
             stderr: Some(super::drain(stderr)),
             started: Instant::now(),
             events: Vec::new(),
+            allows: true,
         };
         driven.input(Input::Opened);
         driven
     }
 
-    /// Every request for permission is granted.
     fn take(&mut self, step: EngineStep) {
         for line in step.lines_to_write {
             writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
@@ -87,7 +89,7 @@ impl DrivenCli {
         self.events.extend(step.events.iter().cloned());
         for event in step.events {
             if let Event::PermissionOpened { id, .. } = event {
-                let (allow, message) = (true, None);
+                let (allow, message) = (self.allows, None);
                 self.input(Input::Answer { id, allow, message });
             }
         }

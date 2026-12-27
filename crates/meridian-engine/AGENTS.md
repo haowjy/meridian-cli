@@ -60,6 +60,13 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
+- **`acp.rs` names no agent.** What differs between them is asked of their capabilities or given by the launch. One that
+  needs a case of its own needs an adapter of its own.
+- **An ACP prompt's reply is only its own end.** Text of work that an agent starts by itself comes after it with nothing
+  that says when it is over, so it is logged and is no execution. A permission request then still needs its answer.
+- **An ACP agent never gets a second prompt while one is open**: one answers the first as finished and works on.
+- **An ACP agent isn't offered files or a terminal.** With a terminal, one leaves a cancelled command running in it.
+- **An ACP conversation's model and effort are set again after a resume**: one goes back to its expensive default.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

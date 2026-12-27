@@ -1,0 +1,4 @@
+> {"jsonrpc": "2.0", "id": "engine:initialize", "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": true, "writeTextFile": true}, "terminal": true}, "clientInfo": {"name": "meridian-probe", "version": "0"}}}
+< {"jsonrpc": "2.0", "id": "engine:initialize", "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true}, "mcpCapabilities": {"http": true, "sse": true}, "sessionCapabilities": {"list": {}, "resume": {}, "close": {}}, "auth": {}}}}
+> {"jsonrpc": "2.0", "id": "engine:session", "method": "session/resume", "params": {"sessionId": "00000000-1111-4222-8333-444444444444", "cwd": "/probe/work/grok", "mcpServers": []}}
+< {"jsonrpc": "2.0", "id": "engine:session", "error": {"code": -32603, "message": "Path not found.", "data": {"detail": "No such file or directory (os error 2)", "code": "FS_NOT_FOUND"}}}

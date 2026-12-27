@@ -96,7 +96,6 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
         HarnessKind::Codex => (Codex.name(), codex::args(request)?),
         // Any program may stand in for one, so it is told nothing that it could trip over.
         HarnessKind::Fake => (Fake.name(), request.passed.to_vec()),
-        #[allow(unreachable_patterns, reason = "until a CLI without one is registered")]
         _ => return Err("Meridian can't open a chat in this CLI's own screen yet"),
     };
     Ok(TuiPlan {

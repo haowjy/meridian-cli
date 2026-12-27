@@ -7,6 +7,7 @@ Each file is one CLI process, in order: `< ` a line it wrote, `> ` a line writte
 | `claude/midturn`, `interrupt`, `deny` | Claude Code 2.1.345, haiku, 2026-12-11. `interrupt` and `deny` begin with an `initialize`, which the engine never sends |
 | `claude/fork`, `codex/fork` | Claude Code 2.1.358, haiku, and codex-cli 0.180.0, `gpt-5.6-luna`, driven by a probe, 2026-12-27: a fork of a session in the middle of a tool call. Codex's request IDs are changed to the engine's, and the reply's old turns are cut out with the notice that they are deprecated |
 | the other `claude/` files | Claude Code 2.1.358, haiku, driven by this engine, 2026-12-25 |
+| `acp/` | driven by a probe, 2026-12-27, with the IDs of its requests changed to the engine's: `agy-*` Antigravity 1.6.4, `gemini-4-hydrogen`; `grok-tools` and `bad-resume` Grok 1.0.104, `grok-4.7`; `opencode-*` OpenCode 2.6.7, `deepseek-v4.1-flash`. All but the two `-tools` were offered files and a terminal, which the engine never does. Extensions (`_…`) and the choices of a setting are cut out |
 | the other `codex/` files | codex-cli 0.180.0, `gpt-5.6-luna`, driven by this engine, 2026-12-25 |
 
 Settings, tool and plugin lists, signatures, hook details, rate limits and home paths are cut out, and
