@@ -382,11 +382,21 @@ same transcript reader as interactive sessions.
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving
   failure completes the row as failed.
-- `turn_queue.py`, `notices.py`: a queued message (`DeliveryKind.QUEUED`) is injected at the next
-  `PreInvocation` (`turn_queue.claim` moves it to in-flight and notes the transcript's size) and
-  confirmed at the turn's `Stop` (`turn_queue.confirm` looks for its `[meridian:<id>]` marker in the
-  transcript past the earliest noted size, which `agy` writes when it injects, before the model
-  call, so an Esc'd turn's marker is there too). An entry without its marker goes back to the
+- `turn_queue.py`, `notices.py`, `steps.py`: `agy` 1.6.4 cuts each `PreInvocation`-injected step at
+  48 KiB including its ~227-byte `<SYSTEM_MESSAGE>` wrapper, so `steps.py` splits injected text
+  into UTF-8-safe steps of at most 40 KiB (`MAX_STEP_BYTES` on the injected text alone, leaving
+  ~8 KiB of wrapper headroom), and `child_results.py` places the `spawn ack` instruction in its own
+  step. A queued message (`DeliveryKind.QUEUED`) is injected at the next `PreInvocation`
+  (`turn_queue.claim` moves it from `inbox/<conversation>.jsonl` to `inflight/<conversation>.jsonl`
+  and records the transcript's byte size as `offset`; `render_steps` opens every step with
+  `[meridian:message]` or `[meridian:prompt]` so `context.py`'s `_QUEUED` regex skips all parts
+  when scanning for guidance or agent profiles, and puts `[meridian:<id>:k/N]` at the tail of each
+  intermediate part k of N and `[meridian:<id>]` at the tail of a single-step or final part) and
+  confirmed at the turn's `Stop` (`turn_queue.confirm` requires every part's tail marker in the
+  transcript past the minimum `offset` across the unconfirmed in-flight batch; `agy` appends each
+  step to the transcript when it injects, before the model call, so an Esc'd turn's markers are
+  present while a truncated step is never confirmed). An entry missing any part's tail marker goes
+  back to the
   inbox, which wakes an idle session; a turn with no `Stop` leaves its batch in flight for the
   next one. Confirm runs before the watcher ask, since an ask's `continue` reply must not defer
   it. A message injected three times without showing stays in flight, uninjected, and is owed

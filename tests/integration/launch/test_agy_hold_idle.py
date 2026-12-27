@@ -269,7 +269,7 @@ async def test_mcp_reattach_preserves_pending_prompt_and_reopen_drops_it(
     )
 
     # Prompt turn finishes while MCP server is down (busy already removed).
-    session.write(type="SYSTEM_MESSAGE", content=claimed_entries[0].render())
+    session.write(type="SYSTEM_MESSAGE", content=claimed_entries[0].render_steps()[0])
     session.write(type="PLANNER_RESPONSE", source="MODEL", content="stop-waiting")
 
     # MCP server restarts in the SAME proc_dir (reattach=True) and catches the finished turn.
@@ -418,7 +418,7 @@ async def test_child_result_wake_after_acted_warning_starts_new_cycle(
     monkeypatch.setattr(hook, "_guidance", lambda *_a, **_kw: [])
     monkeypatch.setattr(
         "meridian.lib.harness.agy.child_results.collect_for_turn",
-        lambda _p, _c: "[Meridian] Spawn p9 finished.",
+        lambda _p, _c: ["[Meridian] Spawn p9 finished."],
     )
     raw = hook.run_hook(
         "PreInvocation",
