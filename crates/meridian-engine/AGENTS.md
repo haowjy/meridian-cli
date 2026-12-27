@@ -8,7 +8,7 @@ command line plan a chat's TUI. Design: the Rust rewrite's
 
 ## Driving it
 
-`core.rs` decides, each CLI's module (`claude.rs`, `codex.rs`, `pi.rs`) translates, and neither does I/O: the host
+`core.rs` decides, each CLI's module (such as `claude.rs`) translates, and neither does I/O: the host
 feeds `core::Engine` lines, commands and a clock, and carries out what each step returns.
 
 `contract.rs` holds what a CLI's module implements (`Harness`, `StdioAdapter`) and the helpers they share, and
@@ -80,6 +80,13 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   message. Launches that name skills leave out the user's own, since of two with one name Pi drops the later.
 - **Pi has no permissions of its own**, so a lockdown needs an extension that asks. It runs with `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
+- **`acp.rs` names no agent.** What differs between them is asked of their capabilities or given by the launch. One that
+  needs a case of its own needs an adapter of its own.
+- **An ACP prompt's reply is only its own end.** Text of work that an agent starts by itself comes after it with nothing
+  that says when it is over, so it is logged and is no execution. A permission request then still needs its answer.
+- **An ACP agent never gets a second prompt while one is open**: one answers the first as finished and works on.
+- **An ACP agent isn't offered files or a terminal.** With a terminal, one leaves a cancelled command running in it.
+- **An ACP conversation's model and effort are set again after a resume**: one goes back to its expensive default.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

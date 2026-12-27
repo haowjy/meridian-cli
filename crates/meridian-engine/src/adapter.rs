@@ -32,6 +32,7 @@ register! {
     Codex => crate::codex::Codex,
     Agy => crate::agy::Agy,
     Pi => crate::pi::Pi,
+    Acp => crate::acp::Acp,
     Fake => crate::fake::Fake,
 }
 

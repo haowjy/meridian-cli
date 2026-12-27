@@ -6,6 +6,7 @@
 //! Two promises: no CLI runs without a record of it, and no conversation is opened while an old CLI
 //! may still write to it.
 
+mod acp;
 pub mod adapter;
 mod agy;
 mod claude;

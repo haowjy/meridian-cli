@@ -47,6 +47,7 @@ pub const RULES: Rules = Rules {
         ),
     ],
     pure_files: &[
+        "crates/meridian-engine/src/acp.rs",
         "crates/meridian-engine/src/adapter.rs",
         "crates/meridian-engine/src/agy.rs",
         "crates/meridian-engine/src/claude.rs",
@@ -74,7 +75,7 @@ pub const RULES: Rules = Rules {
     ],
     harnesses: Harnesses {
         krate: "crates/meridian-engine",
-        modules: &["agy", "claude", "codex", "fake", "pi"],
+        modules: &["acp", "agy", "claude", "codex", "fake", "pi"],
         registered_in: &["adapter.rs", "lib.rs", "tui.rs"],
     },
     // `platform::rename` waits for a virus scanner that holds the file; the standard one fails.
@@ -91,7 +92,7 @@ pub const RULES: Rules = Rules {
                 ("conversation", &["core"]),
                 ("registered CLIs", &["adapter"]),
                 ("a person's TUI", &["tui"]),
-                ("CLIs", &["agy", "claude", "codex", "fake", "pi"]),
+                ("CLIs", &["acp", "agy", "claude", "codex", "fake", "pi"]),
                 ("adapter contract", &["contract"]),
                 ("events", &["events"]),
                 ("starting and cleaning up", &["lib"]),

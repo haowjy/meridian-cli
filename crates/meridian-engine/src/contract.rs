@@ -16,6 +16,8 @@ pub enum HarnessKind {
     Codex,
     Agy,
     Pi,
+    /// Any program that speaks the Agent Client Protocol.
+    Acp,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
 }
