@@ -8,9 +8,12 @@ Each file is one CLI process, in order: `< ` a line it wrote, `> ` a line writte
 | `claude/fork`, `codex/fork` | Claude Code 2.1.358, haiku, and codex-cli 0.180.0, `gpt-5.6-luna`, driven by a probe, 2026-12-27: a fork of a session in the middle of a tool call. Codex's request IDs are changed to the engine's, and the reply's old turns are cut out with the notice that they are deprecated |
 | the other `claude/` files | Claude Code 2.1.358, haiku, driven by this engine, 2026-12-25 |
 | the other `codex/` files | codex-cli 0.180.0, `gpt-5.6-luna`, driven by this engine, 2026-12-25 |
+| `pi/conversation`, `resume`, `fork` | Pi 1.11.0, `deepseek/deepseek-flash`, driven by this engine (`tests/live_pi.rs`), 2026-12-27, with an extension that asks before each command. `resume` and `fork` go on from `conversation` |
+| `pi/retries`, `wakes`, `asks-at-start`, `ask-timeout` | Pi 1.11.0, driven by a probe, 2026-12-27: a rate limit from a made-up provider, and extensions that wake the model by themselves, ask before Pi reads its input, and stop waiting for an answer. The ID of `get_state` is changed to the engine's in `asks-at-start` |
 
 Settings, tool and plugin lists, signatures, hook details, rate limits and home paths are cut out, and
-what `initialize` said of the account is replaced. The lines' order and every field the adapters read are
+what `initialize` said of the account is replaced. Of Pi, the pieces of tool calls' arguments and the messages that
+`turn_end` and `agent_end` repeat are cut too. The lines' order and every field the adapters read are
 as recorded.
 
 # Histories from the Quint model

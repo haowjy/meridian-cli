@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub enum HarnessKind {
     Claude,
     Codex,
+    Pi,
     /// A test program that takes `FakeLine`s and prints [`HarnessEvent`]s.
     Fake,
 }

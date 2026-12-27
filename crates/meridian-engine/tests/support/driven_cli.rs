@@ -22,6 +22,8 @@ pub struct DrivenCli {
     stderr: Option<JoinHandle<String>>,
     started: Instant,
     pub events: Vec<Event>,
+    /// What every request for permission is answered with. None leaves it open.
+    pub grants: Option<bool>,
 }
 
 /// A CLI may take a message whose ID it has seen before for one that it has read, so none comes twice.
@@ -74,20 +76,22 @@ impl DrivenCli {
             stderr: Some(super::drain(stderr)),
             started: Instant::now(),
             events: Vec::new(),
+            grants: Some(true),
         };
         driven.input(Input::Opened);
         driven
     }
 
-    /// Every request for permission is granted.
     fn take(&mut self, step: EngineStep) {
         for line in step.lines_to_write {
             writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
         }
         self.events.extend(step.events.iter().cloned());
         for event in step.events {
-            if let Event::PermissionOpened { id, .. } = event {
-                let (allow, message) = (true, None);
+            if let Event::PermissionOpened { id, .. } = event
+                && let Some(allow) = self.grants
+            {
+                let message = None;
                 self.input(Input::Answer { id, allow, message });
             }
         }
@@ -122,24 +126,38 @@ impl DrivenCli {
                     self.take(step);
                     return true;
                 }
-                Err(RecvTimeoutError::Disconnected) => return false,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.exited();
+                    return false;
+                }
             }
         }
+    }
+
+    fn exited(&mut self) {
+        if matches!(self.events.last(), Some(Event::HarnessExited { .. })) {
+            return;
+        }
+        let ended = self.cli.end(self.stdin.take(), Duration::from_secs(2));
+        let ended = ended.unwrap();
+        let step = self.engine.exited(ended.code, ended.signal, 0, None);
+        self.take(step);
     }
 
     /// Go on until an event since `from` is such a one.
     pub fn until<T>(&mut self, from: usize, found: impl Fn(&Event) -> Option<T>) -> T {
         let limit = Instant::now() + LIMIT;
+        let mut goes_on = true;
         loop {
             if let Some(found) = self.events[from..].iter().find_map(&found) {
                 return found;
             }
-            let goes_on = self.listen(Duration::from_millis(100));
             if !goes_on || Instant::now() > limit {
                 let _ = self.cli.end(self.stdin.take(), Duration::from_secs(2));
                 let stderr = self.stderr.take().unwrap().join().unwrap();
                 panic!("ended or silent: {:#?}\nstderr: {stderr}", self.events);
             }
+            goes_on = self.listen(Duration::from_millis(100));
         }
     }
 

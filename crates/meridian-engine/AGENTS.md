@@ -8,7 +8,7 @@ command line plan a chat's TUI. Design: the Rust rewrite's
 
 ## Driving it
 
-`core.rs` decides, each CLI's module (`claude.rs`, `codex.rs`) translates, and neither does I/O: the host
+`core.rs` decides, each CLI's module (`claude.rs`, `codex.rs`, `pi.rs`) translates, and neither does I/O: the host
 feeds `core::Engine` lines, commands and a clock, and carries out what each step returns.
 
 `contract.rs` holds what a CLI's module implements (`Harness`, `StdioAdapter`) and the helpers they share, and
@@ -60,6 +60,18 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
+- **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and
+  `follow_up` commands, an idle Pi keeps the message and runs nothing.
+- **An interrupt of Pi has an order**: the last message's reply, `clear_queue`, a no to each open question, `abort`.
+  Otherwise it does nothing, leaves a message for the next execution, or waits for a person. The next message is
+  held until `abort` is answered.
+- **Pi goes back to a session only by its full ID and from the directory it was saved in.** By path it begins a new
+  one where the file is missing, and from another directory it asks on its stdin and exits with 0.
+- **Pi says nothing of a system prompt file or a skill that it can't read.** The host reads the file before it plans the
+  launch, and a file without its text is refused. The adapter asks Pi which skills it loaded before the first
+  message. Launches that name skills leave out the user's own, since of two with one name Pi drops the later.
+- **Pi has no permissions of its own**, so a lockdown needs an extension that asks. It runs with `--no-extensions`
+  beside those that the launch names: one of the user's could start an execution after the last has ended.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 
