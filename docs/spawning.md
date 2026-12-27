@@ -141,9 +141,9 @@ way and exits 1. A dry run exits 0.
 | `meridian spawn wait [ID...]` | Blocks, then prints status and report. `--no-full` drops the report body; `--fail-fast` returns on the first failure; `--yield-after-secs N` yields a retry checkpoint after N seconds |
 | `meridian spawn show ID` | Status, model, duration, `Agent:`, `Work:` and the report |
 | `meridian spawn status ID` | The same without the report body (`--full` adds it) |
-| `meridian spawn list` | Running and recent spawns, each with its label. Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
+| `meridian spawn list` | Recent spawns, running and finished; see [See what ran recently](#see-what-ran-recently). Filter with `--view`, `--status`, `--profile`, `--work`, `--primary`, `--global` |
 | `meridian spawn children [ID]` | Direct children |
-| `meridian live` | Every running primary session on this machine, in every project; see [See which sessions are live](#see-which-sessions-are-live) |
+| `meridian live` | This project's running primary sessions, or every project's with `--global`; see [See which sessions are live](#see-which-sessions-are-live) |
 | `meridian spawn tree [REF]` | A primary and the spawns under it; see [See what a session spawned](#see-what-a-session-spawned) |
 | `meridian spawn trace` | The work item's spawns as Markdown for a pull request |
 | `meridian spawn report show ID` and `report search "text"` | One report, or a search across all reports |
@@ -343,11 +343,13 @@ several, and it doesn't take `--work`. `--json` prints the trace as data, with t
 
 ### See which sessions are live
 
-`meridian live` lists every primary session running on this machine, across all your projects,
-so you can see which ones are working, which wait on you, and where each one is:
+`meridian live` lists the primary sessions running on this machine for the project you are in,
+so you can see which ones are working, which wait on you, and which you can message. Add
+`--global` to see every project's at once, when you come back and don't know what is still
+running where:
 
 ```console
-$ meridian live
+$ meridian live --global
 LIVE PRIMARIES (this machine · 4 reachable)
 
 CHAT    PROJECT       AGENT                           WORK           STATE            CHILDREN  TERM
@@ -359,6 +361,11 @@ c21545  meridian-cli  tech-lead (claude-opus-5-5)     session-views  idle 3m (wa
 Message: meridian message <chat_id> "..."  (--wake if COLD)
 More: --details (spawn, agent, harness, cwd, attach)
 ```
+
+Inside a project the title names it, `LIVE PRIMARIES (meridian-cli on this machine · 1 reachable)`,
+and the last line gives the `--global` command. In a folder that isn't a project (no
+`meridian.toml` or `mars.toml`, and no Meridian session has run there), `meridian live` lists
+every project. `-C PATH` or `--project ID` lists another one.
 
 STATE says what the session is doing:
 
@@ -401,11 +408,45 @@ c21568
   attach:  tmux -S /tmp/tmux-1000/liveprobe attach -t %0
 ```
 
-`meridian live --json` prints the same rows as `meridian spawn list --global --primary --json`.
+`meridian live --json` prints the same rows as `meridian spawn list --primary --view active --json`,
+and `meridian live --global --json` the same as `meridian spawn list --global --primary --json`.
 Each primary row carries `chat_id`, `reachable`, `active_children`, `is_caller`,
 `mux_terminal`, `harness` and `cwd`, so a script can pick a session to message without
-parsing the table. The list has no row limit. `meridian live --machine NAME` lists a saved
-machine's sessions; see [Reach another machine](messaging.md#reach-another-machine).
+parsing the table. The list has no row limit. `meridian live --machine NAME` lists every
+project's sessions on a saved machine, or one project's with `--project ID` added; see
+[Reach another machine](messaging.md#reach-another-machine).
+
+### See what ran recently
+
+`meridian live` shows only running primaries. To find a spawn that already finished, or see how
+the last few went, use `meridian spawn list`: this project's 20 most recent spawns of every
+status, with the running ones first.
+
+```console
+$ meridian spawn list --limit 4
+SPAWN   CHAT    AGENT                           WORK           STATE           DURATION  DESC
+p22551  c21550  coder (claude-opus-5-5)         session-views  running         6m14s     lane B: spawn tree and trace
+p22546  c21545  tech-lead (claude-opus-5-5)     session-views  idle 3m (warm)  1h22m     -
+p22547  c21546  design-lead (claude-fable-5-2)  session-views  succeeded       10m36s    fold the answers into the design
+p22540  c21539  reviewer (gpt-6.3-astra)        -              failed          1m18s     Review the export format
+(4 of 318 shown — use --limit to see more)
+```
+
+CHAT is the chat the spawn is in, which `meridian message` and `meridian session log` take. STATE
+is a running primary's state in the words `meridian live` uses, and any other spawn's
+[status](#statuses-and-exit-codes). DURATION is how long it ran, or has run so far.
+
+Narrow it to what you are looking for, or raise the limit:
+
+```bash
+meridian spawn list --view active          # only what is running, spawns included
+meridian spawn list --failed --limit 50    # what went wrong lately
+meridian spawn list --work auth-fix        # one work item
+meridian spawn list --global               # running spawns in every project
+```
+
+In a terminal narrower than the table, the list leaves out DURATION, then WORK, CHAT and AGENT,
+and shortens the rest to fit.
 
 ## Pick up earlier work
 
@@ -624,7 +665,7 @@ the report with a reply to something else.
 | `cancelled` | Cancelled before or during execution |
 | `timed_out` | It exceeded its runtime budget |
 
-`--view` takes `active` (default), `recent`, `all`, `running`, `completed`, `failed`,
+`--view` takes `recent` (default) or `all` for every status, `active`, `running`, `completed`, `failed`,
 `cancelled` or `timed_out`. Older builds wrote `queued` and `finalizing`; they are not
 filters. A `failed` or `timed_out` spawn that ran an agent prints a line pointing at
 `meridian spawn subagents AGENT` for when the model or harness is the cause (quota, outage,

@@ -15,3 +15,7 @@
   though the lease lasts at least 30 seconds and polling defaults to 0.25 seconds.
   Renew when the pending set changes or a portion of the lease has elapsed.
 - Untangle in the rewrite (#943): src/meridian/lib/ops/spawn/execute.py:370-453 starts a background worker in a new session, drops its Popen handle and does not wait; spawn.create is also reachable from the long-lived server. setsid does not reparent a child while that parent lives. A temporary stdlib subprocess probe observed the exited child as a zombie until a subprocess cleanup pass. Give a long-lived launcher an asynchronous child-reaping owner while retaining immediate background return and launch-lock handoff.
+- `spawn list` reads and validates every row of the project to show 20 (`_listed_rows`), about
+  180 ms more than an active-only list on a 3,200-spawn project. Bounding it needs the index to
+  apply the filters, sort by spawn ID and count the matches, with stored-active rows still
+  overlaid from their files first.

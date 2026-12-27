@@ -836,15 +836,15 @@ def _spawn_list(
         ),
     ] = None,
     view: Annotated[
-        str,
+        str | None,
         Parameter(
             name="--view",
             help=(
-                "Preset list view: active, recent (recent active spawns), "
-                "all, running, completed, failed, cancelled, timed_out. Default: active."
+                "Preset list view: recent (every status, running ones first; default), active, "
+                "all (same as recent), running, completed, failed, cancelled, timed_out."
             ),
         ),
-    ] = "active",
+    ] = None,
     all_spawns: Annotated[
         bool,
         Parameter(name="--all", help="Shortcut for --view all."),
@@ -884,7 +884,7 @@ def _spawn_list(
         Parameter(
             name="--global",
             help=(
-                "List running sessions in every project on this machine, with each row's "
+                "List running spawns in every project on this machine, with each row's "
                 "project. Takes no --all, --status, --view or --work."
             ),
         ),
@@ -894,14 +894,13 @@ def _spawn_list(
         raise ValueError("--limit must be at least 1")
     normalized_status: SpawnStatus | None = None
     normalized_statuses: tuple[SpawnStatus, ...] | None = None
-    normalized_view = view.strip().lower() if view.strip() else "active"
+    normalized_view = (view or "").strip().lower() or None
     if all_spawns:
         normalized_view = "all"
-        if limit is None:
-            limit = 5
+    # ``None`` lets ``--global`` pick its own default, the running ones; ``()`` asks for history.
     view_map: dict[str, tuple[SpawnStatus, ...]] = {
+        "recent": (),
         "active": _ACTIVE_VIEW_STATUSES,
-        "recent": _ACTIVE_VIEW_STATUSES,
         "all": (),
         "running": (SpawnStatus.RUNNING,),
         "completed": (SpawnStatus.SUCCEEDED,),
@@ -909,7 +908,7 @@ def _spawn_list(
         "cancelled": (SpawnStatus.CANCELLED,),
         "timed_out": (SpawnStatus.TIMED_OUT,),
     }
-    if normalized_view not in view_map:
+    if normalized_view is not None and normalized_view not in view_map:
         supported = ", ".join(view_map)
         raise ValueError(f"Unsupported spawn view '{view}'. Supported views: {supported}")
 
@@ -920,7 +919,7 @@ def _spawn_list(
         normalized_status = SpawnStatus(candidate)
     elif failed:
         normalized_statuses = (SpawnStatus.FAILED,)
-    else:
+    elif normalized_view is not None:
         normalized_statuses = view_map[normalized_view]
 
     from meridian.lib.ops.spawn.models import SpawnListInput

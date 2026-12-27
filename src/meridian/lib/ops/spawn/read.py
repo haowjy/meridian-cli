@@ -1,6 +1,7 @@
 """Read-only spawn operations: list, children, stats, show, status, subagents."""
 
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from meridian.lib.bootstrap.services import (
@@ -59,6 +60,7 @@ from meridian.lib.state.spawn_store import SpawnScan
 from meridian.lib.state.spawn_tree import collect_descendants, iter_descendant_ids
 from meridian.lib.state.user_paths import get_user_home, project_lifetime_lock_path
 
+from .display import elapsed_secs
 from .models import (
     ModelStats,
     PrimaryFacts,
@@ -154,7 +156,6 @@ def _primary_facts(
     caller: str | None,
 ) -> PrimaryFacts:
     return PrimaryFacts(
-        chat_id=row.continue_chat_id,
         reachable=can_receive_reply(row, runtime_root),
         active_children=active_children(row.id),
         is_caller=row.id == caller,
@@ -168,18 +169,19 @@ def _spawn_display_label(row: SpawnRecord) -> str | None:
     return resolve_spawn_display_label(row.goal, row.desc, row.display_label)
 
 
+def _wanted_statuses(payload: SpawnListInput) -> set[str]:
+    """The statuses ``payload`` names; empty for every one."""
+
+    if payload.statuses:
+        return set(map(str, payload.statuses))
+    return {str(payload.status)} if payload.status is not None else set()
+
+
 def _filter_listed(payload: SpawnListInput, spawns: list[SpawnRecord]) -> list[SpawnRecord]:
     """Apply the list's status, model, profile and primary filters."""
 
-    if payload.statuses:
-        wanted_statuses = set(payload.statuses)
-        spawns = [row for row in spawns if row.status in wanted_statuses]
-    elif payload.statuses == ():
-        pass
-    elif payload.status is not None:
-        spawns = [row for row in spawns if row.status == payload.status]
-    else:
-        spawns = [row for row in spawns if is_active_spawn_status(row.status)]
+    if wanted := _wanted_statuses(payload):
+        spawns = [row for row in spawns if row.status in wanted]
     if payload.failed:
         spawns = [row for row in spawns if row.status == "failed"]
     if payload.model is not None and payload.model.strip():
@@ -208,10 +210,8 @@ def _listed_rows(
     the stored-active rows hold every row that can be listed as running.
     """
 
-    stored: set[str] | None = None
-    if payload.statuses != ():
-        wanted = payload.statuses or ((payload.status,) if payload.status is not None else ())
-        stored = {*ACTIVE_SPAWN_STATUSES, *map(str, wanted)}
+    wanted = _wanted_statuses(payload)
+    stored = {*ACTIVE_SPAWN_STATUSES, *wanted} if wanted else None
     scan = SpawnScan.ordered(snapshot.spawns(status=stored), ())
     return overlay_derived(runtime_root, scan.records)
 
@@ -248,12 +248,12 @@ def _list_entries(
         )
         active_children = _active_children(descendant_rows)
     caller = caller_in(runtime_root)
+    now = datetime.now(UTC)
     entries: list[SpawnListEntry] = []
     for row in rows:
         kind = "primary" if (row.kind or "").strip() == "primary" else None
         managed_backend = False
         activity: str | None = None
-        surfaced_activity: str | None = None
         primary: PrimaryFacts | None = None
         session_id = row.harness_session_id
         chat = chats.get(row.entry_chat_id or "")
@@ -262,7 +262,6 @@ def _list_entries(
             managed_backend = metadata.managed_backend
             activity = metadata.activity
             session_id = metadata.harness_session_id or session_id
-            surfaced_activity = _surface_primary_activity(row.status, activity)
             primary = _primary_facts(
                 runtime_root,
                 row,
@@ -274,21 +273,20 @@ def _list_entries(
         entries.append(
             SpawnListEntry(
                 spawn_id=row.id,
+                chat_id=row.continue_chat_id,
                 status=row.status,
-                status_display=(
-                    f"{row.status} ({surfaced_activity})"
-                    if surfaced_activity not in {None, "unknown"}
-                    else None
-                ),
                 model=row.model or "",
                 agent=row.agent or None,
                 desc=_spawn_display_label(row),
                 work_id=chat.active_work_id if chat is not None else None,
                 idle=spawn_idle(row, session_id, activity),
                 kind=kind,
-                activity=surfaced_activity,
+                activity=(
+                    _surface_primary_activity(row.status, activity) if primary is not None else None
+                ),
                 managed_backend=managed_backend,
                 duration_secs=row.total_usage.duration_secs,
+                elapsed_secs=elapsed_secs(row, now),
                 cost_usd=row.total_usage.total_cost_usd,
                 located=SpawnLocation(
                     project_root=row.control_root,
@@ -345,16 +343,18 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
 
     if payload.statuses == ():
         raise ValueError(
-            "--global lists running sessions only: --all is a scan of every project's "
-            f"history. Use `{_search_global()}` to search it."
+            "--global lists running sessions only: listing every status would scan every "
+            f"project's history. Use `{_search_global()}` to search it."
         )
-    wanted = payload.statuses or ((payload.status,) if payload.status is not None else ())
+    wanted = _wanted_statuses(payload)
     if payload.failed or payload.work or not all(is_active_spawn_status(item) for item in wanted):
         raise ValueError(
             "--global lists running sessions only; it takes no --status, --view, --failed or "
             "--work for finished or per-project history. "
             f"Use `{_search_global()}` to search it."
         )
+    if not wanted:
+        payload = payload.model_copy(update={"statuses": tuple(ACTIVE_SPAWN_STATUSES)})
     machine, names = _machine_name(), ProjectNames()
     found: list[tuple[SpawnRecord, SpawnListEntry]] = []
     # A spawn reports running before its runner takes the lifetime lock, so the roots of
@@ -430,21 +430,11 @@ def spawn_list_sync(
             active_rows = listed
             spawns = _filter_listed(payload, list(reversed(listed)))
 
-        # When statuses is empty tuple, show all statuses but cap intelligently:
-        # always include all active spawns, pad with recent non-active up to limit.
-        show_all = payload.statuses == ()
         total_count = len(spawns)
-        limit = payload.limit
-
-        if show_all:
-            # Always include all active spawns, fill remaining slots with recent non-active.
-            active = [row for row in spawns if is_active_spawn_status(row.status)]
-            non_active = [row for row in spawns if not is_active_spawn_status(row.status)]
-            remaining = None if limit is None else max(len(active), limit) - len(active)
-            selected = active + non_active[:remaining]
-        else:
-            selected = spawns[:limit]
-
+        # Running spawns first, newest first in each half: an old one is what a limit must
+        # not hide behind recently finished ones.
+        spawns.sort(key=lambda row: not is_active_spawn_status(row.status))
+        selected = spawns[: payload.limit]
         truncated = total_count > len(selected)
         entries = tuple(
             _list_entries(
@@ -496,6 +486,7 @@ def spawn_children_sync(
     entries = tuple(
         SpawnListEntry(
             spawn_id=row.id,
+            chat_id=row.continue_chat_id,
             status=row.status,
             model=row.model or "",
             agent=row.agent or None,

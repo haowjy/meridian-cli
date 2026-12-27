@@ -327,8 +327,7 @@ class WorkShowOutput(BaseModel):
     def spawn_list_command(self) -> str:
         """The command that lists every spawn associated with the item."""
 
-        # `--view all` reserves slots for active rows, so the limit must
-        # cover every associated spawn, not only the finished ones.
+        # Running rows count toward the limit too.
         hint_limit = sum(self.spawn_counts.values())
         return command_for_reader(
             f"meridian spawn list --work {self.name} --view all --limit {hint_limit}",

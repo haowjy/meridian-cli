@@ -84,7 +84,8 @@ foreground and background spawns meet at one function (`AGENTS.md` there). `tree
 (`spawn_links`) with `state/spawn_tree.py`'s cycle-safe walks; that costs a fraction of reading
 every record, and records are loaded only for the spawns they show.
 
-`live.py` (`meridian live`) is `spawn list --global --primary` with its own table: `read.py`
+`live.py` (`meridian live`) is `spawn list --primary --view active` with its own table, for the
+current project, or every project with `--global` or outside one: `read.py`
 fills each primary's chat, reachability, running-children count and mux terminal, reading
 session records from the history index rather than replaying `sessions.jsonl`.
 `session_triage.py` builds the block `session export` puts above a transcript: state, the
@@ -93,8 +94,8 @@ re-entry commands `session_reentry.py` decides, the terminal, and the first ask 
 tool calls with their results for `session log`, `session search`, and `cli/browse/transcript.py`.
 `session_view.py` projects a transcript into flat items (reusing the shared tool pairing) for
 `session export` and the dashboard, and still gives the triage block of a session with no
-transcript. `live.py`'s `primary_status` decides a live primary's state and the words for it,
-for `meridian live` and every dashboard view alike. `work_views.py` holds what
+transcript. `spawn/display.py`'s `primary_status` decides a live primary's state and the words
+for it, for `meridian live`, `spawn list` and every dashboard view alike. `work_views.py` holds what
 `meridian dashboard` shows that no command prints: the work-item overview across projects
 (bounded to 25 projects or 1.5 s), one item's live and recent primaries, its work files (never
 outside the work directory) and its spawns' reports. It decides a work item's attention and the

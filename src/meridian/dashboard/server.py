@@ -170,8 +170,8 @@ class _Shared[T]:
             return self._value
 
 
-# Several open tabs poll `meridian live`'s listing; they share one read of it.
-_live = _Shared(lambda: live_sync(LiveInput()).listing, _LIVE_TTL_SECS)
+# Several open tabs poll `meridian live --global`'s listing; they share one read of it.
+_live = _Shared(lambda: live_sync(LiveInput(all_projects=True)).listing, _LIVE_TTL_SECS)
 _primaries = _Shared(lambda: live_primaries(_live.get()), _LIVE_TTL_SECS)
 _overview_all = _Shared(lambda: work_overview(None, _live.get()), 4.0)
 _model_aliases = _Shared(model_aliases_view, 60.0)

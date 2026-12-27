@@ -640,7 +640,7 @@ _COMMAND_DESCRIPTORS: tuple[CommandDescriptor, ...] = (
     _read_runtime(("standing",), "Show standing orders and current work.", effect="none"),
     _read_runtime(
         ("live",),
-        "Show the live primary sessions on this machine.",
+        "Show this project's live sessions, or every project's with --global.",
         effect="none",
         needs_project=_never,
     ),

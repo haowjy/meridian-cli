@@ -1,51 +1,62 @@
-"""`meridian live`: the running primary sessions on this machine, in every project."""
+"""`meridian live`: the running primary sessions of this project, or of every project here."""
 
 from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, model_serializer
 
 from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, ALL_SPAWN_STATUSES
 from meridian.lib.core.formatting import tabular
+from meridian.lib.core.refs import project_is_named
 from meridian.lib.core.util import FormatContext
-from meridian.lib.machines.caller import machine_label
+from meridian.lib.machines.caller import command_for_reader, is_machine_call, machine_label
+from meridian.lib.ops.runtime import resolve_runtime_authority_for_read
+from meridian.lib.ops.spawn.display import PrimaryStatus, agent_label, primary_status
 from meridian.lib.ops.spawn.models import SpawnListEntry, SpawnListInput, SpawnListOutput
 from meridian.lib.ops.spawn.read import spawn_list_sync
 from meridian.lib.platform.mux import attach_command
+from meridian.lib.state.project_identity import ProjectNames
 
 
 class LiveInput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     details: bool = False
+    all_projects: bool = False
 
 
 class LiveOutput(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     listing: SpawnListOutput
+    project_name: str | None = None
+    """The one project listed; ``None`` for every project on the machine."""
     details: bool = False
 
     @model_serializer(mode="plain")
     def _serialize(self) -> object:
-        # The same rows as `spawn list --global --primary --json`.
+        # The same rows as `spawn list --primary --view active --json`.
         return self.listing.model_dump()
 
     def format_text(self, ctx: FormatContext | None = None) -> str:
         _ = ctx
+        scope = machine_label()
+        every_project: list[str] = []
+        if self.project_name is not None:
+            scope = f"{self.project_name} on {scope}"
+            every_project = [f"Every project: {command_for_reader('meridian live --global')}"]
         rows = [entry for entry in self.listing.spawns if entry.primary is not None]
         if not rows:
-            return f"No live primary sessions on {machine_label()}."
+            return "\n".join([f"No live primary sessions in {scope}.", *every_project])
         now = datetime.now(UTC)
         statuses = [(entry, primary_status(entry, now)) for entry in rows]
         reachable = sum(1 for _, status in statuses if status.reachable)
         counts = [f"{reachable} reachable"]
         if len(rows) > reachable:
             counts.append(f"{len(rows) - reachable} no route")
-        title = f"LIVE PRIMARIES ({machine_label()} · {', '.join(counts)})"
+        title = f"LIVE PRIMARIES ({scope} · {', '.join(counts)})"
         table = [["CHAT", "PROJECT", "AGENT", "WORK", "STATE", "CHILDREN", "TERM"]]
         table.extend(_row(entry, status) for entry, status in statuses)
         # Narrow terminals lose TERM, CHILDREN, then AGENT; AGENT and WORK clip.
@@ -60,6 +71,7 @@ class LiveOutput(BaseModel):
         )
         if not self.details:
             lines.append("More: --details (spawn, agent, harness, cwd, attach)")
+        lines.extend(every_project)
         if reachable == 0:
             # A sandbox that blocks the control socket directory hides every socket, and a
             # sandbox Meridian did not record (or one recorded as unconstrained) can't be detected.
@@ -71,86 +83,14 @@ class LiveOutput(BaseModel):
         return "\n".join(lines)
 
 
-def _agent(entry: SpawnListEntry) -> str:
-    if entry.agent and entry.model:
-        return f"{entry.agent} ({entry.model})"
-    return entry.agent or entry.model or "-"
-
-
-def _age(since: str, now: datetime) -> str:
-    start = datetime.fromisoformat(since.replace("Z", "+00:00"))
-    seconds = max(0, int((now - start).total_seconds()))
-    if seconds < 60:
-        return f"{seconds}s"
-    if seconds < 3600:
-        return f"{seconds // 60}m"
-    if seconds < 86400:
-        return f"{seconds // 3600}h"
-    return f"{seconds // 86400}d"
-
-
-_ACTIVITY = {
-    "unknown": "running",
-    "turn_active": "working",
-    "waiting": "waiting on you",
-    "starting": "starting",
-    "finalizing": "stopping",
-}
-
-
-PrimaryState = Literal["waiting", "working", "idle"]
-
-
-class PrimaryStatus(BaseModel):
-    """What a live primary is doing, decided once for `meridian live` and the dashboard."""
-
-    model_config = ConfigDict(frozen=True)
-
-    state: PrimaryState
-    """Its own turn: ``working`` is mid-turn (or a harness that reports no turn edges);
-    spawns running under an idle primary leave it ``idle``."""
-    warm: bool
-    """Idle, and a message still reaches its prompt cache."""
-    reachable: bool
-    """Whether `meridian message` can reach the session's control socket."""
-    words: str
-
-
-def primary_status(entry: SpawnListEntry, now: datetime) -> PrimaryStatus:
-    primary = entry.primary
-    assert primary is not None
-    state: PrimaryState
-    warm = False
-    if entry.idle is not None:
-        state, words = "idle", f"idle {_age(entry.idle.since, now)}"
-        if entry.idle.warm_until is not None:
-            warm = now < datetime.fromisoformat(entry.idle.warm_until.replace("Z", "+00:00"))
-            words += " (warm)" if warm else " (COLD)"
-    else:
-        # A harness's `waiting` (a question, a permission prompt) is the only activity that
-        # needs the person; `spawn_idle` reports no idle stretch for it.
-        if entry.activity == "waiting":
-            state = "waiting"
-        elif entry.activity == "idle":
-            state = "idle"
-        else:
-            state = "working"
-        words = _ACTIVITY.get(entry.activity or "", entry.activity or "running")
-    if primary.is_caller:
-        words += " (you)"
-    if not primary.reachable:
-        words += ", no route"
-    return PrimaryStatus(state=state, warm=warm, reachable=primary.reachable, words=words)
-
-
 def _row(entry: SpawnListEntry, status: PrimaryStatus) -> list[str]:
     primary = entry.primary
     assert primary is not None
     term = primary.mux_terminal
     return [
-        primary.chat_id or entry.spawn_id,
+        entry.chat_id or entry.spawn_id,
         entry.located.project_name if entry.located else "-",
-        _agent(entry),
+        agent_label(entry),
         entry.work_id or "-",
         status.words,
         f"{primary.active_children} active" if primary.active_children else "-",
@@ -170,9 +110,9 @@ def _details(rows: list[SpawnListEntry]) -> list[str]:
         blocks.append(
             "\n".join(
                 [
-                    primary.chat_id or entry.spawn_id,
+                    entry.chat_id or entry.spawn_id,
                     f"  spawn:   {entry.spawn_id}",
-                    f"  agent:   {_agent(entry)}",
+                    f"  agent:   {agent_label(entry)}",
                     f"  harness: {primary.harness or '-'}",
                     f"  cwd:     {primary.cwd or '-'}",
                     f"  attach:  {attach or '-'}",
@@ -182,26 +122,34 @@ def _details(rows: list[SpawnListEntry]) -> list[str]:
     return blocks
 
 
+def _current_project() -> str | None:
+    """The display name of the project this command runs in; ``None`` outside one.
+
+    Any folder can become a project, so a folder is one once it is named (``-C``,
+    ``--project``), has a project file, or holds Meridian state. A command another machine
+    sent starts in that machine's home, which is no project its caller named.
+    """
+
+    named = project_is_named()
+    if is_machine_call() and not named:
+        return None
+    authority = resolve_runtime_authority_for_read()
+    if not named and authority.identity_tier == "adhoc" and authority.runtime_root is None:
+        return None
+    return ProjectNames().of(authority.project_id, authority.project_root)
+
+
 def live_sync(payload: LiveInput) -> LiveOutput:
+    project_name = None if payload.all_projects else _current_project()
     listing = spawn_list_sync(
         SpawnListInput(
             statuses=tuple(s for s in ALL_SPAWN_STATUSES if s in ACTIVE_SPAWN_STATUSES),
             primary=True,
             limit=None,
-            all_projects=True,
+            all_projects=project_name is None,
         )
     )
-    return LiveOutput(
-        listing=listing,
-        details=payload.details,
-    )
+    return LiveOutput(listing=listing, project_name=project_name, details=payload.details)
 
 
-__all__ = [
-    "LiveInput",
-    "LiveOutput",
-    "PrimaryState",
-    "PrimaryStatus",
-    "live_sync",
-    "primary_status",
-]
+__all__ = ["LiveInput", "LiveOutput", "live_sync"]
