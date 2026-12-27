@@ -55,18 +55,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           pr_file="${RUNNER_TEMP}/pr.json"
           body_file="${RUNNER_TEMP}/pr-body.md"
-          gh pr view "${PR_URL}" --json body,isDraft > "${pr_file}"
-          jq -r .body "${pr_file}" > "${body_file}"
+          gh pr view "${PR_URL}" --json body,isDraft,baseRefName > "${pr_file}"
+          jq -r '.body // ""' "${pr_file}" > "${body_file}"
+          base_ref="$(jq -r .baseRefName "${pr_file}")"
           draft=()
           if jq -e .isDraft "${pr_file}" > /dev/null; then
             draft=(--draft)
           fi
-          cargo xtask check-pr-body "${body_file}" --base "${BASE_REF}" --head "${HEAD_SHA}" "${draft[@]}"
+          cargo xtask check-pr-body "${body_file}" --base "${base_ref}" --head "${HEAD_SHA}" "${draft[@]}"
 
   changelog-section:
     if: github.event.pull_request.draft == false
