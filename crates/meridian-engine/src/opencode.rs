@@ -5,8 +5,8 @@
 //! everything by its ID, and so nothing twice.
 
 use crate::contract::{
-    AdapterStep, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine, HttpRequest,
-    HttpServer, LaunchError, LaunchPlan, LaunchRequest, Phase, SessionMode, StdioAdapter,
+    AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
+    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Phase, SessionMode,
     StreamState, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
@@ -144,7 +144,7 @@ impl Harness for OpenCode {
         Ok(plan)
     }
 
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(OpenCodeAdapter::new(request))
     }
 }
@@ -1392,7 +1392,7 @@ impl OpenCodeAdapter {
     }
 }
 
-impl StdioAdapter for OpenCodeAdapter {
+impl CliAdapter for OpenCodeAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         OpenCode.capabilities()
     }

@@ -1,8 +1,8 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
 use crate::contract::{
-    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, Phase,
-    SessionMode, StdioAdapter, Timer, Usage, failed, text,
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    Phase, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -97,7 +97,7 @@ impl Harness for Claude {
         Ok(plan)
     }
 
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(ClaudeAdapter::new(request))
     }
 
@@ -517,7 +517,7 @@ impl ClaudeAdapter {
     }
 }
 
-impl StdioAdapter for ClaudeAdapter {
+impl CliAdapter for ClaudeAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         Claude.capabilities()
     }

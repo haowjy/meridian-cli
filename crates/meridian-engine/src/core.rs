@@ -1,7 +1,7 @@
 //! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
 //! one CLI.
 
-use crate::contract::{AdapterStep, StdioAdapter};
+use crate::contract::{AdapterStep, CliAdapter};
 use crate::events::HarnessEvent;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -419,11 +419,11 @@ pub struct EngineStep {
 /// The core and one CLI's adapter, each fed what the other decides.
 pub struct Engine {
     pub core: EngineCore,
-    adapter: Box<dyn StdioAdapter>,
+    adapter: Box<dyn CliAdapter>,
 }
 
 impl Engine {
-    pub fn new(adapter: Box<dyn StdioAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
+    pub fn new(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
         let can_join = adapter.capabilities().can_join_mid_execution;
         Self {
             core: EngineCore::new(can_join, cache_lifetime_secs),

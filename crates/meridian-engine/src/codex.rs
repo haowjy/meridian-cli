@@ -1,8 +1,8 @@
 //! Codex, as `codex app-server --stdio`: JSON-RPC both ways.
 
 use crate::contract::{
-    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, Phase,
-    SessionMode, StdioAdapter, Timer, Usage, failed, text,
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    Phase, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Map, Value, json};
@@ -86,7 +86,7 @@ impl Harness for Codex {
         LaunchPlan::new(self, request, "codex", args(request), Some("CODEX_HOME"))
     }
 
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(CodexAdapter::new(request))
     }
 }
@@ -628,7 +628,7 @@ impl CodexAdapter {
     }
 }
 
-impl StdioAdapter for CodexAdapter {
+impl CliAdapter for CodexAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         Codex.capabilities()
     }

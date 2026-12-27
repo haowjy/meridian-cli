@@ -1,8 +1,8 @@
 //! Pi, as `pi --mode rpc`: commands one way, their responses and the session's events the other.
 
 use crate::contract::{
-    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, Phase,
-    SessionMode, StdioAdapter, Timer, Usage, failed, text,
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    Phase, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -115,7 +115,7 @@ impl Harness for Pi {
         )
     }
 
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(PiAdapter::new(request))
     }
 }
@@ -601,7 +601,7 @@ impl PiAdapter {
     }
 }
 
-impl StdioAdapter for PiAdapter {
+impl CliAdapter for PiAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         Pi.capabilities()
     }

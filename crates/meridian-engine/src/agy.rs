@@ -1,8 +1,8 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
 use crate::contract::{
-    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, Phase,
-    Preamble, SessionMode, StdioAdapter, Timer, Usage, failed, text,
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    Phase, Preamble, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ impl Harness for Agy {
         Ok(plan)
     }
 
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(AgyAdapter::new(request))
     }
 }
@@ -321,7 +321,7 @@ impl AgyAdapter {
     }
 }
 
-impl StdioAdapter for AgyAdapter {
+impl CliAdapter for AgyAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         Agy.capabilities()
     }

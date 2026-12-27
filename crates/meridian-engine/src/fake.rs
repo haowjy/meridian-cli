@@ -1,8 +1,8 @@
 //! The fake CLI that tests drive: it takes [`FakeLine`]s and prints the engine's own events.
 
 use crate::contract::{
-    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, SessionMode,
-    StdioAdapter,
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    SessionMode,
 };
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
@@ -47,7 +47,7 @@ impl Harness for Fake {
         LaunchPlan::new(self, request, "fake_agent", args, Some("FAKE_HOME"))
     }
 
-    fn adapter(&self, _: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, _: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(FakeAdapter)
     }
 }
@@ -77,7 +77,7 @@ fn tell_fake(line: &FakeLine) -> AdapterStep {
     }
 }
 
-impl StdioAdapter for FakeAdapter {
+impl CliAdapter for FakeAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         Fake.capabilities()
     }

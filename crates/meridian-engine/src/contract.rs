@@ -34,7 +34,7 @@ pub trait Harness: Sync {
     fn capabilities(&self) -> HarnessCapabilities;
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter>;
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
     /// Why a spawn's CLI can't be given this message, for whoever sends it. The adapter refuses it too.
     fn refuses_message(&self, _text: &str) -> Option<&'static str> {
         None
@@ -373,7 +373,7 @@ pub struct AdapterStep {
     pub request_signal_interrupt: bool,
 }
 
-pub trait StdioAdapter: Send {
+pub trait CliAdapter: Send {
     fn capabilities(&self) -> HarnessCapabilities;
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep;
     /// `join_active` puts it into the execution that is running.

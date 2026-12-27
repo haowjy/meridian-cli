@@ -2,8 +2,8 @@
 //! What differs between the programs is asked of their capabilities or given by the launch.
 
 use crate::contract::{
-    AdapterStep, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest, Phase,
-    Preamble, SessionMode, StdioAdapter, Timer, Usage, failed, text,
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    Phase, Preamble, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ impl Harness for Acp {
         LaunchPlan::new(self, request, "", program.args, variable)
     }
 
-    fn adapter(&self, request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(AcpAdapter::new(request))
     }
 }
@@ -586,7 +586,7 @@ impl Prompt {
     }
 }
 
-impl StdioAdapter for AcpAdapter {
+impl CliAdapter for AcpAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
         Acp.capabilities()
     }

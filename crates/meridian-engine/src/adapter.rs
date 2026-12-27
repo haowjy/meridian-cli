@@ -1,8 +1,8 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, AdapterStep, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError,
-    LaunchPlan, LaunchRequest, SessionMode, StdioAdapter,
+    AcpProgram, AdapterStep, CliAdapter, Connection, HarnessCapabilities, HarnessKind, HttpServer,
+    LaunchError, LaunchPlan, LaunchRequest, SessionMode,
 };
 pub use crate::fake::FakeLine;
 pub use crate::tui::{
@@ -57,7 +57,7 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     request.kind.harness().plan_launch(request)
 }
 
-pub fn adapter(request: &LaunchRequest) -> Box<dyn StdioAdapter> {
+pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
     request.kind.harness().adapter(request)
 }
 
