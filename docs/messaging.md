@@ -9,9 +9,10 @@ and a reply command when one is available.
 
 Two sessions, a lead and a reviewer, both running. Each session's chat ID is in its
 environment (`echo $MERIDIAN_CHAT_ID`). To find another session's, `meridian live` lists
-every running primary session on the machine with its chat ID (`--json` for scripts); it
-leaves out spawns, so to reach a spawn such as this reviewer, use the chat ID from its
-environment or its spawn ID from `meridian spawn list`. The lead sends:
+this project's running primary sessions with their chat IDs (`--global` for every project
+on the machine, `--json` for scripts); it leaves out spawns, so to reach a spawn such as
+this reviewer, use the chat ID from its environment or its spawn ID from `meridian spawn list`.
+The lead sends:
 
 ```bash
 meridian message c20391 "The API change is merged; rebase before you review."
