@@ -343,8 +343,8 @@ def _spawn_list_all_projects(payload: SpawnListInput) -> SpawnListOutput:
 
     if payload.statuses == ():
         raise ValueError(
-            "--global lists running sessions only: --all is a scan of every project's "
-            f"history. Use `{_search_global()}` to search it."
+            "--global lists running sessions only: listing every status would scan every "
+            f"project's history. Use `{_search_global()}` to search it."
         )
     wanted = _wanted_statuses(payload)
     if payload.failed or payload.work or not all(is_active_spawn_status(item) for item in wanted):
