@@ -79,6 +79,15 @@ pub enum HarnessEvent {
         detail: Option<String>,
         text: String,
     },
+    /// Of a TUI's server: the TUI is in this conversation too, though it doesn't show it.
+    #[serde(rename = "conversation.held")]
+    ConversationHeld { native_id: String },
+    /// The same, and it is on the screen now.
+    #[serde(rename = "conversation.shown")]
+    ConversationShown { native_id: String },
+    /// Whether an execution of it runs there, on the screen or not.
+    #[serde(rename = "conversation.active")]
+    ConversationActive { native_id: String, active: bool },
     /// Always the last event.
     #[serde(rename = "harness.exited")]
     HarnessExited {

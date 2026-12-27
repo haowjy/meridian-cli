@@ -150,6 +150,14 @@ impl Drop for Home {
         for thread in std::fs::read_dir(self.threads()).into_iter().flatten() {
             let handle = thread.unwrap().file_name().into_string().unwrap();
             let _ = self.output(&["spawn", "cancel", &handle]);
+            // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
+            for _ in 0..100 {
+                let shown = text(&self.output(&["spawn", "show", &handle, "--json"]).stdout);
+                if !handle.starts_with('c') || !shown.contains(r#""ended":false"#) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         let _ = self.output(&["daemon", "stop"]);
     }

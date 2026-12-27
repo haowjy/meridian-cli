@@ -44,6 +44,10 @@ pub struct ShimLaunch {
     pub home: PathBuf,
     /// What to start when no daemon answers: the installed program, not the shim's own older one.
     pub daemon_image: PathBuf,
+    /// It is the server behind a person's TUI, and not a CLI that the daemon gives messages. The TUI is let
+    /// in with the token in `env`.
+    #[serde(default)]
+    pub tui_server: bool,
 }
 
 /// The first line of every connection to the daemon.
@@ -130,6 +134,12 @@ pub enum LogEvent {
     /// Written before the command is acted on.
     #[serde(rename = "command.taken")]
     CommandTaken { id: String, seq: u64 },
+    /// Of a TUI's server: the TUI can connect here.
+    #[serde(rename = "proxy.ready")]
+    ProxyReady { url: String },
+    /// Its last event. The TUI may still run, and has an end of its own.
+    #[serde(rename = "server.exited")]
+    ServerExited { error: String },
     #[serde(untagged)]
     Harness(HarnessEvent),
     /// From a newer build, or not as this one knows it. Only ever read.
@@ -242,6 +252,9 @@ pub struct ChatStartRequest {
     pub model: Option<String>,
     pub cwd: PathBuf,
     pub terminal: TerminalInfo,
+    /// For the server behind the TUI, and empty for a harness whose TUI has none.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
 }
 
 /// Where a chat's CLI runs.
@@ -262,7 +275,7 @@ pub struct ChatLaunch {
     /// For the CLI. It is left out where the answer is kept on disk.
     pub token: String,
     pub program: PathBuf,
-    /// The harness's and the person's.
+    /// The harness's and the person's. Where a server is to be told of, that is left out on disk too.
     pub args: Vec<String>,
     pub env_remove: Vec<String>,
     pub cwd: PathBuf,

@@ -67,13 +67,25 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A file is put in place with `platform::rename`**, never `fs::rename`: on Windows a virus scanner may hold it
   for a moment.
 - **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and
-  relays nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there and never
-  sent to the daemon. A shell with job control takes the terminal back once `meridian-next` is dead, and
+  relays nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only
+  that of a chat whose TUI has a server goes to the daemon, for the server's shim. A shell with job control takes the terminal back once `meridian-next` is dead, and
   Claude then exits: only a relay could prevent that.
-- **A chat has no shim, no log and no assignment** (`State::is_chat`). The daemon waits for the process its
-  record names (`supervise_chat`) and never ends it. How it exited only `meridian-next` can say, being its
+- **A chat has no assignment, and its TUI no shim** (`State::is_chat`). The daemon waits for the process its
+  record names (`follow_tui`) and never ends it. How it exited only `meridian-next` can say, being its
   parent, so without that the code stays unknown. The wait has a thread of its own: chats last for days, and
   would use up the runtime's few blocking ones.
+- **Codex's TUI is a client of a server, and that server has the shim** (`shim/server.rs`,
+  `ProcessState::has_server`). It runs what the agent calls, so it gets the person's environment, and the
+  TUI's own record is `<n>.tui.pid`. The process ends once both are gone: the daemon closes the server after
+  the TUI, never before.
+- **A server's shim never leaves by itself** (no `ALONE_LIMIT`): the person's TUI would lose its conversation
+  to a daemon that is away. A TUI that disconnects means nothing either, as it may come back.
+- **The proxy writes down a conversation before the TUI hears of it**, and changes no message. The daemon reads
+  that log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so
+  a call can't be earlier than its conversation. It passes on none of the TUI's headers: one of them turns on
+  compression, and then the proxy could read nothing.
+- **Every user of the machine can reach the proxy and the server behind it**, so both take only who has the
+  process's token. Codex gets its hash as an argument, and the TUI the name of the variable that holds it.
 - **A chat's token is never journaled**, though the answer to `chat_start` is: it is made again for a repeated
   request.
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's
@@ -88,8 +100,9 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   refused, even when the TUI has been in only one: hooks may be off, and then nobody knows that it moved.
   Limits come from the process, whichever conversation is named.
 - **`meridian-next mcp` never takes the conversation from its environment**, which names the one that Claude
-  started the server in, for good. Claude's `PreToolUse` hook writes it into the call.
-- **A conversation is reported only by a child of the recorded TUI**, which the daemon asks the system about. So
-  the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
+  started the server in, for good. Claude's `PreToolUse` hook writes it into the call, and Codex names it in
+  the call's `_meta`.
+- **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system
+  about. So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
 - **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.

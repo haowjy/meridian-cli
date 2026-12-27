@@ -6,11 +6,11 @@ use crate::wire::{
     CommandKind, LeftoverProcess, Permission, ShimCommand, Status, TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::{HarnessKind, capabilities};
 use meridian_engine::core::ExecutionText;
 use meridian_engine::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// How far into a process's log something goes: past this line, which ends at this byte.
@@ -99,6 +99,12 @@ pub enum Fact {
     /// A TUI has this conversation on its screen now, and so holds it too.
     #[serde(rename = "process.shown")]
     ProcessShown(Conversation),
+    /// The server behind a TUI listens here.
+    #[serde(rename = "server.ready")]
+    ServerReady { url: String },
+    /// Its TUI may still run.
+    #[serde(rename = "server.ended")]
+    ServerEnded { error: String },
     /// The next command. It joins the open assignment or opens one.
     #[serde(rename = "message.accepted")]
     Message(Message),
@@ -277,6 +283,13 @@ pub struct State {
     pub moved_on: Vec<ProcessState>,
 }
 
+/// How the server behind a TUI stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Server {
+    Ready(String),
+    Ended(String),
+}
+
 /// Of one process alone: the next one starts with none of it.
 #[derive(Debug, Default)]
 pub struct ProcessState {
@@ -301,6 +314,10 @@ pub struct ProcessState {
     /// Of a TUI: every conversation it was in, and the one on its screen.
     pub held: Vec<Conversation>,
     pub shown: Option<Conversation>,
+    /// Native IDs of those with an execution running in it. Known only where the TUI has a server.
+    pub active: BTreeSet<String>,
+    /// Absent until it listens, and where there is none.
+    pub server: Option<Server>,
     commands: BTreeMap<u64, CommandKind>,
     last_seq: u64,
 }
@@ -313,15 +330,35 @@ pub fn first_message_id(attempt_id: &str) -> String {
 }
 
 impl ProcessState {
+    pub fn new(proc_num: u32, attempt_id: String, recipe: Recipe) -> Self {
+        Self {
+            proc_num,
+            attempt_id,
+            recipe: Some(recipe),
+            last_seq: START,
+            ..Self::default()
+        }
+    }
+
     pub fn is_tui(&self) -> bool {
         let recipe = self.recipe.as_ref();
         recipe.is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
+    }
+
+    /// Whether the TUI is a client of a server that a shim runs, so that there is a log.
+    pub fn has_server(&self) -> bool {
+        let recipe = self.recipe.as_ref();
+        self.is_tui() && recipe.is_some_and(|it| capabilities(it.harness).tui_has_server)
     }
 
     fn hold(&mut self, conversation: Conversation) {
         if !self.held.contains(&conversation) {
             self.held.push(conversation);
         }
+    }
+
+    fn command_id(&self, seq: u64) -> String {
+        format!("{}.{seq}", self.attempt_id)
     }
 
     fn show(&mut self, conversation: Conversation) {
@@ -333,21 +370,28 @@ impl ProcessState {
 impl State {
     pub fn apply(&mut self, entry: Entry) {
         self.updated_ms = entry.ts_ms;
-        if let Some(position) = entry.log {
-            self.advance(position);
-        }
-        let earlier = |number| self.moved_on.iter().position(|it| it.proc_num == number);
-        let earlier = entry.process.and_then(earlier);
-        // It stands in for the last one while its facts are taken in.
+        let last = self.process.proc_num;
+        self.with_process(entry.process.unwrap_or(last), |state| {
+            if let Some(position) = entry.log {
+                state.advance(position);
+            }
+            for fact in entry.facts {
+                state.apply_fact(fact, entry.ts_ms);
+            }
+        });
+        self.moved_on.retain(|it| it.ended.is_none());
+    }
+
+    /// The process with this number stands in for the last one meanwhile.
+    pub fn with_process(&mut self, proc_num: u32, act: impl FnOnce(&mut Self)) {
+        let mut earlier = self.moved_on.iter();
+        let earlier = earlier.position(|it| it.proc_num == proc_num);
         if let Some(at) = earlier {
             std::mem::swap(&mut self.process, &mut self.moved_on[at]);
         }
-        for fact in entry.facts {
-            self.apply_fact(fact, entry.ts_ms);
-        }
+        act(self);
         if let Some(at) = earlier {
             std::mem::swap(&mut self.process, &mut self.moved_on[at]);
-            self.moved_on.retain(|it| it.ended.is_none());
         }
     }
 
@@ -392,13 +436,7 @@ impl State {
                 attempt_id,
                 recipe,
             } => {
-                let started = ProcessState {
-                    proc_num,
-                    attempt_id,
-                    recipe: Some(recipe),
-                    last_seq: START,
-                    ..ProcessState::default()
-                };
+                let started = ProcessState::new(proc_num, attempt_id, recipe);
                 let last = std::mem::replace(&mut self.process, started);
                 if last.recipe.is_some() && last.ended.is_none() {
                     self.moved_on.push(last);
@@ -407,6 +445,11 @@ impl State {
             }
             Fact::ProcessHeld(conversation) => self.process.hold(conversation),
             Fact::ProcessShown(conversation) => self.process.show(conversation),
+            Fact::ServerReady { url } => self.process.server = Some(Server::Ready(url)),
+            Fact::ServerEnded { error } => {
+                self.process.server = Some(Server::Ended(error));
+                self.process.active.clear();
+            }
             Fact::CliAuthorized { .. } => self.process.authorized = true,
             Fact::Message(message) => {
                 self.process.last_seq += 1;
@@ -560,7 +603,16 @@ impl State {
                     error,
                 });
             }
-            HarnessEvent::Phase { .. }
+            HarnessEvent::ConversationActive { native_id, active } => {
+                match active {
+                    true => self.process.active.insert(native_id),
+                    false => self.process.active.remove(&native_id),
+                };
+            }
+            // The daemon finds their threads, and the facts name those.
+            HarnessEvent::ConversationHeld { .. }
+            | HarnessEvent::ConversationShown { .. }
+            | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
             | HarnessEvent::ToolEnd { .. }
             | HarnessEvent::ResponseCompleted { .. }
@@ -662,9 +714,13 @@ impl State {
         })
     }
 
-    /// Whether its CLI is to end: it has nothing left to do, or was cancelled.
-    pub fn is_closing(&self) -> bool {
-        self.process.cancelling || self.open_assignment().is_none()
+    /// Whether this process's CLI is to end: it has nothing left to do, or was cancelled. The server behind
+    /// a TUI goes with the TUI.
+    pub fn is_closing(&self, process: &ProcessState) -> bool {
+        match process.is_tui() {
+            true => process.exit.is_some(),
+            false => process.cancelling || self.open_assignment().is_none(),
+        }
     }
 
     /// Whether anything about it may still change by itself.
@@ -675,13 +731,9 @@ impl State {
             || self.cancel.is_some()
     }
 
-    fn command_id(&self, seq: u64) -> String {
-        format!("{}.{seq}", self.process.attempt_id)
-    }
-
     /// The ID of the next message to be journaled.
     pub fn next_id(&self) -> String {
-        self.command_id(self.process.last_seq + 1)
+        self.process.command_id(self.process.last_seq + 1)
     }
 
     /// The threads the assignment's report goes to.
@@ -690,29 +742,30 @@ impl State {
         owed.map(|message| message.from.as_str())
     }
 
-    /// The first command after `sent` that the log doesn't show as taken. Closing covers all others.
-    pub fn next_command(&self, sent: u64) -> Option<ShimCommand> {
-        let sent = sent.max(self.process.read.taken);
-        let (seq, kind) = if self.is_closing() {
-            (self.process.last_seq + 1, CommandKind::Close)
+    /// This process's first command after `sent` that its log doesn't show as taken. Closing covers all
+    /// others.
+    pub fn next_command(&self, process: &ProcessState, sent: u64) -> Option<ShimCommand> {
+        let sent = sent.max(process.read.taken);
+        let (seq, kind) = if self.is_closing(process) {
+            (process.last_seq + 1, CommandKind::Close)
         } else if sent < START {
             (START, CommandKind::Start)
         } else {
-            let (seq, kind) = self.process.commands.range(sent + 1..).next()?;
+            let (seq, kind) = process.commands.range(sent + 1..).next()?;
             (*seq, kind.clone())
         };
-        let id = self.command_id(seq);
+        let id = process.command_id(seq);
         (seq > sent).then_some(ShimCommand { id, seq, kind })
     }
 
-    /// The interrupt or close that the shim should be quick to take.
-    pub fn urgent(&self) -> Option<u64> {
-        if self.is_closing() {
-            let close = self.process.last_seq + 1;
-            return (self.process.read.taken < close).then_some(close);
+    /// The interrupt or close that its shim should be quick to take.
+    pub fn urgent(&self, process: &ProcessState) -> Option<u64> {
+        if self.is_closing(process) {
+            let close = process.last_seq + 1;
+            return (process.read.taken < close).then_some(close);
         }
         let is_interrupt = |kind: &CommandKind| matches!(kind, CommandKind::Interrupt { .. });
-        let mut commands = self.process.commands.iter();
+        let mut commands = process.commands.iter();
         commands
             .find(|(_, kind)| is_interrupt(kind))
             .map(|(seq, _)| *seq)
@@ -779,7 +832,7 @@ impl State {
         Some((Outcome::Failed, Some(problems.join("; "))))
     }
 
-    /// Whether a person drives its CLI. It has no assignments, and no shim.
+    /// Whether a person drives its CLI. It has no assignments, and a shim only for a server behind it.
     pub fn is_chat(&self) -> bool {
         self.process.is_tui()
     }
@@ -788,7 +841,15 @@ impl State {
     pub fn chat_status(&self) -> (Status, Option<String>) {
         let code = self.process.exit.as_ref().and_then(|exit| exit.code);
         match (&self.process.ended, code) {
-            (None, _) => (Status::Running, None),
+            (None, _) => {
+                let problem = match &self.process.server {
+                    Some(Server::Ended(error)) => Some(format!(
+                        "the server behind its TUI has ended, so the TUI can only be quit: {error}"
+                    )),
+                    _ => None,
+                };
+                (Status::Running, problem)
+            }
             (Some(_), _) if self.process.proc_num == 0 => (Status::Ok, None),
             (Some(_), Some(0)) => (Status::Ok, None),
             (Some(_), _) => (Status::Failed, Some(self.cause_of_death())),

@@ -1,6 +1,8 @@
 //! Runs one CLI and writes what happens to its log. It outlives any daemon, as containerd's shim does
 //! for a container.
 
+mod server;
+
 use crate::ShimLock;
 use crate::transport::Home;
 use crate::wire::{
@@ -25,7 +27,8 @@ use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::{Instant, interval, sleep, sleep_until, timeout_at};
 
-/// Without a daemon, how long a CLI may do nothing before it is closed.
+/// Without a daemon, how long a CLI may do nothing before it is closed. Never the server behind a person's
+/// TUI, which only the end of that TUI closes.
 const ALONE_LIMIT: Duration = Duration::from_secs(60);
 
 /// Text of an execution is logged at most this long after it came.
@@ -42,6 +45,9 @@ pub fn run() -> io::Result<()> {
         pid: std::process::id(),
         birth: own_birth()?,
     }]);
+    if launch.tui_server {
+        return in_runtime(server::serve(launch, log));
+    }
     let (plan, engine) = match prepare(&launch) {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -54,28 +60,8 @@ pub fn run() -> io::Result<()> {
             return Ok(());
         }
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let home = Home::open(&launch.home)?;
-        let (sender, events) = mpsc::channel(64);
-        let logged = Arc::new(Notify::new());
-        let hello = Opening::Shim(ShimHello {
-            thread_handle: launch.thread_handle.clone(),
-            proc_num: launch.proc_num,
-            shim_key: launch.shim_key.clone(),
-            build: BUILD.to_owned(),
-            commands: COMMANDS.map(str::to_owned).into(),
-        });
-        let image = launch.daemon_image.clone();
-        tokio::spawn(stay_connected(
-            home,
-            image,
-            hello,
-            sender.clone(),
-            logged.clone(),
-        ));
+    in_runtime(async {
+        let (sender, events, logged) = connect(&launch)?;
         let shim = Shim {
             launch,
             plan,
@@ -83,7 +69,7 @@ pub fn run() -> io::Result<()> {
             begun: Instant::now(),
             log,
             text: Text::default(),
-            complaint: Vec::new(),
+            complaint: Complaint::default(),
             open_streams: 2,
             logged,
             sender,
@@ -94,6 +80,48 @@ pub fn run() -> io::Result<()> {
         shim.work(events).await;
         Ok(())
     })
+}
+
+fn in_runtime(work: impl Future<Output = io::Result<()>>) -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(work)
+}
+
+type Connected = (mpsc::Sender<Event>, mpsc::Receiver<Event>, Arc<Notify>);
+
+/// To the daemon, for good. It is told to read the log whenever the [`Notify`] is.
+fn connect(launch: &ShimLaunch) -> io::Result<Connected> {
+    let home = Home::open(&launch.home)?;
+    let (sender, events) = mpsc::channel(64);
+    let logged = Arc::new(Notify::new());
+    let hello = Opening::Shim(ShimHello {
+        thread_handle: launch.thread_handle.clone(),
+        proc_num: launch.proc_num,
+        shim_key: launch.shim_key.clone(),
+        build: BUILD.to_owned(),
+        commands: COMMANDS.map(str::to_owned).into(),
+    });
+    let image = launch.daemon_image.clone();
+    tokio::spawn(stay_connected(
+        home,
+        image,
+        hello,
+        sender.clone(),
+        logged.clone(),
+    ));
+    Ok((sender, events, logged))
+}
+
+/// The environment the daemon handed over, without what the plan takes out.
+fn environment(
+    launch: &mut ShimLaunch,
+    is_out: impl Fn(&OsString) -> bool,
+) -> Vec<(OsString, OsString)> {
+    let given = std::mem::take(&mut launch.env).into_iter();
+    let given = given.map(|(name, value)| (name.into(), value.into()));
+    given.filter(|(name, _)| !is_out(name)).collect()
 }
 
 fn prepare(launch: &ShimLaunch) -> io::Result<(LaunchPlan, Engine)> {
@@ -180,6 +208,24 @@ enum Cli {
     Ending,
 }
 
+/// The end of what the CLI wrote to stderr.
+#[derive(Default)]
+struct Complaint(Vec<u8>);
+
+impl Complaint {
+    fn add(&mut self, line: Vec<u8>) {
+        self.0.extend(line);
+        let excess = self.0.len().saturating_sub(LONGEST_COMPLAINT);
+        self.0.drain(..excess);
+    }
+
+    fn with(&self, what: String) -> Option<String> {
+        let complaint = String::from_utf8_lossy(&self.0);
+        let complaint = complaint.trim();
+        (!complaint.is_empty()).then(|| format!("{what}: {complaint}"))
+    }
+}
+
 /// Text that isn't in the log yet, all of one kind.
 #[derive(Default)]
 struct Text {
@@ -215,7 +261,7 @@ struct Shim {
     begun: Instant,
     log: Log,
     text: Text,
-    complaint: Vec<u8>,
+    complaint: Complaint,
     /// Of its stdout and stderr.
     open_streams: u8,
     logged: Arc<Notify>,
@@ -310,11 +356,7 @@ impl Shim {
                 let step = self.engine.stdout_line(&String::from_utf8_lossy(&line));
                 self.carry_out(step);
             }
-            Event::Complaint(line) => {
-                self.complaint.extend(line);
-                let excess = self.complaint.len().saturating_sub(LONGEST_COMPLAINT);
-                self.complaint.drain(..excess);
-            }
+            Event::Complaint(line) => self.complaint.add(line),
             Event::OutputEnded | Event::ComplaintsEnded => self.open_streams -= 1,
             _ => {}
         }
@@ -323,9 +365,8 @@ impl Shim {
     /// What the CLI said on stderr, when it failed in the middle of something and so nothing else tells why.
     fn why_it_failed(&self, code: Option<i32>) -> Option<String> {
         let code = code.filter(|code| *code != 0 && !self.engine.core.is_idle())?;
-        let complaint = String::from_utf8_lossy(&self.complaint);
-        let complaint = complaint.trim();
-        (!complaint.is_empty()).then(|| format!("the CLI exited with code {code}: {complaint}"))
+        self.complaint
+            .with(format!("the CLI exited with code {code}"))
     }
 
     fn write_text(&mut self) {
@@ -453,13 +494,10 @@ impl Shim {
 
     fn start(&mut self) -> Result<Cli, EngineError> {
         let plan = self.plan.clone();
-        let own_args = self.launch.args.iter().map(OsString::from);
-        let given = std::mem::take(&mut self.launch.env).into_iter();
-        let mut env: Vec<(OsString, OsString)> = given
-            .map(|(name, value)| (name.into(), value.into()))
-            .collect();
-        env.retain(|(name, _)| {
-            !plan.env_remove.contains(name) && !plan.env.iter().any(|(set, _)| set == name)
+        let own_args = std::mem::take(&mut self.launch.args);
+        let own_args = own_args.into_iter().map(OsString::from);
+        let mut env = environment(&mut self.launch, |name| {
+            plan.env_remove.contains(name) || plan.env.iter().any(|(set, _)| set == name)
         });
         env.extend(plan.env);
         let (cli, stdio) = start_cli(AttemptSpec {

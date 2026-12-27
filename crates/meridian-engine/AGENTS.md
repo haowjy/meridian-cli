@@ -29,6 +29,12 @@ use it too. Only `crates/meridian` uses it yet, in its shim. Design: the Rust re
 - **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
   such message, and an `init` with another session ID ends the process: a spawn has one conversation for good.
 - **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
+- **A Codex TUI's conversations are read from its requests and their answers** (`codex::TuiLink`). A side
+  conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
+  whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
+  execution goes on in a conversation the TUI has left.
+- **`codex app-server` picks its own port and says so on stderr** (`codex::server_port`). One that Meridian
+  picked could be taken before Codex binds it.
 - **`HarnessKind::Fake` obeys the same core as the real ones.** `crates/meridian`'s `fake_agent` speaks for it,
   so its spawn tests exercise joining, interrupts and permission requests as they are.
 

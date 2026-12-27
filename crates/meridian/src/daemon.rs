@@ -14,7 +14,7 @@ use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
 use crate::wire::{ClientResponse, Opening};
 use index::{Found, Index};
-use state::{Fact, State};
+use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -261,15 +261,16 @@ impl Daemon {
         for thread in threads {
             let running: Vec<_> = {
                 let state = &thread.borrow().state;
-                let running = state.running().map(|it| (it.proc_num, it.is_tui()));
-                running.collect()
+                let about = |it: &ProcessState| (it.proc_num, it.is_tui(), it.has_server());
+                state.running().map(about).collect()
             };
-            for (proc_num, is_tui) in running {
+            for (proc_num, is_tui, has_server) in running {
                 if is_tui {
-                    spawn_local(self.clone().supervise_chat(thread.clone(), proc_num));
+                    thread.borrow_mut().behind |= has_server;
+                    spawn_local(self.clone().supervise_chat(thread.clone(), proc_num, None));
                 } else {
                     thread.borrow_mut().behind = true;
-                    spawn_local(self.clone().supervise(thread.clone(), None));
+                    spawn_local(self.clone().supervise(thread.clone(), proc_num, None));
                 }
             }
         }
@@ -355,10 +356,15 @@ impl Daemon {
         })
     }
 
-    /// Take in a piece of what its log gained and, once there is no more, what follows from it.
+    /// Take in a piece of what its logs gained and, once there is no more, what follows from it.
     async fn take_in(&self, thread: &Shared) -> io::Result<()> {
         let _reading = self.reading.lock().await;
-        thread.borrow_mut().read_log()?;
+        thread
+            .borrow_mut()
+            .read_logs(&|thread, proc_num, native_id, shown| {
+                let visited = self.visit(thread, proc_num, native_id, shown);
+                visited.map(|(_, facts)| facts)
+            })?;
         if thread.borrow().behind {
             yield_now().await;
             return Ok(());
@@ -377,7 +383,9 @@ impl Daemon {
             if thread.state.process.proc_num == *proc_num && thread.state.process.ended.is_none() {
                 thread.state.process.cancelling = true;
                 // One whose CLI was never let start is simply given up.
-                thread.given_up |= !thread.state.process.authorized;
+                if !thread.state.process.authorized {
+                    thread.given_up.insert(*proc_num);
+                }
                 thread.wake();
             }
         }
@@ -398,6 +406,18 @@ impl Daemon {
         }
         open_in.sort();
         open_in
+    }
+
+    /// The thread whose TUI has gone on elsewhere while this conversation still works in it.
+    fn working_in(&self, handle: &str) -> Option<String> {
+        let threads = self.threads.borrow();
+        let works = |process: &ProcessState| {
+            let mut held = process.held.iter();
+            held.any(|it| it.thread == handle && process.active.contains(&it.native_id))
+        };
+        let mut threads = threads.values().map(|it| it.borrow());
+        let found = threads.find(|it| it.state.running().any(works));
+        found.map(|it| it.handle.clone())
     }
 
     /// The threads whose programs have a conversation open that this one is, or that its own TUI shows.

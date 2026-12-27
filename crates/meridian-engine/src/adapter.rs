@@ -3,6 +3,7 @@
 
 use crate::claude::ClaudeAdapter;
 use crate::codex::CodexAdapter;
+pub use crate::codex::{Conversations, TuiLink};
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +53,9 @@ pub struct HarnessCapabilities {
     /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
     /// the one that made the call.
     pub late_results_follow_the_screen: bool,
+    /// Whether a TUI is a client of a server that Meridian has to run beside it. The server then names
+    /// each new conversation itself, and what it says tells where the TUI is.
+    pub tui_has_server: bool,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
     /// Absent where nothing says how long the CLI's cache lives.
@@ -144,6 +148,7 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
             can_interrupt: true,
             supports_permissions: true,
             late_results_follow_the_screen: false,
+            tui_has_server: false,
             closing_check: false,
             default_cache_lifetime_secs: None,
             min_version: "0",
@@ -240,30 +245,70 @@ pub fn read_claude_hook(event: &str, payload: &Value) -> Option<ClaudeHook> {
     })
 }
 
-/// The session is begun under `native_id`, or gone on with when `is_resume`. `meridian` is the program
-/// that its hooks and its MCP server run, and `passed` are the person's own arguments. The error is for
-/// the person.
-pub fn plan_tui(
-    kind: HarnessKind,
-    native_id: &str,
-    is_resume: bool,
-    model: Option<&str>,
-    meridian: &str,
-    passed: &[String],
-) -> Result<TuiPlan, &'static str> {
-    let args = match kind {
-        HarnessKind::Claude => {
-            crate::claude::tui_args(native_id, is_resume, model, meridian, passed)?
-        }
-        HarnessKind::Codex => return Err("Codex interactive chat is not wired yet (Step 3)"),
+#[derive(Debug, Clone, Copy)]
+pub struct TuiServer<'a> {
+    pub url: &'a str,
+    /// The variable in the TUI's environment that holds the secret the server lets it in with.
+    pub secret_variable: &'a str,
+}
+
+/// What a TUI is to do.
+#[derive(Debug, Clone, Copy)]
+pub struct TuiRequest<'a> {
+    pub kind: HarnessKind,
+    /// The session to go on with, or to begin. None where its server names a new one.
+    pub native_id: Option<&'a str>,
+    pub is_resume: bool,
+    pub model: Option<&'a str>,
+    /// The program that its hooks and its MCP server run.
+    pub meridian: &'a str,
+    /// Its server, once that listens.
+    pub server: Option<TuiServer<'a>>,
+    /// The person's own arguments.
+    pub passed: &'a [String],
+}
+
+/// The error is for the person.
+pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
+    let args = match request.kind {
+        HarnessKind::Claude => crate::claude::tui_args(request)?,
+        HarnessKind::Codex => crate::codex::tui_args(request)?,
         // Any program may stand in for one, so it is told nothing that it could trip over.
-        HarnessKind::Fake => passed.to_vec(),
+        HarnessKind::Fake => request.passed.to_vec(),
     };
     Ok(TuiPlan {
+        program: request.kind.name().into(),
+        args,
+        env_remove: vec![crate::claude::NESTED_VARIABLE.to_owned()],
+    })
+}
+
+/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). It lets in whoever
+/// has the secret with this SHA-256. `mcp_variables` are what Meridian's MCP server needs of the environment. `None` for a CLI whose
+/// TUI needs no server.
+pub fn plan_tui_server(
+    kind: HarnessKind,
+    secret_sha256: &str,
+    meridian: &str,
+    mcp_variables: &[&str],
+) -> Option<TuiPlan> {
+    let args = match kind {
+        HarnessKind::Codex => crate::codex::server_args(secret_sha256, meridian, mcp_variables),
+        HarnessKind::Claude | HarnessKind::Fake => return None,
+    };
+    Some(TuiPlan {
         program: kind.name().into(),
         args,
         env_remove: vec![crate::claude::NESTED_VARIABLE.to_owned()],
     })
+}
+
+/// The port that a TUI's server listens on by now, from the line of its stderr that says so.
+pub fn tui_server_port(kind: HarnessKind, line: &str) -> Option<u16> {
+    match kind {
+        HarnessKind::Codex => crate::codex::server_port(line),
+        HarnessKind::Claude | HarnessKind::Fake => None,
+    }
 }
 
 /// `codex-cli 0.180.0` and `2.1.358 (Claude Code)` alike.

@@ -2,7 +2,7 @@
 
 use crate::adapter::{
     AdapterStep, HarnessCapabilities, LaunchRequest, Phase, SessionMode, StdioAdapter, Timer,
-    Usage, failed, text,
+    TuiRequest, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -59,6 +59,7 @@ pub(crate) fn capabilities() -> HarnessCapabilities {
         can_interrupt: true,
         supports_permissions: true,
         late_results_follow_the_screen: true,
+        tui_has_server: false,
         closing_check: false,
         // An hour on some accounts. The shorter one is never wrong about a warm cache.
         default_cache_lifetime_secs: Some(300),
@@ -117,14 +118,16 @@ fn hooks(meridian: &str) -> Value {
     }})
 }
 
-/// `passed` are the person's own arguments, which go after these.
-pub(crate) fn tui_args(
-    native_id: &str,
-    is_resume: bool,
-    model: Option<&str>,
-    meridian: &str,
-    passed: &[String],
-) -> Result<Vec<String>, &'static str> {
+/// The person's own arguments go after these.
+pub(crate) fn tui_args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+    let TuiRequest {
+        native_id,
+        model,
+        meridian,
+        passed,
+        ..
+    } = *request;
+    let native_id = native_id.ok_or("Claude needs an ID for its session")?;
     let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
     if passed.iter().any(is_settings) {
         return Err(
@@ -135,7 +138,7 @@ pub(crate) fn tui_args(
     let server = json!({ "command": meridian, "args": ["mcp"] });
     let servers = json!({ "mcpServers": { "meridian": server } }).to_string();
     let settings = hooks(meridian).to_string();
-    let session = if is_resume {
+    let session = if request.is_resume {
         "--resume"
     } else {
         "--session-id"

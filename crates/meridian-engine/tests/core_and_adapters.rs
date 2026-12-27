@@ -52,6 +52,9 @@ fn brief(event: &Event) -> Option<String> {
         }
         Event::ExecutionError { reason, .. } => format!("error {reason}"),
         Event::HarnessExited { .. } => "exited".into(),
+        Event::ConversationHeld { native_id } => format!("held {native_id}"),
+        Event::ConversationShown { native_id } => format!("shown {native_id}"),
+        Event::ConversationActive { native_id, active } => format!("active {native_id} {active}"),
         Event::UnknownMessage { kind, .. } => format!("reported {kind}"),
     })
 }

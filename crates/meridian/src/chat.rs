@@ -7,6 +7,7 @@ use meridian::ignore_interrupts;
 use meridian::limits::child_environment;
 use meridian::transport::Home;
 use meridian::wire::{ChatLaunch, ChatStartRequest, ClientRequest, ClientResponse, TerminalInfo};
+use meridian_engine::adapter::capabilities;
 use meridian_engine::{AttemptSpec, LaunchMode, cleanup_attempt, start_cli};
 use serde_json::Value;
 use std::io::{self, IsTerminal};
@@ -18,10 +19,18 @@ const NAME_LIMIT: Duration = Duration::from_millis(500);
 
 pub async fn chat(
     client: &Client,
-    request: ChatStartRequest,
+    mut request: ChatStartRequest,
     env: Vec<(String, String)>,
 ) -> io::Result<ExitCode> {
     let home = Home::from_environment()?;
+    let harness = match (&request.resume, request.harness) {
+        (Some(handle), _) => Some(client.show(handle, None).await?.harness),
+        (None, harness) => harness,
+    };
+    if harness.is_some_and(|harness| capabilities(harness).tui_has_server) {
+        // What the agent runs is the server's, which the daemon starts.
+        request.env = env.clone();
+    }
     let launch = match client.ask(ClientRequest::ChatStart(request)).await? {
         ClientResponse::ChatLaunch(launch) => launch,
         other => return Err(unexpected(&other)),

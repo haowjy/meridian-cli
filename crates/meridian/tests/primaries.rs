@@ -83,10 +83,15 @@ fn a_tui_that_cannot_start_ends_its_chat_at_once() {
     let state = home.show("c1");
     assert!(state.ended, "{state:?}");
     assert_eq!(state.reason.as_deref(), Some("the TUI couldn't be started"));
-    let refused = home.refusal(&["--harness", "codex"]);
-    assert!(refused.contains("not wired yet"), "{refused}");
-    let output = home.output(&["spawn", "show", "c2"]);
-    assert!(text(&output.stderr).contains("no thread c2"));
+    // Nor can the server behind it.
+    let refused = home.refusal(&["--harness", "codex", "--program", "no-such-program"]);
+    assert!(
+        refused.contains("the server behind the TUI ended: it didn't start"),
+        "{refused}"
+    );
+    let state = home.end("c2");
+    assert_eq!(state.status, Status::Failed);
+    assert!(state.reason.unwrap().contains("no-such-program"));
 }
 
 /// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
@@ -363,6 +368,238 @@ fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     again.exit();
     second.exit();
     assert_eq!(home.show("c1").exit_code, Some(0));
+}
+
+/// A chat with a stand-in for both halves of Codex.
+struct Codex {
+    chat: Chat,
+    asked: u32,
+    /// Answers that came while another was waited for.
+    early: Vec<Value>,
+}
+
+const CODEX: [&str; 6] = [
+    "--harness",
+    "codex",
+    "--program",
+    env!("CARGO_BIN_EXE_fake_agent"),
+    "--arg",
+    "--tui",
+];
+
+impl Codex {
+    /// Returns the conversation on its screen too.
+    fn start(home: &Home, args: &[&str]) -> (Self, String) {
+        let mut codex = Self {
+            chat: Chat::start(home, args),
+            asked: 1,
+            early: Vec::new(),
+        };
+        let opened = codex.answer(&json!(1));
+        let id = opened["thread"]["id"].as_str().unwrap().to_owned();
+        (codex, id)
+    }
+
+    fn ask(&mut self, id: &str, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = json!(format!("{id}{}", self.asked));
+        let message = json!({ "id": id, "method": method, "params": params });
+        self.chat.enter(&message.to_string());
+        id
+    }
+
+    fn answer(&mut self, id: &Value) -> Value {
+        loop {
+            if let Some(at) = self.early.iter().position(|it| it["id"] == *id) {
+                return self.early.remove(at)["result"].take();
+            }
+            let answer = self.chat.json();
+            self.early.push(answer);
+        }
+    }
+
+    /// A new conversation. `id` is how the request's own ID begins.
+    fn open(&mut self, id: &str, params: Value) -> String {
+        let asked = self.ask(id, "thread/start", params);
+        let opened = self.answer(&asked);
+        opened["thread"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn resume(&mut self, thread: &str) {
+        let asked = self.ask("", "thread/resume", json!({ "threadId": thread }));
+        self.answer(&asked);
+    }
+
+    fn turn(&mut self, thread: &str, is: &str) {
+        let asked = self.ask("", "turn", json!({ "threadId": thread, "is": is }));
+        self.answer(&asked);
+    }
+
+    /// What an agent in this conversation gets from Meridian, by `shell` or `tool`.
+    fn meridian(&mut self, how: &str, thread: &str, args: &[&str]) -> (String, bool) {
+        let asked = self.ask("", how, json!({ "threadId": thread, "args": args }));
+        self.said(&asked)
+    }
+
+    fn said(&mut self, asked: &Value) -> (String, bool) {
+        let answer = self.answer(asked);
+        let text = answer["text"].as_str().unwrap().to_owned();
+        (text, answer["done"] == true)
+    }
+}
+
+fn log(home: &Home, handle: &str) -> String {
+    let log = home.threads().join(handle).join("procs/1.log");
+    std::fs::read_to_string(log).unwrap()
+}
+
+#[test]
+fn a_codex_call_acts_as_the_conversation_it_comes_from() {
+    let home = Home::new();
+    let (mut codex, a) = Codex::start(&home, &CODEX);
+    let shown = |id: &str| format!(r#""type":"conversation.shown","native_id":"{id}""#);
+    assert!(log(&home, "c1").contains(&shown(&a)), "before the TUI knew");
+    assert_eq!(native_id(&home, "c1"), a);
+    let parent = |handle: &str| home.show(handle).parent.unwrap();
+    let p = |number: u32| (format!("p{number}"), true);
+    assert_eq!(codex.meridian("shell", &a, &SPAWN), p(1));
+    assert_eq!(codex.meridian("tool", &a, &SPAWN), p(2));
+    assert_eq!((parent("p1"), parent("p2")), ("c1".into(), "c1".into()));
+
+    // `/new`, with a call of A's still under way.
+    let slow = [&SPAWN[..], &["--arg", "--hold-ms", "--arg", "1000"]].concat();
+    assert_eq!(codex.meridian("tool", &a, &slow), p(3));
+    let args = json!(["spawn", "wait", "p3"]);
+    let waits = codex.ask("", "tool", json!({ "threadId": a, "args": args }));
+    let b = codex.open("", json!({}));
+    assert_eq!(codex.meridian("tool", &b, &SPAWN), p(4));
+    assert_eq!(codex.meridian("shell", &a, &SPAWN), p(5));
+    assert_eq!((parent("p4"), parent("p5")), ("c2".into(), "c1".into()));
+    assert_eq!(codex.said(&waits), ("echo: hello".to_owned(), true));
+    assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+
+    // Codex's own tool opens one that the person doesn't go to.
+    let c = codex.open("tui-dynamic-", json!({}));
+    assert_eq!(codex.meridian("shell", &c, &SPAWN), p(6));
+    assert_eq!(parent("p6"), "c3");
+    assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+    for params in [json!({ "ephemeral": true }), json!({ "parent": b })] {
+        let id = codex.open("", params);
+        let (refused, done) = codex.meridian("tool", &id, &SPAWN);
+        assert!(!done && refused.contains("does not hold"), "{refused}");
+    }
+
+    codex.resume(&a);
+    home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
+    codex.chat.exit();
+    let ended = home.show("c1");
+    assert_eq!((ended.status, ended.exit_code), (Status::Ok, Some(0)));
+    assert!(ended.ended && home.show("c2").ended);
+
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    let record = home.threads().join("c1/procs/1.pid");
+    let record = std::fs::read_to_string(record).unwrap();
+    for text in [&journal, &log(&home, "c1"), &record] {
+        assert!(!text.contains("c1.1."), "a token is on disk: {text}");
+    }
+    // Its server is gone too.
+    assert!(log(&home, "c1").contains("server.exited"));
+    let (codex, resumed) = Codex::start(&home, &["--continue", "c1"]);
+    assert_eq!(resumed, a);
+    codex.chat.exit();
+}
+
+#[test]
+fn only_its_own_tui_gets_into_a_codex_server() {
+    let home = Home::new();
+    let (codex, _) = Codex::start(&home, &CODEX);
+    let log = log(&home, "c1");
+    let (_, address) = log.split_once(r#""url":"ws://"#).unwrap();
+    let address = address.split('"').next().unwrap();
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    let request = format!(
+        "GET / HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+         Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let answer = BufReader::new(stream).lines().next().unwrap().unwrap();
+    assert!(answer.contains("401"), "{answer}");
+    codex.chat.exit();
+}
+
+#[test]
+fn a_codex_chat_that_was_left_opens_again_once_it_has_stopped_working() {
+    let home = Home::new();
+    let (mut first, a) = Codex::start(&home, &CODEX);
+    first.turn(&a, "turn/started");
+    let b = first.open("", json!({}));
+    for _ in 0..2 {
+        let refused = home.refusal(&["--continue", "c1"]);
+        assert!(
+            refused.contains("still has an execution running in another process"),
+            "{refused}"
+        );
+        home.kill_daemon();
+    }
+    first.turn(&a, "turn/completed");
+    let (mut second, resumed) = Codex::start(&home, &["--continue", "c1"]);
+    assert_eq!(resumed, a);
+    // Both processes of c1 have a shim, whose logs are read side by side.
+    home.kill_daemon();
+    assert_eq!(first.meridian("shell", &b, &SPAWN).0, "p1");
+    let c = first.open("", json!({}));
+    assert_eq!(second.meridian("tool", &a, &SPAWN).0, "p2");
+    assert_eq!(first.meridian("tool", &c, &SPAWN).0, "p3");
+    let parents = ["p1", "p2", "p3"].map(|it| home.show(it).parent.unwrap());
+    assert_eq!(parents, ["c2", "c1", "c3"]);
+
+    first.resume(&a);
+    let conflict = home.wait_until("c1", |it| !it.conflicted_with.is_empty());
+    assert_eq!(conflict.conflicted_with, ["c1"]);
+    first.chat.exit();
+    assert!(home.show("c1").conflicted_with.is_empty());
+    assert_eq!(home.show("c1").status, Status::Running);
+    let (mut third, _) = Codex::start(&home, &CODEX);
+    third.resume(&a);
+    home.wait_until("c1", |it| it.conflicted_with == ["c4"]);
+    assert_eq!(home.show("c4").conflicted_with, ["c1"]);
+    third.chat.exit();
+    second.chat.exit();
+    assert!(home.show("c1").ended);
+}
+
+#[test]
+fn a_codex_chat_goes_on_while_the_daemon_is_killed_and_replaced() {
+    let mut home = Home::new();
+    let installed = home.work.path().join("installed");
+    let next = home.work.path().join("next");
+    std::fs::copy(&home.program, &installed).unwrap();
+    std::fs::copy(&home.program, &next).unwrap();
+    home.program = installed.clone();
+    let (mut codex, a) = Codex::start(&home, &CODEX);
+    let first = home.daemon();
+    home.kill_daemon();
+    // In the log only, until there is a daemon again.
+    let b = codex.open("", json!({}));
+    assert_eq!(codex.meridian("tool", &b, &SPAWN), ("p1".to_owned(), true));
+    let second = home.daemon();
+    assert_ne!(second, first);
+
+    std::fs::rename(&next, &installed).unwrap();
+    assert_eq!(codex.meridian("shell", &a, &SPAWN), ("p2".to_owned(), true));
+    assert_ne!(home.daemon(), second, "the old build's daemon stayed");
+    let parents = ["p1", "p2"].map(|it| home.show(it).parent.unwrap());
+    assert_eq!(parents, ["c2", "c1"]);
+
+    // With `meridian-next` gone, only the daemon sees the TUI end.
+    kill(codex.chat.next.id());
+    codex.chat.next.wait().unwrap();
+    codex.resume(&a);
+    home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
+    codex.chat.enter("exit 0");
+    let ended = home.end("c1");
+    assert_eq!((ended.exit_code, ended.exit_signal), (None, None));
+    assert!(log(&home, "c1").contains("server.exited"));
 }
 
 /// In a real terminal.

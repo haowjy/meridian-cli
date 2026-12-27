@@ -1,0 +1,224 @@
+//! What a Codex TUI and its app-server do that Meridian sees, as `codex --remote` and `codex app-server
+//! --listen`. The TUI sends each line typed at it as a message, and prints every answer. The server runs
+//! `shell` and `tool` in a thread as an agent there would: Meridian, with Codex's own environment and
+//! `_meta`. `turn` only says that an execution started or ended.
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, ErrorKind, Write, stdin, stdout};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, accept_hdr_with_config, client};
+
+/// Every message goes through here, both ways, until the other side is gone.
+fn talk(mut socket: WebSocket<TcpStream>, sends: &Receiver<String>, hear: impl Fn(&str)) {
+    let turn = Duration::from_millis(2);
+    socket.get_ref().set_read_timeout(Some(turn)).unwrap();
+    loop {
+        for message in sends.try_iter() {
+            if socket.send(Message::text(message)).is_err() {
+                return;
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => hear(&text),
+            Ok(_) => {}
+            Err(Error::Io(error))
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn address(url: &str) -> &str {
+    url.strip_prefix("ws://").expect("a WebSocket's URL")
+}
+
+pub fn tui(url: &str, secret_variable: &str, resume: Option<&str>) {
+    let secret = std::env::var(secret_variable).expect("the secret");
+    let mut request = url.into_client_request().unwrap();
+    let bearer = format!("Bearer {secret}").parse().unwrap();
+    request.headers_mut().insert("Authorization", bearer);
+    let stream = TcpStream::connect(address(url)).unwrap();
+    let (socket, _) = client(request, stream).expect("the proxy lets it in");
+    let (sender, sends) = channel();
+    std::thread::spawn(move || {
+        talk(socket, &sends, |message| {
+            let is_answer = serde_json::from_str::<Value>(message).unwrap()["method"].is_null();
+            if is_answer {
+                let _ = writeln!(stdout(), "{message}");
+            }
+        });
+        let _ = writeln!(stdout(), "DISCONNECTED");
+    });
+    let _ = writeln!(stdout(), "READY {}", std::process::id());
+    let open = match resume {
+        Some(id) => json!({ "id": 1, "method": "thread/resume", "params": { "threadId": id } }),
+        None => json!({ "id": 1, "method": "thread/start", "params": {} }),
+    };
+    sender.send(open.to_string()).unwrap();
+    for line in stdin().lines().map_while(Result::ok) {
+        match line.strip_prefix("exit ") {
+            Some(code) => std::process::exit(code.parse().expect("a number")),
+            None => sender.send(line).unwrap(),
+        }
+    }
+}
+
+struct Server {
+    /// Meridian's MCP server, as the command line has it.
+    meridian: String,
+    variables: Vec<String>,
+    threads: AtomicU32,
+    /// Of each thread: what goes to its own MCP server, and whoever waits for an answer of that.
+    tools: Mutex<HashMap<String, Tool>>,
+}
+
+type Waiting = Arc<Mutex<HashMap<u64, Sender<Value>>>>;
+
+struct Tool {
+    stdin: std::process::ChildStdin,
+    waiting: Waiting,
+    calls: u64,
+}
+
+pub fn server(url: &str, secret_sha256: &str, config: &str) {
+    let part = |name: &str, end: &str| {
+        let (_, after) = config.split_once(name).expect("a table with it");
+        after.split_once(end).expect("its end").0.to_owned()
+    };
+    let server = Arc::new(Server {
+        meridian: serde_json::from_str(&part("command=", ",args=")).unwrap(),
+        variables: serde_json::from_str(&part("env_vars=", ",tools=")).unwrap(),
+        threads: AtomicU32::new(0),
+        tools: Mutex::default(),
+    });
+    let listener = TcpListener::bind(address(url)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    eprintln!("codex app-server (WebSockets)\n  listening on: ws://127.0.0.1:{port}");
+    for stream in listener.incoming() {
+        let (server, secret_sha256) = (server.clone(), secret_sha256.to_owned());
+        std::thread::spawn(move || {
+            let check = |request: &Request, response: Response| {
+                let given = request.headers()["Authorization"].to_str().unwrap();
+                let given = given.strip_prefix("Bearer ").unwrap();
+                let hash = Sha256::digest(given)
+                    .into_iter()
+                    .map(|it| format!("{it:02x}"));
+                assert_eq!(hash.collect::<String>(), secret_sha256);
+                Ok(response)
+            };
+            let config = Some(WebSocketConfig::default());
+            let socket = accept_hdr_with_config(stream.unwrap(), check, config).unwrap();
+            let (sender, sends) = channel();
+            talk(socket, &sends, |message| {
+                let (server, sender) = (server.clone(), sender.clone());
+                let message: Value = serde_json::from_str(message).unwrap();
+                std::thread::spawn(move || server.answer(message, &sender));
+            });
+        });
+    }
+}
+
+impl Server {
+    fn answer(&self, message: Value, sender: &Sender<String>) {
+        let params = &message["params"];
+        let thread = params["threadId"].as_str().unwrap_or_default();
+        let result = match message["method"].as_str().unwrap() {
+            method @ ("thread/start" | "thread/resume") => {
+                let number = self.threads.fetch_add(1, Ordering::Relaxed);
+                let id = match method {
+                    "thread/start" => format!("thread-{}-{number}", std::process::id()),
+                    _ => thread.to_owned(),
+                };
+                let parent = &params["parent"];
+                json!({ "thread": {
+                    "id": id,
+                    "ephemeral": params["ephemeral"] == true,
+                    "parentThreadId": parent,
+                    "status": { "type": "idle" },
+                }})
+            }
+            "turn" => {
+                let method = params["is"].as_str().unwrap();
+                let told = json!({ "method": method, "params": { "threadId": thread } });
+                sender.send(told.to_string()).unwrap();
+                json!({})
+            }
+            "shell" => {
+                let args = params["args"].as_array().unwrap();
+                let mut command = Command::new(&self.meridian);
+                command.args(args.iter().filter_map(Value::as_str));
+                command.env("CODEX_SESSION_ID", thread);
+                let output = command.output().unwrap();
+                let text = [output.stdout, output.stderr].concat();
+                let text = String::from_utf8_lossy(&text);
+                json!({ "text": text.trim(), "done": output.status.success() })
+            }
+            "tool" => self.call(thread, &params["args"]),
+            other => panic!("{other}"),
+        };
+        let _ = sender.send(json!({ "id": message["id"], "result": result }).to_string());
+    }
+
+    fn call(&self, thread: &str, args: &Value) -> Value {
+        let (sender, answer) = channel();
+        {
+            let mut tools = self.tools.lock().unwrap();
+            let tool = tools
+                .entry(thread.to_owned())
+                .or_insert_with(|| self.start_tool());
+            tool.calls += 1;
+            tool.waiting.lock().unwrap().insert(tool.calls, sender);
+            let params = json!({
+                "name": "meridian",
+                "arguments": { "args": args },
+                "_meta": { "threadId": "a-subagent", "sessionId": thread },
+            });
+            let call = json!({ "id": tool.calls, "method": "tools/call", "params": params });
+            writeln!(tool.stdin, "{call}").unwrap();
+        }
+        let result = answer.recv().unwrap()["result"].take();
+        json!({ "text": result["content"][0]["text"], "done": result["isError"] == false })
+    }
+
+    /// It gets nothing of the server's environment that wasn't named.
+    fn start_tool(&self) -> Tool {
+        let mut command = Command::new(&self.meridian);
+        command.arg("mcp").env_clear();
+        for name in ["HOME", "PATH", "USERPROFILE", "SystemRoot"] {
+            command.envs(std::env::var(name).map(|value| (name, value)));
+        }
+        let named = self.variables.iter();
+        command.envs(named.filter_map(|name| Some((name, std::env::var(name).ok()?))));
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let waiting = Waiting::default();
+        let (asked, lines) = (waiting.clone(), child.stdout.take().unwrap());
+        let stdin = child.stdin.take().unwrap();
+        std::thread::spawn(move || {
+            for line in BufReader::new(lines).lines().map_while(Result::ok) {
+                let answer: Value = serde_json::from_str(&line).unwrap();
+                let id = answer["id"].as_u64().unwrap();
+                let _ = asked.lock().unwrap().remove(&id).unwrap().send(answer);
+            }
+            let _ = child.wait();
+        });
+        Tool {
+            stdin,
+            waiting,
+            calls: 0,
+        }
+    }
+}

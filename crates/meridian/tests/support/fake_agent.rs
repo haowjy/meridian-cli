@@ -15,6 +15,11 @@
 //! Meridian with these arguments as a shell command of the present one, and `cli-as ID [...]` as one that
 //! began in an earlier one. `tool {...}` calls the `meridian` tool with this input, `bare-tool {...}` does so
 //! as if the hook had failed, and `mcp {...}` sends the server this whole request.
+//!
+//! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`).
+
+#[path = "fake_codex.rs"]
+mod fake_codex;
 
 use meridian_engine::adapter::FakeLine;
 use meridian_engine::events::HarnessEvent;
@@ -349,6 +354,15 @@ fn show_signals() {
 
 fn main() {
     let options = Options(std::env::args().collect());
+    if options.0.get(1).is_some_and(|it| it == "app-server") {
+        let value = |name| options.value(name).expect("Codex's server is told this");
+        let (url, secret) = (value("--listen"), value("--ws-token-sha256"));
+        return fake_codex::server(url, secret, value("-c"));
+    }
+    if let Some(url) = options.value("--remote") {
+        let secret = options.value("--remote-auth-token-env").expect("one");
+        return fake_codex::tui(url, secret, options.value("resume"));
+    }
     if options.has("--tui") {
         return tui(&options);
     }

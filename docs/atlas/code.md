@@ -248,8 +248,9 @@ and diagrams. `dev/` holds the source-tree lints and the version files.
 speaks Claude's and Codex's protocols, and cleans up after it. `crates/meridian` is the start of the
 Rust Meridian around it, `meridian-next`: a daemon, a shim for each spawn's CLI, and a command
 line, which also starts a person's chat in their terminal. Claude runs it as a hook and as an MCP
-server there, so that each call counts for the conversation it came from. It has a home of its own
-and isn't released.
+server there, so that each call counts for the conversation it came from. Codex's TUI connects to an
+app-server that a shim holds, through a proxy in that shim which sees the same. It has a home of its
+own and isn't released.
 
 - Kind: package
 - Paths: `src/meridian/lib/artifact`, `src/meridian/lib/autosync`, `crates/meridian-sync`, `crates/meridian-engine`, `crates/meridian`, `src/meridian/lib/kg`, `src/meridian/lib/markdown`, `src/meridian/lib/mermaid`, `src/meridian/dev`
