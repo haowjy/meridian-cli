@@ -26,7 +26,7 @@ What each model alias is for:
   haiku: Summaries, classification, notes and light parallel subagents.
   opus: Orchestration, conversation, writing, and judging code quality and direction.
   sonnet: Daily implementation, frontend polish, documents and bounded review.
-In brackets: the model a spawn runs on now (after an arrow, the default before it can't run), then its backups in the order tried (cached, not checked). -m MODEL runs one spawn on another model, listed here or not.
+In brackets: the model a spawn runs on now (after an arrow, in place of the default before it), then its backups in the order tried (cached, not checked). -m MODEL runs one spawn on another model, listed here or not.
 More: meridian spawn subagents NAME (every model an agent lists, and why one can't run).
 ```
 

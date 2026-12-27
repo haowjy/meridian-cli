@@ -27,7 +27,8 @@ An entry is a name (an alias, or a model ID) or a mapping with `model` and any o
 
 Before choosing a model, see what an agent lists now and what can run here with
 `meridian spawn subagents NAME`, the aliases this project resolves with
-`meridian mars models aliases`, and the live catalog with `meridian mars models list`.
+`meridian mars models aliases`, and the models your harnesses offer with
+`meridian mars models list`.
 `meridian mars models prompting ALIAS` prints the briefing advice an alias carries, when it
 has any.
 
@@ -69,7 +70,8 @@ model-policies:
     override: {effort: high}
 ```
 
-A package whose profiles use `models` needs `requires-mars` `>=0.42.0`.
+A package whose profiles use `models` needs `requires-mars` `>=0.42.0` (`>=0.52.0` with
+`append-instructions`).
 
 ## Which Harnesses Can Run It
 
@@ -94,6 +96,9 @@ Write an `[agents.NAME]` table in `mars.toml`, or in `mars.local.toml` for this 
 only, rather than copying the profile:
 
 ```toml
+[settings]
+min_mars_version = "0.42.0"
+
 [agents.reviewer]
 models = ["...", {model = "fable", no-fallback = true, when = "Rare full step-back review."}]
 ```
