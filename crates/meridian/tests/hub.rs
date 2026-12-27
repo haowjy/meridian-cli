@@ -1,18 +1,18 @@
 //! Machines and a real `hub serve`, which is killed, asked twice and lied to.
 
+#[path = "support/hub.rs"]
+mod serving;
+
 use meridian::hub::dial::{self, Welcomed};
 use meridian::hub::frame::{
     HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
 };
-use meridian::hub::keys::{HubId, Identity, Kind, Nonce, Session, SigningKey, Token};
+use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket::{self, Address, Ended, Socket};
 use meridian::machine::Machine;
 use meridian::transport::{Home, random_id};
-use serde_json::Value;
+use serving::Hub;
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::task::{LocalSet, spawn_local};
@@ -20,93 +20,8 @@ use tokio::time::{sleep, timeout};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
-fn command(data: &tempfile::TempDir, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_meridian-next"));
-    command
-        .args(args)
-        .arg("--json")
-        .arg("--data-dir")
-        .arg(data.path().join("hub"))
-        .stdin(Stdio::null());
-    command
-}
-
-/// The process, killed at the end.
-struct Process(Child);
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-struct Hub {
-    data: tempfile::TempDir,
-    process: Option<Process>,
-    listen: String,
-    id: HubId,
-}
-
-impl Hub {
-    fn start() -> Self {
-        let data = tempfile::tempdir().unwrap();
-        let (process, listen, id) = serve(&data, "127.0.0.1:0");
-        Self {
-            data,
-            process: Some(process),
-            listen,
-            id,
-        }
-    }
-
-    fn kill(&mut self) {
-        self.process = None;
-    }
-
-    /// In the same place, as the same hub.
-    fn restart(&mut self) {
-        self.kill();
-        let (process, listen, id) = serve(&self.data, &self.listen);
-        assert_eq!((&listen, id), (&self.listen, self.id));
-        self.process = Some(process);
-    }
-
-    fn address(&self) -> Address {
-        Address::parse(&format!("ws://{}", self.listen)).unwrap()
-    }
-
-    fn admin(&self, args: &[&str]) -> Value {
-        let args: Vec<_> = ["hub"].iter().chain(args).copied().collect();
-        let output = command(&self.data, &args).output().unwrap();
-        assert!(output.status.success(), "{args:?}: {output:?}");
-        serde_json::from_slice(&output.stdout).unwrap()
-    }
-
-    fn token(&self, args: &[&str]) -> Token {
-        let args: Vec<_> = ["token", "create"].iter().chain(args).copied().collect();
-        Token::parse(self.admin(&args)["token"].as_str().unwrap()).unwrap()
-    }
-
-    fn file(&self, machine: &Mine) -> PathBuf {
-        let name = format!("hub/machines/{}.json", machine.identity.machine_id);
-        self.data.path().join(name)
-    }
-}
-
-fn serve(data: &tempfile::TempDir, listen: &str) -> (Process, String, HubId) {
-    let mut command = command(data, &["hub", "serve", "--listen", listen]);
-    let mut process = Process(command.stdout(Stdio::piped()).spawn().unwrap());
-    let mut line = String::new();
-    let stdout = process.0.stdout.take().unwrap();
-    BufReader::new(stdout).read_line(&mut line).unwrap();
-    let ready: Value = serde_json::from_str(&line).expect("the hub starts");
-    let listen = ready["listen"].as_str().unwrap().to_owned();
-    (
-        process,
-        listen,
-        HubId::parse(ready["hub_id"].as_str().unwrap()).unwrap(),
-    )
+fn address(hub: &Hub) -> Address {
+    Address::parse(&hub.url()).unwrap()
 }
 
 /// A machine, as its files make it.
@@ -153,7 +68,7 @@ impl Mine {
     }
 
     async fn enroll(&self, hub: &Hub, token: &Token) -> Result<Named, Ended> {
-        let greeted = dial::greet(&hub.address(), None, token.hub_id).await?;
+        let greeted = dial::greet(&address(hub), None, token.hub_id).await?;
         let (key, identity) = (self.key.clone(), self.identity.clone());
         greeted
             .enroll(key, token.clone(), identity, self.names.clone())
@@ -162,7 +77,7 @@ impl Mine {
 
     /// Ask to be enrolled, and hear no answer.
     async fn ask_to_enroll(&self, hub: &Hub, token: &Token) -> Socket {
-        let mut socket = socket::connect(&hub.address(), None).await.unwrap();
+        let mut socket = socket::connect(&address(hub), None).await.unwrap();
         let machine_nonce = Nonce::random();
         let open = MachineFrame::Open {
             protocol_version: PROTOCOL_VERSION,
@@ -190,7 +105,7 @@ impl Mine {
     }
 
     async fn connect(&self, hub: &Hub) -> Result<Connected, Ended> {
-        let greeted = dial::greet(&hub.address(), None, hub.id).await?;
+        let greeted = dial::greet(&address(hub), None, hub.id).await?;
         let (key, id, run) = (
             self.key.clone(),
             self.id().to_owned(),
@@ -261,7 +176,7 @@ fn a_lost_reply_strands_nobody() {
         let machine = Mine::new("laptop");
         let socket = machine.ask_to_enroll(&hub, &token).await;
         let begun = Instant::now();
-        while !hub.file(&machine).exists() {
+        while !hub.file(machine.id()).exists() {
             assert!(begun.elapsed() < LIMIT);
             sleep(Duration::from_millis(1)).await;
         }
@@ -286,7 +201,7 @@ fn a_hub_killed_at_any_moment_enrolls_the_machine_once() {
             let _socket = machine.ask_to_enroll(&hub, &token).await;
             sleep(Duration::from_micros(300 * round)).await;
             hub.kill();
-            written += usize::from(hub.file(&machine).exists());
+            written += usize::from(hub.file(machine.id()).exists());
             hub.restart();
             machine.enroll(&hub, &token).await.unwrap();
             refused(
@@ -370,7 +285,7 @@ fn two_copies_of_a_machine_are_shut_out_until_the_owner_says_otherwise() {
         ended_with(&last.unwrap().end().await, Refusal::Duplicate);
         // Written after the machines are told.
         let begun = Instant::now();
-        while !std::fs::read_to_string(hub.file(&machine))
+        while !std::fs::read_to_string(hub.file(machine.id()))
             .unwrap()
             .contains(r#""quarantined":true"#)
         {

@@ -105,6 +105,7 @@ impl Home {
         self.state().join("projects/default/threads")
     }
 
+    #[allow(dead_code, reason = "not every test reads one")]
     pub fn journal(&self, handle: &str) -> PathBuf {
         self.threads().join(handle).join("journal.jsonl")
     }
