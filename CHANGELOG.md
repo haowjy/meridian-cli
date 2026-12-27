@@ -6,6 +6,24 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.3] - 2026-12-27
+
+### Added
+- `meridian live --global`.
+- `chat_id` on every row of `meridian spawn list --json` and `meridian spawn children --json`; only primaries had it.
+
+### Changed
+- `meridian live` lists the current project's running primary sessions instead of every project's. `meridian live --global` lists every project on this machine, and so does `meridian live` run outside a project or with `--machine NAME`. A script that read `meridian live --json` for all projects needs `--global`.
+- `meridian spawn list` shows the 20 most recent spawns of every status, running ones first. It listed only running spawns; `--view active` still does.
+- `meridian spawn list` prints each spawn's chat, agent and model, work item, state and duration. A running primary shows the state `meridian live` shows (`working`, `waiting on you`, `idle 12m (warm)`), and a running spawn shows how long it has run so far.
+- `meridian spawn list --limit N` never prints more than N spawns. With `--view all` it used to add every running spawn on top. `--all` now has the same default limit as the rest, 20 instead of 5.
+- Agents are pointed at `meridian live` to see which sessions are running in their project.
+- `meridian spawn subagents` prints, under each agent, when to pick each of its models (the `when` note from the agent's `models` list). On-request models that have a note are included and marked `(on request)`. Agents without notes look the same as before.
+- The bundled `prompt-authoring__meridian` skill teaches the `models` list and how to write `when` notes, instead of the older `model` plus `model-policies` spelling.
+
+### Fixed
+- The bundled `prompt-authoring__meridian` skill tells you to check a project's own agents with `meridian mars validate`. The command it named before, `meridian mars check .mars-src`, passes a profile with an invalid `effort` or `models` value.
+
 ## [0.44.2] - 2026-12-26
 
 ### Fixed
