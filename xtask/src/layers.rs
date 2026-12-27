@@ -1,0 +1,159 @@
+//! What `check-layers` holds the Rust crates to.
+
+type Named<T> = &'static [(&'static str, T)];
+type Names = &'static [&'static str];
+
+#[derive(Clone, Copy)]
+pub struct Rules {
+    /// Crates that must never be among a crate's dependencies, of any kind and on any system.
+    pub forbidden_dependencies: Named<Names>,
+    /// Files that decide and do no I/O, and what they may therefore not name.
+    pub pure_files: Names,
+    pub impure_paths: Names,
+    pub harnesses: Harnesses,
+    pub platform: Platform,
+    /// Each crate's layers, highest first, with their modules. A module may import its own layer and
+    /// the ones below it. `lib` and `main` stand for what `lib.rs` and `main.rs` hold themselves.
+    pub layers: Named<Named<Names>>,
+    /// Imports of a higher layer that are there today, by crate, edge and file. Only ever remove one.
+    pub allowed_upward_imports: Named<Named<Names>>,
+    /// Modules that are in an import cycle today, all by the imports above. Only ever remove one.
+    pub allowed_cycle_members: Named<Names>,
+}
+
+/// Only these may name a CLI's module, so that a new CLI is one adapter and its registration.
+#[derive(Clone, Copy)]
+pub struct Harnesses {
+    pub krate: &'static str,
+    pub modules: Names,
+    pub registered_in: Names,
+}
+
+/// What only a crate's platform code may use.
+#[derive(Clone, Copy)]
+pub struct Platform {
+    pub krate: &'static str,
+    pub directory: &'static str,
+    pub only_there: &'static str,
+    pub instead: &'static str,
+}
+
+pub const RULES: Rules = Rules {
+    forbidden_dependencies: &[
+        // Meridian Flow's runner will use the engine too, without any of these.
+        (
+            "crates/meridian-engine",
+            &["meridian", "meridian-sync", "rusqlite", "tokio", "xtask"],
+        ),
+    ],
+    pure_files: &[
+        "crates/meridian-engine/src/claude.rs",
+        "crates/meridian-engine/src/codex.rs",
+        "crates/meridian-engine/src/core.rs",
+        "crates/meridian-engine/src/events.rs",
+        "crates/meridian/src/daemon/state.rs",
+    ],
+    impure_paths: &[
+        "libc",
+        "rusqlite",
+        "std::env",
+        "std::fs",
+        "std::net",
+        "std::os",
+        "std::process",
+        "std::thread",
+        "tokio",
+        "windows_sys",
+    ],
+    harnesses: Harnesses {
+        krate: "crates/meridian-engine",
+        modules: &["claude", "codex"],
+        registered_in: &["adapter.rs", "lib.rs"],
+    },
+    // `platform::rename` waits for a virus scanner that holds the file; the standard one fails.
+    platform: Platform {
+        krate: "crates/meridian",
+        directory: "platform/",
+        only_there: "fs::rename",
+        instead: "platform::rename",
+    },
+    layers: &[
+        (
+            "crates/meridian-engine",
+            &[
+                ("conversation", &["core"]),
+                ("CLIs", &["claude", "codex"]),
+                ("adapter contract", &["adapter"]),
+                ("events", &["events"]),
+                ("starting and cleaning up", &["lib"]),
+                ("system", &["platform", "resolve"]),
+                ("records", &["record", "windows_process"]),
+            ],
+        ),
+        (
+            "crates/meridian",
+            &[
+                ("command line", &["main"]),
+                ("terminal", &["attach"]),
+                ("asking the daemon", &["client"]),
+                ("long-lived programs", &["daemon", "worker"]),
+                ("what is said", &["wire"]),
+                ("callers and the running file", &["image", "limits"]),
+                ("connections and the home", &["transport"]),
+                ("worker lock and detaching", &["lib"]),
+                ("system", &["platform"]),
+            ],
+        ),
+    ],
+    allowed_upward_imports: &[
+        (
+            "crates/meridian-engine",
+            &[
+                // `HarnessKind` picks its CLI's adapter in the file that holds the adapters' contract.
+                (
+                    "adapter -> claude",
+                    &["crates/meridian-engine/src/adapter.rs"],
+                ),
+                (
+                    "adapter -> codex",
+                    &["crates/meridian-engine/src/adapter.rs"],
+                ),
+                // `EngineError`, `AttemptSpec` and `LaunchMode` are declared in lib.rs.
+                (
+                    "platform -> lib",
+                    &[
+                        "crates/meridian-engine/src/platform/mod.rs",
+                        "crates/meridian-engine/src/platform/unix.rs",
+                        "crates/meridian-engine/src/platform/windows.rs",
+                    ],
+                ),
+                ("record -> lib", &["crates/meridian-engine/src/record.rs"]),
+                ("resolve -> lib", &["crates/meridian-engine/src/resolve.rs"]),
+            ],
+        ),
+        (
+            "crates/meridian",
+            &[
+                // `describe` is in main.rs.
+                ("attach -> main", &["crates/meridian/src/attach.rs"]),
+                // The registry value that marks a boot is a `transport::random_id`.
+                (
+                    "platform -> transport",
+                    &["crates/meridian/src/platform/windows.rs"],
+                ),
+            ],
+        ),
+    ],
+    allowed_cycle_members: &[
+        (
+            "crates/meridian-engine",
+            &[
+                "adapter", "claude", "codex", "lib", "platform", "record", "resolve",
+            ],
+        ),
+        (
+            "crates/meridian",
+            &["attach", "lib", "main", "platform", "transport"],
+        ),
+    ],
+};

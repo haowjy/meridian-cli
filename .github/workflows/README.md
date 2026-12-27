@@ -25,8 +25,8 @@ nightly schedule.
   `scripts/preflight.sh full`, which builds extensions, runs every Python test
   and builds packages; releases use it too. The compatibility job remains
   dispatch/nightly only.
-- `rust.yml` lints and tests `crates/meridian-engine` and `crates/meridian`
-  on Linux, macOS and Windows. Its `checks` job runs `tools/ci/`: the crates' boundaries,
+- `rust.yml` lints and tests `crates/meridian-engine`, `crates/meridian` and `xtask`
+  on Linux, macOS and Windows. Its `checks` job runs `cargo xtask`: the crates' boundaries,
   the links and names in their guides, and the Quint models in `specs/` against the code
   they describe. It runs for pull requests that touch any of them. Its `[GATE <os>]` log lines record what each
   system did.

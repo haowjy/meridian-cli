@@ -5,8 +5,8 @@ types of the engine's core and the daemon's state, and records a hash of each an
 `check-specs` fails when either changed since, comments and formatting aside, and runs the model:
 
 ```sh
-node tools/ci/check-specs.mjs --all      # what CI runs; without --all, only models the branch touches
-node tools/ci/spec-approve.mjs worker_protocol --no-verify
+cargo xtask check-specs --all      # what CI runs; without --all, only models the branch touches
+cargo xtask spec-approve worker_protocol --no-verify
 ```
 
 When it fails, compare the model with the code and change the one that is wrong. Only then approve:
