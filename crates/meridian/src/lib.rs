@@ -2,8 +2,10 @@
 //! and a daemon that outlives whoever starts it. Starting a coding CLI is `meridian-engine`'s.
 
 pub mod daemon;
+pub mod hub;
 pub mod image;
 pub mod limits;
+pub mod machine;
 pub mod shim;
 pub mod transport;
 pub mod wire;

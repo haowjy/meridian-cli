@@ -37,11 +37,15 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
 };
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+};
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
     OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new()
@@ -326,6 +330,39 @@ impl OwnAccess {
             lpSecurityDescriptor: self.0.0,
             bInheritHandle: 0,
         }
+    }
+}
+
+/// NTFS writes down a rename by itself, and has no way to wait for that.
+pub fn sync_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Of the user this program runs as, whatever its environment says or leaves out.
+pub fn login_name() -> String {
+    let mut name = [0_u16; 257];
+    let mut length = name.len() as u32;
+    // SAFETY: the buffer is as long as is said, and what is written ends with a NUL that `length` counts.
+    match unsafe { GetUserNameW(name.as_mut_ptr(), &mut length) } {
+        0 => "user".to_owned(),
+        _ => String::from_utf16_lossy(&name[..(length as usize).saturating_sub(1)]),
+    }
+}
+
+pub fn host_name() -> String {
+    let mut name = [0_u16; 256];
+    let mut length = name.len() as u32;
+    // SAFETY: the buffer is as long as is said. `length` becomes that of the name, without its NUL.
+    let got = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            name.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    match got {
+        0 => String::new(),
+        _ => String::from_utf16_lossy(&name[..length as usize]),
     }
 }
 

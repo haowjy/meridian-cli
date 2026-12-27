@@ -24,6 +24,9 @@ path = "tests/support/fake_daemon.rs"
 test = false
 
 [dependencies]
+# The one crypto library, which `rustls` uses too.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = { version = "0.4", features = ["std"] }
 hmac = "0.13"
@@ -49,8 +52,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
 ] }
 
 [dev-dependencies]

@@ -93,6 +93,36 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
 }
 
+/// Make a rename in it last through a power cut.
+pub fn sync_directory(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+/// Of the user this program runs as, whatever its environment says or leaves out.
+pub fn login_name() -> String {
+    // SAFETY: `getpwuid` gives nothing or an entry that is good until the next such call, and only what makes
+    // `machine.json` calls it.
+    let name = unsafe {
+        let entry = libc::getpwuid(libc::geteuid());
+        if entry.is_null() {
+            return "user".to_owned();
+        }
+        std::ffi::CStr::from_ptr((*entry).pw_name)
+    };
+    name.to_string_lossy().into_owned()
+}
+
+pub fn host_name() -> String {
+    let mut name = [0_u8; 256];
+    // SAFETY: it writes at most as many bytes as is said.
+    let got = check(unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) });
+    let name = std::ffi::CStr::from_bytes_until_nul(&name);
+    match (got, name) {
+        (Ok(_), Ok(name)) => name.to_string_lossy().into_owned(),
+        _ => String::new(),
+    }
+}
+
 /// Tells a program file from another that takes its place.
 pub type Identity = (u64, u64);
 
