@@ -64,6 +64,18 @@ struct Daemon {
 /// written.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
+/// Writes a line to stderr without panicking if the log file is full or closed.
+pub(crate) fn log_error(args: std::fmt::Arguments<'_>) {
+    let _ = io::Write::write_fmt(&mut io::stderr(), format_args!("{args}\n"));
+}
+
+macro_rules! daemon_log {
+    ($($arg:tt)*) => {
+        $crate::daemon::log_error(format_args!($($arg)*))
+    };
+}
+pub(crate) use daemon_log;
+
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
 /// new one. Its shims run on.
 pub fn run(home: Home) -> io::Result<()> {
@@ -71,7 +83,7 @@ pub fn run(home: Home) -> io::Result<()> {
         return Ok(());
     };
     if let Err(error) = platform::raise_file_limit() {
-        eprintln!("can't raise the limit on open files: {error}");
+        daemon_log!("can't raise the limit on open files: {error}");
     }
     let state = home.root.join("state");
     private_directory(&state)?;
@@ -86,11 +98,11 @@ pub fn run(home: Home) -> io::Result<()> {
     }
     index.ready()?;
     if let Err(error) = index::delete_older(&state) {
-        eprintln!("can't delete the index of an older version: {error}");
+        daemon_log!("can't delete the index of an older version: {error}");
     }
     let mut config = ConfigStore::new(&home.root);
     if let Err(problem) = config.reload(None) {
-        eprintln!("the user's configuration can't be used: {problem}");
+        daemon_log!("the user's configuration can't be used: {problem}");
     }
     let open = index.open_threads()?.into_iter().map(|it| it.handle);
     let daemon = Rc::new(Daemon {
@@ -152,7 +164,7 @@ impl Daemon {
                         });
                     }
                     Err(error) => {
-                        eprintln!("can't accept a connection: {error}");
+                        daemon_log!("can't accept a connection: {error}");
                         sleep(Duration::from_millis(100)).await;
                     }
                 },
@@ -250,7 +262,7 @@ impl Daemon {
     fn recover(self: &Rc<Self>) -> io::Result<()> {
         for found in self.index.open_threads()? {
             if let Err(error) = self.load(&found) {
-                eprintln!("{error}");
+                daemon_log!("{error}");
             }
         }
         // Cancels first, before anyone is answered.
@@ -316,7 +328,7 @@ impl Daemon {
             if let Err(error) = &written {
                 failed.set(true);
                 if !self.unwritten.get() {
-                    eprintln!("can't write {}'s journal: {error}", thread.handle);
+                    daemon_log!("can't write {}'s journal: {error}", thread.handle);
                 }
             }
             written.is_ok()
@@ -486,7 +498,7 @@ fn index_everything(home: &Home, index: &Rc<Index>) -> io::Result<()> {
                 continue;
             }
             if let Err(error) = unread_thread(home, index, &project, handle.clone()).load(None) {
-                eprintln!("{error}");
+                daemon_log!("{error}");
                 // So that its handle stays taken, and whoever asks for it is told.
                 index.add_unreadable(&handle, &project)?;
             }

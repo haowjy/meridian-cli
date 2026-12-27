@@ -221,7 +221,7 @@ impl Thread {
         self.state.apply(entry);
         if let Err(error) = self.summarize(&requests) {
             // It stays marked as open there, so the next start reads it again.
-            eprintln!("can't index {}: {error}", self.handle);
+            super::daemon_log!("can't index {}: {error}", self.handle);
         }
         self.wake();
         Ok(())
@@ -246,7 +246,7 @@ impl Thread {
             let shown = shown.map(|it| it.map_or(&self.handle, |it| &it.thread));
             shown.map(String::as_str).collect()
         });
-        self.index.update(
+        if let Err(error) = self.index.update(
             &Summary {
                 handle: &self.handle,
                 project: &self.project,
@@ -277,7 +277,11 @@ impl Thread {
                 shows,
             },
             requests,
-        )?;
+        ) {
+            // Keep request keys from the journal in memory so client retries don't double-deliver.
+            self.index.remember_requests(requests);
+            return Err(error);
+        }
         self.marked_open = open;
         Ok(())
     }

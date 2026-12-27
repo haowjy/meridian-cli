@@ -163,7 +163,7 @@ impl Daemon {
     /// Take in what was changed meanwhile, so that what applies at once does so even when nobody asks.
     pub fn refresh_configuration(&self) {
         for problem in self.config.borrow_mut().refresh() {
-            eprintln!("the configuration stays as it was: {problem}");
+            super::daemon_log!("the configuration stays as it was: {problem}");
         }
     }
 

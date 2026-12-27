@@ -54,7 +54,7 @@ struct Complaint(Option<String>);
 impl Complaint {
     fn say(&mut self, problem: String) {
         if self.0.as_ref() != Some(&problem) {
-            eprintln!("{problem}");
+            super::daemon_log!("{problem}");
             self.0 = Some(problem);
         }
     }
@@ -394,7 +394,7 @@ impl Daemon {
             }
             for limit in urgent.map(|(_, limit)| limit).into_iter().chain(close_by) {
                 if now >= limit {
-                    eprintln!("{}'s shim doesn't react", thread.borrow().handle);
+                    super::daemon_log!("{}'s shim doesn't react", thread.borrow().handle);
                     return None;
                 }
                 next = Some(next.map_or(limit, |next| next.min(limit)));

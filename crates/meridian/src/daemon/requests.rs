@@ -196,7 +196,7 @@ impl Daemon {
         let mut caller = caller.borrow_mut();
         let noted = caller.refuse(asked.operation.name, target, &why.to_string());
         if let Err(error) = noted {
-            eprintln!("can't write {}'s journal: {error}", caller.handle);
+            super::daemon_log!("can't write {}'s journal: {error}", caller.handle);
         }
     }
 
@@ -1166,7 +1166,7 @@ impl Daemon {
         let changed = thread.borrow().changed.clone();
         // Where its server says what it shows, all of that is in the log by now.
         if let Err(error) = self.read_out(&thread).await {
-            eprintln!("can't take in what {handle} did: {error}");
+            super::daemon_log!("can't take in what {handle} did: {error}");
         }
         let shown_handle = {
             let mut thread = thread.borrow_mut();

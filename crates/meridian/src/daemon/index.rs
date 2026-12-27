@@ -6,6 +6,8 @@ use super::state::RequestRecord;
 use crate::platform;
 use crate::wire::SpawnView;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -46,6 +48,16 @@ CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
 CREATE INDEX threads_by_project_updated ON threads (project, updated_at DESC);
 CREATE INDEX threads_by_updated ON threads (updated_at DESC);
+CREATE INDEX threads_live_updated ON threads (updated_at DESC) WHERE open;
+CREATE INDEX threads_live_project_updated ON threads (project, updated_at DESC) WHERE open;
+CREATE INDEX threads_spawns_updated ON threads (updated_at DESC)
+    WHERE kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+CREATE INDEX threads_project_spawns_updated ON threads (project, updated_at DESC)
+    WHERE kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+CREATE INDEX threads_active_spawns_updated ON threads (updated_at DESC)
+    WHERE open AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+CREATE INDEX threads_project_active_spawns_updated ON threads (project, updated_at DESC)
+    WHERE open AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE TABLE thread_aliases (old_id TEXT PRIMARY KEY, handle TEXT NOT NULL) WITHOUT ROWID;
 -- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
 -- the chat's: that thread's journal says it, and may be indexed before the chat's own.
@@ -97,6 +109,9 @@ fn failed(error: rusqlite::Error) -> io::Error {
 
 pub struct Index {
     database: Connection,
+    /// Request keys written to a journal whose index update failed (e.g. full disk), so retries
+    /// are still deduplicated until SQLite catches up.
+    unindexed_requests: RefCell<HashMap<(String, String), (String, String)>>,
 }
 
 /// Where a thread is, and how much of its journal is indexed.
@@ -213,7 +228,7 @@ impl Index {
             Ok(Some(index)) => return Ok((index, false)),
             Ok(None) => {}
             Err(error) => {
-                eprintln!("{error}; it is built again");
+                super::daemon_log!("{error}; it is built again");
                 let _ = platform::rename(&path, &path.with_extension("damaged"));
             }
         }
@@ -247,7 +262,10 @@ impl Index {
 
     fn connect(path: &Path) -> io::Result<Self> {
         let database = Connection::open(path).map_err(failed)?;
-        let index = Self { database };
+        let index = Self {
+            database,
+            unindexed_requests: RefCell::default(),
+        };
         // Only the holder of `daemon.lock` opens it, so it is locked once and for all, and other programs
         // ask the daemon: `meridian doctor` may open the file itself only while that lock is free. The order
         // matters. Locked before WAL is on, SQLite keeps what would be the `-shm` file in memory.
@@ -350,7 +368,25 @@ impl Index {
         Ok(parent.optional().map_err(failed)?.flatten())
     }
 
+    /// Keeps request keys in memory when journaling succeeded but updating the index failed.
+    pub fn remember_requests(&self, requests: &[RequestRecord]) {
+        let mut cache = self.unindexed_requests.borrow_mut();
+        for request in requests {
+            let key = (request.caller.clone(), request.key.clone());
+            cache
+                .entry(key)
+                .or_insert_with(|| (request.input_hash.clone(), request.answer.to_string()));
+        }
+    }
+
     pub fn request(&self, caller: &str, key: &str) -> io::Result<Option<(String, String)>> {
+        if let Some(found) = self
+            .unindexed_requests
+            .borrow()
+            .get(&(caller.to_owned(), key.to_owned()))
+        {
+            return Ok(Some(found.clone()));
+        }
         let query = "SELECT input_hash, answer FROM requests WHERE caller = ? AND key = ?";
         let found = self
             .database
@@ -471,7 +507,14 @@ impl Index {
                 done.map_err(failed)?;
             }
         }
-        transaction.map_or(Ok(()), |it| it.commit().map_err(failed))
+        transaction.map_or(Ok(()), |it| it.commit().map_err(failed))?;
+        if !requests.is_empty() {
+            let mut cache = self.unindexed_requests.borrow_mut();
+            for request in requests {
+                cache.remove(&(request.caller.clone(), request.key.clone()));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -528,16 +571,29 @@ impl Index {
 
     /// The spawns that aren't over, and the chats that a TUI shows.
     pub fn list_live(&self, project: Option<&str>) -> io::Result<Vec<ThreadRow>> {
-        let mut conditions = vec![
-            "handle IN (SELECT handle FROM threads WHERE open AND kind = 'spawn'
-             UNION SELECT handle FROM screens)",
-        ];
-        let mut values: Vec<&dyn ToSql> = Vec::new();
-        if let Some(project) = &project {
-            conditions.push("project = ?");
-            values.push(project);
-        }
-        self.list(&conditions, values, None)
+        let (spawn_filter, outer_filter, values): (&str, &str, Vec<&dyn ToSql>) = match &project {
+            Some(project) => (
+                "AND project = ?1",
+                "WHERE listed.project = ?1",
+                vec![project],
+            ),
+            None => ("", "", Vec::new()),
+        };
+        let query = format!(
+            "WITH live(handle) AS (
+                SELECT handle FROM threads WHERE open AND kind = 'spawn' {spawn_filter}
+                UNION
+                SELECT handle FROM screens
+             )
+             SELECT listed.* FROM live CROSS JOIN listed ON listed.handle = live.handle
+             {outer_filter}
+             ORDER BY listed.updated_at DESC"
+        );
+        let mut query = self.database.prepare_cached(&query).map_err(failed)?;
+        let rows = query.query_map(params_from_iter(values), Self::row);
+        rows.map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     /// Also says how many there are without the limit.
@@ -669,5 +725,129 @@ mod tests {
             .collect();
         open.sort();
         assert_eq!(open, vec!["c1", "p1"]);
+    }
+
+    #[test]
+    fn unindexed_requests_deduplicate_until_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, _) = Index::open(dir.path()).unwrap();
+        let record = RequestRecord {
+            caller: "p1".to_owned(),
+            key: "k1".to_owned(),
+            input_hash: "h1".to_owned(),
+            answer: serde_json::json!({"ok": true}),
+        };
+
+        index.remember_requests(std::slice::from_ref(&record));
+        let found = index.request("p1", "k1").unwrap().unwrap();
+        assert_eq!(found.0, "h1");
+        assert_eq!(found.1, r#"{"ok":true}"#);
+
+        index.update(&summary("p1", true, 10), &[record]).unwrap();
+        assert!(index.unindexed_requests.borrow().is_empty());
+        let found = index.request("p1", "k1").unwrap().unwrap();
+        assert_eq!(found.0, "h1");
+        assert_eq!(found.1, r#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn list_live_and_list_spawns_use_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, _) = Index::open(dir.path()).unwrap();
+        let plan = |sql: &str| -> Vec<String> {
+            let mut stmt = index
+                .database
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+
+        let live_all = plan(
+            "WITH live(handle) AS (
+                SELECT handle FROM threads WHERE open AND kind = 'spawn'
+                UNION
+                SELECT handle FROM screens
+             )
+             SELECT listed.* FROM live CROSS JOIN listed ON listed.handle = live.handle
+             ORDER BY listed.updated_at DESC",
+        );
+        assert!(
+            live_all.iter().any(|p| p.contains("threads_live_updated")),
+            "{live_all:?}"
+        );
+        assert!(
+            live_all.iter().all(|p| !p.contains("threads_by_updated")),
+            "{live_all:?}"
+        );
+
+        let live_project = plan(
+            "WITH live(handle) AS (
+                SELECT handle FROM threads WHERE open AND kind = 'spawn' AND project = 'proj'
+                UNION
+                SELECT handle FROM screens
+             )
+             SELECT listed.* FROM live CROSS JOIN listed ON listed.handle = live.handle
+             WHERE listed.project = 'proj'
+             ORDER BY listed.updated_at DESC",
+        );
+        assert!(
+            live_project
+                .iter()
+                .any(|p| p.contains("threads_live_project_updated")),
+            "{live_project:?}"
+        );
+        assert!(
+            live_project
+                .iter()
+                .all(|p| !p.contains("threads_by_project_updated")),
+            "{live_project:?}"
+        );
+
+        let spawns_all =
+            plan("SELECT * FROM listed WHERE kind = 'spawn' ORDER BY updated_at DESC LIMIT 20");
+        assert!(
+            spawns_all
+                .iter()
+                .any(|p| p.contains("threads_spawns_updated")),
+            "{spawns_all:?}"
+        );
+        assert!(
+            spawns_all.iter().all(|p| !p.contains("TEMP B-TREE")),
+            "{spawns_all:?}"
+        );
+
+        let spawns_count = plan("SELECT count(*) FROM listed WHERE kind = 'spawn'");
+        assert!(
+            spawns_count
+                .iter()
+                .any(|p| p.contains("threads_spawns_updated")),
+            "{spawns_count:?}"
+        );
+
+        let spawns_active = plan(
+            "SELECT * FROM listed WHERE kind = 'spawn' AND open ORDER BY updated_at DESC LIMIT 20",
+        );
+        assert!(
+            spawns_active
+                .iter()
+                .any(|p| p.contains("threads_active_spawns_updated")),
+            "{spawns_active:?}"
+        );
+        assert!(
+            spawns_active.iter().all(|p| !p.contains("TEMP B-TREE")),
+            "{spawns_active:?}"
+        );
+
+        let spawns_project_count =
+            plan("SELECT count(*) FROM listed WHERE kind = 'spawn' AND project = 'proj'");
+        assert!(
+            spawns_project_count
+                .iter()
+                .any(|p| p.contains("threads_project_spawns_updated")),
+            "{spawns_project_count:?}"
+        );
     }
 }
