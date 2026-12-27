@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.4] - 2026-12-27
+
+### Changed
+- Meridian bundles Mars `0.55.9` (up from `0.55.2`). A package can add its skills and instructions to its own or a dependency's agents with `[package.agents.NAME]`, and a project can add or drop an installed agent's skills with `[agents.NAME.skills]`. See [Change an agent's skills](https://github.com/haowjy/meridian-cli/blob/main/docs/agents.md#change-an-agents-skills).
+- A launch by a model's full ID now receives the agent's settings for that model and the alias's `default_effort`, compaction, and `harness`, matching a launch by alias. It can run on another harness, and be billed to another provider, than before (Mars 0.55.5, 0.55.8).
+- On Pi, an alias with `model = "openai/..."` now runs through your ChatGPT subscription when Pi offers both (Mars 0.55.5).
+- A `meridian mars sync` that cannot write or remove a file now exits 3 instead of reporting success (Mars 0.55.6).
+
+### Fixed
+- When Meridian syncs a project automatically and a file cannot be written, the `mars_sync_failed` launch warning names the failing path from Mars's error diagnostics instead of saying only `exit code 3`.
+- With `[harness.agy] custom_agent = false`, the profile Meridian injects lists an agent's skills with the same paragraphs and wording as the `.agy` agent file, including `[agents.NAME.skills]` overlays.
+- `meridian mars hook run` understands `agy 1.6.4`'s `write_file`, `edit_file`, and multi-edit payloads (Mars 0.55.3).
+- Scripts in a package installed from GitHub keep their executable bit after the next sync (Mars 0.55.7).
+
 ## [0.44.3] - 2026-12-27
 
 ### Added
