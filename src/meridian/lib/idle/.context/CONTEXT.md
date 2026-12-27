@@ -43,8 +43,21 @@ without a work item. The reminder also carries `compact-now`, which a session
 without a work item needs as much. The notice goes out before keepwarm state is
 updated.
 
+**Small sessions may go cold.** `IdlePolicyConfig.is_small` is the one check: a known context
+size under `min_warm_tokens`. `claim_prompt` asks it for prompts, `message/send.py` for a cold
+running session and `message/wake.py` for a finished spawn. The size is what the latest response
+read, cached or not; `NativeStoreReader.read_context_tokens` reads it from each harness's store,
+and Claude's mod reports the same number from its host. It isn't stored in `IdleState`: older
+builds reject a new field, and a stored size would miss a compaction. A small session's claim is
+a `skip`, not an `end`: the reminder stays owed and the slot unspent, so a later turn after the
+context grows schedules the prompt again. The push and the warning don't look at the size.
+
+After a compaction the size is the harness's own figure for the new context, if it has one.
+Claude's `postTokens` counts low: of 394 compactions, the next response read 100,000 or more in
+134 that it put below, so the adapter multiplies it by 2.5, which got 384 of them right.
+
 Adapters report facts; core decides. Before claiming a prompt slot, the Claude mod
-reads `$.session.usage().context.tokens` (after its local quiet-box hold, with no
+reads `$.session.usage().context.tokens` for every prompt (after its local quiet-box hold, with no
 CLI polling during the hold) and the agy sensor returns `PromptFacts`
 (`_wake_blocker()`, `_context_tokens()`, and `terminal.verify()`). Core's
 `claim_prompt()` compares `context_tokens` against `policy.compact_min_tokens`,

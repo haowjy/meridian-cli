@@ -58,8 +58,9 @@ file keeps its `tmux_pane`, `tmux_socket` and `herdr_terminal` keys, so a hook f
 build can register with a sensor still running the older one. Without a `terminal` field, the sensor can still send a reminder but cannot
 offer `compact-now`.
 
-The sensor reads the newest `PLANNER_RESPONSE` before the reminder and adds its
-`input_tokens` and `cache_read_tokens`. It does not offer `compact-now` below
+The sensor reads the newest `PLANNER_RESPONSE` before each prompt and adds its
+`input_tokens` and `cache_read_tokens`. Under `min_warm_tokens` core skips the prompt and it stays
+owed. The reminder does not offer `compact-now` below
 `compact_min_tokens`, when usage is missing, or after a checkpoint with no new response, and
 records the reason in the launch's `debug.jsonl` (`idle.compaction`).
 It also requires the address to resolve to the registered agy process: the process birth matches, it is at or below the terminal's reported process,

@@ -309,6 +309,8 @@ class Keepwarm:
         if claimed.compact_skip_reason is not None:
             self._report_compaction(f"compaction not offered: {claimed.compact_skip_reason}")
         if claimed.action != "send":
+            if claimed.reason is not None:
+                self._report_prompt_skipped(kind, claimed.reason, False)
             return
         assert claimed.nonce is not None and claimed.text is not None
         outcome = await self._sink.send(

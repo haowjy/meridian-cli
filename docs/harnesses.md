@@ -103,7 +103,9 @@ was rebuilt.
 The [idle state reminder](notifications.md#keepwarm-and-the-state-reminder) offers
 `compact-now` only once the latest response's input reaches `compact_min_tokens`
 (100,000 by default). Set it under `[harness.claude.idle]` to change when Claude offers
-to compact. Smaller conversations still get the reminder without losing context.
+to compact. A conversation under
+[`min_warm_tokens`](notifications.md#small-sessions-may-go-cold) (also 100,000) gets no reminder, so
+to be offered compaction sooner, lower both.
 
 ### Claude keeps its own copy of the system prompt
 
@@ -632,8 +634,9 @@ if it has one, and can offer `compact-now`. To turn off the reminder and its `co
 
 Whether you start with `meridian agy` or plain `agy` with the Meridian plugin, the reminder
 offers `compact-now` only if the latest response's input reaches `compact_min_tokens`
-(200,000 by default for `agy`; 100,000 globally). Set `compact_min_tokens = 50000` under `[harness.agy.idle]` to
-offer it sooner. Start agy in a herdr terminal or tmux pane and leave it in the foreground
+(200,000 by default for `agy`; 100,000 globally). To offer it sooner, lower `compact_min_tokens` under
+`[harness.agy.idle]`, and `min_warm_tokens` too if you go below 100,000: a conversation under
+[that size](notifications.md#small-sessions-may-go-cold) gets no reminder or ping. Start agy in a herdr terminal or tmux pane and leave it in the foreground
 there so Meridian can verify the terminal. If the model chooses `compact-now`, Meridian types
 `/compact` while the cache is warm. Meridian leaves tmux copy mode, clears the input box,
 types `/compact`, checks for exactly `/compact` and its active slash suggestion before sending
@@ -666,6 +669,7 @@ enabled = true              # false turns off the push and the warning
 warn_minutes = 5            # default for agy (5, not 10); below the cache's lifetime or there is no warning
 state_reminder = true       # at the warning, ask the model to update its work item and offer compaction
 compact_min_tokens = 200000 # default for agy (200,000, not 100,000)
+min_warm_tokens = 100000    # below this size: no reminder or pings, and messages need no --wake
 keepwarm = false            # true: keep the cache warm with Meridian messages after the warning
 keepwarm_pings = 3          # at most this many per stretch (the reminder takes the first)
 ```

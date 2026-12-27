@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import time
 from dataclasses import replace
@@ -30,6 +31,9 @@ from meridian.lib.core.permission_policy import build_permission_policy
 from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import project_effective_policy
+from meridian.lib.harness.plugin_hosted import native_store
+from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.idle.delivery import row_session
 from meridian.lib.idle.policy import IdlePolicyConfig, resolve_policy
 from meridian.lib.machines.caller import (
     command_for_reader,
@@ -43,6 +47,7 @@ from meridian.lib.platform.python_module import module_argv
 from meridian.lib.state.launch_lock import lock_path, shared_try
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.session_identity import TERMINAL_OWNER_CHAT_ID
+from meridian.lib.state.session_store import chat_record
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import read_derived
 from meridian.lib.state.spawn_tree import iter_ancestor_ids
@@ -60,6 +65,29 @@ def idle_policy(target: RunTarget, harness: str | None) -> IdlePolicyConfig:
     if project_root is None or not project_root.is_dir():
         project_root = resolve_project_authority().project_root
     return resolve_policy(harness or "", load_config(project_root))
+
+
+def is_small(target: RunTarget, row: SpawnRecord, policy: IdlePolicyConfig) -> bool:
+    """Whether *row*'s session is so small that re-reading it needs no `--wake`."""
+
+    session_id, _ = row_session(target.runtime_root, row)
+    reader = get_default_harness_registry().find_reader(row.harness)
+    if session_id is None or reader is None or policy.min_warm_tokens == 0:
+        return False
+    try:
+        chat = chat_record(target.runtime_root, row.continue_chat_id)
+        # A plugin-hosted harness records no store: its own layout names it.
+        store = (chat.native_store if chat is not None else None) or native_store(row.harness or "")
+        native = (
+            reader.resolve_native_session_file(session_id=session_id, native_store=Path(store))
+            if store is not None
+            else None
+        )
+        if native is None:
+            return False
+        return policy.is_small(reader.read_context_tokens(session_id=session_id, native=native))
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return False
 
 
 def spawn_refusal() -> str | None:
@@ -109,11 +137,14 @@ def held_reason(target: RunTarget, row: SpawnRecord, *, cache_expired: bool) -> 
 
     if row.status == "cancelled":
         return "A message doesn't restart cancelled work unless you add `--wake`."
-    match idle_policy(target, row.harness).wake:
+    policy = idle_policy(target, row.harness)
+    match policy.wake:
         case "always":
             return None
         case "warm":
-            return "Add `--wake` to wake it anyway." if cache_expired else None
+            if not cache_expired or is_small(target, row, policy):
+                return None
+            return "Add `--wake` to wake it anyway."
         case "never":
             return (
                 f'`wake = "never"` (under `[idle]` or `[harness.{row.harness}.idle]`) keeps a '
@@ -310,6 +341,7 @@ __all__ = [
     "continue_refusal",
     "held_reason",
     "idle_policy",
+    "is_small",
     "spawn_refusal",
     "wait_for_answer",
     "wait_note",

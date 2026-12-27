@@ -46,6 +46,7 @@ from meridian.lib.harness.transcript import (
     normalize_tool,
     preview,
 )
+from meridian.lib.utils.jsonl import reverse_json_objects
 
 # Tags on a line of their own: the system preamble mentions <SYSTEM_MESSAGE> inline.
 _USER_REQUEST = re.compile(r"^<USER_REQUEST>\s*(.*)\s*^</USER_REQUEST>", re.DOTALL | re.MULTILINE)
@@ -182,6 +183,25 @@ def transcript_path(native_store: Path, session_id: str) -> Path:
     return native_store / session_id / Path(*_TRANSCRIPT_DIR) / _TRANSCRIPT_NAME
 
 
+def context_tokens(transcript: Path) -> int | None:
+    """What the newest response read; None after a compaction, for which agy records no size."""
+
+    try:
+        with transcript.open("rb") as handle:
+            for step in reverse_json_objects(handle):
+                if step.get("type") == "CHECKPOINT":
+                    return None
+                if step.get("type") == "PLANNER_RESPONSE":
+                    uncached = step.get("input_tokens")
+                    cached = step.get("cache_read_tokens")
+                    if type(uncached) is int and type(cached) is int:
+                        return uncached + cached
+                    return None
+    except OSError:
+        pass
+    return None
+
+
 class AgyReader(BaseNativeStoreReader):
     def transcript_parser(self) -> TranscriptEventParser:
         return AgyTranscriptParser()
@@ -208,3 +228,7 @@ class AgyReader(BaseNativeStoreReader):
             return None
         path = transcript_path(native_store, session_id)
         return path if path.is_file() else None
+
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        _ = session_id
+        return context_tokens(native)

@@ -1,6 +1,7 @@
 import json
 import math
 import re
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -211,3 +212,11 @@ def extract_codex_thread_id(payload: dict[str, object]) -> str | None:
         if thread_id:
             return thread_id
     return None
+
+
+def summed_tokens(usage: Mapping[str, object], *keys: str) -> int | None:
+    """The token counts under *keys* added up; None when nothing was counted, as in the
+    all-zero usage a harness records for a request that failed."""
+
+    counts = [value for key in keys if type(value := usage.get(key)) is int]
+    return sum(counts) or None

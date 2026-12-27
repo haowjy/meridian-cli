@@ -175,10 +175,11 @@ they end, while detached (`--bg`) spawns and other background shells only delay 
 | `keepwarm_pings` | `3` | `MERIDIAN_IDLE_KEEPWARM_PINGS` | Pings per stretch; `0` or less turns keepwarm off |
 | `state_reminder` | `true` | `MERIDIAN_IDLE_STATE_REMINDER` | At the warning, ask the session to record its state and offer compaction (Claude and agy) |
 | `compact_min_tokens` | `100000` (`200000` for `agy`) | `MERIDIAN_IDLE_COMPACT_MIN_TOKENS` | Minimum context size for the reminder to offer compaction (Claude and agy) |
+| `min_warm_tokens` | `100000` | `MERIDIAN_IDLE_MIN_WARM_TOKENS` | Context size below which a session may go cold: messages reach it without `--wake`, and it gets no keepwarm pings or state reminder; `0` turns this off. See [Small sessions may go cold](#small-sessions-may-go-cold) |
 
-Per harness, eight keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
+Per harness, nine keys go under `[harness.<harness>.idle]` (`claude`, `codex`, `opencode`, `pi`,
 `agy`): `enabled`, `ttl_seconds`, `wake`, `warn_minutes`, `keepwarm`, `keepwarm_pings`,
-`state_reminder` and `compact_min_tokens`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
+`state_reminder`, `compact_min_tokens` and `min_warm_tokens`. The others (`push_seconds`, `long_turn_seconds`, `quick_turn_push_seconds`,
 `warn_email`, `late_fire_tolerance_seconds`) exist only globally, and a per-harness
 `config set` of one is refused as an unknown key. Their variables end in
 `_<H>`, such as `MERIDIAN_HARNESS_IDLE_TTL_SECONDS_CODEX`. Environment beats files, a
@@ -267,6 +268,8 @@ re-warms the cache and starts a fresh warning cycle (push, cache warning, state 
 `compact-now` if context meets `compact_min_tokens`, and a fresh keepwarm budget, even after
 `stop-waiting`). A skipped or failed warning does not start a new cycle.
 
+A session under [`min_warm_tokens`](#small-sessions-may-go-cold) gets no reminder and no pings.
+
 If the reminder offers a choice, the model answers with it on the last line after updating
 the work item, if it has one:
 
@@ -279,16 +282,18 @@ the work item, if it has one:
   offers it only with keepwarm on.
 - Any other reply keeps waiting if there are prompts left.
 
-A small or unknown context doesn't need a compaction offer: the reminder still asks for the
-update, and Meridian logs why compaction was not offered: in `/meridian-idle` on Claude, and
-on agy in the launch's debug log, beside any idle prompt or timer it skipped. That log is
+Under `compact_min_tokens`, or when the size is unknown, the reminder still asks for the
+update without offering compaction. Meridian logs why it left out the offer or skipped a prompt: in `/meridian-idle` on Claude, and
+on agy in the launch's debug log. That log is
 `~/.meridian/projects/<project>/spawns/<spawn>/launches/<n>/debug.jsonl`; look for `idle.`
 events. If you want
-Claude to offer compaction sooner for a project, add this to its `meridian.toml`:
+Claude to offer compaction sooner for a project, add this to its `meridian.toml`. Lower both keys:
+a session under `min_warm_tokens` gets no reminder to carry the offer.
 
 ```toml
 [harness.claude.idle]
 compact_min_tokens = 50000
+min_warm_tokens = 50000
 ```
 
 To turn off both the reminder and its `compact-now` choice for agy, set:
@@ -297,6 +302,47 @@ To turn off both the reminder and its `compact-now` choice for agy, set:
 [harness.agy.idle]
 state_reminder = false
 ```
+
+### Small sessions may go cold
+
+Re-reading a small conversation at full price costs little, so Meridian doesn't spend turns
+keeping one warm or stop a message from waking it. While a session's context is under
+`min_warm_tokens` (100,000 by default):
+
+- `meridian message` reaches it when it is idle and cold, without `--wake`.
+- A message wakes it after it finished, even if its cache has expired. A cancelled spawn still
+  needs `--wake`, and an ended primary is never woken.
+- It gets no keepwarm pings and no state reminder. The push and the cache warning still come.
+
+A session just after a compaction is often under the default. Meridian checks the size each
+time, so one that grows past the setting gets its pings back after a later turn, and messages to
+it are held again once it is cold. [`wake`](messaging.md#choose-when-a-message-wakes-a-session)
+comes first: `"never"` still holds every message it held before.
+
+If your model is cheap enough that you'd rather re-read 200,000 tokens than have pings and held
+messages on Claude, raise it there:
+
+```toml
+[harness.claude.idle]
+min_warm_tokens = 200000
+```
+
+To hold messages and send prompts whatever the size, set it to `0`:
+
+```bash
+meridian config set idle.min_warm_tokens 0
+```
+
+The size is what the latest response read, cached tokens included, from the harness's own
+record. When Meridian can't tell, it treats the session as large:
+
+| Harness | Right after a compaction, until the next response |
+| --- | --- |
+| Claude | Estimated as 2.5 times the size Claude records, which runs low |
+| Codex | Codex's own estimate |
+| OpenCode 2.x, Pi, agy | Unknown |
+
+OpenCode 1.x sessions are always unknown.
 
 ## Keep the cache warm while agents wait
 

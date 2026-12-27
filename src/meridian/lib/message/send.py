@@ -67,6 +67,7 @@ from meridian.lib.message.result import (
 from meridian.lib.message.wake import (
     held_reason,
     idle_policy,
+    is_small,
     wait_for_answer,
     wait_note,
     wake_finished,
@@ -111,7 +112,8 @@ def _held_if_cold(target: RunTarget, record: SpawnRecord, receiver: Receiver) ->
     now = datetime.now(UTC)
     if datetime.fromisoformat(idle.warm_until) > now:
         return None
-    if idle_policy(target, record.harness).wake == "always":
+    policy = idle_policy(target, record.harness)
+    if policy.wake == "always" or (policy.wake == "warm" and is_small(target, record, policy)):
         return None
     idle_for = _duration_text((now - datetime.fromisoformat(idle.since)).total_seconds())
     cost = record.total_usage.total_cost_usd
