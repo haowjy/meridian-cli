@@ -8,7 +8,7 @@ use crate::events::HarnessEvent;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How long Pi may take over a command. Opening a long conversation takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
@@ -158,7 +158,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
 
 struct PiAdapter {
     mode: SessionMode,
-    /// With their whole paths.
+    /// With their paths as Pi says them.
     skills: Vec<PathBuf>,
     link: Link,
     sending: Option<Sending>,
@@ -222,7 +222,7 @@ struct Question {
 
 impl PiAdapter {
     fn new(request: &LaunchRequest) -> Self {
-        let skills = request.skills.iter().map(|it| request.cwd.join(it));
+        let skills = request.skills.iter().map(|it| whole(&request.cwd, it));
         Self {
             mode: request.mode.clone(),
             skills: skills.collect(),
@@ -714,6 +714,20 @@ impl StdioAdapter for PiAdapter {
         });
         out
     }
+}
+
+/// Pi takes each `..` out of a path together with the name before it, and leaves symlinks as they are.
+fn whole(cwd: &Path, path: &Path) -> PathBuf {
+    let mut whole = PathBuf::new();
+    for part in cwd.join(path).components() {
+        match part {
+            Component::ParentDir => {
+                whole.pop();
+            }
+            part => whole.push(part),
+        }
+    }
+    whole
 }
 
 fn cancelled(id: &str) -> Value {

@@ -17,7 +17,8 @@ fn says(id: &str, text: &str) -> Input {
 fn with_skill(mode: SessionMode, recording: &str) -> Run {
     let mut run = Run::new(HarnessKind::Pi, mode.clone(), false, recording);
     let mut request = LaunchRequest::new(HarnessKind::Pi, mode, "/work".into());
-    request.skills = vec!["/skills/probe-skill".into()];
+    // Pi says it without the `..`.
+    request.skills = vec!["/work/../skills/probe-skill".into()];
     run.engine = Engine::new(adapter(&request), None);
     run.input(Input::Opened);
     run
