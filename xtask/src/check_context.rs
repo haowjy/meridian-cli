@@ -2,7 +2,7 @@
 //! everywhere, and in the guides (`AGENTS.md`, `.context/`) paths and Rust names in backticks that the
 //! branch removed.
 
-use crate::markdown::{blank, prose};
+use crate::markdown::{blank, code_spans, prose};
 use crate::repo::{basename, dirname, git, git_files, join, read};
 use crate::rust_symbols::{Kind, fields_in, is_word, symbols_in, tokenize};
 use std::collections::{HashMap, HashSet};
@@ -61,35 +61,6 @@ fn is_other_code(file: &str) -> bool {
 fn strip_spaces(text: &str, most: usize) -> &str {
     let spaces = text.bytes().take(most).take_while(|it| *it == b' ').count();
     &text[spaces..]
-}
-
-/// Each `` `code` `` on one line, as where it starts, where it ends and what it holds.
-fn code_spans(text: &str) -> Vec<(usize, usize, &str)> {
-    let mut spans = Vec::new();
-    let mut at = 0;
-    let run_at = |at: usize| text[at..].bytes().take_while(|it| *it == b'`').count();
-    while let Some(start) = text[at..].find('`').map(|it| at + it) {
-        let ticks = run_at(start);
-        let inside = start + ticks;
-        at = inside;
-        if text[..start].ends_with('\\') {
-            continue;
-        }
-        let line_end = text[inside..]
-            .find('\n')
-            .map_or(text.len(), |it| inside + it);
-        let mut close = inside;
-        while let Some(found) = text[close..line_end].find('`').map(|it| close + it) {
-            let length = run_at(found);
-            close = found + length;
-            if length == ticks {
-                spans.push((start, close, &text[inside..found]));
-                at = close;
-                break;
-            }
-        }
-    }
-    spans
 }
 
 /// A link's href, at `(` or a definition's `:`, in `<...>`; `rest` says whether what follows it fits.
