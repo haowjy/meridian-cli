@@ -5,7 +5,7 @@
 #[path = "support/live_cli.rs"]
 mod live_cli;
 
-use live_cli::{DrivenCli, LiveCli, ending, wait_and_say};
+use live_cli::{DrivenCli, LiveCli, ending, wait_and_say, wait_to_say};
 use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
@@ -309,12 +309,15 @@ fn live_opencode_tells_of_background_work_and_its_subagents_requests() {
             _ => None,
         }
     };
+    let (wait, go) = wait_to_say(&opencode.work(), "bg-done");
     cli.send(&format!(
         "Use the shell tool with background set to true to run `{}`. Then reply STARTED at once. When you are told \
          that it finished, reply with its output.",
-        // Longer than a slow model takes to reply, or the end would come within the first execution.
-        wait_and_say(20, "bg-done")
+        wait
     ));
+    // Not before, or it would end within the first execution.
+    cli.until(0, ending).unwrap();
+    std::fs::write(go, "").unwrap();
     cli.until(0, background(false));
     let events = std::mem::take(&mut cli.events);
     let ends: Vec<_> = events.iter().filter_map(ending).collect();

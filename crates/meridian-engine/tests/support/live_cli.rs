@@ -257,3 +257,22 @@ pub fn wait_and_say(seconds: u32, word: &str) -> String {
         false => format!("sleep {seconds}; echo {word}-$((40+2))"),
     }
 }
+
+/// A shell command that prints `<word>-42` once the file that comes with it is there. The test makes that, so nothing
+/// depends on how fast a model answers. Without it the command ends after five minutes.
+pub fn wait_to_say(directory: &Path, word: &str) -> (String, PathBuf) {
+    let (name, command, script) = match cfg!(windows) {
+        true => (
+            "wait.ps1",
+            "powershell -NoProfile -ExecutionPolicy Bypass -File wait.ps1",
+            "foreach ($i in 1..300) { if (Test-Path go) { break }; Start-Sleep 1 }",
+        ),
+        false => (
+            "wait.sh",
+            "sh wait.sh",
+            "i=0; while [ ! -e go ] && [ $((i += 1)) -le 300 ]; do sleep 1; done",
+        ),
+    };
+    fs::write(directory.join(name), format!("{script}\necho {word}-42\n")).unwrap();
+    (command.into(), directory.join("go"))
+}
