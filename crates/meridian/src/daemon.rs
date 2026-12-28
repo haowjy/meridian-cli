@@ -46,7 +46,7 @@ use index::{Found, Index};
 use link::Link;
 use remote::Via;
 use silence::Unmet;
-use state::{Fact, ProcessState, State};
+use state::{Debt, Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -442,30 +442,46 @@ impl Daemon {
         Ok(())
     }
 
-    /// For each thread that waits for reports, the running spawns they come from.
-    fn waits(&self) -> HashMap<String, Vec<String>> {
-        let mut waits: HashMap<_, Vec<_>> = HashMap::new();
-        for thread in self.threads.borrow().values() {
-            let thread = thread.borrow();
-            for asker in thread
-                .state
-                .open_assignment()
-                .into_iter()
-                .flat_map(State::owed_to)
-            {
-                let holding = waits.entry(asker.to_owned()).or_default();
-                if !holding.contains(&thread.handle) {
-                    holding.push(thread.handle.clone());
-                }
-            }
-        }
-        waits.values_mut().for_each(|holding| holding.sort());
-        waits
+    /// The spawns of a thread that have something to do now, whoever gave it to them.
+    fn running_below(&self, handle: &str) -> Vec<String> {
+        let threads = self.threads.borrow();
+        let threads = threads.values().map(|it| it.borrow());
+        let running = threads.filter(|it| {
+            it.state.parent.as_deref() == Some(handle) && it.state.open_assignment().is_some()
+        });
+        let mut running: Vec<_> = running.map(|it| it.handle.clone()).collect();
+        running.sort();
+        running
     }
 
-    /// The running spawns whose reports a thread waits for.
-    fn holding(&self, handle: &str) -> Vec<String> {
-        self.waits().remove(handle).unwrap_or_default()
+    /// The reports that each thread is still to get from what runs, by the thread. They stay owed to whoever asked,
+    /// also when another thread goes on with the spawn.
+    fn debts(&self) -> HashMap<String, Vec<Debt>> {
+        let mut debts: HashMap<_, Vec<_>> = HashMap::new();
+        for thread in self.threads.borrow().values() {
+            let thread = thread.borrow();
+            let Some(assignment) = thread.state.open_assignment() else {
+                continue;
+            };
+            for asker in State::owed_to(assignment) {
+                debts.entry(asker.to_owned()).or_default().push(Debt {
+                    spawn: thread.handle.clone(),
+                    assignment: assignment.id.clone(),
+                });
+            }
+        }
+        debts.values_mut().for_each(|debts| {
+            debts.sort();
+            debts.dedup();
+        });
+        debts
+    }
+
+    /// The debts that keep a thread's assignment open.
+    fn holds(&self, state: &State) -> Vec<Debt> {
+        let mut debts = self.debts().remove(&state.handle).unwrap_or_default();
+        debts.retain(|it| state.is_held_by(it));
+        debts
     }
 
     /// End every assignment that nothing keeps open, then complete every cancel whose CLIs are gone. Called
@@ -486,20 +502,24 @@ impl Daemon {
         // The end of one may be what another waits for.
         let mut more = true;
         while std::mem::take(&mut more) {
-            let mut waits = self.waits();
+            let mut debts = self.debts();
             for thread in self.in_memory() {
-                let mut thread = thread.borrow_mut();
-                if thread.behind {
-                    continue;
-                }
-                let running = waits.remove(&thread.handle).unwrap_or_default();
-                if let Some((outcome, reason)) = thread.state.ending(&running) {
+                let (handle, ending) = {
+                    let thread = thread.borrow();
+                    if thread.behind {
+                        continue;
+                    }
+                    let mut holds = debts.remove(&thread.handle).unwrap_or_default();
+                    holds.retain(|it| thread.state.is_held_by(it));
+                    (thread.handle.clone(), thread.state.ending(&holds))
+                };
+                if let Some((outcome, reason)) = ending {
                     let ended = Fact::AssignmentEnded {
                         outcome,
                         reason,
-                        running,
+                        running: self.running_below(&handle),
                     };
-                    more |= record(&mut thread, ended);
+                    more |= record(&mut thread.borrow_mut(), ended);
                 }
             }
         }

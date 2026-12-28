@@ -6,7 +6,7 @@
 mod simulated_cli;
 
 use meridian::daemon::state::{
-    Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Recipe, State,
+    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Recipe, State,
     first_message_id,
 };
 use meridian::limits::{Limits, Sandbox};
@@ -207,7 +207,8 @@ impl World {
             }
             Op::Waive => {
                 if self.state.open_assignment().is_some() {
-                    self.record(vec![Fact::AssignmentWaived]);
+                    let debts = vec![debt()];
+                    self.record(vec![Fact::AssignmentWaived { debts }]);
                 }
             }
             Op::Cancel => {
@@ -241,8 +242,13 @@ impl World {
                 }
             }
             Op::FollowUp { holding } => {
-                let running = Vec::from_iter(holding.then(|| "t2".to_owned()));
-                if let Some((outcome, reason)) = self.state.ending(&running) {
+                let holds = Vec::from_iter(holding.then(debt));
+                let holds: Vec<_> = holds
+                    .into_iter()
+                    .filter(|it| self.state.is_held_by(it))
+                    .collect();
+                if let Some((outcome, reason)) = self.state.ending(&holds) {
+                    let running = Debt::spawns(&holds);
                     self.record(vec![Fact::AssignmentEnded {
                         outcome,
                         reason,
@@ -413,7 +419,8 @@ impl World {
                 MessageState::Waiting | MessageState::Sending | MessageState::InExecution
             )
         });
-        for holding in [vec![], vec!["t2".to_owned()]] {
+        prop_assert!(!assignment.waived || !state.is_held_by(&debt()));
+        for holding in [vec![], vec![debt()]] {
             let ending = state.ending(&holding);
             if process.ended.is_some() {
                 prop_assert!(!unsettled && ending.is_some());
@@ -424,7 +431,8 @@ impl World {
             }
             if let Some((outcome, _)) = ending {
                 prop_assert!(process.execution.is_none() && !unsettled);
-                let held = !assignment.waived && (process.background || !holding.is_empty());
+                let background = process.background && !assignment.waived;
+                let held = background || !holding.is_empty();
                 // An interrupt ends one that still waits, even when all it interrupted was a note.
                 let interrupted = assignment.messages.iter();
                 let interrupted = interrupted.filter(|it| it.state == MessageState::Interrupted);
@@ -485,6 +493,14 @@ impl World {
             prop_assert_eq!(state.process.background, core.background_running);
         }
         Ok(())
+    }
+}
+
+/// The report of another thread that this one may wait for.
+fn debt() -> Debt {
+    Debt {
+        spawn: "t2".to_owned(),
+        assignment: "t2-1.2".to_owned(),
     }
 }
 
@@ -562,7 +578,10 @@ fn view(state: &State, sent: u64) -> String {
         "{:#?}",
         (
             assignments.collect::<Vec<_>>(),
-            [state.ending(&[]), state.ending(&["t2".to_owned()])],
+            (
+                [state.ending(&[]), state.ending(&[debt()])],
+                state.is_held_by(&debt()),
+            ),
             [
                 state.next_command(&state.process, 0),
                 state.next_command(&state.process, sent)

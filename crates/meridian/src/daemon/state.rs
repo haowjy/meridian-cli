@@ -323,9 +323,13 @@ pub enum Fact {
     /// Interrupted between executions.
     #[serde(rename = "assignment.interrupted")]
     AssignmentInterrupted,
-    /// `spawn done`: nothing but its own messages keeps the assignment open.
+    /// `spawn done`: nothing but its own messages keeps the assignment open. The debts are let go of for good, and
+    /// keep no later one open either.
     #[serde(rename = "assignment.waived")]
-    AssignmentWaived,
+    AssignmentWaived {
+        #[serde(default)]
+        debts: Vec<Debt>,
+    },
     #[serde(rename = "assignment.ended")]
     AssignmentEnded {
         outcome: Outcome,
@@ -387,6 +391,23 @@ pub enum Fact {
 pub struct Conversation {
     pub thread: String,
     pub native_id: String,
+}
+
+/// A report that a thread is owed, as it knows it: for one assignment of a spawn that it gave work to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Debt {
+    pub spawn: String,
+    pub assignment: String,
+}
+
+impl Debt {
+    /// Each once.
+    pub fn spawns(debts: &[Self]) -> Vec<String> {
+        let mut spawns: Vec<_> = debts.iter().map(|it| it.spawn.clone()).collect();
+        spawns.sort();
+        spawns.dedup();
+        spawns
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -555,6 +576,8 @@ pub struct State {
     pub updated_ms: u64,
     pub native_id: Option<String>,
     pub assignments: Vec<Assignment>,
+    /// The reports that it let go of.
+    waived: BTreeSet<Debt>,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -872,8 +895,9 @@ impl State {
             Fact::AssignmentInterrupted => {
                 self.on_open_assignment(|assignment| assignment.interrupted = true)
             }
-            Fact::AssignmentWaived => {
-                self.on_open_assignment(|assignment| assignment.waived = true)
+            Fact::AssignmentWaived { debts } => {
+                self.waived.extend(debts);
+                self.on_open_assignment(|assignment| assignment.waived = true);
             }
             Fact::AssignmentEnded {
                 outcome,
@@ -1243,8 +1267,12 @@ impl State {
             .map(|(seq, _)| *seq)
     }
 
-    /// How the open assignment ends now, if it does. `holding` are the spawns whose reports it waits for.
-    pub fn ending(&self, holding: &[String]) -> Option<(Outcome, Option<String>)> {
+    pub fn is_held_by(&self, debt: &Debt) -> bool {
+        !self.waived.contains(debt)
+    }
+
+    /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.
+    pub fn ending(&self, holds: &[Debt]) -> Option<(Outcome, Option<String>)> {
         let assignment = self.open_assignment()?;
         // What a cancelled CLI still finished belongs in the report, so its log is read out first.
         // One that exited has a cause of death, known once it is cleaned up after.
@@ -1270,15 +1298,16 @@ impl State {
                 problems.push(problem);
             }
         }
-        let held = !assignment.waived && (self.process.background || !holding.is_empty());
+        let background = self.process.background && !assignment.waived;
+        let held = background || !holds.is_empty();
         if let Some(end) = &self.process.ended {
             if end.cancelled {
                 return Some((Outcome::Cancelled, Some("cancelled".to_owned())));
             }
             if held && problems.is_empty() && !interrupted {
-                let mut waited: Vec<&str> = holding.iter().map(String::as_str).collect();
-                if self.process.background {
-                    waited.push("a command of its own");
+                let mut waited = Debt::spawns(holds);
+                if background {
+                    waited.push("a command of its own".to_owned());
                 }
                 problems.push(format!("it was waiting for {}", waited.join(", ")));
             }

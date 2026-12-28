@@ -631,7 +631,7 @@ impl Daemon {
             return Ok(state);
         }
         let handle = &thread.handle;
-        let mut state = thread.describe(assignment, self.holding(handle))?;
+        let mut state = thread.describe(assignment, &self.holds(&thread.state))?;
         state.conflicted_with = self.conflicts(handle);
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
@@ -1398,15 +1398,17 @@ impl Daemon {
         if thread.borrow().state.open_assignment().is_none() {
             return Err(invalid(format!("{handle} has no open assignment")));
         }
-        // First, so that a crash in between leaves the assignment open, and doing it again finishes it.
-        for spawn in self.holding(handle) {
+        // First, so that a crash in between leaves the assignment open, and doing it again finishes it. What the
+        // thread is owed by a spawn that is another's by now is only let go of: that one works for the other.
+        for spawn in self.running_below(handle) {
             self.cancel(&spawn, None)?;
         }
         let done = ClientResponse::Done;
         let record = asked.record(&done)?;
+        let debts = self.holds(&thread.borrow().state);
         thread
             .borrow_mut()
-            .record_request(vec![Fact::AssignmentWaived], record)?;
+            .record_request(vec![Fact::AssignmentWaived { debts }], record)?;
         self.follow_up();
         Ok(done)
     }

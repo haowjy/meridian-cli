@@ -3,8 +3,8 @@
 use super::index::{Found, Index, Summary};
 use super::room::Room;
 use super::state::{
-    Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, ProcessState,
-    RequestRecord, Runs, State,
+    Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
+    ProcessState, RequestRecord, Runs, State,
 };
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
@@ -753,12 +753,8 @@ impl Thread {
         }
     }
 
-    /// One assignment, by default the latest, and `holding` the spawns it waits for.
-    pub fn describe(
-        &self,
-        assignment: Option<&str>,
-        holding: Vec<String>,
-    ) -> io::Result<ThreadState> {
+    /// One assignment, by default the latest. `holds` are the reports that keep it open.
+    pub fn describe(&self, assignment: Option<&str>, holds: &[Debt]) -> io::Result<ThreadState> {
         let state = &self.state;
         let found = match assignment {
             Some(id) => Some(self.assignment(id)?),
@@ -818,7 +814,11 @@ impl Thread {
             exit_code: exit.and_then(|it| it.code),
             exit_signal: exit.and_then(|it| it.signal),
             permissions,
-            waiting_for: if settled { Vec::new() } else { holding },
+            waiting_for: if settled {
+                Vec::new()
+            } else {
+                Debt::spawns(holds)
+            },
             last_message: found
                 .and_then(|it| it.messages.last())
                 .map(|it| LastMessage {
