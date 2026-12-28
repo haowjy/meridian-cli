@@ -333,6 +333,7 @@ class SensorState:
     offset: int
     injections_offset: int
     armed: bool
+    released_row: int | None = None
 
 
 def read_sensor_state(proc_dir: Path, conversation_id: str) -> SensorState | None:
@@ -350,19 +351,26 @@ def read_sensor_state(proc_dir: Path, conversation_id: str) -> SensorState | Non
         or not isinstance(armed, bool)
     ):
         return None
-    return SensorState(offset=offset, injections_offset=injections_offset, armed=armed)
+    raw_released = doc.get("released_row")
+    released_row = raw_released if type(raw_released) is int and raw_released >= 0 else None
+    return SensorState(
+        offset=offset,
+        injections_offset=injections_offset,
+        armed=armed,
+        released_row=released_row,
+    )
 
 
 def write_sensor_state(proc_dir: Path, conversation_id: str, state: SensorState) -> None:
-    write_private_json(
-        sensor_state_path(proc_dir, conversation_id),
-        {
-            "v": 1,
-            "offset": state.offset,
-            "injections_offset": state.injections_offset,
-            "armed": state.armed,
-        },
-    )
+    doc: dict[str, Any] = {
+        "v": 1,
+        "offset": state.offset,
+        "injections_offset": state.injections_offset,
+        "armed": state.armed,
+    }
+    if state.released_row is not None:
+        doc["released_row"] = state.released_row
+    write_private_json(sensor_state_path(proc_dir, conversation_id), doc)
 
 
 def write_private_json(path: Path, doc: dict[str, Any]) -> None:

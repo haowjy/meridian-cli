@@ -187,15 +187,23 @@ class TurnState:
     row is matched once (``_released``), and a mark that comes back under it is a new turn's.
 
     Google documents none of this: seen on ``agy`` 1.6.4. Whatever can't be read leaves the
-    turn running, so a working session is not taken for an idle one. The one gap: a sensor
-    that starts in the half second between a wake after such an early Esc and that turn's
-    first step reads it as ended until its next model call.
+    turn running, so a working session is not taken for an idle one. ``AgyIdleSensor``
+    persists ``_released`` in ``SensorState`` so a sensor restart after an Esc never
+    releases a later woken turn's mark before its first step.
     """
 
-    def __init__(self, proc_dir: Path, conversation: str) -> None:
+    def __init__(
+        self,
+        proc_dir: Path,
+        conversation: str,
+        *,
+        released: int | None = None,
+        on_release: Callable[[int], object] | None = None,
+    ) -> None:
         self._proc_dir = proc_dir
         self._conversation = conversation
-        self._released: int | None = None
+        self._released = released
+        self._on_release = on_release
 
     def running(self) -> bool:
         """Callers serialize (the sensor's ``_observe_lock``)."""
@@ -215,6 +223,8 @@ class TurnState:
         if not release_busy(self._proc_dir, self._conversation, touched):
             return True
         self._released = row
+        if self._on_release is not None:
+            self._on_release(row)
         return False
 
     def _latest_end(self) -> tuple[int, bool, int, int] | None:
@@ -330,7 +340,6 @@ class AgyIdleSensor:
         self._report_activity = report_activity
         self._reported: TurnActivity | None = None
         self._conversation = conversation
-        self._turn = TurnState(proc_dir, conversation)
         self._poll_seconds = poll_seconds
         self._clock = clock if clock is not None else RealClock()
         self._transcript = transcript_path(_native_store(), conversation)
@@ -340,6 +349,7 @@ class AgyIdleSensor:
             self._offset = existing.offset
             self._injections_offset = existing.injections_offset
             self._armed = existing.armed
+            self._released_row = existing.released_row
         else:
             initial = request.get("initial_offset") if request else None
             self._offset = (
@@ -349,7 +359,14 @@ class AgyIdleSensor:
             )
             self._injections_offset = 0
             self._armed = False
+            self._released_row = None
             self._persist_state()
+        self._turn = TurnState(
+            proc_dir,
+            conversation,
+            released=self._released_row,
+            on_release=self._record_released,
+        )
         # A sensor that restarts mid-session must not take a wake for a return: only a typed
         # step the stored stretch has not seen is one.
         self._last_user_turn: str | None = stored_turn_id
@@ -561,6 +578,10 @@ class AgyIdleSensor:
     def _stopped(self) -> bool:
         return stopped_path(self._proc_dir, self._conversation).exists()
 
+    def _record_released(self, row: int) -> None:
+        self._released_row = row
+        self._persist_state()
+
     def _persist_state(self) -> None:
         with suppress(OSError):
             write_sensor_state(
@@ -570,6 +591,7 @@ class AgyIdleSensor:
                     offset=self._offset,
                     injections_offset=self._injections_offset,
                     armed=self._armed,
+                    released_row=self._released_row,
                 ),
             )
 
