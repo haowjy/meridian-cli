@@ -244,7 +244,7 @@ impl World {
             }
             Op::Report { both } => {
                 let is_due = |receipts: &Receipts, debt: &Debt| {
-                    receipts.is_held(debt) && receipts.is_free(debt)
+                    receipts.keeps_open(debt) && receipts.is_free(debt)
                 };
                 let reports = self.owed(both, is_due);
                 if self.runs() && self.state.open_assignment().is_some() && !reports.is_empty() {
@@ -305,7 +305,7 @@ impl World {
                 let holds = Vec::from_iter(holding.then(debt));
                 let holds: Vec<_> = holds
                     .into_iter()
-                    .filter(|it| self.state.receipts.is_held(it))
+                    .filter(|it| self.state.receipts.keeps_open(it))
                     .collect();
                 if let Some((outcome, reason)) = self.state.ending(&holds) {
                     let running = Debt::spawns(&holds);
@@ -383,7 +383,7 @@ impl World {
         match line {
             Logged::Harness(event) if is_kept(event) => {
                 let event = event.clone();
-                self.append(Some(position), vec![Fact::Log { event }]);
+                self.append(Some(position), vec![Fact::Log { event, at_ms: None }]);
             }
             line => skim(&mut self.state, position, line),
         }
@@ -465,7 +465,7 @@ impl World {
             prop_assert!(may_have_it.count() <= 2);
             let receipts = &self.state.receipts;
             let is_coming = receipts.is_on_its_way(&debt) || receipts.is_free(&debt);
-            prop_assert!(!receipts.is_held(&debt) || is_coming);
+            prop_assert!(!receipts.keeps_open(&debt) || is_coming);
         }
         let open = self.state.receipts.open_intents();
         let is_settled = |id: &str| {
@@ -504,7 +504,7 @@ impl World {
                 MessageState::Waiting | MessageState::Sending | MessageState::InExecution
             )
         });
-        prop_assert!(!assignment.waived || !state.receipts.is_held(&debt()));
+        prop_assert!(!assignment.waived || !state.receipts.keeps_open(&debt()));
         for holding in [vec![], vec![debt()]] {
             let ending = state.ending(&holding);
             if process.ended.is_some() {
@@ -636,7 +636,7 @@ fn skim(state: &mut State, position: Position, line: &Logged) {
     state.advance(position);
     if let Logged::Harness(event) = line {
         assert!(!is_kept(event), "the journal should name {event:?}");
-        state.see(event.clone(), 0);
+        state.see(event.clone(), 0, 0);
     }
 }
 
@@ -684,7 +684,7 @@ fn view(state: &State, sent: u64) -> String {
                     let receipts = &state.receipts;
                     let is_free = receipts.is_free(&it);
                     (
-                        receipts.is_held(&it),
+                        receipts.keeps_open(&it),
                         is_free,
                         receipts.may_have_arrived(&it),
                     )

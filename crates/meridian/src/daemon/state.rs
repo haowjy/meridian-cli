@@ -338,7 +338,12 @@ pub enum Fact {
     Command { command: CommandKind },
     /// Copied from the log. Of an execution's text it keeps none: that is in the answer.
     #[serde(rename = "log")]
-    Log { event: HarnessEvent },
+    Log {
+        event: HarnessEvent,
+        /// When the shim wrote it, where it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_ms: Option<u64>,
+    },
     #[serde(rename = "answer.saved")]
     Answer(Answer),
     /// Interrupted between executions.
@@ -619,6 +624,15 @@ impl Message {
             it => it.is_settled().then_some(Fate::NotArrived),
         }
     }
+
+    /// Why its CLI won't take it, whenever it is given it.
+    fn refusal(&self) -> Option<&str> {
+        match &self.state {
+            // One that failed in an execution was saved, or nobody can tell.
+            MessageState::Failed(reason) if !self.is_saved => Some(reason),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -703,6 +717,8 @@ pub struct Execution {
     /// moves the journal's position past text that isn't saved yet.
     pub started: Position,
     pub said: ExecutionText,
+    /// The model has answered something in it, so its provider keeps the conversation in the cache from then on.
+    is_answered: bool,
     /// The tool calls that run, by the harness's IDs.
     pub tools: BTreeSet<String>,
 }
@@ -749,6 +765,8 @@ pub struct State {
     pub last_refusal: Option<Refusal>,
     /// Absent while it works.
     pub idle: Option<Idle>,
+    /// As it was before that.
+    last_idle: Option<Idle>,
     /// How long its conversation is, by its last model call that said so.
     context_tokens: Option<u64>,
 
@@ -915,15 +933,14 @@ impl State {
     fn settle_brought(&mut self) {
         let messages = self.assignments.last().map(|it| &it.messages);
         for message in messages.into_iter().flatten() {
-            if self.receipts.is_open(&message.id)
-                && let Some(fate) = message.fate()
-            {
+            let Some(fate) = message.fate() else {
+                continue;
+            };
+            if message.purpose == Purpose::Reports {
                 self.receipts.settle(&message.id, fate);
             }
-            if !message.carries.is_empty()
-                && let Some(fate) = message.fate()
-            {
-                self.held.settle(&message.id, fate);
+            if !message.carries.is_empty() {
+                self.held.settle(&message.id, fate, message.refusal());
             }
         }
     }
@@ -1069,7 +1086,7 @@ impl State {
                 }
                 self.process.commands.insert(self.process.last_seq, command);
             }
-            Fact::Log { event } => self.see(event, ts_ms),
+            Fact::Log { event, at_ms } => self.see(event, ts_ms, at_ms.unwrap_or(ts_ms)),
             Fact::Answer(answer) => {
                 self.process.worked = false;
                 if let Some(assignment) = self.assignments.last_mut() {
@@ -1139,6 +1156,7 @@ impl State {
             Fact::ModelChanged { model } => self.model = Some(model),
             Fact::IdleMarked(idle) => {
                 self.context_tokens = idle.context_tokens;
+                self.last_idle = Some(idle.clone());
                 self.idle = Some(idle);
             }
         }
@@ -1200,18 +1218,24 @@ impl State {
         deadline.unwrap_or(since.saturating_add(fallback_ttl_ms))
     }
 
-    /// How it stands from this moment on, when nothing is left to do. A chat's person has it open in other
+    /// How it stands once the running execution ends at this moment. One that was cut off before the model answered
+    /// anything has kept no cache warm, so it leaves things as they were. A chat's person has it open in other
     /// conversations too.
-    pub fn idle_from(&self, now_ms: u64) -> Option<Fact> {
+    pub fn idle_from(&self, now_ms: u64, is_finished: bool) -> Option<Fact> {
+        let execution = self.process.execution.as_ref()?;
         let ttl = self.process.recipe()?.cache_ttl_seconds;
-        (!self.is_chat()).then(|| {
-            Fact::IdleMarked(Idle {
-                idle_since_ms: now_ms,
-                cache_deadline_ms: ttl.map(|it| now_ms + it * 1000),
-                provider_ttl_seconds: ttl,
-                context_tokens: self.context_tokens,
-            })
-        })
+        let anew = || Idle {
+            idle_since_ms: now_ms,
+            cache_deadline_ms: ttl.map(|it| now_ms + it * 1000),
+            provider_ttl_seconds: ttl,
+            context_tokens: self.context_tokens,
+        };
+        let as_before = self
+            .last_idle
+            .clone()
+            .filter(|_| !is_finished && !execution.is_answered);
+        let idle = as_before.unwrap_or_else(anew);
+        (!self.is_chat()).then_some(Fact::IdleMarked(idle))
     }
 
     pub fn context_tokens(&self) -> Option<u64> {
@@ -1225,10 +1249,16 @@ impl State {
         self.native_id.as_ref().filter(|_| may_exist)
     }
 
-    /// Take in an event of the log.
-    pub fn see(&mut self, event: HarnessEvent, ts_ms: u64) {
+    /// Take in an event of the log: when it was taken in, and when it happened, which may be long before.
+    pub fn see(&mut self, event: HarnessEvent, ts_ms: u64, at_ms: u64) {
         if let Some(execution) = &mut self.process.execution {
             execution.said.take_in(&event);
+            execution.is_answered |= matches!(
+                event,
+                HarnessEvent::Stream { .. }
+                    | HarnessEvent::ToolStart { .. }
+                    | HarnessEvent::ResponseCompleted { .. }
+            );
         }
         match event {
             // For good: what the CLI does later can't make it another conversation.
@@ -1242,6 +1272,7 @@ impl State {
                 self.process.execution = Some(Execution {
                     started: self.process.read,
                     said: ExecutionText::default(),
+                    is_answered: false,
                     tools: BTreeSet::new(),
                 });
                 self.set(&message_ids, &MessageState::InExecution);
@@ -1290,7 +1321,7 @@ impl State {
                     harness_id: id,
                     tool,
                     detail,
-                    opened_ms: ts_ms,
+                    opened_ms: at_ms,
                 })
             }
             HarnessEvent::PermissionClosed { id, .. } => {
@@ -1566,13 +1597,11 @@ impl State {
         process.rested_ms.filter(|_| is_idle)
     }
 
-    /// Whether an execution runs that has all it was begun with for good, and nothing else is on its way.
-    pub fn is_under_way(&self) -> bool {
-        let Some(assignment) = self.open_assignment() else {
-            return false;
-        };
-        let has_all = |it: &Message| it.is_saved || it.state.is_settled();
-        self.process.execution.is_some() && assignment.messages.iter().all(has_all)
+    /// Whether its CLI has for good all that it was sent for the open assignment, so that nothing is on its way.
+    pub fn has_all(&self) -> bool {
+        let has_it = |it: &Message| it.is_saved || it.state.is_settled();
+        let open = self.open_assignment();
+        open.is_some_and(|it| it.messages.iter().all(has_it))
     }
 
     /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.
@@ -1616,12 +1645,12 @@ impl State {
             }
         }
         let background = self.process.background && !assignment.waived;
-        let held = background || !holds.is_empty();
+        let is_kept_open = background || !holds.is_empty();
         if let Some(end) = &self.process.ended {
             if end.cancelled {
                 return Some((Outcome::Cancelled, Some("cancelled".to_owned())));
             }
-            if held && problems.is_empty() && !interrupted {
+            if is_kept_open && problems.is_empty() && !interrupted {
                 let mut waited = Debt::spawns(holds);
                 if background {
                     waited.push("a command of its own".to_owned());
@@ -1636,7 +1665,7 @@ impl State {
         } else {
             let settled = assignment.messages.iter().all(|it| it.state.is_settled());
             let ends_early = !problems.is_empty() || interrupted;
-            if self.process.execution.is_some() || !settled || (held && !ends_early) {
+            if self.process.execution.is_some() || !settled || (is_kept_open && !ends_early) {
                 return None;
             }
         }
@@ -1718,7 +1747,9 @@ impl State {
         let mut undelivered = Vec::new();
         // Reports stay owed.
         for message in assignment.messages.iter().filter(|it| it.is_from_someone()) {
-            if matches!(message.state, MessageState::Unknown | MessageState::NotSent) {
+            if !message.is_saved
+                && matches!(message.state, MessageState::Unknown | MessageState::NotSent)
+            {
                 undelivered.push(Undelivered {
                     message: message.id.clone(),
                     text: message.text.clone(),

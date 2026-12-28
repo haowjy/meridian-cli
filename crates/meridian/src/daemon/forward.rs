@@ -5,7 +5,7 @@ use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::remote::{Via, finish};
-use super::requests::{Asked, goes_to_runner, may_control};
+use super::requests::{Asked, Reader, goes_to_runner, may_control};
 use super::state::{Fact, State};
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
@@ -255,7 +255,7 @@ impl Daemon {
         loop {
             let answer = tokio::select! {
                 answer = asking.receive::<ClientResponse>() => answer,
-                state = self.once_over(spawn.as_ref()), if awaits_report => {
+                state = self.once_over(&asked, spawn.as_ref()), if awaits_report => {
                     Ok(Some(ClientResponse::Thread(state?)))
                 }
                 // Dropped, the connection tells the other side that nobody waits.
@@ -408,7 +408,11 @@ impl Daemon {
     }
 
     /// How a spawn there stands once it is over here.
-    async fn once_over(&self, spawn: Option<&Shared>) -> io::Result<Box<ThreadState>> {
+    async fn once_over(
+        &self,
+        asked: &Asked,
+        spawn: Option<&Shared>,
+    ) -> io::Result<Box<ThreadState>> {
         let Some(spawn) = spawn else {
             return std::future::pending().await;
         };
@@ -416,7 +420,7 @@ impl Daemon {
         loop {
             let change = changed.notified();
             if spawn.borrow().state.process.ended.is_some() {
-                return self.describe(spawn, None);
+                return self.describe(spawn, None, Reader::Caller(&asked.caller));
             }
             change.await;
         }
@@ -433,7 +437,7 @@ impl Daemon {
         match response {
             ClientResponse::Thread(state) => {
                 spawn.borrow_mut().hear(state.clone());
-                *state = self.describe(spawn, None)?;
+                *state = self.describe(spawn, None, Reader::Caller(&asked.caller))?;
             }
             ClientResponse::Held(held) => held.handle.clone_from(&spawn.borrow().handle),
             ClientResponse::Accepted(accepted) => {

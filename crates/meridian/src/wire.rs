@@ -964,6 +964,9 @@ pub struct ThreadState {
     /// Messages that didn't wake it, whatever its assignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Held>,
+    /// Whoever asks was given this report before, and nobody can tell whether it arrived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_not_have_arrived: bool,
     /// Reports that it was sent twice, and nobody can tell whether it has them. They aren't sent again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertain_reports: Vec<Awaited>,
@@ -1081,6 +1084,12 @@ pub struct Held {
     pub goes_along: bool,
     /// Nobody can tell whether it was read. It isn't sent again by itself.
     pub may_have_arrived: bool,
+    /// Why the CLI wouldn't take it. It isn't sent again by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    /// Whoever this is said to may have it sent now, by its ID.
+    #[serde(default)]
+    pub may_wake: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

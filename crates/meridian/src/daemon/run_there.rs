@@ -675,6 +675,7 @@ impl Daemon {
             state.status = own.status;
             state.reason = own.reason;
             state.permissions = own.permissions;
+            state.held = own.held;
             state.ended = own.ended;
             state.handle = own.handle;
             state.parent = own.parent;

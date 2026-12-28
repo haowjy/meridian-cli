@@ -9,13 +9,12 @@ use super::deliver::LONGEST;
 use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::process::Start;
-use super::requests::{Asked, change_model, invalid, may_control, must_be_takeable};
-use super::settings::{Project, cache_ttl_ms};
+use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
+use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, State};
 use super::{Daemon, Shared};
-use crate::config::schema::WakePolicy;
 use crate::limits::{Caller, refused, with_configured};
-use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, now_ms};
+use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -155,7 +154,7 @@ impl Daemon {
             }
             if !delivery.wake
                 && (is_over || !is_closing)
-                && let Some(because) = self.is_held_back(&thread)?
+                && let Some(because) = self.holds_back(&thread)?
             {
                 return self.hold(asked, &thread, delivery, because);
             }
@@ -184,31 +183,6 @@ impl Daemon {
             may_control(&asked.caller, &thread)?;
         }
         Ok(is_note)
-    }
-
-    /// Why a message to it is held now: only where the thread has nothing to do, so that the message would wake it.
-    fn is_held_back(&self, thread: &Shared) -> io::Result<Option<HeldBecause>> {
-        let config = self.project_of(thread)?.config;
-        let thread = thread.borrow();
-        let state = &thread.state;
-        let is_over = state.process.ended.is_some();
-        let Some(recipe) = state.process.recipe() else {
-            return Ok(None);
-        };
-        if thread.behind || !is_over && state.idle_since().is_none() {
-            return Ok(None);
-        }
-        let harness = recipe.harness.name();
-        let idle = config.effective_config.idle_for(harness);
-        let ttl_ms = cache_ttl_ms(Some(&config.effective_config), harness);
-        let is_cold = state.cold_at(ttl_ms) <= now_ms();
-        let is_small = |tokens: u64| tokens < idle.min_warm_tokens;
-        let is_small = state.context_tokens().is_some_and(is_small);
-        Ok(match idle.wake {
-            WakePolicy::Always => None,
-            WakePolicy::Never => (is_over || is_cold).then_some(HeldBecause::NeverWoken),
-            WakePolicy::Warm => (is_cold && !is_small).then_some(HeldBecause::Cold),
-        })
     }
 
     fn hold(
@@ -388,7 +362,7 @@ impl Daemon {
             last.map(|it| it.id.clone())
         };
         if let Some(over) = over {
-            let state = self.describe(&thread, Some(&over))?;
+            let state = self.describe(&thread, Some(&over), Reader::Nobody)?;
             thread.borrow().leave_behind(&state)?;
         }
         self.start_process(thread, attempt, start)?;

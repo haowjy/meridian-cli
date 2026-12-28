@@ -83,6 +83,9 @@ pub struct ThreadSummary {
     pub status: String,
     /// It asks for a permission.
     pub waiting_permission: bool,
+    /// Whoever asks was given a report of it before, and nobody can tell whether that arrived.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_not_have_arrived: bool,
     pub idle: Option<IdleSummary>,
     pub harness: Option<String>,
     pub agent: Option<String>,

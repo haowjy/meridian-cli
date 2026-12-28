@@ -29,10 +29,16 @@ struct Receipt {
     is_over: bool,
 }
 
+#[derive(Debug)]
+struct Intent {
+    debts: Vec<Debt>,
+    has_arrived: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Receipts {
     debts: BTreeMap<Debt, Receipt>,
-    intents: BTreeMap<String, Vec<Debt>>,
+    intents: BTreeMap<String, Intent>,
     /// Those whose fate isn't known yet.
     open: BTreeSet<String>,
 }
@@ -43,16 +49,24 @@ impl Receipts {
             let receipt = self.debts.entry(debt.clone()).or_default();
             receipt.reserved = Some(intent.to_owned());
         }
-        self.intents.insert(intent.to_owned(), debts.to_vec());
+        let debts = debts.to_vec();
+        let has_arrived = false;
+        let made = Intent { debts, has_arrived };
+        self.intents.insert(intent.to_owned(), made);
         self.open.insert(intent.to_owned());
     }
 
-    /// Once for each intent, but that it arrived may still be learned after nobody could tell.
+    /// Once for each intent, but that it arrived may still be learned after nobody could tell. The same may be said again.
     pub fn settle(&mut self, intent: &str, fate: Fate) {
-        if !self.open.remove(intent) && fate != Fate::Arrived {
+        let is_open = self.open.remove(intent);
+        let Some(it) = self.intents.get_mut(intent) else {
+            return;
+        };
+        if !is_open && (fate != Fate::Arrived || it.has_arrived) {
             return;
         }
-        for debt in self.intents.get(intent).into_iter().flatten() {
+        it.has_arrived = fate == Fate::Arrived;
+        for debt in &it.debts {
             let receipt = self.debts.entry(debt.clone()).or_default();
             if receipt.reserved.as_deref() == Some(intent) {
                 receipt.reserved = None;
@@ -71,22 +85,19 @@ impl Receipts {
         }
     }
 
-    pub fn is_open(&self, intent: &str) -> bool {
-        self.open.contains(intent)
-    }
-
     pub fn open_intents(&self) -> impl Iterator<Item = &str> {
         self.open.iter().map(String::as_str)
     }
 
-    pub fn debts_of(&self, intent: &str) -> &[Debt] {
-        self.intents.get(intent).map_or(&[], Vec::as_slice)
+    /// Whether it keeps an assignment open: a report whose fate stays unknown doesn't.
+    pub fn keeps_open(&self, debt: &Debt) -> bool {
+        let keeps_open = |it: &Receipt| !it.is_over && it.unknown < MOST_UNKNOWN;
+        self.debts.get(debt).is_none_or(keeps_open)
     }
 
-    /// Whether it keeps an assignment open: a report whose fate stays unknown doesn't.
-    pub fn is_held(&self, debt: &Debt) -> bool {
-        let is_held = |it: &Receipt| !it.is_over && it.unknown < MOST_UNKNOWN;
-        self.debts.get(debt).is_none_or(is_held)
+    /// Whether nothing is left to do about it, for good.
+    pub fn is_over(&self, debt: &Debt) -> bool {
+        self.debts.get(debt).is_some_and(|it| it.is_over)
     }
 
     /// Whether a wait can still take it.
@@ -100,9 +111,16 @@ impl Receipts {
         receipt.is_some_and(|it| !it.is_over && it.reserved.is_some())
     }
 
-    /// It was sent before, and may have arrived.
+    /// Those that were given before, and nobody can tell whether they arrived.
+    pub fn unsure(&self) -> impl Iterator<Item = &Debt> {
+        let debts = self.debts.keys();
+        debts.filter(|it| self.may_have_arrived(it))
+    }
+
+    /// It was sent before, and nobody can tell whether it arrived.
     pub fn may_have_arrived(&self, debt: &Debt) -> bool {
-        self.debts.get(debt).is_some_and(|it| it.unknown > 0)
+        let is_unsure = |it: &Receipt| !it.is_over && it.unknown > 0;
+        self.debts.get(debt).is_some_and(is_unsure)
     }
 
     /// Those that aren't sent again though nobody can tell whether they arrived.

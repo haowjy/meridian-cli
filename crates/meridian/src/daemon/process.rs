@@ -509,7 +509,7 @@ impl Daemon {
                 killed: 0,
                 error: error.clone(),
             };
-            let exited = vec![Fact::Log { event }];
+            let exited = vec![Fact::Log { event, at_ms: None }];
             thread.borrow_mut().record_of(proc_num, exited)?;
         }
         Ok(error)

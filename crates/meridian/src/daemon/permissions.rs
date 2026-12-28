@@ -11,11 +11,11 @@
 
 use super::process::ANSWER_LIMIT_MS;
 use super::requests::{Asked, invalid};
-use super::state::{Ask, Fact, Message, Recipe};
+use super::state::{Ask, Fact, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::refused;
-use crate::wire::{ClientResponse, CommandKind, Permission, utc};
+use crate::wire::{ClientResponse, CommandKind, Permission, now_ms, utc};
 use meridian_engine::adapter::may_hold_back;
 use std::io;
 
@@ -30,7 +30,7 @@ pub struct Decision {
     pub message: Option<String>,
 }
 
-fn text_of(asks: &[(String, Permission)]) -> String {
+pub fn text_of(asks: &[(String, Permission)]) -> String {
     let mut text = "[Meridian] A spawn of yours asks for permission. Decide as you would for a step of your own."
         .to_owned();
     for (
@@ -122,7 +122,9 @@ impl Daemon {
             message,
         } = decision;
         let mut open = spawn.state.process.permissions.iter();
-        let request = open.find(|it| it.id == id).ok_or_else(|| {
+        // One that nobody answered in time may still be there: its shim can be away, or paused.
+        let is_open = |it: &&Permission| it.id == id && now_ms() < it.opened_ms + ANSWER_LIMIT_MS;
+        let request = open.find(is_open).ok_or_else(|| {
             invalid(format!(
                 "{handle} has no open permission request {id}. One is over once it was answered, or after 4 minutes: \
                  `meridian-next spawn show {handle}` shows what it asks for now"
@@ -138,42 +140,32 @@ impl Daemon {
         Ok(done)
     }
 
-    /// Tell a thread that works on something what its spawns ask for. One that is busy reads it in its running
-    /// execution, and an idle one begins another.
+    /// What a thread that works on something is to be told that its spawns ask for. One that is busy reads it in its
+    /// running execution, and an idle one begins another. `asking` are the threads with an open request.
     ///
     /// Only while its shim is there, so that nothing waits on the way: the request may be over before that is back.
-    pub fn give_permissions(&self, thread: &Shared) -> io::Result<()> {
-        let asks = {
-            let thread = thread.borrow();
-            let state = &thread.state;
-            let process = &state.process;
-            let Some(assignment) = state.open_assignment() else {
-                return Ok(());
-            };
-            let is_there = thread.connections.contains_key(&process.proc_num) && !thread.behind;
-            if !is_there || process.exit.is_some() || state.is_closing(process) {
-                return Ok(());
-            }
-            let mut asks = Vec::new();
-            for spawn in self.in_memory() {
-                let spawn = spawn.borrow();
-                if self.waits.is_waited_on(&thread.handle, &spawn.handle) {
-                    continue;
-                }
-                let new = self.to_decide(&thread.handle, &spawn)?.into_iter();
-                let new = new.filter(|it| !assignment.is_told_of(&spawn.handle, &it.id));
-                asks.extend(new.map(|it| (spawn.handle.clone(), it)));
-            }
-            if asks.is_empty() || !self.conflicts(&thread.handle).is_empty() {
-                return Ok(());
-            }
-            asks
+    pub fn next_asks(
+        &self,
+        thread: &Thread,
+        asking: &[Shared],
+    ) -> io::Result<Vec<(String, Permission)>> {
+        let proc_num = thread.state.process.proc_num;
+        let assignment = thread.state.open_assignment();
+        let assignment = assignment.filter(|_| thread.connections.contains_key(&proc_num));
+        let Some(assignment) = assignment else {
+            return Ok(Vec::new());
         };
-        let mut thread = thread.borrow_mut();
-        let id = thread.state.next_id();
-        let text = text_of(&asks);
-        let message = Message::of_permissions(id, asks_of(&asks), text);
-        thread.record(vec![Fact::Message(message)])
+        let mut asks = Vec::new();
+        for spawn in asking {
+            let spawn = spawn.borrow();
+            if self.waits.is_waited_on(&thread.handle, &spawn.handle) {
+                continue;
+            }
+            let new = self.to_decide(&thread.handle, &spawn)?.into_iter();
+            let new = new.filter(|it| !assignment.is_told_of(&spawn.handle, &it.id));
+            asks.extend(new.map(|it| (spawn.handle.clone(), it)));
+        }
+        Ok(asks)
     }
 }
 

@@ -6,7 +6,7 @@
 //! it are sent once more.
 
 use super::permissions::asks_of;
-use super::requests::{Asked, LOOK_AGAIN, invalid};
+use super::requests::{Asked, LOOK_AGAIN, Reader, invalid};
 use super::state::{Ask, Debt, Fact, State};
 use super::thread::Thread;
 use super::{Daemon, Shared};
@@ -46,7 +46,8 @@ pub struct Wanted {
 /// In place of the whole answer in the journal of the caller: the reports are its spawns' own, and stay as they are.
 #[derive(Serialize, Deserialize)]
 struct Given {
-    given: String,
+    reason: WaitEnd,
+    of: Vec<Awaited>,
 }
 
 struct Open {
@@ -203,29 +204,22 @@ impl Daemon {
         if let Some(claim) = claim
             && let Some(kept) = self.kept_answer(asked)?
         {
-            serde_json::from_str::<Given>(&kept)?;
-            let caller = self.thread(&claim.caller)?;
-            let given = caller
-                .borrow()
-                .state
-                .receipts
-                .debts_of(&claim.intent)
-                .to_vec();
-            let is_given = |it: &Awaited| given.iter().any(|debt| Awaited::from(debt) == *it);
-            let (given, left): (Vec<_>, Vec<_>) = wanted.of.iter().cloned().partition(is_given);
-            let states = given.iter().map(|it| self.awaited(it));
-            let states = states.collect::<io::Result<_>>()?;
-            let response = answer_with(WaitEnd::Finished, states, left)?;
+            let Given { reason, of } = serde_json::from_str(&kept)?;
+            let left = wanted.of.iter().filter(|it| !of.contains(it));
+            let left = left.cloned().collect();
+            let states = of.iter().map(|it| self.awaited(asked, it));
+            let states = states.collect::<io::Result<Vec<_>>>()?;
+            let asks = self.asks_in(&claim.caller, &states)?;
             return Ok(Answer {
-                response,
+                response: answer_with(reason, states, left)?,
                 gives: true,
-                asks: Vec::new(),
+                asks,
             });
         }
         self.permit(asked)?;
-        let reason = self.wait(asked, wanted).await?;
+        let (reason, because) = self.wait(asked, wanted).await?;
         self.admit(asked)?;
-        let (states, left) = self.fitting(&wanted.of)?;
+        let (states, left) = self.fitting(asked, &wanted.of, because)?;
         let moved = self.has_moved(asked);
         let mut on_their_way = Vec::new();
         let mut gives = false;
@@ -238,11 +232,7 @@ impl Daemon {
                     |it: &ThreadState| it.handle == debt.spawn && it.assignment == debt.assignment;
                 states.iter().any(|it| is_it(it) && it.status.is_over())
             };
-            for state in &states {
-                let spawn = self.thread(&state.handle)?;
-                let open = self.to_decide(&claim.caller, &spawn.borrow())?.into_iter();
-                asks.extend(open.map(|it| (state.handle.clone(), it)));
-            }
+            asks = self.asks_in(&claim.caller, &states)?;
             let caller = self.thread(&claim.caller)?;
             let owed = self.all_owed_to(&claim.caller)?.into_iter();
             // One that is being cancelled shows as over only once it is.
@@ -256,7 +246,12 @@ impl Daemon {
             gives = !debts.is_empty();
             if gives {
                 let id = claim.intent.clone();
-                let given = Given { given: id.clone() };
+                let of = states.iter().map(|it| Awaited {
+                    handle: it.handle.clone(),
+                    assignment: it.assignment.clone(),
+                });
+                let of = of.collect();
+                let given = Given { reason, of };
                 let record = asked.record_as(serde_json::to_value(given)?);
                 caller.record_request(vec![Fact::ReportsGiven { id, debts }], record)?;
             }
@@ -273,23 +268,42 @@ impl Daemon {
         Ok(Answer {
             response,
             gives,
-            asks: asks_of(&asks),
+            asks,
         })
     }
 
-    fn awaited(&self, it: &Awaited) -> io::Result<ThreadState> {
-        let thread = self.thread(&it.handle)?;
-        Ok(*self.describe(&thread, Some(&it.assignment))?)
+    /// The permission requests in these states that are for this agent to answer.
+    fn asks_in(&self, agent: &str, states: &[ThreadState]) -> io::Result<Vec<Ask>> {
+        let mut asks = Vec::new();
+        for state in states.iter().filter(|it| !it.permissions.is_empty()) {
+            let spawn = self.thread(&state.handle)?;
+            let open = self.to_decide(agent, &spawn.borrow())?.into_iter();
+            asks.extend(open.map(|it| (state.handle.clone(), it)));
+        }
+        Ok(asks_of(&asks))
     }
 
-    /// As many as one answer holds, those that are over first, and the others.
-    fn fitting(&self, wanted: &[Awaited]) -> io::Result<(Vec<ThreadState>, Vec<Awaited>)> {
-        let states = wanted.iter().map(|it| self.awaited(it));
-        let states: Vec<_> = states.collect::<io::Result<_>>()?;
-        let (over, open): (Vec<_>, Vec<_>) = states.into_iter().partition(|it| it.status.is_over());
+    fn awaited(&self, asked: &Asked, it: &Awaited) -> io::Result<ThreadState> {
+        let thread = self.thread(&it.handle)?;
+        let reader = Reader::Caller(&asked.caller);
+        Ok(*self.describe(&thread, Some(&it.assignment), reader)?)
+    }
+
+    /// As many as one answer holds: the one because of which the wait has ended, then those that are over, and the
+    /// others.
+    fn fitting(
+        &self,
+        asked: &Asked,
+        wanted: &[Awaited],
+        because: Option<usize>,
+    ) -> io::Result<(Vec<ThreadState>, Vec<Awaited>)> {
+        let states = wanted.iter().map(|it| self.awaited(asked, it));
+        let states = states.collect::<io::Result<Vec<_>>>()?;
+        let mut states: Vec<_> = states.into_iter().enumerate().collect();
+        states.sort_by_key(|(at, it)| (because != Some(*at), !it.status.is_over()));
         let (mut fitting, mut left) = (Vec::new(), Vec::new());
         let mut length = 0;
-        for state in over.into_iter().chain(open) {
+        for (_, state) in states {
             length += serde_json::to_vec(&state)?.len();
             if length <= LONGEST || fitting.is_empty() {
                 fitting.push(state);
@@ -303,8 +317,12 @@ impl Daemon {
         Ok((fitting, left))
     }
 
-    /// Until all of them are over, or something else of one is to be told.
-    async fn wait(self: &Rc<Self>, asked: &Asked, wanted: &Wanted) -> io::Result<WaitEnd> {
+    /// Until all of them are over, or something else of one is to be told: which one, by its place among them.
+    async fn wait(
+        self: &Rc<Self>,
+        asked: &Asked,
+        wanted: &Wanted,
+    ) -> io::Result<(WaitEnd, Option<usize>)> {
         let threads = wanted.of.iter().map(|it| self.thread(&it.handle));
         let threads: Vec<Shared> = threads.collect::<io::Result<_>>()?;
         let changed: Vec<Rc<Notify>> = threads
@@ -347,7 +365,8 @@ impl Daemon {
         loop {
             let mut changes: Vec<_> = changed.iter().map(|it| Box::pin(it.notified())).collect();
             let mut are_over = true;
-            for ((it, thread), was_told) in wanted.of.iter().zip(&threads).zip(&was_told) {
+            let all = wanted.of.iter().zip(&threads).zip(&was_told);
+            for (at, ((it, thread), was_told)) in all.enumerate() {
                 let thread = thread.borrow();
                 if thread
                     .state
@@ -363,18 +382,18 @@ impl Daemon {
                     None => asked.caller.is_owner() && !thread.permissions().is_empty(),
                 };
                 if is_asked {
-                    return Ok(WaitEnd::Permission);
+                    return Ok((WaitEnd::Permission, Some(at)));
                 }
                 // Whoever waits again knows it.
                 if is_told(&thread) && !was_told {
-                    return Ok(WaitEnd::Unreachable);
+                    return Ok((WaitEnd::Unreachable, Some(at)));
                 }
             }
             if are_over {
-                return Ok(WaitEnd::Finished);
+                return Ok((WaitEnd::Finished, None));
             }
             if timed_out {
-                return Ok(WaitEnd::Timeout);
+                return Ok((WaitEnd::Timeout, None));
             }
             tokio::select! {
                 () = any(&mut changes) => {}

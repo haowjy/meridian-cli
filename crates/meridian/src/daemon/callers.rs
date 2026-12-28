@@ -325,7 +325,7 @@ impl Daemon {
                 let event = HarnessEvent::NativeBound {
                     native_id: native_id.clone(),
                 };
-                facts.push(Fact::Log { event });
+                facts.push(Fact::Log { event, at_ms: None });
                 Conversation {
                     thread: thread.handle.clone(),
                     native_id,
@@ -374,7 +374,7 @@ impl Daemon {
         let event = HarnessEvent::NativeBound {
             native_id: native_id.clone(),
         };
-        thread.record(vec![created, Fact::Log { event }])?;
+        thread.record(vec![created, Fact::Log { event, at_ms: None }])?;
         Ok(Conversation {
             thread: handle,
             native_id,

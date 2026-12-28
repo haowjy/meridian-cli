@@ -500,7 +500,7 @@ impl Thread {
                         && let LogEvent::Harness(event) = line.event
                         && !is_kept(&event)
                     {
-                        self.state.see(event, line.ts_ms);
+                        self.state.see(event, line.ts_ms, line.ts_ms);
                     }
                     continue;
                 }
@@ -538,7 +538,7 @@ impl Thread {
             self.state.with_process(proc_num, |state| {
                 state.advance(read);
                 if let Some((event, ts_ms)) = seen {
-                    state.see(event, ts_ms);
+                    state.see(event, ts_ms, ts_ms);
                 }
             });
         }
@@ -554,13 +554,19 @@ impl Thread {
             _ => None,
         };
         let mut facts = Vec::new();
-        let is_over = ended.is_some();
-        if let Some((text, unfinished)) = ended {
-            let answer = self.save_answer(std::mem::take(text), unfinished)?;
-            facts.extend(answer.map(Fact::Answer));
+        let ended = match ended {
+            Some((text, is_unfinished)) => {
+                let answer = self.save_answer(std::mem::take(text), is_unfinished)?;
+                facts.extend(answer.map(Fact::Answer));
+                Some(is_unfinished)
+            }
+            None => None,
+        };
+        let at_ms = Some(ts_ms);
+        facts.push(Fact::Log { event, at_ms });
+        if let Some(is_unfinished) = ended {
+            facts.extend(self.state.idle_from(ts_ms, !is_unfinished));
         }
-        facts.push(Fact::Log { event });
-        facts.extend(self.state.idle_from(ts_ms).filter(|_| is_over));
         Ok(facts)
     }
 
@@ -596,9 +602,7 @@ impl Thread {
     pub fn end_process(&mut self, proc_num: u32, end: ProcessEnd) -> io::Result<()> {
         let mut facts = Vec::new();
         facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
-        if self.state.process.execution.is_some() {
-            facts.extend(self.state.idle_from(now_ms()));
-        }
+        facts.extend(self.state.idle_from(now_ms(), false));
         facts.push(Fact::ProcessEnded(end));
         self.record_of(proc_num, facts)
     }
@@ -728,11 +732,6 @@ impl Thread {
         }));
         let running = assignment.running.iter();
         others.extend(running.map(|spawn| format!("(Still running: {spawn})")));
-        let uncertain = self.state.receipts.uncertain();
-        others.extend(uncertain.map(|it| {
-            let (spawn, command) = (&it.spawn, it.show_command());
-            format!("(The report of {spawn} may not have reached it: {command})")
-        }));
         if !others.is_empty() {
             whole.push(others.join("\n"));
         }
@@ -836,8 +835,14 @@ impl Thread {
         }
     }
 
-    /// One assignment, by default the latest. `holds` are the reports that keep it open.
-    pub fn describe(&self, assignment: Option<&str>, holds: &[Debt]) -> io::Result<ThreadState> {
+    /// One assignment, by default the latest. `holds` are the reports that keep it open, and `held` what whoever asks
+    /// may know of the messages that are held for it.
+    pub fn describe(
+        &self,
+        assignment: Option<&str>,
+        holds: &[Debt],
+        mut held: Vec<Held>,
+    ) -> io::Result<ThreadState> {
         let state = &self.state;
         let found = match assignment {
             Some(id) => Some(self.assignment(id)?),
@@ -877,10 +882,6 @@ impl Thread {
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
-        let mut held = match &self.said {
-            Some(said) => said.state.held.clone(),
-            None => state.held.listed().map(Held::from).collect(),
-        };
         for message in &mut held {
             message.text = room.fit(&message.text, &self.journal_path());
         }
@@ -917,6 +918,7 @@ impl Thread {
                 }),
             undelivered,
             held,
+            may_not_have_arrived: false,
             uncertain_reports: state.receipts.uncertain().map(Awaited::from).collect(),
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),

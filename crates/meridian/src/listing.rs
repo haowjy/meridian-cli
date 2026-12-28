@@ -84,6 +84,9 @@ fn state_as_said(thread: &ThreadSummary) -> String {
             };
             format!("idle {} {warmth}", duration(idle.seconds))
         }
+        _ if thread.may_not_have_arrived => {
+            format!("{}, may not have reached you", thread.status)
+        }
         _ => thread.status.clone(),
     }
 }

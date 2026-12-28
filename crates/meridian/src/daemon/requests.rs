@@ -15,7 +15,7 @@ use super::remote::Via;
 use super::room::Room;
 use super::settings::Project;
 use super::state::{
-    Created, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server, server_ended,
+    Created, Debt, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server, server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
@@ -102,6 +102,16 @@ impl Asked {
         let id = machine.and_then(|it| Some((it.machine_id.clone(), self.key.clone()?)));
         id.ok_or_else(|| invalid("a start comes from another machine, with a key"))
     }
+}
+
+/// For whom it is said how a thread stands. What is held for it isn't for everybody ([`Daemon::held_for`]).
+#[derive(Clone, Copy)]
+pub enum Reader<'a> {
+    Caller(&'a Caller),
+    /// The machine that has it run here, which looks itself at who asks.
+    Asker,
+    /// It is kept, or goes into a report.
+    Nobody,
 }
 
 /// What a new spawn is started by, as it was when it was asked for.
@@ -493,7 +503,8 @@ impl Daemon {
                 self.look_there(&handle).await?;
                 self.identify_again(asked)?;
                 let thread = self.thread(&handle)?;
-                let state = self.describe(&thread, assignment.as_deref())?;
+                let reader = Reader::Caller(&asked.caller);
+                let state = self.describe(&thread, assignment.as_deref(), reader)?;
                 Ok(ClientResponse::Thread(state))
             }
             ClientRequest::Answer {
@@ -546,7 +557,9 @@ impl Daemon {
                 };
                 let scope = self.scope(asked, None, project_root, global)?;
                 let who = asked.caller.who.clone();
-                Ok(ClientResponse::Threads(self.live(who, scope, look).await?))
+                let mut threads = self.live(who, scope, look).await?;
+                self.mark_unsure(asked, &mut threads);
+                Ok(ClientResponse::Threads(threads))
             }
             ClientRequest::Owed => self.owed(asked),
             ClientRequest::ThreadListSummary => {
@@ -572,7 +585,8 @@ impl Daemon {
                     work,
                     status,
                 };
-                let threads = self.list_spawns(scope, listing)?;
+                let mut threads = self.list_spawns(scope, listing)?;
+                self.mark_unsure(asked, &mut threads);
                 Ok(ClientResponse::Threads(threads))
             }
             ClientRequest::WorkList { project_root, done } => {
@@ -647,8 +661,9 @@ impl Daemon {
         &self,
         thread: &Shared,
         assignment: Option<&str>,
+        reader: Reader,
     ) -> io::Result<Box<ThreadState>> {
-        let mut state = self.stands(&thread.borrow(), assignment)?;
+        let mut state = self.stands(&thread.borrow(), assignment, reader)?;
         self.last_told.update(|it| it + 1);
         state.sequence = Some(self.last_told.get());
         Ok(state)
@@ -658,6 +673,7 @@ impl Daemon {
         &self,
         thread: &Thread,
         assignment: Option<&str>,
+        reader: Reader,
     ) -> io::Result<Box<ThreadState>> {
         if let Some(id) = assignment
             && let Some(state) = thread.left_behind(id)?
@@ -665,7 +681,8 @@ impl Daemon {
             return Ok(state);
         }
         let handle = &thread.handle;
-        let mut state = thread.describe(assignment, &self.holds(&thread.state)?)?;
+        let held = self.held_for(thread, assignment, reader)?;
+        let mut state = thread.describe(assignment, &self.holds(&thread.state)?, held)?;
         state.conflicted_with = self.conflicts(handle);
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
@@ -674,6 +691,13 @@ impl Daemon {
             state.waiting_for = left.map(|it| it.0.clone()).collect();
         }
         self.describe_there(thread, &mut state)?;
+        if let Reader::Caller(caller) = reader {
+            let debt = Debt {
+                spawn: handle.clone(),
+                assignment: state.assignment.clone(),
+            };
+            state.may_not_have_arrived = self.is_unsure_of(caller, |it| *it == debt);
+        }
         if thread.state.is_chat() {
             // Whichever TUI shows it, or none, though its own may run on elsewhere.
             if !self.open_in(handle).is_empty() {
@@ -999,7 +1023,7 @@ impl Daemon {
             facts.push(Fact::ThreadCreated(Box::new(created)));
             // The CLI is told it, so it is known from the start.
             let bound = native_id.map(|native_id| HarnessEvent::NativeBound { native_id });
-            facts.extend(bound.map(|event| Fact::Log { event }));
+            facts.extend(bound.map(|event| Fact::Log { event, at_ms: None }));
         }
         facts.push(Fact::ProcessStarted {
             proc_num,
@@ -1167,7 +1191,7 @@ impl Daemon {
                     killed: 0,
                     error: None,
                 };
-                thread.record_of(proc_num, vec![Fact::Log { event }])?;
+                thread.record_of(proc_num, vec![Fact::Log { event, at_ms: None }])?;
             }
             shown_handle
         };
@@ -1298,7 +1322,7 @@ impl Daemon {
             let last = at.get_or_insert(latest);
             let mut state = match shown.as_ref() == Some(&now) {
                 true => None,
-                false => Some(self.describe(thread, None)?),
+                false => Some(self.describe(thread, None, Reader::Caller(&asked.caller))?),
             };
             if shown.is_none()
                 && let Some(state) = state.take()
