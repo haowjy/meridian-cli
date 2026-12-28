@@ -6,7 +6,7 @@
 
 use crate::limits::{Claim, Origin};
 use crate::platform;
-use crate::transport::{DaemonLog, Home, error, replace_private};
+use crate::transport::{DaemonLog, Home, START_LIMIT, blocking, error, replace_private};
 use crate::wire::{ClientRequest, ClientResponse, Opening, refusal};
 use serde::Serialize;
 use std::fs;
@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 
-/// As long as a client waits for a daemon that has much to read.
+/// For a daemon that answers to do what it is asked.
 const LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,8 +55,7 @@ pub async fn install(home: &Home, program: &Path) -> io::Result<Description> {
         put_in(home, program).await?;
         stop(home, Origin::owner()).await?;
         let log = DaemonLog::from_here(home);
-        let starting = home.clone();
-        blocking(move || starting.start_service()).await?;
+        home.start_service(Instant::now() + START_LIMIT).await?;
         let begun = Instant::now();
         while !is_running(home).await.unwrap_or(false) {
             if begun.elapsed() > LIMIT {
@@ -194,10 +193,4 @@ async fn is_running(home: &Home) -> io::Result<bool> {
             ..
         })
     ))
-}
-
-async fn blocking<T: Send + 'static>(
-    what: impl FnOnce() -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    tokio::task::spawn_blocking(what).await?
 }

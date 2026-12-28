@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::{Instant, sleep};
@@ -18,11 +19,24 @@ pub use platform::{ClientStream, Listener};
 
 pub const HOME_VARIABLE: &str = "MERIDIAN_NEXT_HOME";
 
+/// From a daemon's start until it answers. The first run of a new program can take half a minute where a virus scanner
+/// reads it on a busy machine, and building the index again from a long history takes as long.
+pub const START_LIMIT: Duration = Duration::from_secs(60);
+
+/// How often to see whether a daemon answers.
+const ASK_AGAIN: Duration = Duration::from_millis(5);
+
 const LONGEST_LINE: usize = 4 << 20;
 const TOO_LONG: &str = "longer than the 4 MiB that one request or answer may have";
 
 pub fn error(kind: io::ErrorKind, message: impl Into<String>) -> io::Error {
     io::Error::new(kind, message.into())
+}
+
+pub async fn blocking<T: Send + 'static>(
+    what: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
+    tokio::task::spawn_blocking(what).await?
 }
 
 /// For a request key: never the same twice.
@@ -156,24 +170,70 @@ impl Home {
         log
     }
 
-    /// Every daemon that something needs is started here. A home with a service gets that, and a daemon
-    /// without it only when the service brings none, as before a login or when its program is gone: the
-    /// service's own daemon takes over from that one once it comes. One daemon too many leaves by itself.
-    pub async fn start_daemon(&self, image: &Path) -> io::Result<()> {
-        let (home, image) = (self.clone(), image.to_owned());
-        let start = move || {
-            let log = home.log_for_daemon();
-            if home.has_service() {
-                let Err(error) = home.start_service() else {
-                    return Ok(());
-                };
-                let mut log = platform::open_shared(&log, true)?;
-                let name = home.service_name();
-                writeln!(log, "starting a daemon without {name}: {error}")?;
+    /// Every daemon that something needs is started here, one at a time: whoever comes meanwhile waits for that one.
+    /// Returns whether a daemon answers, once one does, none is on its way or it is too late.
+    ///
+    /// A home with a service gets that, and a daemon without it only when the service brings none, as before a login
+    /// or when its program is gone: the service's own daemon takes over from that one once it comes. One daemon too
+    /// many leaves by itself.
+    pub async fn start_daemon(&self, image: &Path, until: Instant) -> io::Result<bool> {
+        let path = self.run("start.lock");
+        let _turn = loop {
+            let turn = ShimLock::try_acquire(&path)?;
+            // Asked after that, as whoever had the turn may just have brought one.
+            let answers = self.connect().await.is_ok();
+            if answers || Instant::now() > until {
+                return Ok(answers);
             }
-            crate::detach_daemon(&image, &["daemon".into()], &home.environment(), Some(&log))
+            match turn {
+                Some(turn) => break turn,
+                None => sleep(ASK_AGAIN).await,
+            }
         };
-        tokio::task::spawn_blocking(start).await?
+        let log = self.log_for_daemon();
+        if self.has_service() {
+            let Err(error) = self.start_service(until).await else {
+                return Ok(true);
+            };
+            let mut log = platform::open_shared(&log, true)?;
+            let name = self.service_name();
+            writeln!(log, "starting a daemon without {name}: {error}")?;
+        }
+        let (image, environment) = (image.to_owned(), self.environment());
+        // It takes seconds where a virus scanner reads the program first.
+        let started = blocking(move || {
+            crate::detach_daemon(&image, &["daemon".into()], &environment, Some(&log))
+        });
+        let started = Arc::new(started.await?);
+        self.comes(until, move || started.runs()).await
+    }
+
+    /// Whether a daemon answers, after waiting for it while the one that was started runs. Until that listens, only the
+    /// system knows of it, and how long that takes says nothing about whether it will.
+    async fn comes(
+        &self,
+        until: Instant,
+        runs: impl Fn() -> io::Result<bool> + Clone + Send + 'static,
+    ) -> io::Result<bool> {
+        /// Looking may take a program of the system's.
+        const LOOK_AGAIN: Duration = Duration::from_millis(100);
+        loop {
+            let look = Instant::now() + LOOK_AGAIN;
+            // Before it is asked for the last time.
+            let is_coming = Instant::now() < until && blocking(runs.clone()).await?;
+            loop {
+                if self.connect().await.is_ok() {
+                    return Ok(true);
+                }
+                if !is_coming {
+                    return Ok(false);
+                }
+                sleep(ASK_AGAIN).await;
+                if Instant::now() > look {
+                    break;
+                }
+            }
+        }
     }
 
     /// Held while the system is asked to start the service, to stop it or to forget it. A start in between calls
@@ -188,53 +248,44 @@ impl Home {
         }
     }
 
-    /// Returns once the service's daemon has come, or another holds its place. Not every system says so when it
-    /// couldn't run the service's program.
-    pub fn start_service(&self) -> io::Result<()> {
+    /// Returns once a daemon answers. Not every system says so when it couldn't run the service's program.
+    pub async fn start_service(&self, until: Instant) -> io::Result<()> {
         // Longer each time, as one that keeps failing is started each time too.
         const PAUSES_MS: [u64; 6] = [50, 100, 200, 400, 800, 1600];
-        /// For a program that runs, but isn't a daemon yet.
-        const LIMIT: Duration = Duration::from_secs(60);
-        const LOOK_AGAIN: Duration = Duration::from_millis(100);
-        let name = self.service_name();
-        // Looking takes the lock for an instant, and the service's daemon tries again when it finds it taken.
-        let has_come = || ShimLock::is_free(&self.run("daemon.lock")).map(|is_free| !is_free);
-        for pause in PAUSES_MS {
+        let words = DaemonLog::from_here(self);
+        for pause in PAUSES_MS.map(Duration::from_millis) {
             // Again each time: the first does nothing while the last daemon is still leaving.
-            {
-                let _turn = self.service_turn()?;
-                if !self.has_service() {
+            let home = self.clone();
+            let start = move || {
+                let _turn = home.service_turn()?;
+                if !home.has_service() {
                     let problem = "the service was removed just now";
                     return Err(error(io::ErrorKind::NotFound, problem));
                 }
-                platform::service::start(&name)?;
-            }
-            std::thread::sleep(Duration::from_millis(pause));
-            if has_come()? {
+                platform::service::start(&home.service_name())
+            };
+            blocking(start).await?;
+            let (asked, name) = (Instant::now(), self.service_name());
+            let runs =
+                move || Ok(asked.elapsed() < pause || platform::service::has_process(&name)?);
+            if self.comes(until, runs).await? {
                 return Ok(());
             }
         }
-        // The first run of a new program can take seconds before its first line, as where a virus scanner reads it.
-        // Until then only the system knows of it.
-        let begun = Instant::now();
-        while begun.elapsed() < LIMIT && platform::service::has_process(&name)? {
-            std::thread::sleep(LOOK_AGAIN);
-            if has_come()? {
-                return Ok(());
-            }
-        }
-        let problem = "the system started it, and no daemon came";
+        let problem = match words.last_words() {
+            Some(words) => format!("its daemon can't run: {words}"),
+            None => "the system started it, and no daemon came".to_owned(),
+        };
         Err(error(io::ErrorKind::TimedOut, problem))
     }
 
     pub async fn connect_or_start(&self, image: &Path) -> io::Result<Connection<ClientStream>> {
         const LIMIT: Duration = Duration::from_secs(5);
-        /// For one that holds the lock: it may be building the index again from a long history.
-        const START_LIMIT: Duration = Duration::from_secs(30);
         const START_AGAIN: Duration = Duration::from_secs(2);
         let begun = Instant::now();
+        let until = begun + START_LIMIT;
         let mut next_start = begun;
-        // As far as is known, no daemon has been starting since then.
+        // No daemon has come since then. However long a start took that brought none, it counts.
         let mut nobody_since = begun;
         let log = DaemonLog::from_here(self);
         loop {
@@ -242,11 +293,21 @@ impl Home {
                 Ok(connection) => return Ok(connection),
                 Err(refused) => refused,
             };
-            if nobody_since.elapsed() > LIMIT {
-                // Looked at this seldom, since looking takes the lock for an instant.
-                let lock = ShimLock::is_free(&self.run("daemon.lock"));
-                if matches!(lock, Ok(false)) && begun.elapsed() < START_LIMIT {
-                    nobody_since = Instant::now();
+            let is_late = Instant::now() > until;
+            if is_late || nobody_since.elapsed() > LIMIT {
+                let is_held = |lock| matches!(ShimLock::is_free(&self.run(lock)), Ok(false));
+                // By whoever is starting one just now.
+                if !is_late && is_held("start.lock") {
+                    sleep(ASK_AGAIN).await;
+                    continue;
+                }
+                // Whoever started the one that holds it may be gone.
+                if !is_late && is_held("daemon.lock") {
+                    // It may have been another client, which takes the lock for an instant to look.
+                    sleep(ASK_AGAIN).await;
+                    if is_held("daemon.lock") {
+                        nobody_since = Instant::now();
+                    }
                     continue;
                 }
                 let why = match log.last_words() {
@@ -256,14 +317,12 @@ impl Home {
                 return Err(error(refused.kind(), why));
             }
             if Instant::now() >= next_start {
-                let asked = Instant::now();
-                self.start_daemon(image).await?;
-                // A service that brings no daemon takes seconds of this, and the one that is started in its place
-                // comes only after them.
-                nobody_since += asked.elapsed();
+                if self.start_daemon(image, until).await? {
+                    nobody_since = Instant::now();
+                }
                 next_start = Instant::now() + START_AGAIN;
             }
-            sleep(Duration::from_millis(5)).await;
+            sleep(ASK_AGAIN).await;
         }
     }
 }
