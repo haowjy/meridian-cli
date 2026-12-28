@@ -2,7 +2,7 @@
 
 use crate::contract::{LaunchRequest, SHELL_FILES, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, RootMode,
+    Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, Opening, RootMode,
     SandboxPolicy, System, UserSetup,
 };
 use serde_json::{Value, json};
@@ -240,39 +240,22 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
     report.checked_later.push(
         "that none of the managed settings that Claude loaded, from wherever they come, opens more than this".into(),
     );
-    let unread = Enforcement::Partial("the user's Claude settings weren't read".into());
-    if policy.approvals == Approvals::Confirm {
+    let asks = policy.approvals == Approvals::Confirm;
+    if asks {
         let why =
             "Claude asks before it does more than read, by its own rules, and has no sandbox then";
         for axis in Axis::ALL.into_iter().filter(|it| *it != Axis::Approvals) {
-            report.limit(axis, Enforcement::Partial(why.into()));
+            report.limit(axis, Enforcement::Partial, why);
         }
-        match &request.user {
-            None => report.limit(Axis::Approvals, unread),
-            Some(UserSetup {
-                unasked: Some(why), ..
-            }) => report.limit(Axis::Approvals, Enforcement::Reopened(why.clone())),
-            Some(_) => {}
+    } else if let Some(why) = denied.conflict(request, policy) {
+        report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+    }
+    match &request.user {
+        Some(user) => report.limit_by(user, policy),
+        None => {
+            let why = "the user's Claude settings weren't read";
+            report.limit_all(Enforcement::Partial, why);
         }
-        return report;
-    }
-    if let Some(why) = denied.conflict(request, policy) {
-        report.limit(Axis::ExtraRoots, Enforcement::Partial(why));
-    }
-    let Some(user) = &request.user else {
-        report.limit_all(&unread);
-        return report;
-    };
-    for (axis, why) in &user.reopened {
-        // Of the network, those settings name hosts. With none allowed they change nothing.
-        let is_closed = *axis == Axis::Network && policy.network == NetworkPolicy::Off;
-        let is_open = *axis == Axis::Network && policy.network == NetworkPolicy::Open;
-        if !is_closed && !is_open {
-            report.limit(*axis, Enforcement::Reopened(why.clone()));
-        }
-    }
-    if let Some(why) = user.reopened.get(&Axis::Sandbox) {
-        report.limit_all(&Enforcement::Reopened(why.clone()));
     }
     report
 }
@@ -301,11 +284,7 @@ pub(super) fn read_setup(
     }
     let is_project_trusted = state["projects"][&project]["hasTrustDialogAccepted"] == true;
     let account = account.unwrap_or_else(|| files.home.join(".claude"));
-    let mut setup = UserSetup {
-        is_project_trusted,
-        account_dir: Some((files.real)(&account)),
-        ..UserSetup::default()
-    };
+    let mut opened = Vec::new();
     let mut all = vec![("the user's", account.join("settings.json"))];
     if is_project_trusted {
         // Claude doesn't load those of another (`--setting-sources user`).
@@ -313,8 +292,14 @@ pub(super) fn read_setup(
         all.push(("the project's", project.join("settings.json")));
         all.push(("the project's local", project.join("settings.local.json")));
     }
-    for (name, path) in all {
-        note(&mut setup, name, lists_that_open(&read(&path)?));
+    for (whose, path) in all {
+        let lists = lists_that_open(&read(&path)?).into_iter();
+        opened.extend(lists.map(|(axis, key)| Opening {
+            axis,
+            leaves: Enforcement::Reopened,
+            only_under: Some(Approvals::Deny),
+            by: format!("`{key}` in {whose} Claude settings"),
+        }));
     }
     let managed = Path::new(match request.system {
         System::Linux => "/etc/claude-code",
@@ -325,22 +310,19 @@ pub(super) fn read_setup(
     all.extend((files.names)(&managed.join("managed-settings.d"))?);
     for path in all {
         if path.extension().is_some_and(|it| it == "json") {
-            take_in_managed(&mut setup, &read(&path)?);
+            opened.extend(managed_openings(&read(&path)?));
         }
     }
-    Ok(setup)
-}
-
-fn note(setup: &mut UserSetup, whose: &str, opened: Vec<(Axis, String)>) {
-    for (axis, key) in opened {
-        let why = format!("`{key}` in {whose} Claude settings");
-        setup.reopened.entry(axis).or_insert(why);
-    }
+    Ok(UserSetup {
+        is_project_trusted,
+        account_dir: Some((files.real)(&account)),
+        opened,
+    })
 }
 
 /// What the managed settings, which Claude puts above ours, open of a policy that asks nobody, and what they approve
 /// under one that asks.
-fn take_in_managed(setup: &mut UserSetup, settings: &Value) {
+fn managed_openings(settings: &Value) -> Vec<Opening> {
     let mut opened = lists_that_open(settings);
     let mut unasked = Vec::new();
     find_switches(&settings["sandbox"], &switches(), "sandbox", &mut opened);
@@ -381,14 +363,25 @@ fn take_in_managed(setup: &mut UserSetup, settings: &Value) {
             || EDITORS.contains(&tool)
             || tool.starts_with("mcp__");
         if !is_settled {
-            opened.extend([Axis::ExtraRoots, Axis::Network].map(|axis| (axis, key.clone())));
+            // Whatever that tool can do.
+            opened.push((Axis::Sandbox, key.clone()));
         }
         unasked.push(key);
     }
-    note(setup, "the managed", opened);
-    if let (None, Some(key)) = (&setup.unasked, unasked.first()) {
-        setup.unasked = Some(format!("`{key}` in the managed Claude settings"));
-    }
+    let of = |approvals, axis, key: String| Opening {
+        axis,
+        leaves: match key.as_str() {
+            "sandbox.enabled" => Enforcement::Unsupported,
+            _ => Enforcement::Partial,
+        },
+        only_under: Some(approvals),
+        by: format!("`{key}` in the managed Claude settings"),
+    };
+    let opened = opened.into_iter();
+    let opened = opened.map(|(axis, key)| of(Approvals::Deny, axis, key));
+    let unasked = unasked.into_iter();
+    let unasked = unasked.map(|key| of(Approvals::Confirm, Axis::Approvals, key));
+    opened.chain(unasked).collect()
 }
 
 /// Each value of a managed `sandbox` that isn't as in ours, or that ours doesn't have and that may open something.
@@ -453,8 +446,9 @@ fn lists_that_open(settings: &Value) -> Vec<(Axis, String)> {
     found
 }
 
-/// What the running Claude loaded, by its answer to `get_settings`: whether a source that isn't ours opens more than the
-/// report says. An answer that can't be read is a no.
+/// What the running Claude loaded, by its answer to `get_settings`: whether the managed settings open something that they
+/// didn't when the report was made. How much the report promised doesn't matter: the host decided by all that it says. An
+/// answer that can't be read is a no.
 pub(super) fn check_loaded(
     request: &LaunchRequest,
     policy: &SandboxPolicy,
@@ -462,31 +456,27 @@ pub(super) fn check_loaded(
 ) -> Result<(), String> {
     let sources = answer["sources"].as_array();
     let sources = sources.ok_or("Claude didn't say which settings it loaded")?;
-    let mut request = request.clone();
-    let denied = Denied::new(&request, policy);
-    let promised = report(&request, policy, &denied);
-    let Some(setup) = &mut request.user else {
-        return Ok(());
-    };
+    let known = request.user.iter().flat_map(|it| &it.opened);
+    let known: Vec<_> = known.collect();
     for source in sources {
         let (Some(name), true) = (source["source"].as_str(), source["settings"].is_object()) else {
             return Err("Claude said in an unknown way which settings it loaded".into());
         };
         match name {
-            "policySettings" => take_in_managed(setup, &source["settings"]),
+            "policySettings" => {
+                let opened = managed_openings(&source["settings"]);
+                let mut opened = opened.iter().filter(|it| it.counts_under(policy));
+                if let Some(Opening { by, .. }) = opened.find(|it| !known.contains(it)) {
+                    return Err(format!(
+                        "{by} opens what this launch has to keep closed, and wasn't known before it. \
+                         Whoever manages this machine or this account has set it"
+                    ));
+                }
+            }
             // Ours, and those that the report was made from.
             "flagSettings" | "userSettings" | "projectSettings" | "localSettings" => {}
             _ => return Err(format!("Claude loaded settings of an unknown kind, {name}")),
         }
     }
-    let held = report(&request, policy, &denied);
-    let weaker = Axis::ALL.into_iter().find(|axis| {
-        *promised.get(*axis) == Enforcement::Native && *held.get(*axis) != Enforcement::Native
-    });
-    match weaker.and_then(|axis| held.get(axis).reason()) {
-        Some(why) => Err(format!(
-            "{why} opens what this launch has to keep closed. Whoever manages this machine or this account has set it"
-        )),
-        None => Ok(()),
-    }
+    Ok(())
 }

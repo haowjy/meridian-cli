@@ -28,7 +28,6 @@ pub enum HarnessKind {
     Fake,
 }
 
-/// One coding CLI, run without a screen.
 /// The user's files, for a CLI that keeps settings there. Errors are for a person, and name the file.
 pub struct UserFiles<'a> {
     pub home: &'a Path,
@@ -42,6 +41,7 @@ pub struct UserFiles<'a> {
     pub real: &'a dyn Fn(&Path) -> PathBuf,
 }
 
+/// One coding CLI, run without a screen.
 pub trait Harness: Sync {
     /// What a person calls it by.
     fn name(&self) -> &'static str;
@@ -158,7 +158,7 @@ pub struct LaunchRequest {
     /// lays among the agents' work. A launch with a policy needs it, and it has to be there. All launches of a host have the
     /// same. No CLI with a policy may read or write it, which is the engine's to see to.
     pub ledger: PathBuf,
-    /// From [`crate::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
+    /// From [`crate::setup::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
     /// and nothing counts as enforced.
     pub user: Option<UserSetup>,
     pub system: System,
@@ -201,19 +201,19 @@ impl LaunchRequest {
     /// A report to begin with: all is native on Linux and macOS from this version of the CLI on, which is the one
     /// that the live tests ran.
     pub(crate) fn report_from(&self, cli: &str, shown: &str) -> EnforcementReport {
+        let mut report = EnforcementReport::native();
         let found = self.cli_version.as_deref().and_then(version);
-        EnforcementReport::all(match self.system {
-            System::Windows => {
-                Enforcement::Unsupported(format!("{cli} has no sandbox that holds on Windows"))
-            }
-            _ if found.is_none() => {
-                Enforcement::Partial(format!("the version of {cli} isn't known"))
-            }
-            _ if found < version(shown) => Enforcement::Partial(format!(
-                "Meridian has confirmed it only for {cli} {shown} and later"
-            )),
-            System::Linux | System::MacOs => Enforcement::Native,
-        })
+        if self.system == System::Windows {
+            let why = format!("{cli} has no sandbox that holds on Windows");
+            report.limit_all(Enforcement::Unsupported, &why);
+        } else if found.is_none() {
+            let why = format!("the version of {cli} isn't known");
+            report.limit_all(Enforcement::Partial, &why);
+        } else if found < version(shown) {
+            let why = format!("Meridian has confirmed it only for {cli} {shown} and later");
+            report.limit_all(Enforcement::Partial, &why);
+        }
+        report
     }
 }
 

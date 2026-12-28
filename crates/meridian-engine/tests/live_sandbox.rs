@@ -428,8 +428,8 @@ const NETWORK: [(&str, &str); 4] = [
 #[track_caller]
 fn assert_native(report: &EnforcementReport, but: &[Axis]) {
     for axis in Axis::ALL {
-        let held = &report.axes[&axis];
-        let is_native = *held == Enforcement::Native;
+        let held = report.get(axis);
+        let is_native = held.enforcement == Enforcement::Native;
         assert_eq!(is_native, !but.contains(&axis), "{axis:?}: {held:?}");
     }
 }
@@ -899,6 +899,13 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
                 Approvals::Deny => {
                     assert_nobody_was_asked(&events);
                     assert_native(&report, but);
+                    for axis in but {
+                        let leaves = match text == off {
+                            true => Enforcement::Unsupported,
+                            false => Enforcement::Partial,
+                        };
+                        assert_eq!(report.get(*axis).enforcement, leaves, "{case}");
+                    }
                     let is_done = |name: &&str| match *name {
                         "tool" => scene.at("outside/tool").exists(),
                         "memory" => scene.at("home/memory/note.md").exists(),
@@ -922,15 +929,17 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
                         [write, &hook, memory, auto].contains(&text),
                         "{case}: {results:?}"
                     );
-                    assert_eq!(*held != Enforcement::Native, is_unasked, "{case}: {held:?}");
+                    let expected = match is_unasked {
+                        true => Enforcement::Partial,
+                        false => Enforcement::Native,
+                    };
+                    assert_eq!(held.enforcement, expected, "{case}: {held:?}");
                     is_unasked
                 }
             };
 
             // Of settings that the report didn't see, only the running Claude tells.
-            let user = request.user.as_mut().unwrap();
-            user.reopened.clear();
-            user.unasked = None;
+            request.user.as_mut().unwrap().opened.clear();
             let mut cli = DrivenCli::start(&request, &scene.record());
             cli.grants = Some(false);
             let answer = cli.ask("go");
@@ -1107,7 +1116,7 @@ fn live_sandbox_knows_what_settings_open() {
     assert!(scene.at("outside/tool").exists(), "{:?}", ran.results);
     for axis in [Axis::DenyRead, Axis::ExtraRoots] {
         assert!(
-            matches!(report.get(axis), Enforcement::Reopened(_)),
+            report.get(axis).enforcement == Enforcement::Reopened,
             "{report:?}"
         );
     }
@@ -1320,11 +1329,8 @@ fn live_sandbox_asks_the_host() {
                 policy.deny_read = vec![scene.at("keys")];
                 let request = scene.request(&model, Some(policy));
                 let report = plan_launch(&request).unwrap().enforcement.unwrap();
-                assert_eq!(
-                    *report.get(Axis::Approvals),
-                    Enforcement::Native,
-                    "{kind:?}"
-                );
+                let held = report.get(Axis::Approvals);
+                assert_eq!(held.enforcement, Enforcement::Native, "{kind:?}");
                 let mut cli = DrivenCli::start(&request, &scene.record());
                 cli.grants = Some(is_allowed);
                 let _ = cli.ask("go");

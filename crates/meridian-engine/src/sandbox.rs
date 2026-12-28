@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 /// Everything can be read but `deny_read`, and nothing can be written but the roots. Of two paths, the longer one
 /// counts. A path is what it is after every link in it was followed, or a CLI ignores it without a word.
 ///
-/// It overrides what the user lets the CLI approve by itself.
+/// It is above what the user lets the CLI approve by itself, but for lists in their settings that a CLI joins with ours: the
+/// report says of those what they open ([`Enforcement::Reopened`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
     pub approvals: Approvals,
@@ -203,77 +204,101 @@ impl Axis {
     ];
 }
 
-/// How much of an axis holds, from the most to the least, with a reason to show to a person.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// How much of an axis holds, from the most to the least.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Enforcement {
     /// All of it. Only where a live test in this crate shows it, on this system and from that version on.
     Native,
-    /// All of it, less what the user's own settings open again.
-    Reopened(String),
-    Partial(String),
-    Unsupported(String),
+    /// All of it, less what lists in the user's own settings open again. Their owner knows of those and may keep them, so
+    /// it is to be told and no reason to refuse. What anybody else opens, or what switches a protection off, is never this.
+    Reopened,
+    Partial,
+    Unsupported,
 }
 
-impl Enforcement {
-    fn rank(&self) -> u8 {
-        match self {
-            Self::Native => 0,
-            Self::Reopened(_) => 1,
-            Self::Partial(_) => 2,
-            Self::Unsupported(_) => 3,
-        }
-    }
-
-    pub fn reason(&self) -> Option<&str> {
-        match self {
-            Self::Native => None,
-            Self::Reopened(why) | Self::Partial(why) | Self::Unsupported(why) => Some(why),
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    pub enforcement: Enforcement,
+    /// All that takes something from it, to show to a person. Empty where it is native.
+    pub causes: Vec<String>,
 }
 
 /// What a launch with a policy holds, as far as it can be known before the CLI runs. Whether that is enough is
 /// the host's to decide.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnforcementReport {
-    pub axes: BTreeMap<Axis, Enforcement>,
+    axes: BTreeMap<Axis, Held>,
     /// What the adapter still has to ask the running CLI. It does before it opens a conversation, and ends the
     /// attempt if the answer is no.
     pub checked_later: Vec<String>,
 }
 
 impl EnforcementReport {
-    pub fn all(enforcement: Enforcement) -> Self {
+    pub(crate) fn native() -> Self {
+        let held = Held {
+            enforcement: Enforcement::Native,
+            causes: Vec::new(),
+        };
+        let axes = Axis::ALL.map(|axis| (axis, held.clone()));
         Self {
-            axes: Axis::ALL
-                .map(|axis| (axis, enforcement.clone()))
-                .into_iter()
-                .collect(),
+            axes: axes.into_iter().collect(),
             checked_later: Vec::new(),
         }
     }
 
     pub(crate) fn unsupported(why: &str) -> Self {
-        Self::all(Enforcement::Unsupported(why.into()))
+        let mut report = Self::native();
+        report.limit_all(Enforcement::Unsupported, why);
+        report
     }
 
-    /// The axis holds no more than this. Of two that are as weak, the first is kept.
-    pub(crate) fn limit(&mut self, axis: Axis, enforcement: Enforcement) {
-        let now = self.axes.entry(axis).or_insert(Enforcement::Native);
-        if enforcement.rank() > now.rank() {
-            *now = enforcement;
-        }
-    }
-
-    pub(crate) fn limit_all(&mut self, enforcement: &Enforcement) {
+    /// Of a CLI that at most asks, and why nothing else holds.
+    pub(crate) fn asks_at_most(asks: &str, no_sandbox: &str) -> Self {
+        let mut report = Self::native();
         for axis in Axis::ALL {
-            self.limit(axis, enforcement.clone());
+            match axis {
+                Axis::Approvals => report.limit(axis, Enforcement::Partial, asks),
+                _ => report.limit(axis, Enforcement::Unsupported, no_sandbox),
+            }
+        }
+        report
+    }
+
+    /// The axis holds no more than this, whatever else is said of it.
+    pub(crate) fn limit(&mut self, axis: Axis, to: Enforcement, why: impl Into<String>) {
+        let why = why.into();
+        if let Some(held) = self.axes.get_mut(&axis) {
+            held.enforcement = held.enforcement.max(to);
+            if !held.causes.contains(&why) {
+                held.causes.push(why);
+            }
         }
     }
 
-    pub fn get(&self, axis: Axis) -> &Enforcement {
-        &self.axes[&axis]
+    pub(crate) fn limit_all(&mut self, to: Enforcement, why: &str) {
+        for axis in Axis::ALL {
+            self.limit(axis, to, why);
+        }
+    }
+
+    /// By what the user's files open of this policy.
+    pub(crate) fn limit_by(&mut self, user: &UserSetup, policy: &SandboxPolicy) {
+        for opening in user.opened.iter().filter(|it| it.counts_under(policy)) {
+            match opening.axis {
+                // Then nothing holds for the shell.
+                Axis::Sandbox => self.limit_all(opening.leaves, &opening.by),
+                axis => self.limit(axis, opening.leaves, &opening.by),
+            }
+        }
+    }
+
+    /// A report of an older build says nothing of an axis that came later.
+    pub fn get(&self, axis: Axis) -> Held {
+        self.axes.get(&axis).cloned().unwrap_or_else(|| Held {
+            enforcement: Enforcement::Unsupported,
+            causes: vec!["the report says nothing of it".into()],
+        })
     }
 }
 
@@ -296,17 +321,35 @@ impl System {
     };
 }
 
-/// What the user's own files say of a launch, as [`crate::read_user_setup`] finds it.
+/// What the files of the user and of this machine say of a launch, as [`crate::setup::read_user_setup`] finds it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserSetup {
     /// The user told the CLI that they trust the directory it starts in. Of a CLI that asks no such thing, no.
     pub is_project_trusted: bool,
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
-    /// What their settings open again that a policy closes, and by what.
-    pub reopened: BTreeMap<Axis, String>,
-    /// What approves an action under a policy that asks the host, before the host hears of it.
-    pub unasked: Option<String>,
+    pub opened: Vec<Opening>,
+}
+
+/// A setting that isn't the engine's and opens again what a policy closes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opening {
+    pub axis: Axis,
+    /// How much of the axis it leaves.
+    pub leaves: Enforcement,
+    /// It counts only under a policy with these, or under any.
+    pub only_under: Option<Approvals>,
+    /// Names the setting and whose it is.
+    pub by: String,
+}
+
+impl Opening {
+    pub(crate) fn counts_under(&self, policy: &SandboxPolicy) -> bool {
+        // Of the network, those settings name hosts. Where none are allowed, or all, they change nothing.
+        let is_filtered = matches!(policy.network, NetworkPolicy::Filtered { .. });
+        self.only_under.is_none_or(|it| it == policy.approvals)
+            && (self.axis != Axis::Network || is_filtered)
+    }
 }
 
 /// Paths that a CLI's sandbox needs to be there, and those that it leaves behind.

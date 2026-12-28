@@ -14,7 +14,7 @@ use crate::contract::{
     SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Approvals, Axis, Enforcement, EnforcementReport, SandboxPolicy};
+use crate::sandbox::{Approvals, EnforcementReport, SandboxPolicy};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -169,16 +169,15 @@ fn asks_first(request: &LaunchRequest) -> bool {
 }
 
 fn report(policy: &SandboxPolicy) -> EnforcementReport {
-    let mut report = EnforcementReport::unsupported("OpenCode has no sandbox");
-    if policy.approvals == Approvals::Confirm {
-        let why = format!("OpenCode takes a policy with `{AUTO}` that the user adds while it runs");
-        report
-            .axes
-            .insert(Axis::Approvals, Enforcement::Partial(why));
-        report.checked_later.push(format!(
-            "that no configuration of OpenCode's allows `{AUTO}`"
-        ));
+    const NO_SANDBOX: &str = "OpenCode has no sandbox";
+    if policy.approvals == Approvals::Deny {
+        return EnforcementReport::unsupported(NO_SANDBOX);
     }
+    let asks = format!("OpenCode takes a policy with `{AUTO}` that the user adds while it runs");
+    let mut report = EnforcementReport::asks_at_most(&asks, NO_SANDBOX);
+    report.checked_later.push(format!(
+        "that no configuration of OpenCode's allows `{AUTO}`"
+    ));
     report
 }
 

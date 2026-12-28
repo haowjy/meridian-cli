@@ -38,23 +38,19 @@ pub(super) fn settings(request: &LaunchRequest, policy: &SandboxPolicy) -> Value
 
 pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> EnforcementReport {
     if policy.approvals == Approvals::Confirm {
-        let mut report = EnforcementReport::unsupported(
-            "agy asks nobody: under a policy that asks it refuses what its strict mode doesn't allow, without a sandbox",
+        return EnforcementReport::asks_at_most(
+            "agy asks nobody, and refuses what it would have to ask",
+            "under a policy that asks, agy refuses what its strict mode doesn't allow, and has no sandbox",
         );
-        let why = "agy asks nobody, and refuses what it would have to ask";
-        report
-            .axes
-            .insert(Axis::Approvals, Enforcement::Partial(why.into()));
-        return report;
     }
     if request.system == System::Windows {
         return EnforcementReport::unsupported("agy's sandbox was never tried on Windows");
     }
     let is_mac = request.system == System::MacOs;
-    let mut report = EnforcementReport::all(Enforcement::Partial(
-        "Meridian hasn't confirmed what agy's sandbox holds".into(),
-    ));
-    let mut set = |axis, why: &str| report.axes.insert(axis, Enforcement::Partial(why.into()));
+    let mut report = EnforcementReport::native();
+    let why = "Meridian hasn't confirmed what agy's sandbox holds";
+    report.limit_all(Enforcement::Partial, why);
+    let mut set = |axis, why: &str| report.limit(axis, Enforcement::Partial, why);
     if !policy.is_writable(&request.cwd) && policy.roots(RootMode::Rw).next().is_some() {
         let why =
             "agy can't commit in a linked worktree while the project's main checkout is read-only";
@@ -77,9 +73,7 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
     }
     if !is_mac {
         let why = "agy's sandbox leaves the sockets in /tmp open";
-        report
-            .axes
-            .insert(Axis::UnixSockets, Enforcement::Unsupported(why.into()));
+        report.limit(Axis::UnixSockets, Enforcement::Unsupported, why);
     }
     report
 }

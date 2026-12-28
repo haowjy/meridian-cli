@@ -1,9 +1,9 @@
 //! What each CLI's settings and report make of a policy. What the settings do is `tests/live_sandbox.rs`'s.
 
 use meridian_engine::adapter::{
-    AcpProgram, Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest,
-    NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, System, UserSetup,
-    plan_launch,
+    AcpProgram, Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind,
+    LaunchPlan, LaunchRequest, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode,
+    SymlinkPattern, System, UserSetup, plan_launch,
 };
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::setup::read_user_setup;
@@ -70,10 +70,10 @@ fn every_cli_says_of_each_axis_what_holds_or_why_not() {
             for axis in Axis::ALL {
                 let held = report.get(axis);
                 let case = format!("{kind:?} {system:?} {axis:?}: {held:?}");
+                let is_native = held.enforcement == Enforcement::Native;
                 let commits = kind != HarnessKind::Claude || axis != Axis::ExtraRoots;
-                assert_eq!(*held == Enforcement::Native, can_hold && commits, "{case}");
-                let has_reason = held.reason().is_some_and(|why| !why.is_empty());
-                assert_eq!(has_reason, *held != Enforcement::Native, "{case}");
+                assert_eq!(is_native, can_hold && commits, "{case}");
+                assert_eq!(held.causes.is_empty(), is_native, "{case}");
             }
             // Nothing is enforced on a guess.
             let guesses: [fn(&mut LaunchRequest); 3] = [
@@ -91,10 +91,68 @@ fn every_cli_says_of_each_axis_what_holds_or_why_not() {
                     continue;
                 };
                 let report = plan.enforcement.unwrap();
-                let is_native = |axis: &Axis| *report.get(*axis) == Enforcement::Native;
+                let is_native = |axis: &Axis| report.get(*axis).enforcement == Enforcement::Native;
                 assert!(!Axis::ALL.iter().any(is_native), "{kind:?} {at}");
             }
         }
+    }
+}
+
+fn opening(leaves: Enforcement, by: &str) -> Opening {
+    Opening {
+        axis: Axis::Sandbox,
+        leaves,
+        only_under: Some(Approvals::Deny),
+        by: by.into(),
+    }
+}
+
+#[test]
+fn a_report_shows_all_that_opens_an_axis_and_the_worst_of_it_counts() {
+    let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
+    asked.user.as_mut().unwrap().opened = vec![
+        opening(Enforcement::Reopened, "a list"),
+        opening(Enforcement::Unsupported, "a switch"),
+    ];
+    let report = plan_launch(&asked).unwrap().enforcement.unwrap();
+    let held = report.get(Axis::Network);
+    assert_eq!(held.enforcement, Enforcement::Unsupported);
+    assert_eq!(held.causes, ["a list", "a switch"]);
+
+    // An older build wrote it, which didn't know of an axis.
+    let mut written = serde_json::to_value(&report).unwrap();
+    written["axes"].as_object_mut().unwrap().remove("network");
+    let read: EnforcementReport = serde_json::from_value(written).unwrap();
+    let held = read.get(Axis::Network);
+    assert_eq!(held.enforcement, Enforcement::Unsupported);
+    assert!(!held.causes.is_empty());
+}
+
+/// The report was made with a list of the user's that opens every axis.
+#[test]
+fn claude_gets_no_message_where_managed_settings_open_what_they_didnt_before() {
+    let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
+    asked.user.as_mut().unwrap().opened = vec![opening(Enforcement::Reopened, "a list")];
+    let off = json!({ "sandbox": { "enabled": false } });
+    let known = "`sandbox.enabled` in the managed Claude settings";
+    for (managed, is_known, is_sent) in [
+        (&json!({}), false, true),
+        (&off, false, false),
+        (&off, true, true),
+    ] {
+        if is_known {
+            let known = opening(Enforcement::Unsupported, known);
+            asked.user.as_mut().unwrap().opened.push(known);
+        }
+        let mut claude = opened(&asked);
+        let sources = json!([{ "source": "policySettings", "settings": managed }]);
+        let answer = json!({
+            "subtype": "success", "request_id": "engine:settings", "response": { "sources": sources },
+        });
+        let line = json!({ "type": "control_response", "response": answer });
+        let step = claude.stdout_line(&line.to_string());
+        assert_eq!(step.lines_to_write.len(), usize::from(is_sent), "{step:?}");
+        assert_eq!(format!("{step:?}").contains("sandbox_unsafe"), !is_sent);
     }
 }
 
@@ -292,12 +350,10 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
         // Neither takes a directory's trust for what is in it.
         assert!(!read(kind, &project.join("in")).unwrap().is_project_trusted);
     }
-    let opened = read(HarnessKind::Claude, &project).unwrap().reopened;
-    let named = &opened[&Axis::ExtraRoots];
-    assert!(
-        opened.len() == 1 && named.contains("Edit(//etc/**)"),
-        "{opened:?}"
-    );
+    let opened = read(HarnessKind::Claude, &project).unwrap().opened;
+    let named = &opened[0];
+    assert_eq!((opened.len(), named.axis), (1, Axis::ExtraRoots));
+    assert!(named.by.contains("Edit(//etc/**)"), "{named:?}");
 
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
     let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();

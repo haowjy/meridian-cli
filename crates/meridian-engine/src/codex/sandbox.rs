@@ -2,7 +2,7 @@
 
 use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, RootMode,
+    Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, Opening, RootMode,
     SandboxPolicy, System, UserSetup,
 };
 use serde_json::{Map, Value, json};
@@ -227,7 +227,8 @@ fn settings(policy: &SandboxPolicy) -> Value {
 }
 
 fn host_rule(request: &LaunchRequest) -> Option<&String> {
-    request.user.as_ref()?.reopened.get(&Axis::Network)
+    let mut opened = request.user.as_ref()?.opened.iter();
+    Some(&opened.find(|it| it.axis == Axis::Network)?.by)
 }
 
 fn litter(policy: &SandboxPolicy) -> Vec<PathBuf> {
@@ -239,7 +240,6 @@ fn litter(policy: &SandboxPolicy) -> Vec<PathBuf> {
 
 fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> EnforcementReport {
     let mut report = request.report_from("Codex", SHOWN);
-    let partial = |why: &str| Enforcement::Partial(why.into());
     if request.system == System::Linux
         && let Some(path) = policy.replaceable_above_root()
     {
@@ -247,22 +247,21 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
         let why = format!(
             "{path} can be replaced by a link, and Codex lets the agent write wherever that leads, unless it is a root too"
         );
-        report.limit(Axis::ExtraRoots, partial(&why));
-        report.limit(Axis::DenyWrite, partial(&why));
+        report.limit(Axis::ExtraRoots, Enforcement::Partial, &why);
+        report.limit(Axis::DenyWrite, Enforcement::Partial, &why);
     }
-    if request.user.is_none() {
-        report.limit_all(&partial("the user's Codex configuration wasn't read"));
+    match &request.user {
+        Some(user) => report.limit_by(user, policy),
+        None => {
+            let why = "the user's Codex configuration wasn't read";
+            report.limit_all(Enforcement::Partial, why);
+        }
     }
     if policy.approvals == Approvals::Confirm
         && (policy.roots(RootMode::Rw).next().is_some() || policy.network != NetworkPolicy::Off)
     {
-        report.limit(
-            Axis::Approvals,
-            partial("Codex runs what its sandbox allows without asking"),
-        );
-    }
-    if let (NetworkPolicy::Filtered { .. }, Some(why)) = (&policy.network, host_rule(request)) {
-        report.limit(Axis::Network, Enforcement::Reopened(why.clone()));
+        let why = "Codex runs what its sandbox allows without asking";
+        report.limit(Axis::Approvals, Enforcement::Partial, why);
     }
     if policy.network != NetworkPolicy::Open {
         report.checked_later.push(
@@ -271,7 +270,7 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
     } else {
         let why =
             "Codex closes local sockets only together with the network, or with a list of hosts";
-        report.limit(Axis::UnixSockets, Enforcement::Unsupported(why.into()));
+        report.limit(Axis::UnixSockets, Enforcement::Unsupported, why);
     }
     if profile == PROFILE {
         report.checked_later.push(format!(
@@ -319,16 +318,24 @@ pub(super) fn read_setup(
         is_project_trusted: level.and_then(toml::Value::as_str) == Some("trusted"),
         ..UserSetup::default()
     };
-    let mut beside = vec![account.to_owned(), "/etc/codex".into()];
+    let mut beside = vec![
+        (Enforcement::Reopened, account.to_owned()),
+        (Enforcement::Partial, "/etc/codex".into()),
+    ];
     if setup.is_project_trusted {
-        beside.extend(request.cwd.ancestors().map(|it| it.join(".codex")));
+        let above = request.cwd.ancestors();
+        beside.extend(above.map(|it| (Enforcement::Reopened, it.join(".codex"))));
     }
-    for directory in beside {
+    for (leaves, directory) in beside {
         for path in (files.names)(&directory.join("rules"))? {
             let is_rules = path.extension().is_some_and(|it| it == "rules");
             if is_rules && allows_a_host(&(files.text)(&path)?) {
-                let why = format!("a `network_rule` in {}", path.display());
-                setup.reopened.entry(Axis::Network).or_insert(why);
+                setup.opened.push(Opening {
+                    axis: Axis::Network,
+                    leaves,
+                    only_under: None,
+                    by: format!("a `network_rule` in {}", path.display()),
+                });
             }
         }
     }

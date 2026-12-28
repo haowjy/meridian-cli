@@ -5,7 +5,7 @@ use crate::contract::{
     Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Approvals, Axis, Enforcement, EnforcementReport};
+use crate::sandbox::{Approvals, EnforcementReport};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -112,13 +112,13 @@ impl Harness for Pi {
         let mut plan = LaunchPlan::new(self, request, "pi", args(request), account_variable)?;
         plan.enforcement = policy.map(|_| {
             let why = "Pi has neither a sandbox nor permissions of its own";
-            let mut report = EnforcementReport::unsupported(why);
-            if asks {
-                let why = "only the extension of this launch asks, and nothing shows that it asks before every tool";
-                let partial = Enforcement::Partial(why.into());
-                report.axes.insert(Axis::Approvals, partial);
+            if !asks {
+                return EnforcementReport::unsupported(why);
             }
-            report
+            EnforcementReport::asks_at_most(
+                "only the extension of this launch asks, and nothing shows that it asks before every tool",
+                why,
+            )
         });
         Ok(plan)
     }
