@@ -56,7 +56,7 @@ def _ready(
 
 
 async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> None:
-    """Signal only new results, not the same batch at each watcher re-arm."""
+    """Signal only new results, not the same batch again."""
 
     stamp = child_stamp_path(proc_dir, conversation)
     signaled: frozenset[LaunchKey] = frozenset()
