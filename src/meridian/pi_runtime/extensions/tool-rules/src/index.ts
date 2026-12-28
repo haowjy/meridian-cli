@@ -15,6 +15,9 @@ export default function toolRulesExtension(pi: ExtensionAPI): void {
       .flatMap((tool) => tool.promptGuidelines ?? [])
       .map((rule) => rule.trim())
       .filter(Boolean);
-    if (rules.length > 0) sections.rules = [...new Set(rules)].map((rule) => `- ${rule}`).join("\n");
+    if (rules.length > 0) {
+      const formatted = [...new Set(rules)].map((rule) => `- ${rule}`).join("\n");
+      sections.rules = sections.rules ? `${sections.rules}\n${formatted}` : formatted;
+    }
   });
 }
