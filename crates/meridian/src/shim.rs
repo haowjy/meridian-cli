@@ -10,7 +10,7 @@ use crate::wire::{
     ShimHello, ShimLaunch, now_ms,
 };
 use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, adapter, plan_launch};
-use meridian_engine::core::{Engine, EngineStep, Input};
+use meridian_engine::core::{Engine, EngineStep, Input, ProcessState};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
@@ -311,7 +311,8 @@ impl Shim {
                 Event::Command(command) => self.take(command),
                 Event::OutputEnded => {
                     self.open_streams -= 1;
-                    self.close()
+                    self.end_cli();
+                    Next::Continue
                 }
                 Event::Ended(outcome) => {
                     self.drain(&mut events).await;
@@ -417,6 +418,9 @@ impl Shim {
         {
             eprintln!("can't interrupt the CLI: {error}");
         }
+        if step.close_stdin {
+            self.end_cli();
+        }
     }
 
     fn check_on_cli(&mut self) -> Next {
@@ -436,11 +440,12 @@ impl Shim {
         let alone = self
             .alone_since
             .is_some_and(|since| since.elapsed() >= ALONE_LIMIT);
-        if exited || alone {
-            self.close()
-        } else {
-            Next::Continue
+        if exited {
+            self.end_cli();
+        } else if alone {
+            return self.close();
         }
+        Next::Continue
     }
 
     fn take(&mut self, command: ShimCommand) -> Next {
@@ -536,25 +541,32 @@ impl Shim {
         })
     }
 
-    /// The engine waits for the CLI on a thread of its own, since its output must be read meanwhile.
+    /// The engine says when its CLI may end.
     fn close(&mut self) -> Next {
-        match std::mem::replace(&mut self.cli, Cli::Ending) {
-            Cli::NotStarted => self.leave_without_cli("closed before its CLI started".to_owned()),
-            Cli::Ending => Next::Continue,
-            Cli::Running {
-                mut cli,
-                input,
-                stdin,
-            } => {
-                self.engine.input(Input::Close);
-                drop(input);
-                let sender = self.sender.clone();
-                thread::spawn(move || {
-                    let outcome = cli.end(Some(stdin), DEFAULT_GRACE);
-                    let _ = sender.blocking_send(Event::Ended(outcome));
-                });
-                Next::Continue
-            }
+        if matches!(self.cli, Cli::NotStarted) {
+            return self.leave_without_cli("closed before its CLI started".to_owned());
+        }
+        let step = self.engine.input(Input::Close);
+        self.carry_out(step);
+        Next::Continue
+    }
+
+    /// It is waited for on a thread of its own, since its output must be read meanwhile.
+    fn end_cli(&mut self) {
+        if let Cli::Running {
+            mut cli,
+            input,
+            stdin,
+        } = std::mem::replace(&mut self.cli, Cli::Ending)
+        {
+            // Of one that ended by itself the engine doesn't know yet, and would go on sending.
+            self.engine.core.process = ProcessState::Closing;
+            drop(input);
+            let sender = self.sender.clone();
+            thread::spawn(move || {
+                let outcome = cli.end(Some(stdin), DEFAULT_GRACE);
+                let _ = sender.blocking_send(Event::Ended(outcome));
+            });
         }
     }
 }

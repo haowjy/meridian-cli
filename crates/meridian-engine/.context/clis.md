@@ -216,7 +216,9 @@ servers of the user or of a project that they trust, which run outside of the sa
   layers of the configuration before the thread, and gives up with `sandbox_unsafe` if one of the user's or the project's has that
   name. It also compares the profile that the thread says it runs under.
 - **A saved thread names its profile, and a bare `codex resume ID` fails without one of that name**, as `codex exec resume ID` does:
-  "Could not load saved permission profile". A person goes on with it by
+  "Could not load saved permission profile". So before the end the adapter gives the thread `:read-only` and `on-request`, which
+  every Codex has (`on_close`). It waits for the answer: a Codex that ends before it answers saves nothing. Where the thread was
+  busy, or its server was killed, a person goes on with it by
   `codex resume --sandbox workspace-write -a on-request ID`, or `codex exec resume -c 'default_permissions=":workspace"' ID`,
   and from then on without the flags. Without `-a` it keeps the `never` of a `Deny` launch.
 - **An `allow` rule in the user's `rules/` runs a command outside of the sandbox, unless the profile denies reading something.**

@@ -34,6 +34,7 @@ pub struct DrivenCli {
     lines: Vec<String>,
     /// What every request for permission is answered with. None leaves it open.
     pub grants: Option<bool>,
+    may_end: bool,
 }
 
 /// Read a stream to its end on a thread of its own, so that the CLI never blocks on a full pipe.
@@ -113,6 +114,7 @@ impl DrivenCli {
             events: Vec::new(),
             lines: Vec::new(),
             grants: Some(true),
+            may_end: false,
         };
         driven.input(Input::Opened);
         driven
@@ -135,6 +137,7 @@ impl DrivenCli {
         if step.request_signal_interrupt {
             self.cli.interrupt().unwrap();
         }
+        self.may_end |= step.close_stdin;
         self.events.extend(step.events.iter().cloned());
         for event in step.events {
             if let Event::PermissionOpened { id, .. } = event
@@ -191,14 +194,26 @@ impl DrivenCli {
         }
     }
 
+    /// As a host does it: when the engine says that the CLI may end.
+    fn close(&mut self) {
+        self.input(Input::Close);
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !self.may_end && Instant::now() < limit && self.listen(Duration::from_millis(50)) {}
+        assert!(self.may_end || self.has_exited(), "it never let go");
+    }
+
     fn end_cli(&mut self, grace: Duration) -> ExitOutcome {
         let stdin = self.input.take().map(|(stdin, _)| stdin);
         self.cli.end(stdin, grace).unwrap()
     }
 
-    fn exited(&mut self) {
+    fn has_exited(&self) -> bool {
         let is_exit = |event: &Event| matches!(event, Event::HarnessExited { .. });
-        if self.events.iter().any(is_exit) {
+        self.events.iter().any(is_exit)
+    }
+
+    fn exited(&mut self) {
+        if self.has_exited() {
             return;
         }
         let exit = self.end_cli(Duration::from_secs(10));
@@ -242,6 +257,7 @@ impl DrivenCli {
 
     /// All that happened, the CLI's exit too.
     pub fn end(mut self) -> Vec<Event> {
+        self.close();
         self.end_cli(Duration::from_secs(10));
         // A tool that it left may hold its output open.
         self.listen(Duration::from_secs(1));

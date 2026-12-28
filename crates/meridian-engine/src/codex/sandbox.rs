@@ -14,7 +14,7 @@ const SHOWN: &str = "0.180.0";
 /// Codex merges a profile of this name with ours, key by key. A saved thread names it, and then can't be resumed
 /// without it.
 const PROFILE: &str = "meridian";
-const READ_ONLY: &str = ":read-only";
+pub(super) const READ_ONLY: &str = ":read-only";
 
 /// Codex keeps these from being created in a writable root, by an empty directory in their place.
 const HELD: [&str; 4] = [".git", ".agents", ".codex", ".aws"];

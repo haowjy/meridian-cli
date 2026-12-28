@@ -22,6 +22,9 @@ person's TUI needs, which a CLI without one leaves alone.
 `http::run`, which turns each line into a request and back. The adapter still only reads and writes lines
 (`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
+**To end a CLI that runs, the host gives `Input::Close` and goes on until a step says `close_stdin`.** The adapter may have a
+last thing to say to it (`on_close`). It holds the end up for seconds at most, so `on_tick` has to come meanwhile.
+
 **What a launch may touch is `LaunchRequest::sandbox`** (`sandbox.rs`), and each CLI's module turns it into its settings and an
 `EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`), so that the report can't say more
 than the settings do. The host gives the facts it depends on: the version, and what `setup::read_user_setup` finds in the

@@ -473,6 +473,7 @@ pub struct EngineStep {
     pub events: Vec<HarnessEvent>,
     pub lines_to_write: Vec<String>,
     pub request_signal_interrupt: bool,
+    /// Of an engine that was given [`Input::Close`]: end the CLI now. It may come a moment later than that, and again.
     pub close_stdin: bool,
 }
 
@@ -480,6 +481,7 @@ pub struct EngineStep {
 pub struct Engine {
     pub core: EngineCore,
     adapter: Box<dyn CliAdapter>,
+    is_closing: bool,
 }
 
 impl Engine {
@@ -487,7 +489,11 @@ impl Engine {
         let can_join = adapter.capabilities().can_join_mid_execution;
         let mut core = EngineCore::new(can_join, cache_lifetime_secs);
         core.is_shared = adapter.is_shared();
-        Self { core, adapter }
+        Self {
+            core,
+            adapter,
+            is_closing: false,
+        }
     }
 
     pub fn input(&mut self, input: Input) -> EngineStep {
@@ -515,9 +521,10 @@ impl Engine {
                         self.adapter
                             .on_answer_permission(&id, allow, message.as_deref())
                     }
+                    Action::CloseStdin if self.is_closing => continue,
                     Action::CloseStdin => {
-                        out.close_stdin = true;
-                        continue;
+                        self.is_closing = true;
+                        self.adapter.on_close()
                     }
                 };
                 // Each step of the adapter's is a moment of its own, and a silent one tells the core nothing.
@@ -527,6 +534,7 @@ impl Engine {
             follows.append(&mut inputs);
             inputs = follows;
         }
+        out.close_stdin = self.is_closing && !self.adapter.holds_open();
     }
 
     pub fn stdout_line(&mut self, line: &str) -> EngineStep {

@@ -511,6 +511,14 @@ pub trait CliAdapter: Send {
     fn on_interrupt(&mut self) -> AdapterStep;
     /// Called every second or so, with a clock that only goes forward.
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep;
+    /// The host is about to end the CLI, and no message comes any more. What still has to be said to it goes out now, and its
+    /// stdin stays open for as long as the adapter `holds_open`. Never for a CLI that has ended by itself.
+    fn on_close(&mut self) -> AdapterStep {
+        AdapterStep::default()
+    }
+    fn holds_open(&self) -> bool {
+        false
+    }
     /// Only what the CLI's end tells: the core settles the rest.
     fn on_process_exit(&mut self, _code: Option<i32>, _signal: Option<i32>) -> AdapterStep {
         AdapterStep::default()

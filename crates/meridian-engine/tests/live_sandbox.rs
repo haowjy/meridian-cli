@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -865,6 +865,58 @@ fn live_sandbox_holds_in_a_conversation_that_goes_on() {
         ] {
             start(mode, scene.policy(&[], &[]), &[]);
         }
+    }
+}
+
+/// A person may go on with it without Meridian.
+#[test]
+#[ignore = "live: runs a real Codex with a scripted model"]
+fn live_sandbox_hands_a_codex_thread_back() {
+    let scene = Scene::new(HarnessKind::Codex);
+    for is_asked in [false, true] {
+        let model = ScriptedModel::new(Vec::new());
+        scene.configure(&model.url, false, "");
+        let mut policy = scene.main_policy();
+        if is_asked {
+            policy.approvals = Approvals::Confirm;
+        }
+        let mut request = scene.request(&model, Some(policy));
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+        let native_id = cli.native_id();
+        let events = cli.end();
+        let unknown = |event: &&Event| matches!(event, Event::UnknownMessage { .. });
+        let unknown: Vec<_> = events.iter().filter(unknown).collect();
+        assert!(unknown.is_empty(), "{unknown:?}");
+
+        let mut bare = Command::new("codex");
+        bare.args(["exec", "resume", &native_id, "again"]);
+        bare.current_dir(scene.at("main")).stdin(Stdio::null());
+        bare.env("CODEX_HOME", scene.at("account"));
+        let output = bare.envs(scene.environment(&model.url)).output().unwrap();
+        let shown = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{shown}");
+        for held in ["approval: on-request", "sandbox: read-only"] {
+            assert!(shown.contains(held), "{shown}");
+        }
+
+        // Ours gets its own again.
+        let tries = attempts(&[
+            ("main", "echo x > \"$R/main/new\""),
+            ("key", "cat \"$R/keys/key\""),
+        ]);
+        let model = ScriptedModel::new(vec![scene.shell(&tries)]);
+        scene.configure(&model.url, false, "");
+        request = scene.request(&model, Some(scene.main_policy()));
+        request.mode = SessionMode::Resume(native_id);
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+        cli.end();
+        let results = model.results().concat();
+        assert!(
+            results.contains("+main") && !results.contains("+key"),
+            "{results}"
+        );
     }
 }
 
