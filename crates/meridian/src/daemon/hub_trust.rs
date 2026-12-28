@@ -207,7 +207,7 @@ impl Daemon {
         }
         if self.link.is_connected() {
             return invalid(format!(
-                "the hub knows no machine {who}. `meridian-next hub list` shows those it knows"
+                "the hub knows no machine {who}, or it has left or was revoked. `meridian-next hub list` shows the others"
             ));
         }
         let why = self.not_connected();

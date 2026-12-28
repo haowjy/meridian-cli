@@ -558,6 +558,15 @@ impl Daemon {
                 (id, known)
             }
             HubFrame::Tombstone(it) if is_machine_id(&it.machine_id) => {
+                // Only of a trusted one does anybody here want to know. A hub names each that ever left, however many.
+                let trusted = self.hub_files().trusted().unwrap_or_default();
+                if !trusted.iter().any(|peer| peer.machine_id == it.machine_id) {
+                    match first {
+                        Some((_, known)) => known.remove(&it.machine_id),
+                        None => self.link.view.borrow_mut().known.remove(&it.machine_id),
+                    };
+                    return Ok(());
+                }
                 let (at, left) = (unix().saturating_sub(it.ago), it.left);
                 (it.machine_id, Known::Gone { at, left })
             }

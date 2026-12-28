@@ -803,6 +803,38 @@ fn nothing_connects_a_machine_that_is_leaving() {
     assert_eq!(late.came.try_iter().collect::<Vec<_>>(), ["leave"]);
 }
 
+/// A hub never forgets one that left, as it may come back.
+#[test]
+fn however_many_have_left_keep_nobody_out() {
+    let left = |id: String| {
+        HubFrame::Tombstone(Tombstone {
+            machine_id: id,
+            kind: Kind::Sandbox,
+            ago: 1,
+            left: true,
+        })
+    };
+    let peer = |id: &str, name: &str| {
+        let identity = Identity::sign(&SigningKey::generate(), id, Kind::Machine);
+        peer(identity, name)
+    };
+    let (gone, desk) = ("aaaaaaaaaaaa", "bbbbbbbbbbbb");
+    let mut frames = vec![
+        peer(gone, "gone"),
+        peer(desk, "desk"),
+        left(gone.to_owned()),
+    ];
+    frames.extend((0..3000).map(|it| left(format!("{it:012x}"))));
+    frames.push(HubFrame::PeersEnd);
+    let (url, token) = lying_hub(frames);
+    let home = machine("laptop");
+    home.join_with(&url, &token);
+    let list = home.hub(&["list"]);
+    let list = list["machines"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["machine_id"], desk);
+}
+
 /// Else `trust --all` trusts only some of them, and says that this was all.
 #[test]
 fn nobody_is_told_of_a_connection_before_all_machines_are_named() {

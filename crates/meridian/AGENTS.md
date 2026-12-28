@@ -158,6 +158,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a key because it
   left, never remove such an entry after a while, and don't look for signs of a copy: each guess has locked an original
   out. Only `hub revoke` ends a key, and only the hub's owner a quarantine, whoever leaves.
+- **A machine keeps what it hears of one that left or was revoked only if it trusts that one** (`Daemon::take_frame`).
+  Those entries grow for ever, and it ends a connection on which a hub names more machines than it will hold.
 - **Times cross the wire as how long until or since**, never as a time of day (`frame::until`, `frame::from_now`): two
   machines' clocks may differ by hours. Each side keeps them by its own clock.
 - **Why to close a connection counts in the middle of a frame too** (`Sender::work`), and one frame may take a minute.
