@@ -188,6 +188,8 @@ def transcript_path(native_store: Path, session_id: str) -> Path:
 def conversation_started_at(native_store: Path, session_id: str) -> float | None:
     """When the conversation's first step was written, or None when that can't be read."""
 
+    if not is_safe_id(session_id):
+        return None
     try:
         with transcript_path(native_store, session_id).open("rb") as handle:
             step = json.loads(handle.readline())

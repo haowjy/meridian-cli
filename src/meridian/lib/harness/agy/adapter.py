@@ -38,6 +38,7 @@ from meridian.lib.harness.agy.state import (
     PROJECT_ENV,
     RUNNER_ENV,
     format_adopt_handle,
+    is_safe_id,
     native_store,
     process_dir,
     read_json,
@@ -87,13 +88,19 @@ def bind_agy_spec(
     agent_file_text: str | None = None
     agent_instructions = ""
     if custom_agent and spec.agent_name:
-        agent_file = child_cwd / ".agy" / "agents" / f"{spec.agent_name}.md"
-        if agent_file.is_file():
+        agent_file = (
+            child_cwd / ".agy" / "agents" / f"{spec.agent_name}.md"
+            if is_safe_id(spec.agent_name)
+            else None
+        )
+        if agent_file is not None and agent_file.is_file():
             agent_file_text = agent_file.read_text(encoding="utf-8")
             if not spec.interactive and _read_by_conversation(agent_file, spec.continue_session_id):
                 agent_instructions = agent_file_text
         elif not spec.continue_session_id:
             if spec.interactive:
+                if agent_file is None:
+                    raise ValueError(f"invalid agent name {spec.agent_name!r}")
                 raise ValueError(
                     f"{agent_file} is missing; run `meridian mars sync` or set custom_agent = false"
                 )

@@ -350,7 +350,11 @@ def read_json(path: Path) -> dict[str, Any] | None:
 def _is_safe_id(value: str) -> bool:
     """Conversation IDs become file names; reject anything that could leave the directory."""
 
-    return bool(value) and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None and value != ".."
+    return (
+        bool(value)
+        and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
+        and value not in {".", ".."}
+    )
 
 
 def is_safe_id(value: object) -> bool:
