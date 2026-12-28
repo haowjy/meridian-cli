@@ -5,6 +5,10 @@
 
 #![cfg(unix)]
 
+#[path = "support/live_cli.rs"]
+mod live_cli;
+
+use live_cli::LiveCli;
 use meridian_engine::adapter::{HarnessKind, StreamState, attach_to_tui, tui_server_port};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
@@ -13,13 +17,12 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
 use std::net::{Shutdown, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket, client};
 
@@ -28,8 +31,7 @@ const SECRET: &str = "only-for-this-test";
 
 /// Codex's server and a TUI on it.
 struct Person {
-    account: TempDir,
-    work: TempDir,
+    live: LiveCli,
     server: RunningCli,
     port: u16,
     tmux: String,
@@ -37,29 +39,22 @@ struct Person {
 
 impl Person {
     fn new() -> Self {
-        let [account, work] = [(); 2].map(|()| tempfile::tempdir().unwrap());
-        let own = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-        let own = own.unwrap_or_else(|| std::env::home_dir().unwrap().join(".codex"));
-        // A link, so that a renewed sign-in reaches the person's own account.
-        let sign_in = account.path().join("auth.json");
-        std::os::unix::fs::symlink(own.join("auth.json"), sign_in).unwrap();
-        let directory = work.path().canonicalize().unwrap();
+        let live = LiveCli::new("codex");
+        let (_, account) = live.account.clone().unwrap();
+        let directory = live.work().canonicalize().unwrap();
         let config = format!(
             "model = \"gpt-5.6-luna\"\nmodel_reasoning_effort = \"low\"\n\
              approval_policy = \"on-request\"\napprovals_reviewer = \"user\"\n\
              sandbox_mode = \"workspace-write\"\ncheck_for_update_on_startup = false\n\
              [projects.{directory:?}]\ntrust_level = \"trusted\"\n"
         );
-        fs::write(account.path().join("config.toml"), config).unwrap();
-        fs::create_dir(account.path().join("rules")).unwrap();
+        fs::write(account.join("config.toml"), config).unwrap();
+        fs::create_dir(account.join("rules")).unwrap();
         let rule = "prefix_rule(pattern=[\"touch\"], decision=\"prompt\")\n";
-        fs::write(account.path().join("rules/default.rules"), rule).unwrap();
-        let token = account.path().join("token");
+        fs::write(account.join("rules/default.rules"), rule).unwrap();
+        let token = account.join("token");
         fs::write(&token, SECRET).unwrap();
 
-        let mut env: Vec<_> = std::env::vars_os().collect();
-        env.retain(|(name, _)| name != "CODEX_HOME");
-        env.push(("CODEX_HOME".into(), account.path().into()));
         let mut args = ["app-server", "--listen", "ws://127.0.0.1:0"]
             .map(Into::into)
             .to_vec();
@@ -67,11 +62,11 @@ impl Person {
         args.push(token.into());
         let (server, stdio) = start_cli(AttemptSpec {
             attempt_id: format!("live-{}", std::process::id()),
-            record_path: account.path().join("record"),
+            record_path: live.record(),
             program: "codex".into(),
             args,
             cwd: Some(directory.clone()),
-            env,
+            env: live.environment(),
             mode: LaunchMode::Contained,
             stdin_piped: false,
             stdout_piped: false,
@@ -92,8 +87,7 @@ impl Person {
         let port = port.recv_timeout(Duration::from_secs(30)).unwrap();
         let person = Self {
             tmux: format!("meridian-live-{}", std::process::id()),
-            account,
-            work,
+            live,
             server,
             port,
         };
@@ -106,7 +100,7 @@ impl Person {
             .arg(directory)
             .arg(tui);
         command
-            .env("CODEX_HOME", person.account.path())
+            .env("CODEX_HOME", account)
             .env("LIVE_SECRET", SECRET);
         assert!(command.status().unwrap().success());
         person
@@ -567,7 +561,7 @@ fn live_codex_is_driven_beside_a_person() {
     person.presses("y");
     assert_eq!(ours.until(from, closed), "withdrawn");
     ours.until(from, ending).unwrap();
-    assert!(person.work.path().join("one").exists());
+    assert!(person.live.work().join("one").exists());
     ours.save("lost-with-an-approval.txt");
 
     // One that is given while nobody listens, and one that we refuse.
@@ -594,7 +588,7 @@ fn live_codex_is_driven_beside_a_person() {
     ours.input(Input::Answer { id, allow, message });
     assert_eq!(ours.until(from, closed), "answered");
     ours.until(from, ending).unwrap();
-    assert!(!person.work.path().join("three").exists());
+    assert!(!person.live.work().join("three").exists());
 
     // Our own execution can be interrupted.
     let from = ours.events.len();
