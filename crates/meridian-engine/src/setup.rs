@@ -1,6 +1,6 @@
 //! What the user's own files say of a launch: whether they trust the directory, and what their settings open.
 
-use crate::adapter::harness;
+use crate::adapter::{for_cli, harness};
 use crate::contract::LaunchRequest;
 use crate::sandbox::UserSetup;
 use std::io;
@@ -12,6 +12,7 @@ use std::path::PathBuf;
 ///
 /// An error where a file is there and can't be read: then the CLI may take it otherwise.
 pub fn read_user_setup(request: &LaunchRequest) -> io::Result<UserSetup> {
+    let request = for_cli(request);
     let no_home = || io::Error::other("the user's home directory isn't known");
     let home = std::env::home_dir().ok_or_else(no_home)?;
     let variable = |name: &str| {
@@ -23,7 +24,7 @@ pub fn read_user_setup(request: &LaunchRequest) -> io::Result<UserSetup> {
     };
     let harness = harness(request.kind);
     let mut texts = Vec::new();
-    let files = harness.setup_files(request, &home, &variable);
+    let files = harness.setup_files(&request, &home, &variable);
     for file in &files {
         texts.push(match std::fs::read_to_string(file) {
             Ok(text) => text,
@@ -34,7 +35,7 @@ pub fn read_user_setup(request: &LaunchRequest) -> io::Result<UserSetup> {
             }
         });
     }
-    harness.read_setup(request, &texts).map_err(|why| {
+    harness.read_setup(&request, &texts).map_err(|why| {
         let shown: Vec<_> = files.iter().map(|it| it.display().to_string()).collect();
         let why = format!("{why}, in one of {}", shown.join(", "));
         io::Error::new(io::ErrorKind::InvalidData, why)

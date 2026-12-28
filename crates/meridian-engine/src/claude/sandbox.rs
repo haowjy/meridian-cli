@@ -261,16 +261,14 @@ pub(super) fn setup_files(
 }
 
 pub(super) fn read_setup(request: &LaunchRequest, files: &[String]) -> Result<UserSetup, String> {
-    let mut parsed = Vec::new();
-    for file in files {
-        parsed.push(match file.trim() {
-            "" => Value::Null,
-            text => serde_json::from_str(text)
-                .map_err(|error| format!("the JSON can't be read: {error}"))?,
-        });
-    }
-    let mut parsed = parsed.into_iter();
-    let state = parsed.next().unwrap_or_default();
+    let parse = |text: &str| match text.trim() {
+        "" => Ok(Value::Null),
+        text => {
+            serde_json::from_str(text).map_err(|error| format!("the JSON can't be read: {error}"))
+        }
+    };
+    let mut files = files.iter();
+    let state = files.next().map_or(Ok(Value::Null), |it| parse(it))?;
     let mut project = request.cwd.display().to_string();
     if request.system == System::Windows {
         project = project.replace('\\', "/");
@@ -286,8 +284,10 @@ pub(super) fn read_setup(request: &LaunchRequest, files: &[String]) -> Result<Us
         "the project's",
         "the project's local",
     ];
+    // Untrusted project settings aren't loaded (`--setting-sources user`), so don't fail on their JSON.
     let known = if is_project_trusted { names.len() } else { 2 };
-    for (name, settings) in names.into_iter().zip(parsed).take(known) {
+    for (name, text) in names.into_iter().zip(files).take(known) {
+        let settings = parse(text)?;
         for (axis, key) in reopens(&settings) {
             let why = format!("`{key}` in {name} Claude settings");
             setup.reopened.entry(axis).or_insert(why);

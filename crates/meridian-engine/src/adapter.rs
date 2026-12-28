@@ -67,7 +67,7 @@ pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 }
 
 /// With directories that every CLI takes, whatever a host made them of.
-fn for_cli(request: &LaunchRequest) -> LaunchRequest {
+pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     let mut sandbox = request.sandbox.clone();
     if let Some(policy) = &mut sandbox {
         let roots = policy.extra_roots.iter_mut().map(|it| &mut it.real_path);
