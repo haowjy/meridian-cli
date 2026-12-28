@@ -106,7 +106,9 @@ impl Daemon {
         let answered = match readable(asked) {
             Ok(hello) => {
                 let via = Via::Machine { trusted, kind };
-                self.clone().serve_client(&mut connection, hello, via).await
+                self.clone()
+                    .serve_client(&mut connection, hello, via, None)
+                    .await
             }
             Err(error) => connection.send(&refusal(&error)).await,
         };

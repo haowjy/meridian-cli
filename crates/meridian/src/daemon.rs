@@ -36,6 +36,7 @@ use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
+use forward::Route;
 use index::{Found, Index};
 use link::Link;
 use live::Others;
@@ -300,8 +301,15 @@ impl Daemon {
                 _ => {
                     let mut hello = *hello;
                     match self.addressee(&mut hello) {
-                        Ok(None) => self.serve_client(&mut connection, hello, Via::Local).await,
-                        Ok(Some(other)) => self.forward(connection, hello, &other).await,
+                        Ok(Route::Here) => {
+                            self.serve_client(&mut connection, hello, Via::Local, None)
+                                .await
+                        }
+                        Ok(Route::StartOn(machine)) => {
+                            self.serve_client(&mut connection, hello, Via::Local, Some(machine))
+                                .await
+                        }
+                        Ok(Route::Ask(other)) => self.forward(connection, hello, &other).await,
                         Err(error) => connection.send(&refusal(&error)).await,
                     }
                 }

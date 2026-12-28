@@ -518,7 +518,6 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
         agent,
         work,
         description,
-        machine: None,
         cwd_there,
     };
     Ok(Action::Spawn {

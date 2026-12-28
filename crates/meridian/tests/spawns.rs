@@ -596,7 +596,6 @@ fn a_repeated_request_does_nothing_more() {
             agent: None,
             work: None,
             description: None,
-            machine: None,
             cwd_there: None,
         })
     };

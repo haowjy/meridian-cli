@@ -3,7 +3,7 @@
 
 use crate::limits::{Caller, refused};
 use crate::wire::{
-    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope,
+    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope, refusal,
 };
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
@@ -307,6 +307,19 @@ pub fn describe(name: Option<&str>) -> Option<OperationSchemas> {
 }
 
 impl OperationSpec {
+    /// The connection with whoever was to do it was lost, and doing it twice would be something else.
+    pub fn unknown_outcome(&self, handle: Option<&str>) -> io::Error {
+        let what = self.cli_command.unwrap_or("this");
+        let mut message = format!(
+            "the connection was lost before the answer came, so it isn't known whether `{what}` was done. It isn't sent \
+             again."
+        );
+        if let Some(handle) = handle {
+            message += &format!(" To see how it stands: meridian-next spawn show {handle}");
+        }
+        refusal(message, Some("outcome_unknown".to_owned()))
+    }
+
     const fn by(self, caller_policy: CallerPolicy) -> Self {
         Self {
             caller_policy,

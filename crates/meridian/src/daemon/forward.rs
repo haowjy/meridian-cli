@@ -49,7 +49,20 @@ pub fn with_names(text: &str, machine: &str) -> String {
     named
 }
 
-/// Who is to answer, when that isn't this daemon.
+/// What another machine has said, as its words are given here.
+pub fn answered(name: &str, message: &str) -> String {
+    format!("{name} answers: {}", with_names(message, name))
+}
+
+/// Who is to see to a request.
+pub enum Route {
+    Here,
+    /// This machine, which has a new spawn run on the one with this ID.
+    StartOn(String),
+    Ask(Addressee),
+}
+
+/// Another machine that is to answer.
 pub struct Addressee {
     machine: TrustedPeer,
     /// The thread here of a spawn that this machine started there. The caller's rights over it are looked at here, and
@@ -69,18 +82,17 @@ impl Daemon {
         peer.map(Some).ok_or_else(|| not_trusted(who))
     }
 
-    /// The other machine that a request is for, if it is for one. What names it is taken out of the request.
+    /// Where a request goes. What names a machine is taken out of it.
     ///
     /// **A spawn that was started from here has one name here.** What the machine that runs it calls it, `desk/p7`, means
     /// the thread here from this point on. That machine is asked only for what it alone knows or can do.
-    pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Option<Addressee>> {
+    pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Route> {
         if let Some(machine) = self.named_machine(hello)? {
             let id = &machine.machine_id;
-            if let ClientRequest::Spawn(request) = &mut hello.request
+            if let ClientRequest::Spawn(request) = &hello.request
                 && request.resume.is_none()
             {
-                request.machine = Some(id.clone());
-                return Ok(None);
+                return Ok(Route::StartOn(id.clone()));
             }
             let own = match hello.request.target_mut() {
                 Some(target) => self.index.resolve_handle(&format!("{id}/{target}"))?,
@@ -88,22 +100,21 @@ impl Daemon {
             };
             let (Some(own), Some(target)) = (own, hello.request.target_mut()) else {
                 let spawn = None;
-                return Ok(Some(Addressee { machine, spawn }));
+                return Ok(Route::Ask(Addressee { machine, spawn }));
             };
             *target = own;
         } else if let ClientRequest::Spawn(request) = &mut hello.request {
-            request.machine = None;
             // `--machine` with the name of this one.
             if let Some(directory) = request.cwd_there.take() {
                 request.cwd = directory.into();
             }
         }
         if !goes_to_runner(&hello.request) {
-            return Ok(None);
+            return Ok(Route::Here);
         }
         let handle = hello.request.target_mut().cloned().unwrap_or_default();
         let Some((id, there)) = self.runs_there(&handle) else {
-            return Ok(None);
+            return Ok(Route::Here);
         };
         let name = self.machine_name(&id);
         let trusted = self.hub_files().trusted()?;
@@ -113,7 +124,7 @@ impl Daemon {
             return Err(invalid(format!("{handle} hasn't started on {name} yet")));
         }
         let spawn = Some(self.thread(&handle)?);
-        Ok(Some(Addressee { machine, spawn }))
+        Ok(Route::Ask(Addressee { machine, spawn }))
     }
 
     fn named_machine(&self, hello: &mut ClientHello) -> io::Result<Option<TrustedPeer>> {
@@ -145,16 +156,21 @@ impl Daemon {
         Ok(peer)
     }
 
-    /// Have another machine answer, for as long as both it and the client are there. When it is cut off, the client
-    /// is too: only the client knows whether it may ask again.
+    /// Have another machine answer, for as long as both it and the client are there. When it is cut off, the client is
+    /// too if it may ask again, and else is told.
     pub async fn forward(
         self: &Rc<Self>,
         mut connection: Connection<ServerStream>,
-        hello: ClientHello,
+        mut hello: ClientHello,
         to: &Addressee,
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        // As the client can name it.
+        let target = hello.request.target_mut().map(|it| match spawn {
+            Some(_) => it.clone(),
+            None => format!("{}/{it}", machine.name),
+        });
         // Whoever leaves before anything is sent has asked for nothing.
         let sent = tokio::select! {
             sent = self.pass_on(hello, to) => sent,
@@ -173,7 +189,7 @@ impl Daemon {
             let response = match answer {
                 Ok(Some(mut response)) => {
                     if let Some(spawn) = spawn {
-                        self.say_of(spawn, &mut response)?;
+                        self.say_of(&machine.name, spawn, &mut response)?;
                     }
                     let from = spawn.is_none().then_some(machine);
                     self.name_threads(&mut response, from);
@@ -190,17 +206,8 @@ impl Daemon {
                         Some("unreadable_answer".to_owned()),
                     ))
                 }
-                // The client doesn't know that it was sent on, and would ask again.
-                Ok(None) | Err(_) if spawn.is_some() && !operation.idempotent => {
-                    let name = &machine.name;
-                    let message = format!(
-                        "the connection with {name} was lost before it answered, so it isn't known whether this was \
-                         done. It isn't sent again"
-                    );
-                    refusal(&crate::wire::refusal(
-                        message,
-                        Some("outcome_unknown".to_owned()),
-                    ))
+                Ok(None) | Err(_) if !operation.idempotent => {
+                    refusal(&operation.unknown_outcome(target.as_deref()))
                 }
                 // The end of the answers, or a cut.
                 Ok(None) => {
@@ -236,7 +243,7 @@ impl Daemon {
                 format!("`{what}` can't be asked of another machine yet. Run it on {name}"),
             ));
         }
-        let mut asked = self.asked(&mut hello, Via::Local).await?;
+        let mut asked = self.asked(&mut hello, Via::Local, None).await?;
         if let Some(handle) = asked.target.as_mut().filter(|_| spawn.is_none()) {
             *handle = format!("{name}/{handle}");
         }
@@ -287,7 +294,12 @@ impl Daemon {
     }
 
     /// An answer about a spawn there, as one about its thread here.
-    fn say_of(&self, spawn: &Shared, response: &mut ClientResponse) -> io::Result<()> {
+    fn say_of(
+        &self,
+        machine: &str,
+        spawn: &Shared,
+        response: &mut ClientResponse,
+    ) -> io::Result<()> {
         match response {
             ClientResponse::Thread(state) => {
                 spawn.borrow_mut().said = Some((now_ms(), state.clone()));
@@ -299,16 +311,7 @@ impl Daemon {
                 let open = spawn.state.assignments.last();
                 accepted.assignment = open.map_or(String::new(), |it| it.id.clone());
             }
-            ClientResponse::Error { message, .. } => {
-                let machine = spawn
-                    .borrow()
-                    .state
-                    .process
-                    .remote()
-                    .map(|it| it.asked.machine.clone());
-                let name = self.machine_name(&machine.unwrap_or_default());
-                *message = format!("{name} answers: {}", with_names(message, &name));
-            }
+            ClientResponse::Error { message, .. } => *message = answered(machine, message),
             _ => {}
         }
         Ok(())
@@ -386,9 +389,7 @@ impl Daemon {
                     thread.machine = Some(name.clone());
                 }
             }
-            ClientResponse::Error { message, .. } => {
-                *message = format!("{name} answers: {}", with_names(message, name));
-            }
+            ClientResponse::Error { message, .. } => *message = answered(name, message),
             _ => {}
         }
     }

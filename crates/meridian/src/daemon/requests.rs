@@ -52,6 +52,8 @@ pub struct Asked {
     /// What is asked for, and of which thread.
     pub operation: &'static OperationSpec,
     pub target: Option<String>,
+    /// The ID of the other machine that is to run the new spawn.
+    pub runs_on: Option<String>,
     forced: bool,
     key: Option<String>,
     input_hash: String,
@@ -104,7 +106,7 @@ pub struct Prepared {
 }
 
 /// Of the request without its environment, which may be secret and may differ when it is repeated.
-fn input_hash(request: &ClientRequest) -> io::Result<String> {
+fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<String> {
     // Its key is random and only ever means one input. Either machine may have another build by the time that it is asked
     // for again, which could write the same input in another way.
     if let ClientRequest::RemoteStart(_) = request {
@@ -114,7 +116,7 @@ fn input_hash(request: &ClientRequest) -> io::Result<String> {
     if let Some(fields) = request.as_object_mut() {
         fields.remove("env");
     }
-    Ok(hash(request.to_string()))
+    Ok(hash(format!("{}{request}", runs_on.unwrap_or_default())))
 }
 
 pub fn invalid(problem: impl Into<String>) -> io::Error {
@@ -123,11 +125,16 @@ pub fn invalid(problem: impl Into<String>) -> io::Error {
 
 impl Daemon {
     /// Who asks for what. The request comes to name a thread by its handle, whatever Python Meridian called it.
-    pub async fn asked(&self, hello: &mut ClientHello, via: Via) -> io::Result<Asked> {
+    pub async fn asked(
+        &self,
+        hello: &mut ClientHello,
+        via: Via,
+        runs_on: Option<String>,
+    ) -> io::Result<Asked> {
         self.learn_conversation(&hello.origin).await?;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
-        let input_hash = input_hash(&hello.request)?;
+        let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         let target = hello.request.target_mut().map(|target| {
             if let Some(handle) = self.index.resolve_handle(target)? {
                 *target = handle;
@@ -140,6 +147,7 @@ impl Daemon {
             caller,
             operation,
             target: target.transpose()?,
+            runs_on,
             forced: hello.request.is_forced(),
             key: hello.key.clone(),
             input_hash,
@@ -152,8 +160,9 @@ impl Daemon {
         connection: &mut Connection<S>,
         mut hello: ClientHello,
         via: Via,
+        runs_on: Option<String>,
     ) -> io::Result<()> {
-        let mut asked = match self.asked(&mut hello, via).await {
+        let mut asked = match self.asked(&mut hello, via, runs_on).await {
             Ok(asked) => asked,
             Err(error) => return connection.send(&refusal(&error)).await,
         };
@@ -314,7 +323,7 @@ impl Daemon {
                 let project = project.with_variables(&asked.caller, &request.env)?;
                 return self.complete(asked, launch, &project).await;
             }
-            Some(ClientResponse::Accepted(accepted)) if is_for_another_machine(&request) => {
+            Some(ClientResponse::Accepted(accepted)) if asked.runs_on.is_some() => {
                 return self.first_answer(accepted).await;
             }
             Some(answer) => return Ok(answer),
@@ -351,13 +360,13 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
-            ClientRequest::Spawn(request) if request.machine.is_some() => {
-                let accepted = self.begin_there(asked, request)?;
-                self.first_answer(accepted).await
-            }
-            ClientRequest::Spawn(request) => match request.resume.clone() {
-                None => self.new_spawn(asked, request).await,
-                Some(handle) => {
+            ClientRequest::Spawn(request) => match (request.resume.clone(), &asked.runs_on) {
+                (None, None) => self.new_spawn(asked, request).await,
+                (None, Some(machine)) => {
+                    let accepted = self.begin_there(asked, machine, request)?;
+                    self.first_answer(accepted).await
+                }
+                (Some(handle), _) => {
                     let delivery = Delivery {
                         text: request.prompt,
                         may_join: true,
@@ -1549,8 +1558,4 @@ pub fn goes_to_runner(request: &ClientRequest) -> bool {
             | ClientRequest::Done { .. }
             | ClientRequest::Message { .. }
     )
-}
-
-fn is_for_another_machine(request: &ClientRequest) -> bool {
-    matches!(request, ClientRequest::Spawn(request) if request.machine.is_some())
 }

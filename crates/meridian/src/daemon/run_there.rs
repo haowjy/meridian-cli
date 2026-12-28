@@ -3,7 +3,7 @@
 //! and `specs/remote_spawn.qnt` is the model of both.
 
 use super::courier::{Turns, until};
-use super::forward::{not_trusted, with_names};
+use super::forward::{answered, not_trusted, with_names};
 use super::place::place_of;
 use super::requests::{Asked, invalid};
 use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, There};
@@ -102,13 +102,12 @@ impl Daemon {
     pub fn begin_there(
         self: &Rc<Self>,
         asked: &Asked,
+        machine: &str,
         mut request: SpawnRequest,
     ) -> io::Result<Accepted> {
         self.takes_new_work()?;
-        let machine = request.machine.take();
-        let machine = machine.ok_or_else(|| invalid("name a machine"))?;
-        if self.trusts(&machine).is_none() {
-            return Err(not_trusted(&machine));
+        if self.trusts(machine).is_none() {
+            return Err(not_trusted(machine));
         }
         let caller = &asked.caller;
         let is_owner = caller.is_owner();
@@ -132,7 +131,7 @@ impl Daemon {
             (Some(_), _) => (None, None),
             (None, Some(root)) if project.shared => (Some(project.id.clone()), Some(root)),
             (None, _) => {
-                let name = self.machine_name(&machine);
+                let name = self.machine_name(machine);
                 return Err(invalid(format!(
                     "{name} can't tell which project this is. Give it a `project.id` in its meridian.toml, the same on \
                      both machines, or name a directory on {name} with --cwd and an absolute path"
@@ -182,7 +181,7 @@ impl Daemon {
             warnings: Vec::new(),
         };
         let there = There {
-            machine,
+            machine: machine.to_owned(),
             key: random_id()?,
             who: caller.who.clone(),
             limits,
@@ -408,7 +407,7 @@ impl Daemon {
             }
             (Due::Start, ClientResponse::Error { message, code }) => {
                 let why = match sent.get() {
-                    true => format!("{name} answers: {}", with_names(&message, &name)),
+                    true => answered(&name, &message),
                     false => message,
                 };
                 end_unstarted(&mut thread, why, code)?;
@@ -592,18 +591,14 @@ impl Daemon {
             None => thread.said.clone().map(|(at, it)| (Some(at), it)),
         };
         let mut said_ms = None;
-        if let Some((at, there)) = said {
+        if let Some((at, mut there)) = said {
             said_ms = at;
-            let mut there = ClientResponse::Thread(there);
             for it in there.names_mut() {
                 let is_whole = it.split_once('/').is_some_and(|(id, _)| is_machine_id(id));
                 if !is_whole {
                     *it = format!("{id}/{it}");
                 }
             }
-            let ClientResponse::Thread(there) = there else {
-                unreachable!("it was made one just now");
-            };
             let own = std::mem::replace(state, *there);
             // It is over here once its report is, whatever that machine has said when somebody looked.
             let is_early = !is_over && state.status.is_over();

@@ -117,19 +117,13 @@ impl Client {
     }
 
     fn unknown_outcome(&self, request: &mut ClientRequest) -> io::Error {
-        let what = lookup(request.wire_op()).and_then(|it| it.cli_command);
-        let mut message = format!(
-            "the connection was lost before the answer came, so it isn't known whether `{}` was done. It isn't sent \
-             again.",
-            what.unwrap_or("this")
-        );
-        if let Some(handle) = request.target_mut() {
+        let operation = lookup(request.wire_op()).expect("every request has a row");
+        let handle = request.target_mut().map(|handle| {
             let machine = self.machine.as_ref().filter(|_| !handle.contains('/'));
             let machine = machine.map_or(String::new(), |it| format!("{it}/"));
-            message +=
-                &format!(" To see how it stands: meridian-next spawn show {machine}{handle}");
-        }
-        refusal(message, Some("outcome_unknown".to_owned()))
+            format!("{machine}{handle}")
+        });
+        operation.unknown_outcome(handle.as_deref())
     }
 
     /// Send one request, starting the daemon if need be.

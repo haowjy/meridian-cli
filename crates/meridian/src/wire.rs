@@ -600,10 +600,7 @@ pub struct SpawnRequest {
     pub work: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
-    /// The ID of another machine to run it on, which the daemon puts here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub machine: Option<String>,
-    /// A directory on that machine. Without it, the one that is to the project there what `cwd` is to it here.
+    /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project there what `cwd` is to it here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_there: Option<String>,
 }
@@ -738,22 +735,7 @@ impl ClientResponse {
     pub fn names_mut(&mut self) -> Vec<&mut String> {
         match self {
             Self::Accepted(accepted) => vec![&mut accepted.handle],
-            Self::Thread(thread) | Self::Waited { thread, .. } => {
-                let one = [
-                    &mut thread.parent,
-                    &mut thread.moved_to,
-                    &mut thread.forked_from,
-                ];
-                let last = thread.last_message.as_mut().map(|it| &mut it.from);
-                let there = thread.runs_on.as_mut().and_then(|it| it.handle.as_mut());
-                std::iter::once(&mut thread.handle)
-                    .chain(one.into_iter().flatten())
-                    .chain(last)
-                    .chain(there)
-                    .chain(&mut thread.waiting_for)
-                    .chain(&mut thread.conflicted_with)
-                    .collect()
-            }
+            Self::Thread(thread) | Self::Waited { thread, .. } => thread.names_mut().collect(),
             Self::Threads(list) => {
                 let threads = list.threads.iter_mut();
                 threads.flat_map(ThreadSummary::names_mut).collect()
@@ -860,6 +842,21 @@ pub struct ThreadState {
     /// Of a spawn that was started from here on another machine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<RunsOn>,
+}
+
+impl ThreadState {
+    /// See [`ClientResponse::names_mut`].
+    pub fn names_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];
+        let last = self.last_message.as_mut().map(|it| &mut it.from);
+        let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
+        std::iter::once(&mut self.handle)
+            .chain(one.into_iter().flatten())
+            .chain(last)
+            .chain(there)
+            .chain(&mut self.waiting_for)
+            .chain(&mut self.conflicted_with)
+    }
 }
 
 /// Where such a spawn runs, and how much of what is said of it is news.
