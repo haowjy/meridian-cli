@@ -7,8 +7,9 @@ use crate::plain::plain;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ClientRequest, ClientResponse, HeldBack, HeldBecause, LastMessage, Printed,
-    RunsOn, SpawnRequest, SpawnView, Status, ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ClientRequest, ClientResponse, Continued, ForkOf, HeldBack, HeldBecause,
+    LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest, SpawnView, Status, Task,
+    ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -18,11 +19,16 @@ use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
 pub const USAGE: &str = "\
-  meridian-next spawn --agent <name> | --harness <name> --prompt <text> [options]
+  meridian-next spawn --agent <name> | --harness <name> | --fork [<handle>] --prompt <text> [options]
       Run an agent and print its report.
       --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
                                    harness. --harness and --model overrule the last two
       --harness <name>             claude, codex, agy, pi or opencode
+      --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
+                                   that was said there, and the original goes on undisturbed. It runs just as that
+                                   does, so it takes no other agent, harness, model, instructions, directory or --arg.
+                                   With most harnesses it reads the conversation from the prompt cache; where it
+                                   can't, a warning says so. An agent forks itself and its own spawns
       --prompt-file <path>         read the prompt from a file, or from stdin with -
       --system-prompt-file <path>  give the agent these instructions
       --model <name>               which of the harness's models
@@ -156,6 +162,9 @@ const WITH_VALUE: &[&str] = &[
     "--work",
 ];
 
+/// The same, unless another option follows. `--name=value` works for both.
+const MAY_HAVE_VALUE: &[&str] = &["--fork"];
+
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
     args.flag("--help") || args.has_short_help()
@@ -184,7 +193,7 @@ pub struct Args {
 
 impl Args {
     pub fn new(args: Vec<String>) -> Self {
-        let mut left = args.into_iter();
+        let mut left = args.into_iter().peekable();
         let mut args = Vec::new();
         while let Some(arg) = left.next() {
             if arg == "--" {
@@ -197,9 +206,12 @@ impl Args {
                     value: Some(value.to_owned()),
                 },
                 None => Arg::Option {
-                    value: match WITH_VALUE.contains(&arg.as_str()) {
-                        true => left.next(),
-                        false => None,
+                    value: match arg.as_str() {
+                        name if WITH_VALUE.contains(&name) => left.next(),
+                        name if MAY_HAVE_VALUE.contains(&name) => {
+                            left.next_if(|it| !it.starts_with('-'))
+                        }
+                        _ => None,
                     },
                     name: arg,
                 },
@@ -237,6 +249,21 @@ impl Args {
         let taken = self.take(name);
         let value = taken.map(|value| value.ok_or_else(|| format!("{name} needs a value")));
         value.transpose()
+    }
+
+    /// Of one that means something without a value too.
+    fn optional_value(&mut self, name: &str) -> Option<Option<String>> {
+        debug_assert!(MAY_HAVE_VALUE.contains(&name), "{name}");
+        self.take(name)
+    }
+
+    /// Whichever of these is there.
+    fn any_of(&self, names: &[&'static str]) -> Option<&'static str> {
+        let is_there = |wanted: &&&str| {
+            let mut args = self.args.iter();
+            args.any(|arg| matches!(arg, Arg::Option { name, .. } if name == **wanted))
+        };
+        names.iter().find(is_there).copied()
     }
 
     /// Of one that may be there more than once.
@@ -471,7 +498,12 @@ impl Command {
                 background,
             } => {
                 // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
-                if client.origin.from_mcp && request.program.is_some() {
+                let program = match &request.from {
+                    SpawnFrom::New(new) => new.program.as_ref(),
+                    SpawnFrom::Continued(continued) => continued.program.as_ref(),
+                    SpawnFrom::Fork(_) => None,
+                };
+                if client.origin.from_mcp && program.is_some() {
                     return Err(io::Error::other("--program is not allowed over MCP"));
                 }
                 return spawn(client, *request, background, json).await;
@@ -609,8 +641,41 @@ pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
     }
 }
 
+/// What a fork has from its parent, for good: it would miss the parent's prompt cache with anything else.
+const FIXED_IN_A_FORK: &[&str] = &[
+    "--agent",
+    "--harness",
+    "--model",
+    "--program",
+    "--arg",
+    "--cwd",
+    "--system-prompt-file",
+];
+
 /// `is_elsewhere` when it is to run on another machine.
 fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Result<Action, String> {
+    let fork = args.optional_value("--fork");
+    if fork.is_some() {
+        if is_elsewhere {
+            return Err(
+                "--fork can't take --machine: the conversation is here. `spawn --machine` without --fork starts a new \
+                 agent there"
+                    .to_owned(),
+            );
+        }
+        if args.any_of(&["--continue"]).is_some() {
+            return Err(
+                "give --fork, for a copy beside the original, or --continue, to go on with that itself"
+                    .to_owned(),
+            );
+        }
+        if let Some(fixed) = args.any_of(FIXED_IN_A_FORK) {
+            return Err(format!(
+                "--fork can't take {fixed}: a fork runs just as its parent does. `spawn {fixed}` without --fork starts \
+                 a new agent"
+            ));
+        }
+    }
     let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
@@ -654,23 +719,36 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
         (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
     };
     let [] = args.positional("only options")?;
-    if harness.is_none() && agent.is_none() && resume.is_none() {
-        return Err("--agent or --harness is required".to_owned());
-    }
+    let from = match (fork, resume) {
+        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ForkOf::Caller, ForkOf::Thread)),
+        (None, Some(handle)) => SpawnFrom::Continued(Continued {
+            handle,
+            program,
+            args: passed,
+            model,
+        }),
+        (None, None) if harness.is_none() && agent.is_none() => {
+            return Err("--agent, --harness or --fork is required".to_owned());
+        }
+        (None, None) => SpawnFrom::New(NewSpawn {
+            harness,
+            program,
+            args: passed,
+            model,
+            system_prompt,
+            cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+            agent,
+            cwd_there,
+        }),
+    };
     let request = SpawnRequest {
-        prompt,
-        resume,
-        harness,
-        program,
-        args: passed,
-        model,
-        system_prompt,
-        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+        task: Task {
+            prompt,
+            work,
+            description,
+        },
+        from,
         env: environment(),
-        agent,
-        work,
-        description,
-        cwd_there,
     };
     Ok(Action::Spawn {
         request: Box::new(request),

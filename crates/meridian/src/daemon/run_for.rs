@@ -23,7 +23,7 @@
 use super::courier::{Turns, until};
 use super::place::directory_at;
 use super::remote::Via;
-use super::requests::{Asked, Prepared, invalid};
+use super::requests::{Asked, Prepared, Source, invalid};
 use super::state::{Fact, ReportTo};
 use super::{Daemon, Shared};
 use crate::limits::{
@@ -33,7 +33,7 @@ use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
     Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NOT_NOW, RemoteScope, RemoteStart,
-    SpawnRequest, refused_as,
+    refused_as,
 };
 use meridian_engine::adapter::{LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::{plain_path, resolve_executable};
@@ -109,13 +109,13 @@ impl Daemon {
         // Before anything runs for it.
         let caller = self.starter(asked, &start)?;
         self.takes_new_work()?;
-        let mut request = start.spawn.clone();
+        let mut new = start.spawn.clone();
         let project = match &start.project {
             // It begins in the one that was asked for, whatever its directory seems to be in.
             Some(project) => {
                 let (project, root) = self.project_called(project)?;
-                let place = request.cwd.to_str().unwrap_or_default();
-                request.cwd = directory_at(&root, place)?;
+                let place = new.cwd.to_str().unwrap_or_default();
+                new.cwd = directory_at(&root, place)?;
                 project
             }
             None if !caller.is_owner() => {
@@ -123,18 +123,18 @@ impl Daemon {
                     "only a person names a directory on another machine",
                 ));
             }
-            None if !request.cwd.is_absolute() => {
+            None if !new.cwd.is_absolute() => {
                 return Err(invalid(format!(
                     "{} isn't an absolute path on this machine",
-                    plain_path(&request.cwd).display()
+                    plain_path(&new.cwd).display()
                 )));
             }
-            None => self.project_at(&request.cwd)?,
+            None => self.project_at(&new.cwd)?,
         };
         let elsewhere = start.asked_in.as_ref();
         let elsewhere = elsewhere.filter(|it| !project.shared || **it != project.id);
         let elsewhere = elsewhere.map(|asked_in| {
-            let place = plain_path(&request.cwd);
+            let place = plain_path(&new.cwd);
             let place = place.display();
             let found = match (&project.root, project.shared) {
                 (Some(_), true) => format!("in the project `{}`", project.id),
@@ -151,13 +151,13 @@ impl Daemon {
         let shell = LoginShell::of_user()?;
         let about_path = shell.about_path();
         let prepare = async {
-            request.env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
-            let mut prepared = self.prepare(&caller, project, &mut request).await?;
-            self.must_have_program(&caller, &request, &prepared, &about_path)?;
+            let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
+            let mut prepared = self.prepare(&caller, project, new, &env).await?;
+            self.must_have_program(&caller, &env, &prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
-            Ok::<_, io::Error>(prepared)
+            Ok::<_, io::Error>((env, prepared))
         };
-        let prepared = self
+        let (env, prepared) = self
             .guests
             .in_turn(&self.guests.get(&id.0), prepare)
             .await?;
@@ -172,7 +172,7 @@ impl Daemon {
             key: id.1.clone(),
             handle: start.handle,
         };
-        let answer = self.begin(asked, request, prepared, Some(report_to))?;
+        let answer = self.begin(asked, start.task, env, prepared, Some(report_to))?;
         if let ClientResponse::Accepted(accepted) = &answer {
             let thread = self.thread(&accepted.handle)?;
             spawn_local(
@@ -187,23 +187,25 @@ impl Daemon {
     fn must_have_program(
         &self,
         caller: &Caller,
-        request: &SpawnRequest,
+        env: &[(String, String)],
         prepared: &Prepared,
         about_path: &str,
     ) -> io::Result<()> {
-        let profile = prepared.profile.as_ref().map(|it| it.harness);
-        let Some(harness) = profile.or(request.harness) else {
+        let Source::New(new, profile) = &prepared.source else {
+            return Ok(());
+        };
+        let Some(harness) = profile.as_ref().map(|it| it.harness).or(new.harness) else {
             return Ok(());
         };
         let launch = LaunchRequest {
-            cli_path: request.program.clone(),
-            ..LaunchRequest::new(harness, SessionMode::Fresh, request.cwd.clone())
+            cli_path: new.program.clone(),
+            ..LaunchRequest::new(harness, SessionMode::Fresh, new.cwd.clone())
         };
         // What else is wrong with it its shim says.
         let Ok(plan) = plan_launch(&launch) else {
             return Ok(());
         };
-        let env = with_configured(request.env.clone(), prepared.project.env_for(caller));
+        let env = with_configured(env.to_vec(), prepared.project.env_for(caller));
         let env = child_environment(env, &self.home.root, &self.home.launchers(), String::new())?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));
         let path = path.map(|(_, it)| OsStr::new(it));

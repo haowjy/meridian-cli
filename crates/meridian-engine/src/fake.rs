@@ -21,7 +21,7 @@ impl Harness for Fake {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_fork: false,
+            forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
             reports_background: true,
@@ -40,8 +40,8 @@ impl Harness for Fake {
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let args = match &request.mode {
             SessionMode::Resume(id) => vec!["--resume".into(), id.into()],
-            // A fork is refused below.
-            SessionMode::Fresh | SessionMode::Fork(_) => Vec::new(),
+            SessionMode::Fork(id) => vec!["--fork".into(), id.into()],
+            SessionMode::Fresh => Vec::new(),
         };
         LaunchPlan::new(self, request, "fake_agent", args, Some("FAKE_HOME"))
     }

@@ -1,5 +1,5 @@
 //! A message to a thread: into the open assignment of a running one, else as a new assignment that starts its CLI
-//! again, or kept (`held.rs`). Every prompt after a spawn's first is put together here.
+//! again, or kept (`held.rs`). Every prompt is put together here, a new spawn's first one too.
 //!
 //! **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced meanwhile,
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
@@ -9,7 +9,7 @@ use super::deliver::LONGEST;
 use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::process::Start;
-use super::requests::{Asked, change_model, follow_model, invalid, may_control, must_be_takeable};
+use super::requests::{Asked, change_model, invalid, may_control, must_be_takeable};
 use super::settings::{Project, cache_ttl_ms};
 use super::state::{Fact, Message, ProcessEnd, Purpose, State};
 use super::{Daemon, Shared};
@@ -94,6 +94,25 @@ impl Delivery {
         message.carries = carries;
         message
     }
+}
+
+/// What a new spawn begins with. A fork has an introduction.
+pub fn first_message(
+    id: String,
+    caller: &Caller,
+    prompt: String,
+    introduction: Option<String>,
+) -> Message {
+    let is_owed = !caller.is_owner();
+    Message::new(
+        id,
+        caller.key(),
+        Purpose::Request,
+        is_owed,
+        prompt,
+        introduction,
+        true,
+    )
 }
 
 impl Daemon {
@@ -318,7 +337,7 @@ impl Daemon {
             (recipe.cwd, recipe.limits) =
                 caller.waking_limits(granted, &recipe.cwd, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
-            follow_model(&mut recipe, state.model.clone());
+            recipe.follow_model(state.model.clone());
             recipe
         };
         let mut facts = Vec::new();

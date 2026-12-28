@@ -2,7 +2,8 @@
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
 
-use super::converse::{Delivery, Takeover};
+use super::converse::{Delivery, Takeover, first_message};
+use super::fork::Copied;
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
     tui_instructions,
@@ -14,8 +15,7 @@ use super::remote::Via;
 use super::room::Room;
 use super::settings::Project;
 use super::state::{
-    Created, Fact, Message, ProcessState, Purpose, Recipe, ReportTo, RequestRecord, Runs, Server,
-    server_ended,
+    Created, Fact, ProcessState, Recipe, ReportTo, RequestRecord, Runs, Server, server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
@@ -26,7 +26,8 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
-    ClientResponse, Cursor, OperationSchemas, RemoteScope, SpawnRequest, Status, ThreadState,
+    ClientResponse, Cursor, ForkOf, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
+    SpawnRequest, Status, Task, ThreadState,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -106,8 +107,14 @@ impl Asked {
 /// What a new spawn is started by, as it was when it was asked for.
 pub struct Prepared {
     pub project: Project,
-    pub profile: Option<Profile>,
+    pub source: Source,
     pub warnings: Vec<String>,
+}
+
+/// Where its recipe comes from.
+pub enum Source {
+    New(NewSpawn, Option<Box<Profile>>),
+    Copy(Box<Copied>),
 }
 
 /// Of the request without what may differ when it is repeated: its environment, which may be secret too, and the time
@@ -142,6 +149,19 @@ impl Daemon {
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
+        if let ClientRequest::Spawn(SpawnRequest {
+            from: SpawnFrom::Fork(fork @ ForkOf::Caller),
+            ..
+        }) = &mut hello.request
+        {
+            let own = caller.handle().ok_or_else(|| {
+                invalid(
+                    "say which conversation to fork, such as `spawn --fork c12`: only one that Meridian started can \
+                     leave that out, for its own",
+                )
+            })?;
+            *fork = ForkOf::Thread(own.to_owned());
+        }
         let begun = self.find_start(&caller, &mut hello.request)?;
         let target = hello.request.target_mut().map(|target| {
             if let Some(handle) = self.index.resolve_handle(target)? {
@@ -386,7 +406,10 @@ impl Daemon {
             Some(answer) => return Ok(answer),
             None => {}
         }
-        if let ClientRequest::Spawn(SpawnRequest { prompt: text, .. })
+        if let ClientRequest::Spawn(SpawnRequest {
+            task: Task { prompt: text, .. },
+            ..
+        })
         | ClientRequest::Message { text, .. } = &request
             && serde_json::to_vec(text)?.len() > LONGEST_MESSAGE
         {
@@ -417,29 +440,37 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
-            ClientRequest::Spawn(request) => match (request.resume.clone(), &asked.runs_on) {
-                (None, None) => self.new_spawn(asked, request).await,
-                (None, Some(machine)) => {
-                    let accepted = self.begin_there(asked, machine, request)?;
-                    self.first_answer(accepted).await
+            ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
+                match (from, &asked.runs_on) {
+                    (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
+                    (SpawnFrom::New(new), Some(machine)) => {
+                        let accepted = self.begin_there(asked, machine, task, new, &env)?;
+                        self.first_answer(accepted).await
+                    }
+                    (SpawnFrom::Fork(ForkOf::Thread(parent)), _) => {
+                        self.fork(asked, task, &parent, env)
+                    }
+                    (SpawnFrom::Fork(ForkOf::Caller), _) => {
+                        unreachable!("`asked` names the caller's thread")
+                    }
+                    (SpawnFrom::Continued(continued), _) => {
+                        let delivery = Delivery {
+                            text: task.prompt,
+                            may_join: true,
+                            wake: true,
+                            held: None,
+                            env,
+                            takeover: Some(Takeover {
+                                program: continued.program,
+                                args: continued.args,
+                                model: continued.model,
+                                work: task.work,
+                            }),
+                        };
+                        self.converse(asked, &continued.handle, delivery).await
+                    }
                 }
-                (Some(handle), _) => {
-                    let delivery = Delivery {
-                        text: request.prompt,
-                        may_join: true,
-                        wake: true,
-                        held: None,
-                        env: request.env,
-                        takeover: Some(Takeover {
-                            program: request.program,
-                            args: request.args,
-                            model: request.model,
-                            work: request.work,
-                        }),
-                    };
-                    self.converse(asked, &handle, delivery).await
-                }
-            },
+            }
             ClientRequest::Message {
                 handle,
                 text,
@@ -698,16 +729,17 @@ impl Daemon {
     async fn new_spawn(
         self: &Rc<Self>,
         asked: &mut Asked,
-        mut request: SpawnRequest,
+        task: Task,
+        new: NewSpawn,
+        env: Vec<(String, String)>,
     ) -> io::Result<ClientResponse> {
-        let project = self.project_for(asked, &request.cwd)?;
-        let prepared = self.prepare(&asked.caller, project, &mut request);
-        let prepared = prepared.await?;
+        let project = self.project_for(asked, &new.cwd)?;
+        let prepared = self.prepare(&asked.caller, project, new, &env).await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        self.begin(asked, request, prepared, None)
+        self.begin(asked, task, env, prepared, None)
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -715,33 +747,34 @@ impl Daemon {
         &self,
         caller: &Caller,
         project: Project,
-        request: &mut SpawnRequest,
+        mut new: NewSpawn,
+        env: &[(String, String)],
     ) -> io::Result<Prepared> {
-        let project = project.with_variables(caller, &request.env)?;
+        let project = project.with_variables(caller, env)?;
         // Before Mars runs anywhere.
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (cwd, _) = caller.child_limits(&request.cwd, max_depth)?;
-        let Some(agent) = request.agent.take() else {
+        let (cwd, _) = caller.child_limits(&new.cwd, max_depth)?;
+        let Some(agent) = new.agent.take() else {
             return Ok(Prepared {
                 project,
-                profile: None,
+                source: Source::New(new, None),
                 warnings: Vec::new(),
             });
         };
-        if request.system_prompt.is_some() {
+        if new.system_prompt.is_some() {
             return Err(invalid("an agent brings its own instructions"));
         }
         let wanted = WantedProfile {
             agent,
-            harness: request.harness,
-            model: request.model.take(),
+            harness: new.harness,
+            model: new.model.take(),
             mode: LaunchMode::Contained,
         };
-        let profile = self.profile(&project, &cwd, wanted, &request.env).await?;
+        let profile = self.profile(&project, &cwd, wanted, env).await?;
         Ok(Prepared {
             warnings: profile.warnings(),
             project,
-            profile: Some(profile),
+            source: Source::New(new, Some(Box::new(profile))),
         })
     }
 
@@ -750,43 +783,57 @@ impl Daemon {
     pub fn begin(
         self: &Rc<Self>,
         asked: &Asked,
-        request: SpawnRequest,
+        task: Task,
+        env: Vec<(String, String)>,
         Prepared {
             project,
-            profile,
+            source,
             warnings,
         }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
-        let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
-        let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+        let (harness, cwd) = match &source {
+            Source::New(new, profile) => {
+                let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
+                let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+                (harness, &new.cwd)
+            }
+            Source::Copy(copied) => (copied.recipe.harness, &copied.recipe.cwd),
+        };
         check_headless(config, harness)?;
-        must_be_takeable(harness, &request.prompt)?;
-        if let Some(text) = &request.description {
+        must_be_takeable(harness, &task.prompt)?;
+        if let Some(text) = &task.description {
             check_description(text)?;
         }
-        let work = self.work_of(asked, request.work)?;
-        let (cwd, limits) = asked
-            .caller
-            .child_limits(&request.cwd, config.spawn.max_depth)?;
-        let mut recipe = Recipe {
-            program: request.program,
-            args: request.args,
-            model: request.model,
-            ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+        let work = self.work_of(asked, task.work)?;
+        let (cwd, limits) = asked.caller.child_limits(cwd, config.spawn.max_depth)?;
+        let (thread, recipe, copied) = match source {
+            Source::Copy(copied) => {
+                let recipe = copied.recipe_in(cwd, limits)?;
+                (self.next_thread(&project.id, 'p')?, recipe, Some(copied))
+            }
+            Source::New(new, profile) => {
+                let mut recipe = Recipe {
+                    program: new.program,
+                    args: new.args,
+                    model: new.model,
+                    ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+                };
+                if let Some(profile) = &profile {
+                    recipe.limits = profile.narrow(recipe.limits)?;
+                }
+                let thread = self.next_thread(&project.id, 'p')?;
+                if let Some(profile) = profile {
+                    profile.apply(&mut recipe, &thread)?;
+                }
+                if let Some(text) = new.system_prompt {
+                    recipe.system_prompt_hash = Some(thread.keep_input(&text)?);
+                }
+                (thread, recipe, None)
+            }
         };
-        if let Some(profile) = &profile {
-            recipe.limits = profile.narrow(recipe.limits)?;
-        }
-        let thread = self.next_thread(&project.id, 'p')?;
-        if let Some(profile) = profile {
-            profile.apply(&mut recipe, &thread)?;
-        }
-        if let Some(text) = request.system_prompt {
-            recipe.system_prompt_hash = Some(thread.keep_input(&text)?);
-        }
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
@@ -805,26 +852,21 @@ impl Daemon {
             cwd: Some(recipe.cwd.clone()),
             agent: recipe.agent.clone(),
             work,
-            description: request.description.filter(|it| !it.is_empty()),
+            description: task.description.filter(|it| !it.is_empty()),
+            forked_from: copied.as_ref().map(|it| it.parent.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.clone())
         };
-        let mut message = Message::new(
-            attempt.2.clone(),
-            asked.caller.key(),
-            Purpose::Request,
-            !asked.caller.is_owner(),
-            request.prompt,
-            None,
-            true,
-        );
+        let introduction = copied.map(|it| it.introduction(&handle, &asked.caller));
+        let mut message =
+            first_message(attempt.2.clone(), &asked.caller, task.prompt, introduction);
         message.report_to = report_to;
         let start = Start {
             facts: vec![Fact::ThreadCreated(Box::new(created))],
             recipe,
             message,
             request: asked.record(&response)?,
-            env: with_configured(request.env, project.env_for(&asked.caller)),
+            env: with_configured(env, project.env_for(&asked.caller)),
         };
         self.start_process(thread.clone(), attempt, start)?;
         self.threads.borrow_mut().insert(handle, thread);
@@ -1089,7 +1131,7 @@ impl Daemon {
                 .caller
                 .waking_limits(granted, &recipe.cwd, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| !begin_again);
-        follow_model(&mut recipe, state.model.clone());
+        recipe.follow_model(state.model.clone());
         Ok((native_id, recipe))
     }
 
@@ -1311,14 +1353,6 @@ impl Daemon {
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             }
         }
-    }
-}
-
-/// The model as last heard of. What its harness calls another one, nobody has said.
-pub fn follow_model(recipe: &mut Recipe, model: Option<String>) {
-    if recipe.model != model {
-        recipe.model = model;
-        recipe.harness_model = None;
     }
 }
 

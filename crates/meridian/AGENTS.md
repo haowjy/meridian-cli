@@ -76,6 +76,21 @@ is said at its head: read that before you change it.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
 
+## Forks
+
+- **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given
+  (`daemon/fork.rs`): its parent's recipe, `Recipe::fork`, and a note ahead of its task. What a client may choose for
+  each is a type of its own in `SpawnFrom`, so a request can't give a fork another recipe.
+- **A fork is held to its parent's limits by what `spawn --continue` uses** (`Limits::still_holds`, `Limits::and`). Work
+  out no right in `fork.rs` itself.
+- **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
+  the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
+  goes into its first message, and an option that would change the rest is refused (`FIXED_IN_A_FORK`).
+- **Until `Recipe::resume` is set, a fork has no conversation**, and its thread's native ID is empty: never put the
+  parent's there. From the first `native.bound` on, `resume` wins over `fork`.
+- **`Daemon::fork` awaits nothing**: who may copy the thread, its recipe, and whether it is in a tool call
+  (`Execution::tools`) are of the moment in which the fork is journaled.
+
 ## Who may do what
 
 - **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` and `converse.rs` with `limits.rs`**, after
