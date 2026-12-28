@@ -42,7 +42,6 @@ struct World {
     /// Ended by something other than `done`.
     broken: BTreeSet<u32>,
     last: u32,
-    now: Instant,
 }
 
 impl World {
@@ -54,7 +53,6 @@ impl World {
             sent: BTreeMap::new(),
             broken: BTreeSet::new(),
             last: 0,
-            now: Instant::now(),
         };
         for at in 0..IDS.len() {
             world.machines.push(Machine::default());
@@ -69,9 +67,7 @@ impl World {
             conn,
             ..Machine::default()
         };
-        assert!(self.relay.join(conn, IDS[at]));
-        let ready = self.machines[at].ends.take(HubFrame::Circuits);
-        assert_eq!(ready, Ok(None));
+        self.relay.join(conn, IDS[at]);
     }
 
     fn disconnect(&mut self, at: usize) {
@@ -172,17 +168,17 @@ impl World {
     }
 
     fn hear(&mut self, at: usize, said: Said<MachineFrame>) -> Result<(), Refusal> {
-        let (relay, conn, now) = (&mut self.relay, self.machines[at].conn, self.now);
+        let (relay, conn) = (&mut self.relay, self.machines[at].conn);
         match said {
             Said::Data(message) => {
                 let (circuit, bytes) = super::super::frame::decode_data(&message).unwrap();
-                relay.data(now, conn, circuit, bytes)
+                relay.data(conn, circuit, bytes)
             }
             Said::Frame(MachineFrame::CircuitOpen { circuit, to }) => {
-                relay.open(now, conn, circuit, &to, IDS.contains(&to.as_str()))
+                relay.open(conn, circuit, &to, IDS.contains(&to.as_str()))
             }
             Said::Frame(MachineFrame::CircuitWindow { circuit, bytes }) => {
-                relay.window(now, conn, circuit, bytes)
+                relay.window(conn, circuit, bytes)
             }
             Said::Frame(MachineFrame::CircuitClose { circuit, reason }) => {
                 relay.close(conn, circuit, reason)
@@ -230,14 +226,10 @@ impl World {
         true
     }
 
-    fn tick(&mut self, seconds: u64) {
-        self.now += Duration::from_secs(seconds);
-        let before = self.relay.circuits.len();
-        self.relay.tick(self.now);
-        let is_slow = |it: &Circuit| it.ends.iter().any(End::is_cut);
-        if self.relay.circuits.len() < before || self.relay.circuits.values().any(is_slow) {
-            self.broken.extend(1..=self.last);
-        }
+    /// The machine wants nothing more to do with this other one.
+    fn cut(&mut self, at: usize, other: usize) {
+        self.machines[at].ends.cut(IDS[other]);
+        self.broken.extend(1..=self.last);
     }
 
     /// What must always hold.
@@ -247,8 +239,14 @@ impl World {
             assert!(one.waiting() + two.window <= WINDOW);
             assert!(two.waiting() + one.window <= WINDOW);
         }
-        for port in self.relay.ports.values() {
-            assert!(port.first.len() <= port.count && port.turns.len() <= port.count);
+        for (conn, port) in &self.relay.ports {
+            let counts = |circuit: &&Circuit| {
+                let mut ends = circuit.ends.iter();
+                ends.any(|end| end.conn == *conn && !end.is_gone)
+            };
+            let count = self.relay.circuits.values().filter(counts).count();
+            assert_eq!(port.circuits.len(), count);
+            assert!(port.first.len() <= count && port.turns.len() <= count);
         }
     }
 
@@ -276,7 +274,7 @@ enum Act {
     Up(usize),
     Down(usize),
     Disconnect(usize),
-    Tick(u64),
+    Cut(usize, usize),
 }
 
 fn act() -> impl Strategy<Value = Act> {
@@ -290,7 +288,7 @@ fn act() -> impl Strategy<Value = Act> {
         40 => machine.clone().prop_map(Act::Up),
         40 => machine.clone().prop_map(Act::Down),
         1 => prop::option::weighted(0.1, machine).prop_map(|at| at.map_or(Act::Up(0), Act::Disconnect)),
-        1 => (0..30_u64).prop_map(Act::Tick),
+        1 => (0..IDS.len(), 1..IDS.len()).prop_map(|(at, by)| Act::Cut(at, (at + by) % 3)),
     ]
 }
 
@@ -312,7 +310,7 @@ proptest! {
                 Act::Up(at) => { world.up(at); }
                 Act::Down(at) => { world.down(at); }
                 Act::Disconnect(at) => world.disconnect(at),
-                Act::Tick(seconds) => world.tick(seconds),
+                Act::Cut(at, other) => world.cut(at, other),
                 Act::Write(..) | Act::Read(..) | Act::Leave(..) => {}
             }
         }
@@ -331,7 +329,6 @@ proptest! {
         world.finish();
         prop_assert!(world.hands.is_empty() && world.relay.circuits.is_empty());
         for port in world.relay.ports.values() {
-            prop_assert_eq!(port.count, 0);
             prop_assert!(port.circuits.is_empty() && port.first.is_empty() && port.turns.is_empty());
         }
         for machine in &world.machines {
@@ -377,22 +374,19 @@ proptest! {
     #[test]
     fn a_hub_bears_any_machine(words in prop::collection::vec((0..3_usize, word()), 1..300)) {
         let mut relay = Relay::default();
-        let mut now = Instant::now();
         let mut conns = [1, 2, 3];
         for (conn, id) in conns.into_iter().zip(IDS) {
             relay.join(conn, id);
         }
         for (at, word) in words {
             let conn = conns[at];
-            now += Duration::from_secs(1);
-            relay.tick(now);
             let said = match word {
                 Word::Open(circuit, to) => {
                     let to = IDS.get(to).copied().unwrap_or("dddddddddddd");
-                    relay.open(now, conn, circuit, to, IDS.contains(&to))
+                    relay.open(conn, circuit, to, IDS.contains(&to))
                 }
-                Word::Data(circuit, length) => relay.data(now, conn, circuit, &vec![7; length]),
-                Word::Window(circuit, bytes) => relay.window(now, conn, circuit, bytes),
+                Word::Data(circuit, length) => relay.data(conn, circuit, &vec![7; length]),
+                Word::Window(circuit, bytes) => relay.window(conn, circuit, bytes),
                 Word::Close(circuit, is_done) => relay.close(conn, circuit, reason(is_done)),
                 Word::Hear(count) => {
                     (0..count).for_each(|_| drop(next(&mut relay, conn)));
@@ -420,7 +414,6 @@ proptest! {
     #[test]
     fn a_machine_bears_any_hub(words in prop::collection::vec((any::<bool>(), word()), 1..300)) {
         let mut ends = Ends::default();
-        ends.take(HubFrame::Circuits).unwrap();
         let mut held = Vec::new();
         for (is_own, word) in words {
             if is_own {
@@ -437,6 +430,7 @@ proptest! {
                     Word::Close(at, is_done) if !held.is_empty() => {
                         ends.leave(held.swap_remove(at as usize % held.len()), reason(is_done));
                     }
+                    Word::Window(at, _) => ends.cut(IDS[at as usize % 3]),
                     _ => {}
                 }
             } else {
@@ -478,12 +472,12 @@ const A: Conn = 1;
 const B: Conn = 2;
 const C: Conn = 3;
 
-fn relay() -> (Relay, Instant) {
+fn relay() -> Relay {
     let mut relay = Relay::default();
     for (conn, id) in [A, B, C].into_iter().zip(IDS) {
         relay.join(conn, id);
     }
-    (relay, Instant::now())
+    relay
 }
 
 fn next(relay: &mut Relay, conn: Conn) -> Option<Said<HubFrame>> {
@@ -531,25 +525,25 @@ fn whoever_leaves_doesnt_block_the_one_who_talks_first() {
 
 #[test]
 fn whoever_passes_a_window_is_let_go() {
-    let (mut relay, now) = relay();
-    relay.open(now, A, 1, IDS[1], true).unwrap();
+    let mut relay = relay();
+    relay.open(A, 1, IDS[1], true).unwrap();
     for _ in 0..4 {
-        relay.data(now, A, 1, &[7; WINDOW / 4]).unwrap();
+        relay.data(A, 1, &[7; WINDOW / 4]).unwrap();
     }
-    assert_eq!(relay.data(now, A, 1, &[7]), Err(Refusal::BadFrame));
+    assert_eq!(relay.data(A, 1, &[7]), Err(Refusal::BadFrame));
     // The reader grants only what it was sent.
-    assert_eq!(relay.window(now, B, 2, 1), Err(Refusal::BadFrame));
+    assert_eq!(relay.window(B, 2, 1), Err(Refusal::BadFrame));
     assert_eq!(next(&mut relay, B), open_to_b(2));
     assert_eq!(next(&mut relay, B), data(2, DATA_CUT));
     let more = DATA_CUT as u32 + 1;
-    assert_eq!(relay.window(now, B, 2, more), Err(Refusal::BadFrame));
-    relay.window(now, B, 2, more - 1).unwrap();
+    assert_eq!(relay.window(B, 2, more), Err(Refusal::BadFrame));
+    relay.window(B, 2, more - 1).unwrap();
     // Numbers that were never given, or are the hub's to give.
-    assert_eq!(relay.data(now, A, 3, &[7]), Err(Refusal::BadFrame));
-    assert_eq!(relay.data(now, B, 4, &[7]), Err(Refusal::BadFrame));
+    assert_eq!(relay.data(A, 3, &[7]), Err(Refusal::BadFrame));
+    assert_eq!(relay.data(B, 4, &[7]), Err(Refusal::BadFrame));
     let taken = [
-        relay.open(now, A, 4, IDS[1], true),
-        relay.open(now, A, 1, IDS[1], true),
+        relay.open(A, 4, IDS[1], true),
+        relay.open(A, 1, IDS[1], true),
     ];
     assert_eq!(taken, [Err(Refusal::BadFrame); 2]);
 
@@ -568,17 +562,17 @@ fn whoever_passes_a_window_is_let_go() {
 
 #[test]
 fn each_circuit_has_its_turn_and_a_sudden_end_waits_for_none() {
-    let (mut relay, now) = relay();
+    let mut relay = relay();
     for circuit in [1, 3, 5] {
-        relay.open(now, A, circuit, IDS[1], true).unwrap();
+        relay.open(A, circuit, IDS[1], true).unwrap();
     }
     for circuit in [2, 4, 6] {
         assert_eq!(next(&mut relay, B), open_to_b(circuit));
     }
-    relay.data(now, A, 1, &[7; WINDOW]).unwrap();
-    relay.data(now, A, 5, &[7; WINDOW]).unwrap();
+    relay.data(A, 1, &[7; WINDOW]).unwrap();
+    relay.data(A, 5, &[7; WINDOW]).unwrap();
     assert_eq!(next(&mut relay, B), data(2, DATA_CUT));
-    relay.data(now, A, 3, &[7; 10]).unwrap();
+    relay.data(A, 3, &[7; 10]).unwrap();
     assert_eq!(next(&mut relay, B), data(6, DATA_CUT));
     assert_eq!(next(&mut relay, B), data(2, DATA_CUT));
     assert_eq!(next(&mut relay, B), data(4, 10));
@@ -591,44 +585,16 @@ fn each_circuit_has_its_turn_and_a_sudden_end_waits_for_none() {
 }
 
 #[test]
-fn only_a_reader_that_takes_nothing_loses_its_circuit() {
-    let (mut relay, start) = relay();
-    let at = |seconds| start + Duration::from_secs(seconds);
-    relay.open(start, A, 1, IDS[1], true).unwrap();
-    relay.open(start, A, 3, IDS[2], true).unwrap();
-    // One that is idle isn't slow.
-    relay.tick(at(500));
-    for circuit in [1, 3] {
-        relay.data(at(500), A, circuit, &[7; 100]).unwrap();
-    }
-    for conn in [B, C] {
-        assert_eq!(
-            next(&mut relay, conn).and(next(&mut relay, conn)),
-            data(2, 100)
-        );
-    }
-    relay.tick(at(559));
-    relay.window(at(559), C, 2, 1).unwrap();
-    relay.tick(at(560));
-    let slow = CircuitEnd::SlowSubscriber;
-    assert_eq!(next(&mut relay, B), close(2, slow));
-    assert_eq!(next(&mut relay, A), close(1, slow));
-    assert_eq!((next(&mut relay, A), next(&mut relay, C)), (None, None));
-    relay.tick(at(619));
-    assert_eq!(next(&mut relay, C), close(2, slow));
-}
-
-#[test]
 fn circuits_end_at_once_with_the_connection_of_either_machine() {
-    let (mut relay, now) = relay();
-    relay.open(now, A, 1, IDS[1], true).unwrap();
-    relay.open(now, C, 1, IDS[0], true).unwrap();
-    relay.open(now, A, 3, IDS[1], true).unwrap();
+    let mut relay = relay();
+    relay.open(A, 1, IDS[1], true).unwrap();
+    relay.open(C, 1, IDS[0], true).unwrap();
+    relay.open(A, 3, IDS[1], true).unwrap();
     for conn in [A, B, B] {
         next(&mut relay, conn).unwrap();
     }
-    relay.data(now, A, 1, &[7; 100]).unwrap();
-    relay.data(now, A, 3, &[7; 100]).unwrap();
+    relay.data(A, 1, &[7; 100]).unwrap();
+    relay.data(A, 3, &[7; 100]).unwrap();
     relay.close(A, 3, CircuitEnd::Done).unwrap();
     relay.leave(A);
     let gone = CircuitEnd::MachineGone;
@@ -639,14 +605,14 @@ fn circuits_end_at_once_with_the_connection_of_either_machine() {
     assert_eq!(next(&mut relay, B), close(4, CircuitEnd::Done));
     assert!(relay.circuits.is_empty());
     // What is still under way counts for nothing, and a new connection has none of the old circuits.
-    relay.data(now, A, 1, &[7]).unwrap();
+    relay.data(A, 1, &[7]).unwrap();
     relay.join(4, IDS[0]);
-    assert_eq!(relay.data(now, 4, 1, &[7]), Err(Refusal::BadFrame));
+    assert_eq!(relay.data(4, 1, &[7]), Err(Refusal::BadFrame));
 }
 
 #[test]
 fn a_circuit_that_cant_be_says_why() {
-    let (mut relay, now) = relay();
+    let mut relay = relay();
     relay.leave(C);
     let unknown = CircuitEnd::UnknownMachine;
     for (circuit, to, is_known, reason) in [
@@ -654,9 +620,9 @@ fn a_circuit_that_cant_be_says_why() {
         (3, "dddddddddddd", false, unknown),
         (5, IDS[0], true, unknown),
     ] {
-        relay.open(now, A, circuit, to, is_known).unwrap();
+        relay.open(A, circuit, to, is_known).unwrap();
         // It can't know yet.
-        relay.data(now, A, circuit, &[7; WINDOW]).unwrap();
+        relay.data(A, circuit, &[7; WINDOW]).unwrap();
         assert_eq!(next(&mut relay, A), close(circuit, reason));
     }
     assert!(relay.circuits.is_empty());
@@ -664,30 +630,112 @@ fn a_circuit_that_cant_be_says_why() {
 
 #[test]
 fn one_machine_cant_use_up_another_or_the_hub() {
-    let (mut relay, now) = relay();
+    let mut relay = relay();
     let count = u32::try_from(MOST_CIRCUITS).unwrap();
     let mut numbers = (1..).step_by(2);
     for _ in 0..count / 2 {
         let circuit = numbers.next().unwrap();
-        relay.open(now, A, circuit, IDS[1], true).unwrap();
-        // It counts for as long as the hub holds anything of it.
-        relay.data(now, A, circuit, &[7]).unwrap();
+        relay.open(A, circuit, IDS[1], true).unwrap();
+        // It counts for the other one for as long as the hub holds anything for that.
+        relay.data(A, circuit, &[7]).unwrap();
         relay.close(A, circuit, CircuitEnd::Done).unwrap();
     }
     let circuit = numbers.next().unwrap();
-    relay.open(now, A, circuit, IDS[1], true).unwrap();
+    relay.open(A, circuit, IDS[1], true).unwrap();
     assert_eq!(next(&mut relay, A), close(circuit, CircuitEnd::TooMany));
     // The others still reach it.
-    relay.open(now, C, 1, IDS[1], true).unwrap();
+    relay.open(C, 1, IDS[1], true).unwrap();
     assert_eq!(next(&mut relay, C), None);
     // Nor does it get the hub to remember refusals without end.
     let refused = numbers.find_map(|circuit| {
         relay
-            .open(now, A, circuit, IDS[1], true)
+            .open(A, circuit, IDS[1], true)
             .err()
             .map(|it| (it, circuit))
     });
     let (refusal, circuit) = refused.unwrap();
     assert_eq!(refusal, Refusal::TooSlow);
-    assert!(circuit < 5 * count && relay.circuits.len() <= 2 * MOST_CIRCUITS + 1);
+    assert!(relay.ports[&A].circuits.len() == MOST_UNHEARD && circuit < 6 * count);
+}
+
+/// It opens one after the other and reads nothing, and the other one refuses each at once.
+#[test]
+fn whoever_is_called_without_end_can_still_call_and_be_called() {
+    let mut relay = relay();
+    let mut numbers = (1..).step_by(2);
+    let refusal = loop {
+        if let Err(refusal) = relay.open(A, numbers.next().unwrap(), IDS[1], true) {
+            break refusal;
+        }
+        while let Some(said) = next(&mut relay, B) {
+            if let Said::Frame(HubFrame::CircuitOpen { circuit, .. }) = said {
+                relay.close(B, circuit, CircuitEnd::Refused).unwrap();
+            }
+        }
+        assert!(relay.ports[&B].circuits.is_empty());
+    };
+    assert_eq!(refusal, Refusal::TooSlow);
+    for (conn, to) in [(B, 2), (C, 1)] {
+        relay.open(conn, 1, IDS[to], true).unwrap();
+        let refused = |said| matches!(said, Said::Frame(HubFrame::CircuitClose { .. }));
+        assert!(!std::iter::from_fn(|| next(&mut relay, conn)).any(refused));
+    }
+}
+
+#[test]
+fn a_connection_that_is_over_reaches_nobody_and_takes_nothing_from_the_next() {
+    let mut relay = relay();
+    relay.leave(A);
+    relay.open(A, 1, IDS[1], true).unwrap();
+    relay.join(4, IDS[0]);
+    relay.open(A, 3, IDS[1], true).unwrap();
+    assert_eq!(next(&mut relay, B), None);
+    relay.open(B, 1, IDS[0], true).unwrap();
+    let from = IDS[1].to_owned();
+    let open = HubFrame::CircuitOpen { circuit: 2, from };
+    assert_eq!(next(&mut relay, 4), Some(Said::Frame(open)));
+}
+
+#[test]
+fn a_connection_without_numbers_left_is_called_no_more() {
+    let mut relay = relay();
+    relay.ports.get_mut(&B).unwrap().given = u32::MAX - 1;
+    relay.open(A, 1, IDS[1], true).unwrap();
+    assert_eq!(next(&mut relay, A), close(1, CircuitEnd::TooMany));
+}
+
+#[test]
+fn whoever_is_no_longer_trusted_loses_every_circuit_at_once() {
+    let mut ends = Ends::default();
+    let come = |ends: &mut Ends, circuit, from: usize| {
+        let from = IDS[from].to_owned();
+        ends.take(HubFrame::CircuitOpen { circuit, from }).unwrap();
+    };
+    come(&mut ends, 2, 1);
+    ends.data(2, &[7; 100]).unwrap();
+    assert_eq!(ends.accept(), Some((2, IDS[1].to_owned())));
+    // One that nobody has accepted yet, one that is left with something to send, and another machine's.
+    let (own, left) = (ends.open(IDS[1]).unwrap(), ends.open(IDS[1]).unwrap());
+    ends.write(left, &[7; 100]).unwrap();
+    ends.leave(left, CircuitEnd::Done);
+    while ends.next_message().is_some() {}
+    come(&mut ends, 4, 1);
+    come(&mut ends, 6, 2);
+    ends.write(own, &[7; 100]).unwrap();
+    ends.cut(IDS[1]);
+    let refused = Err(CircuitEnd::Refused);
+    assert_eq!(ends.read(2, &mut [0; 200]), refused);
+    assert_eq!(ends.write(own, &[7]), Err(CircuitEnd::Refused));
+    assert_eq!(ends.accept(), Some((6, IDS[2].to_owned())));
+    let told: Vec<_> = std::iter::from_fn(|| ends.next_message()).collect();
+    let reason = CircuitEnd::Refused;
+    let close = |circuit| Said::Frame(MachineFrame::CircuitClose { circuit, reason });
+    assert_eq!(told, [close(own), close(2), close(4)]);
+    // Some of it was under way.
+    ends.data(2, &[7; 100]).unwrap();
+    for circuit in [2, own, 6] {
+        ends.leave(circuit, CircuitEnd::Done);
+    }
+    while ends.next_message().is_some() {}
+    assert!(ends.circuits.is_empty());
 }

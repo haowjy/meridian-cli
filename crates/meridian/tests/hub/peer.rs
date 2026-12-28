@@ -3,18 +3,32 @@
 use super::serving::Hub;
 use super::{Mine, in_runtime};
 use meridian::hub::frame::CircuitEnd;
-use meridian::hub::peer::{self, Failed, Peer};
+use meridian::hub::keys::Device;
+use meridian::hub::peer::{self, CutOff, Failed, Peer, Trusted};
 use meridian::hub::socket::{Ended, Outbox, Socket};
 use meridian::hub::stream::{Circuits, Line};
-use std::io;
 use std::rc::Rc;
-use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::join;
 use tokio::task::{JoinHandle, spawn_local};
-use tokio::time::sleep;
 
 const MIB: usize = 1 << 20;
+
+impl Mine {
+    fn device(&self) -> Device {
+        Device {
+            key: self.key.clone(),
+            identity: self.identity.clone(),
+        }
+    }
+
+    fn trusted(&self) -> Trusted {
+        Trusted {
+            machine_id: self.id().to_owned(),
+            fingerprint: self.identity.fingerprint(),
+        }
+    }
+}
 
 /// A machine that is connected to the hub, as a daemon would be.
 struct Here {
@@ -53,10 +67,6 @@ impl Here {
                 ended = sender.work(&outbox, || line.next()) => ended.unwrap_err(),
             }
         });
-        // Before that, the hub tells the others that this machine isn't there.
-        while !circuits.is_ready() {
-            sleep(Duration::from_millis(1)).await;
-        }
         Self {
             mine,
             circuits,
@@ -65,15 +75,13 @@ impl Here {
     }
 
     async fn call(&self, other: &Mine) -> Result<Peer, Failed> {
-        let Mine { key, identity, .. } = &self.mine;
-        peer::connect(&self.circuits, key, identity, &other.identity).await
+        peer::connect(&self.circuits, &self.mine.device(), &other.trusted()).await
     }
 
     async fn answer(&self, other: &Mine) -> Result<Peer, Failed> {
         let incoming = self.circuits.accept().await.unwrap();
         assert_eq!(incoming.from(), other.id());
-        let Mine { key, identity, .. } = &self.mine;
-        peer::accept(incoming, key, identity, &other.identity).await
+        peer::accept(incoming, &self.mine.device(), &other.trusted()).await
     }
 
     async fn meet(&self, other: &Self) -> (Peer, Peer) {
@@ -95,8 +103,14 @@ async fn exchange(peer: Peer, with: u8, length: usize) -> Vec<u8> {
     heard
 }
 
-fn why(problem: &io::Error) -> Option<CircuitEnd> {
-    CircuitEnd::of(problem)
+/// It was cut off, whatever the hub says of it, and stays so.
+async fn is_cut(peer: &mut Peer) {
+    for _ in 0..2 {
+        let problem = peer.read_u8().await.unwrap_err();
+        assert!(problem.get_ref().unwrap().is::<CutOff>(), "{problem:?}");
+        let problem = peer.write_all(&[1]).await.unwrap_err();
+        assert!(problem.get_ref().unwrap().is::<CutOff>(), "{problem:?}");
+    }
 }
 
 #[test]
@@ -142,8 +156,7 @@ fn connections_end_with_the_hub_and_none_goes_on_over_a_new_one() {
         let (mut one, mut two) = a.meet(&b).await;
         hub.kill();
         for peer in [&mut one, &mut two] {
-            let problem = peer.read_u8().await.unwrap_err();
-            assert_eq!(why(&problem), Some(CircuitEnd::HubGone));
+            is_cut(peer).await;
         }
         let made = a.call(&b.mine).await.map(drop);
         assert!(matches!(made, Err(Failed::Circuit(CircuitEnd::HubGone))));
@@ -152,8 +165,7 @@ fn connections_end_with_the_hub_and_none_goes_on_over_a_new_one() {
         hub.restart();
         let (a, b) = join!(Here::connect(&hub, a.mine), Here::connect(&hub, b.mine));
         a.meet(&b).await;
-        let problem = one.write_all(&[1; MIB]).await.unwrap_err();
-        assert_eq!(why(&problem), Some(CircuitEnd::HubGone));
+        is_cut(&mut one).await;
     });
 }
 
@@ -166,8 +178,7 @@ fn a_revoked_machine_loses_its_connections_and_no_others_do() {
         let (_one, mut two) = lost.meet(&b).await;
         let (three, four) = b.meet(&c).await;
         hub.admin(&["revoke", "lost"]);
-        let problem = two.read_u8().await.unwrap_err();
-        assert_eq!(why(&problem), Some(CircuitEnd::MachineGone));
+        is_cut(&mut two).await;
         assert!(matches!(lost.link.await.unwrap(), Ended::Closed(_)));
         let made = b.call(&lost.mine).await.map(drop);
         assert!(matches!(
@@ -205,16 +216,15 @@ fn nobody_is_reached_who_isnt_there_or_isnt_who_was_meant() {
         // The machines that the hub knows, with another key than the caller requires.
         let [other_a, other_b] = [&a, &b].map(|here| Mine::with_id(here.mine.id(), "other"));
         let (one, two) = join!(a.call(&other_b), b.answer(&a.mine));
-        // They don't even mean the same two machines.
         let one = one.map(drop);
-        assert!(matches!(one, Err(Failed::Disagree)), "{one:?}");
+        assert!(matches!(one, Err(Failed::Unproven(_))), "{one:?}");
         let two = two.map(drop);
-        assert!(matches!(two, Err(Failed::Disagree)), "{two:?}");
+        assert!(matches!(two, Err(Failed::Unproven(_))), "{two:?}");
         let (one, two) = join!(a.call(&b.mine), b.answer(&other_a));
         let one = one.map(drop);
-        assert!(matches!(one, Err(Failed::Disagree)), "{one:?}");
+        assert!(matches!(one, Err(Failed::Unproven(_))), "{one:?}");
         let two = two.map(drop);
-        assert!(matches!(two, Err(Failed::Disagree)), "{two:?}");
+        assert!(matches!(two, Err(Failed::Unproven(_))), "{two:?}");
         // And the hub's connections are none the worse for it.
         a.meet(&b).await;
     });

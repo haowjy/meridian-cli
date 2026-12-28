@@ -135,10 +135,24 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **`hub/circuit.rs` decides about circuits and does no I/O**: `Relay` for the hub, `Ends` for a machine. The hub keeps
   what it must still say of a circuit in that circuit, and makes the frame when it can go. Never queue one: whoever
   opens and closes circuits without end would fill the memory for a machine that reads slowly.
-- **A circuit counts for as long as the hub holds anything of it**, also after its opener has closed it. Otherwise the
-  limits limit nothing.
+- **A circuit counts for each of its two machines until it is over for that one** (`Port::circuits`). What the hub still
+  holds for a machine is in circuits that count for it, which bounds that. Counting it for the other one too would let
+  whoever reads nothing use up everybody it calls.
+- **A machine is in the relay from its accepted `hello` until its connection ends** (`Relay::join`, `leave`), and no frame
+  brings it back in: one that was revoked or driven out would use it.
+- **There is no rule about slow readers of a circuit.** What was sent lies unread for as long as an answer is being made.
+  Only a connection that takes no frame for 60 seconds is ended (`Sender::work`).
+- **What a machine says of itself reaches the others once a second at most, and gets no more of a connection than its
+  circuits** (`PACE` and `share` in `hub/server.rs`). Otherwise one machine uses up the connections of all.
 - **Only `hub/peer.rs` makes a connection to a machine out of a circuit.** The hub can read and change what is in a
-  `Stream`, and the name that comes with an `Incoming` is its word: it picks the key to require, and nothing else.
+  `Stream`, and the name that comes with an `Incoming` is its word: it picks the fingerprint to require, and nothing else.
+  Raw circuits can't be reached from outside `hub/`.
+- **`connect` and `accept` take a `Trusted`: an ID and the fingerprint its owner approved.** The key that is shown is
+  checked against that. An `Identity` would do as well and come from the hub.
+- **A `Peer` ends as the other side said, or `CutOff`, and stays that way.** The hub's reason for ending a circuit never
+  gets past `connect`: whoever believed "it isn't there" would send again what was acted on.
+- **Every failed proof is one failure, `Failed::Unproven`, and its text advises nothing.** A machine with a new key looks
+  the same as a hub that interferes, and a person who trusts the new key then trusts the attacker.
 - **`peer::connect` returns only once the other machine has said that it took this one's key.** TLS's client is done
   before that. Returning earlier would send a request to somebody who may refuse it, and nobody could tell whether it
   was acted on.

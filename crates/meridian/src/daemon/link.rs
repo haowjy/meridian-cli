@@ -3,7 +3,7 @@
 //! local, and nothing the hub says counts as true.
 
 use super::Daemon;
-use super::hub_files::{Device, HubFiles};
+use super::hub_files::HubFiles;
 use super::hub_problems::{explain, key_unreadable, problem, told};
 use super::peers::{Known, KnownMachine};
 use crate::config::schema::HubConfig;
@@ -11,7 +11,7 @@ use crate::hub::dial::{self, Welcomed};
 use crate::hub::frame::{
     Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Place, Status, from_now, until,
 };
-use crate::hub::keys::HubId;
+use crate::hub::keys::{Device, HubId};
 use crate::hub::retry::{Now, Retry, Step};
 use crate::hub::socket::{Address, Ended, Outbox, Socket};
 use crate::machine::{Machine, is_machine_id, is_machine_name};

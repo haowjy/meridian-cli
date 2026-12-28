@@ -6,23 +6,16 @@
 //! than a window of them. What a connection carries goes in this order: windows and sudden ends, then a turn for each
 //! circuit in which it sends one frame.
 
-use super::frame::{CircuitEnd, DATA_CUT, HubFrame, MOST_CIRCUITS, MachineFrame, Refusal, WINDOW};
+use super::frame::{
+    CircuitEnd, DATA_CUT, HubFrame, MOST_CIRCUITS, MOST_FROM_ONE, MOST_UNHEARD, MachineFrame,
+    Refusal, WINDOW, WINDOW_STEP,
+};
 use super::presence::Conn;
 use crate::machine::is_machine_id;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::{Duration, Instant};
 
-/// A reader that takes nothing for this long, while bytes wait for it, loses the circuit.
-const SLOW: Duration = Duration::from_secs(60);
-/// Of the circuits that a machine may have, those that one other machine may open to it.
-const MOST_FROM_ONE: usize = MOST_CIRCUITS / 2;
-/// The hub tells a sender of its window only once there is this much of it.
-const WINDOW_STEP: usize = WINDOW / 4;
 /// What a machine keeps of one circuit beyond what may be sent, before its writer has to wait.
 const MOST_UNSENT: usize = 64 << 10;
-/// What can be written after the other machine has closed the circuit, until its last bytes are read: all that a TLS
-/// handshake has left to say, and little of anything else.
-const MOST_LOST: usize = 16 << 10;
 
 /// What goes in one WebSocket message.
 #[derive(Debug, PartialEq)]
@@ -96,8 +89,6 @@ struct End {
     queue: Queue,
     /// Sent to it, and not yet granted anew.
     unread: usize,
-    /// Since when it takes nothing, if there are any.
-    since: Instant,
     /// What it may send more, and wasn't told yet.
     window: usize,
     /// To be told once the queue is empty.
@@ -130,10 +121,9 @@ struct Port {
     /// The last number that the machine chose, and the last that the hub did.
     opened: u32,
     given: u32,
-    /// By number, those that aren't over for this machine.
+    /// By number, those that aren't over for this machine: all that count for it. What waits for it is in these, so
+    /// their number bounds that.
     circuits: BTreeMap<u32, Id>,
-    /// Those that count for it, over or not.
-    count: usize,
     /// Those with a window or a sudden end to be told.
     first: BTreeSet<Id>,
     /// Those with anything else, the next one first.
@@ -144,7 +134,7 @@ struct Port {
 #[derive(Debug, Default)]
 pub struct Relay {
     ports: BTreeMap<Conn, Port>,
-    /// By machine ID, and only those that take circuits.
+    /// By machine ID.
     present: BTreeMap<String, Conn>,
     circuits: BTreeMap<Id, Circuit>,
     last: Id,
@@ -152,11 +142,8 @@ pub struct Relay {
 }
 
 impl Relay {
-    /// This machine takes circuits. False when it has said so before.
-    pub fn join(&mut self, conn: Conn, machine_id: &str) -> bool {
-        if self.ports.contains_key(&conn) {
-            return false;
-        }
+    /// The machine is let in on this connection, and takes part until [`leave`](Self::leave): there is no other way in.
+    pub fn join(&mut self, conn: Conn, machine_id: &str) {
         if let Some(old) = self.present.insert(machine_id.to_owned(), conn) {
             self.leave(old);
         }
@@ -165,12 +152,10 @@ impl Relay {
             opened: 0,
             given: 0,
             circuits: BTreeMap::new(),
-            count: 0,
             first: BTreeSet::new(),
             turns: VecDeque::new(),
         };
         self.ports.insert(conn, port);
-        true
     }
 
     /// The connection is over, or is to be. Nothing that comes on it counts any more.
@@ -183,9 +168,8 @@ impl Relay {
         }
         for id in port.circuits.into_values() {
             let side = self.side(id, conn);
-            self.circuit(id).ends[side].is_gone = true;
             self.cut(id, 1 - side, CircuitEnd::MachineGone);
-            self.forget(id);
+            self.end(id, side);
         }
     }
 
@@ -220,7 +204,6 @@ impl Relay {
     /// `is_known` says whether the hub has that machine at all.
     pub fn open(
         &mut self,
-        now: Instant,
         conn: Conn,
         number: u32,
         to: &str,
@@ -234,11 +217,11 @@ impl Relay {
         }
         port.opened = number;
         // It opens more and more, and doesn't read that it gets none.
-        if port.count >= 2 * MOST_CIRCUITS {
+        if port.circuits.len() >= MOST_UNHEARD {
             return Err(Refusal::TooSlow);
         }
         let from = port.machine_id.clone();
-        let is_full = port.count >= MOST_CIRCUITS;
+        let is_full = port.circuits.len() >= MOST_CIRCUITS;
         let other = self.present.get(to).copied();
         let refused = match other {
             _ if !is_known || to == from => Some(CircuitEnd::UnknownMachine),
@@ -255,7 +238,6 @@ impl Relay {
             is_told: false,
             queue: Queue::default(),
             unread: 0,
-            since: now,
             window: 0,
             ending: None,
         };
@@ -267,14 +249,12 @@ impl Relay {
         if let Some(conn) = other.filter(|_| refused.is_none()) {
             let port = self.ports.get_mut(&conn).expect("who is present has one");
             port.given += 2;
-            port.count += 1;
             port.circuits.insert(port.given, id);
             others = end(conn, port.given);
         }
         let ends = [own, others];
         self.circuits.insert(id, Circuit { from, ends });
         let port = self.ports.get_mut(&conn).expect("it was there just now");
-        port.count += 1;
         port.circuits.insert(number, id);
         match refused {
             Some(reason) => self.cut(id, 0, reason),
@@ -287,16 +267,13 @@ impl Relay {
     fn has_room(&self, conn: Conn, from: &str) -> bool {
         let port = &self.ports[&conn];
         let is_from = |id: &&Id| self.circuits[id].from == from;
-        port.count < MOST_CIRCUITS && port.circuits.values().filter(is_from).count() < MOST_FROM_ONE
+        port.circuits.len() < MOST_CIRCUITS
+            && port.circuits.values().filter(is_from).count() < MOST_FROM_ONE
+            // As good as never: they last for days of nothing but openings, and a new connection has them all again.
+            && port.given.checked_add(2).is_some()
     }
 
-    pub fn data(
-        &mut self,
-        now: Instant,
-        conn: Conn,
-        number: u32,
-        bytes: &[u8],
-    ) -> Result<(), Refusal> {
+    pub fn data(&mut self, conn: Conn, number: u32, bytes: &[u8]) -> Result<(), Refusal> {
         let Some((id, side)) = self.find(conn, number)? else {
             return Ok(());
         };
@@ -309,22 +286,12 @@ impl Relay {
         if used + bytes.len() > WINDOW {
             return Err(Refusal::BadFrame);
         }
-        let reader = &mut ends[1 - side];
-        if reader.waiting() == 0 {
-            reader.since = now;
-        }
-        reader.queue.put(bytes);
+        ends[1 - side].queue.put(bytes);
         self.turn(id, 1 - side);
         Ok(())
     }
 
-    pub fn window(
-        &mut self,
-        now: Instant,
-        conn: Conn,
-        number: u32,
-        bytes: u32,
-    ) -> Result<(), Refusal> {
+    pub fn window(&mut self, conn: Conn, number: u32, bytes: u32) -> Result<(), Refusal> {
         let Some((id, side)) = self.find(conn, number)? else {
             return Ok(());
         };
@@ -337,7 +304,6 @@ impl Relay {
             return Err(Refusal::BadFrame);
         }
         reader.unread -= bytes;
-        reader.since = now;
         self.widen(id, 1 - side, bytes);
         Ok(())
     }
@@ -347,14 +313,6 @@ impl Relay {
         let Some((id, side)) = self.find(conn, number)? else {
             return Ok(());
         };
-        let own = &mut self.circuit(id).ends[side];
-        own.is_gone = true;
-        own.queue.clear();
-        own.unread = 0;
-        let port = self.ports.get_mut(&conn).expect("it was found there");
-        port.circuits.remove(&number);
-        port.first.remove(&id);
-        port.turns.retain(|it| *it != id);
         if reason == CircuitEnd::Done {
             let other = &mut self.circuit(id).ends[1 - side];
             other.ending.get_or_insert(CircuitEnd::Done);
@@ -362,23 +320,8 @@ impl Relay {
         } else {
             self.cut(id, 1 - side, CircuitEnd::Refused);
         }
-        self.forget(id);
+        self.end(id, side);
         Ok(())
-    }
-
-    /// Time has passed.
-    pub fn tick(&mut self, now: Instant) {
-        let is_slow = |end: &End| {
-            !end.is_gone && end.waiting() > 0 && now.saturating_duration_since(end.since) >= SLOW
-        };
-        let slow = self.circuits.iter();
-        let slow = slow.filter(|(_, circuit)| circuit.ends.iter().any(is_slow));
-        for id in slow.map(|(id, _)| *id).collect::<Vec<_>>() {
-            for side in [0, 1] {
-                self.cut(id, side, CircuitEnd::SlowSubscriber);
-            }
-            self.forget(id);
-        }
     }
 
     /// This end may send more.
@@ -417,38 +360,40 @@ impl Relay {
         }
     }
 
-    /// It is over for this end at once, whatever still waited.
+    /// This end is to hear that it is over, before anything that still waits for it.
     fn cut(&mut self, id: Id, side: usize, reason: CircuitEnd) {
         let end = &mut self.circuit(id).ends[side];
         if end.is_gone {
             return;
         }
+        // It never hears of a circuit that is over already.
+        if !end.is_told {
+            return self.end(id, side);
+        }
         end.queue.clear();
         end.unread = 0;
         end.ending = Some(reason);
-        // It never hears of a circuit that is over already.
-        end.is_gone = !end.is_told;
         let conn = end.conn;
-        let is_told = end.is_told;
         self.wake(conn, |port| {
             port.turns.retain(|it| *it != id);
-            if is_told {
-                port.first.insert(id);
-            }
+            port.first.insert(id);
         });
     }
 
-    /// If it is over for both.
-    fn forget(&mut self, id: Id) {
-        if !self.circuit(id).ends.iter().all(|end| end.is_gone) {
-            return;
+    /// It is over for this end. The circuit goes with the second.
+    fn end(&mut self, id: Id, side: usize) {
+        let ends = &mut self.circuit(id).ends;
+        let end = &mut ends[side];
+        end.is_gone = true;
+        end.queue.clear();
+        let (conn, number) = (end.conn, end.number);
+        if ends[1 - side].is_gone {
+            self.circuits.remove(&id);
         }
-        let circuit = self.circuits.remove(&id).expect("it was there just now");
-        for end in circuit.ends {
-            if let Some(port) = self.ports.get_mut(&end.conn) {
-                port.count -= 1;
-                port.circuits.remove(&end.number);
-            }
+        if let Some(port) = self.ports.get_mut(&conn) {
+            port.circuits.remove(&number);
+            port.first.remove(&id);
+            port.turns.retain(|it| *it != id);
         }
     }
 
@@ -456,13 +401,8 @@ impl Relay {
     fn ending(&mut self, id: Id, side: usize) -> Option<HubFrame> {
         let end = &mut self.circuit(id).ends[side];
         let reason = end.ending.filter(|_| end.is_told && end.queue.is_empty())?;
-        end.is_gone = true;
-        let (conn, circuit) = (end.conn, end.number);
-        let port = self.ports.get_mut(&conn).expect("it is asked for");
-        port.circuits.remove(&circuit);
-        port.first.remove(&id);
-        port.turns.retain(|it| *it != id);
-        self.forget(id);
+        let circuit = end.number;
+        self.end(id, side);
         Some(HubFrame::CircuitClose { circuit, reason })
     }
 
@@ -511,8 +451,10 @@ impl Relay {
 /// What a machine has of one circuit.
 #[derive(Debug)]
 struct Own {
-    /// The machine it is for, until the hub is told of it.
-    unsaid: Option<String>,
+    /// The other machine: the one it is for, or the one it comes from as the hub says.
+    with: String,
+    /// The hub knows of it.
+    is_said: bool,
     unsent: Queue,
     /// How much more may be sent.
     window: usize,
@@ -521,14 +463,15 @@ struct Own {
     taken: usize,
     /// Nobody reads or writes it here any more, and the hub is told so once the rest is sent.
     left: Option<CircuitEnd>,
-    /// As the hub says, or because its connection is gone.
+    /// As the hub says, because its connection is gone, or because this machine has cut it.
     over: Option<CircuitEnd>,
 }
 
 impl Own {
-    fn new(unsaid: Option<String>) -> Self {
+    fn new(with: String, is_said: bool) -> Self {
         Self {
-            unsaid,
+            with,
+            is_said,
             unsent: Queue::default(),
             window: WINDOW,
             unread: Queue::default(),
@@ -540,8 +483,8 @@ impl Own {
 
     fn has_turn(&self) -> bool {
         match self.unsent.is_empty() {
-            true => self.unsaid.is_some() || self.left.is_some(),
-            false => self.unsaid.is_some() || self.window > 0,
+            true => !self.is_said || self.left.is_some(),
+            false => !self.is_said || self.window > 0,
         }
     }
 }
@@ -549,8 +492,6 @@ impl Own {
 /// The circuits of a machine, on one connection to its hub.
 #[derive(Debug, Default)]
 pub struct Ends {
-    /// The hub knows circuits. Until then everything waits.
-    is_ready: bool,
     is_over: bool,
     /// The last number that this machine chose, and the last that the hub did.
     opened: u32,
@@ -565,10 +506,6 @@ pub struct Ends {
 }
 
 impl Ends {
-    pub fn is_ready(&self) -> bool {
-        self.is_ready
-    }
-
     pub fn is_over(&self) -> bool {
         self.is_over
     }
@@ -618,7 +555,7 @@ impl Ends {
         let number = next.filter(|_| live.count() < MOST_CIRCUITS);
         let number = number.ok_or(CircuitEnd::TooMany)?;
         self.opened = number;
-        self.circuits.insert(number, Own::new(Some(to.to_owned())));
+        self.circuits.insert(number, Own::new(to.to_owned(), false));
         self.turn(number);
         Ok(number)
     }
@@ -632,11 +569,7 @@ impl Ends {
     pub fn write(&mut self, number: u32, bytes: &[u8]) -> Result<usize, CircuitEnd> {
         let own = self.own(number);
         if let Some(over) = own.over {
-            // As if it crossed with the end of the circuit: an error now could hide the reason for that end, which was
-            // said before it and isn't read yet.
-            let lost = bytes.len().min(own.window);
-            own.window -= lost;
-            return (lost > 0).then_some(lost).ok_or(over);
+            return Err(over);
         }
         let taken = bytes.len().min(MOST_UNSENT - own.unsent.len());
         own.unsent.put(&bytes[..taken]);
@@ -654,19 +587,22 @@ impl Ends {
         }
         match own.over {
             None => Ok(None),
-            Some(CircuitEnd::Done) => {
-                own.window = 0;
-                Ok(Some(0))
-            }
+            Some(CircuitEnd::Done) => Ok(Some(0)),
             Some(over) => Err(over),
         }
     }
 
     /// Nobody reads or writes it here any more. What was written is still sent when the reason is `done`.
     pub fn leave(&mut self, number: u32, reason: CircuitEnd) {
+        let is_over = self.is_over;
         let own = self.own(number);
         if own.over.is_some() {
-            return self.forget(number);
+            if own.left.is_none() || is_over {
+                return self.forget(number);
+            }
+            // It was cut here, and the hub is still to be told.
+            own.over = None;
+            return;
         }
         own.left = Some(reason);
         if reason != CircuitEnd::Done {
@@ -677,10 +613,31 @@ impl Ends {
         self.turn(number);
     }
 
+    /// Every circuit with this machine is over now, whoever opened it and whoever has it.
+    pub fn cut(&mut self, machine_id: &str) {
+        let live = self.circuits.iter();
+        let live = live.filter(|(_, own)| own.with == machine_id && own.over.is_none());
+        for number in live.map(|(number, _)| *number).collect::<Vec<_>>() {
+            let before = self.arrived.len();
+            self.arrived.retain(|(it, _)| *it != number);
+            let has_arrived = self.arrived.len() < before;
+            let own = self.own(number);
+            let is_held = own.left.is_none() && !has_arrived;
+            own.unsent.clear();
+            own.unread.clear();
+            own.left = Some(CircuitEnd::Refused);
+            own.over = is_held.then_some(CircuitEnd::Refused);
+            self.first.remove(&number);
+            self.turn(number);
+            if is_held {
+                self.woken.insert(number);
+            }
+        }
+    }
+
     /// What the hub says of circuits. Other frames come back.
     pub fn take(&mut self, frame: HubFrame) -> Result<Option<HubFrame>, Refusal> {
         match frame {
-            HubFrame::Circuits => self.is_ready = true,
             HubFrame::CircuitOpen { circuit, from } => self.opened(circuit, from)?,
             HubFrame::CircuitWindow { circuit, bytes } => {
                 if let Some(own) = self.find(circuit)? {
@@ -722,7 +679,7 @@ impl Ends {
             return Err(Refusal::BadFrame);
         }
         self.given = number;
-        self.circuits.insert(number, Own::new(None));
+        self.circuits.insert(number, Own::new(from.clone(), true));
         self.arrived.push_back((number, from));
         Ok(())
     }
@@ -749,10 +706,7 @@ impl Ends {
         let is_left = own.left.is_some();
         own.over = Some(reason);
         own.unsent.clear();
-        if reason == CircuitEnd::Done {
-            own.window = own.window.min(MOST_LOST);
-        } else {
-            own.window = 0;
+        if reason != CircuitEnd::Done {
             own.unread.clear();
         }
         let before = self.arrived.len();
@@ -777,9 +731,6 @@ impl Ends {
 
     /// The next message for the hub: windows, then a turn for each circuit.
     pub fn next_message(&mut self) -> Option<Said<MachineFrame>> {
-        if !self.is_ready {
-            return None;
-        }
         if let Some(circuit) = self.first.pop_first() {
             let bytes = frame_size(std::mem::take(&mut self.own(circuit).taken));
             let window = MachineFrame::CircuitWindow { circuit, bytes };
@@ -791,8 +742,12 @@ impl Ends {
             if own.unsent.is_empty()
                 && let Some(reason) = own.left
             {
-                let is_said = own.unsaid.is_none();
-                self.forget(circuit);
+                let is_said = own.is_said;
+                match own.over {
+                    None => self.forget(circuit),
+                    // Cut, and somebody still has it.
+                    Some(_) => own.left = None,
+                }
                 match is_said {
                     true => {
                         let close = MachineFrame::CircuitClose { circuit, reason };
@@ -802,7 +757,8 @@ impl Ends {
                     false => continue,
                 }
             }
-            if let Some(to) = own.unsaid.take() {
+            if !std::mem::replace(&mut own.is_said, true) {
+                let to = own.with.clone();
                 if own.has_turn() {
                     self.turns.push_front(circuit);
                 }

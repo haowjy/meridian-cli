@@ -138,7 +138,7 @@ impl Connected {
         next.await.expect("the hub says something")
     }
 
-    async fn hear_peer(&mut self, is_it: impl Fn(&Peer) -> bool) -> Peer {
+    async fn hear_peer(&mut self, mut is_it: impl FnMut(&Peer) -> bool) -> Peer {
         loop {
             match self.next().await.unwrap() {
                 HubFrame::Peer(peer) if is_it(&peer) => return *peer,
@@ -413,24 +413,28 @@ fn a_revoked_machine_is_cut_off_and_the_others_hear_of_it() {
 #[test]
 fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
     in_runtime(async {
+        const MANY: usize = 60;
         let hub = Hub::start();
-        let (deaf, busy) = (Mine::new("deaf"), Mine::new("busy"));
-        let token = hub.token(&["--uses", "2"]);
-        for machine in [&deaf, &busy] {
-            machine.enroll(&hub, &token).await.unwrap();
+        let deaf = Mine::new("deaf");
+        let token = hub.token(&["--uses", &(MANY + 1).to_string()]);
+        deaf.enroll(&hub, &token).await.unwrap();
+        let mut others = Vec::new();
+        for _ in 0..MANY {
+            let other = Mine::new("other");
+            other.enroll(&hub, &token).await.unwrap();
+            others.push(other.connect(&hub).await.unwrap());
         }
         let mut deaf_link = deaf.connect(&hub).await.unwrap();
-        let mut busy_link = busy.connect(&hub).await.unwrap();
-        // Each is told to the other in some 10 KB, which is more than the system keeps for it.
-        for turn in 0..500 {
+        // It is told of each in some 40 KB, and all that is more than the system keeps for it.
+        for other in &mut others {
             let status = Status {
-                retires_in: Some(10_000 + turn * 60),
+                projects: vec!["a".repeat(30_000)],
                 ..Status::default()
             };
             let status = MachineFrame::Status(status);
-            busy_link.socket.sender.send(&status).await.unwrap();
-            sleep(Duration::from_millis(1)).await;
+            other.socket.sender.send(&status).await.unwrap();
         }
+        sleep(Duration::from_secs(2)).await;
         hub.admin(&["revoke", "deaf"]);
         let still_there = async {
             let status = MachineFrame::Status(Status::default());
@@ -441,6 +445,41 @@ fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
         timeout(Duration::from_secs(10), still_there)
             .await
             .expect("the hub ends it");
+    });
+}
+
+/// Each time goes to every other machine.
+#[test]
+fn a_machine_that_keeps_changing_is_told_of_once_a_second() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let (busy, other) = (Mine::new("busy"), Mine::new("other"));
+        let token = hub.token(&["--uses", "2"]);
+        for machine in [&busy, &other] {
+            machine.enroll(&hub, &token).await.unwrap();
+        }
+        let mut busy_link = busy.connect(&hub).await.unwrap();
+        let mut other_link = other.connect(&hub).await.unwrap();
+        const LAST: i64 = 1_000_000;
+        let say = async {
+            for turn in 1..=300 {
+                let status = Status {
+                    retires_in: Some(if turn == 300 { LAST } else { turn * 1000 }),
+                    ..Status::default()
+                };
+                let status = MachineFrame::Status(status);
+                busy_link.socket.sender.send(&status).await.unwrap();
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let begun = Instant::now();
+        let mut count = 0;
+        let is_last = |peer: &Peer| {
+            count += 1;
+            peer.status.retires_in.is_some_and(|it| it > LAST - 100)
+        };
+        tokio::join!(say, other_link.hear_peer(is_last));
+        assert!(count <= 2 + begun.elapsed().as_secs(), "{count}");
     });
 }
 

@@ -11,13 +11,12 @@
 //!   hello           ->                      or this, every other time
 //!                   <-        welcome, then a peer or tombstone for each other machine, then peers_end
 //!   status          <->       peer, tombstone      as things change
-//!   circuits        ->                      once, by a machine that takes circuits
-//!                   <-        circuits      from now on, either side may speak of them
+//!   circuit_*       <->       circuit_*     also from `welcome` on
 //! ```
 //!
 //! # Circuits
 //!
-//! A circuit is a stream of bytes in each direction between two machines. The machine that wants one says
+//! A machine takes part from the hub's `welcome` until its connection ends. A circuit is a stream of bytes in each direction between two machines. The machine that wants one says
 //! `circuit_open` with a number that it chooses, odd and higher than any it chose before on this connection. The hub
 //! tells the other machine with a number of its own choice, even and rising in the same way. So a circuit has
 //! another number on each of its two connections, and no number is used twice. What still comes for a circuit
@@ -26,16 +25,25 @@
 //!
 //! Its bytes come in WebSocket **binary** messages, and nothing else does: the number in four bytes, big-endian,
 //! then at least one byte and at most [`MAX_FRAME`] less those four. A sender should cut at [`DATA_CUT`], so that
-//! other circuits get their turn.
+//! other circuits get their turn. A hub gives everything about machines no more of a connection than its circuits.
 //!
 //! In each direction a sender may be [`WINDOW`] bytes ahead of the reader. As the reader takes bytes, its
-//! machine says `circuit_window` with their number, at once: 60 seconds in which bytes wait and none are taken end the
-//! circuit. The hub passes that on, and may add several together first. Whoever sends more than it may, or grants
-//! more than it was sent, loses its connection.
+//! machine says `circuit_window` with their number, at once. The hub passes that on, and may add several together
+//! first: it can hold back up to [`WINDOW_STEP`] until there is more, so a sender must not wait for the last of its
+//! window. Whoever sends more than it may, grants more than it was sent, or grants 0 bytes, loses its connection. A
+//! reader may take as long as it likes, and costs one window. But a whole connection that takes no frame for 60 seconds
+//! while one waits is ended, by either side.
 //!
 //! `circuit_close` ends a circuit in both directions, and says why ([`CircuitEnd`]). After `done` the bytes sent before
-//! it still arrive, and then the `circuit_close`; after any other reason they may not. A circuit can't be closed in
-//! one direction only: that is for what is spoken inside.
+//! it still arrive, and then the `circuit_close`; after any other reason they may not. The hub passes on whatever else
+//! a machine says there as `refused`. A circuit can't be closed in one direction only: that is for what is spoken
+//! inside. So a side should close with `done` only once it has read there that the other one has said all it wanted.
+//!
+//! A circuit counts for a machine from its `circuit_open` until it is over for that machine: until the machine has said
+//! `circuit_close`, or was sent it. Each may have [`MOST_CIRCUITS`], and [`MOST_FROM_ONE`] of those from one other machine;
+//! one more is closed with `too_many`, which also comes once a connection has no numbers left. Whoever opens more
+//! while [`MOST_UNHEARD`] are open or were closed and it hasn't taken that yet, loses its connection. The numbers here
+//! are part of the protocol.
 //!
 //! # Times and growing
 //!
@@ -63,10 +71,16 @@ pub const MAX_FRAME: usize = 64 << 10;
 pub const MAX_STATUS: usize = 32 << 10;
 const MAX_FORMER_NAMES: usize = 16;
 
-/// How far the sender on a circuit may be ahead of the reader. This and the next are part of the protocol.
+/// How far the sender on a circuit may be ahead of the reader.
 pub const WINDOW: usize = 256 << 10;
+/// The hub tells a sender of its window only once there is this much of it.
+pub const WINDOW_STEP: usize = WINDOW / 4;
 /// Of one machine at a time, whoever opened them.
 pub const MOST_CIRCUITS: usize = 128;
+/// Of those, the ones that one other machine has opened.
+pub const MOST_FROM_ONE: usize = MOST_CIRCUITS / 2;
+/// With those that the hub couldn't yet say are over.
+pub const MOST_UNHEARD: usize = 2 * MOST_CIRCUITS;
 /// What one turn of a circuit sends at most. Larger is a little faster on a fast link, and has a new circuit wait
 /// longer behind busy ones on a slow one.
 pub const DATA_CUT: usize = 8 << 10;
@@ -105,9 +119,6 @@ pub enum MachineFrame {
     },
     /// All of it again, whatever has changed.
     Status(Status),
-    /// It takes circuits, and until now the hub said of it that it is offline to whoever opened one. A hub that doesn't
-    /// know circuits says nothing to this.
-    Circuits,
     CircuitOpen {
         circuit: u32,
         /// The other machine's ID.
@@ -149,7 +160,6 @@ pub enum HubFrame {
     Tombstone(Tombstone),
     /// Every machine has been named. One that wasn't is no longer there.
     PeersEnd,
-    Circuits,
     CircuitOpen {
         circuit: u32,
         /// Who opened it: the machine on whose connection the hub heard it.
@@ -179,14 +189,12 @@ pub enum CircuitEnd {
     Done,
     /// The other machine doesn't take it.
     Refused,
-    /// The other machine isn't connected, or its build takes no circuits.
+    /// The other machine isn't connected.
     Offline,
     /// The hub has no such machine besides the one that asks.
     UnknownMachine,
     /// One of the two machines has as many as it may.
     TooMany,
-    /// A reader took nothing for too long while bytes waited for it.
-    SlowSubscriber,
     /// The other machine's connection to the hub ended, or it was revoked or has left.
     MachineGone,
     /// This machine's own connection to the hub ended. Never in a frame.
@@ -205,7 +213,6 @@ impl std::fmt::Display for CircuitEnd {
             Self::Offline => "the other machine isn't connected to the hub",
             Self::UnknownMachine => "the hub has no such machine",
             Self::TooMany => "there are too many connections with this machine",
-            Self::SlowSubscriber => "what was sent wasn't read for too long",
             Self::MachineGone => "the other machine has lost its connection to the hub",
             Self::HubGone => "the connection to the hub is gone",
             Self::Unknown => "the hub has ended the connection",

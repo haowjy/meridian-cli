@@ -3,7 +3,7 @@
 //! then a [`Stream`], whose bytes the hub can read and change: only `peer.rs` makes a connection to a machine of it.
 
 use super::circuit::Ends;
-use super::frame::{CircuitEnd, HubFrame, MachineFrame, decode_data};
+use super::frame::{CircuitEnd, HubFrame, decode_data};
 use super::socket::{Data, Ended, Outbox, Received};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -44,9 +44,8 @@ impl Shared {
 pub struct Line(Rc<Shared>);
 
 impl Line {
-    /// Tells the hub, over the connection that this outbox is for, that this machine takes circuits.
+    /// For the connection that this outbox is for, once the hub has let the machine in.
     pub fn new(outbox: Rc<Outbox>) -> Self {
-        outbox.say(&MachineFrame::Circuits);
         Self(Rc::new(Shared {
             ends: RefCell::default(),
             outbox,
@@ -99,13 +98,15 @@ impl Drop for Line {
 pub struct Circuits(Rc<Shared>);
 
 impl Circuits {
-    /// Whether the hub has said that it knows circuits. An older one never does.
-    pub fn is_ready(&self) -> bool {
-        self.0.ends.borrow().is_ready()
+    /// End every circuit with this machine at once, whoever has it here.
+    pub fn cut(&self, machine_id: &str) {
+        self.0.ends.borrow_mut().cut(machine_id);
+        self.0.settle();
+        self.0.outbox.wake();
     }
 
     /// Can be written at once: a refusal comes later, from reading and writing.
-    pub fn open(&self, to: &str) -> Result<Stream, CircuitEnd> {
+    pub(super) fn open(&self, to: &str) -> Result<Stream, CircuitEnd> {
         let number = self.0.ends.borrow_mut().open(to)?;
         self.0.outbox.wake();
         Ok(Stream {
@@ -148,7 +149,7 @@ impl Incoming {
         &self.from
     }
 
-    pub fn accept(mut self) -> Stream {
+    pub(super) fn accept(mut self) -> Stream {
         self.stream.ending = CircuitEnd::Done;
         self.stream
     }
@@ -156,7 +157,7 @@ impl Incoming {
 
 /// The bytes of one circuit. Dropped, it is closed, after what was written has been sent. There is no closing
 /// of one direction: `shutdown` does nothing.
-pub struct Stream {
+pub(super) struct Stream {
     shared: Rc<Shared>,
     number: u32,
     ending: CircuitEnd,
@@ -164,21 +165,15 @@ pub struct Stream {
 
 impl CircuitEnd {
     /// Why reading or writing failed, if it was this.
-    pub fn of(problem: &io::Error) -> Option<Self> {
+    pub(super) fn of(problem: &io::Error) -> Option<Self> {
         problem.get_ref()?.downcast_ref().copied()
     }
 }
 
 impl From<CircuitEnd> for io::Error {
+    /// Of no kind of its own: TLS takes some for an end that was said.
     fn from(end: CircuitEnd) -> Self {
-        let kind = match end {
-            CircuitEnd::Done => io::ErrorKind::BrokenPipe,
-            CircuitEnd::Refused => io::ErrorKind::ConnectionRefused,
-            CircuitEnd::Offline | CircuitEnd::UnknownMachine => io::ErrorKind::NotConnected,
-            CircuitEnd::SlowSubscriber => io::ErrorKind::TimedOut,
-            _ => io::ErrorKind::ConnectionAborted,
-        };
-        Self::new(kind, end)
+        Self::other(end)
     }
 }
 

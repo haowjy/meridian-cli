@@ -12,7 +12,7 @@ use super::log::Log;
 use super::presence::{Conn, File, Machines, TokenRecord};
 use super::registry::{self, Registry};
 use super::retry::Now;
-use super::socket::{self, Ended, Outbox, Received, Socket};
+use super::socket::{self, Data, Ended, Outbox, Received, Socket};
 use crate::ShimLock;
 use crate::platform::{self, Listener, ServerStream};
 use crate::transport::{Connection, error};
@@ -36,7 +36,10 @@ use tokio_rustls::TlsAcceptor;
 const MOST_STRANGERS: usize = 256;
 /// For each half of the beginning: TLS and WebSocket, then the frames.
 const GREETING_LIMIT: Duration = Duration::from_secs(10);
-const TICK: Duration = Duration::from_secs(5);
+const TICK: Duration = Duration::from_secs(1);
+/// The others hear of a machine this often at most, and what it says of itself is written as often. Each thing it says
+/// goes to every one of them, so it could else use up all their connections with its own.
+const PACE: Duration = Duration::from_secs(1);
 /// How often to look whether the certificate was renewed.
 const CERTIFICATE_LOOK: Duration = Duration::from_secs(60);
 /// Out of [`BLOCKING_THREADS`], so that strangers who have the hub sign things never hold up its files.
@@ -69,6 +72,9 @@ struct Hub {
     machines: RefCell<Machines>,
     log: RefCell<Log>,
     members: RefCell<HashMap<Conn, Rc<Member>>>,
+    /// Machines that the others are to hear of again, and when they last did.
+    changed: RefCell<BTreeSet<String>>,
+    told: RefCell<HashMap<String, Instant>>,
     relay: RefCell<Relay>,
     /// The oldest first.
     strangers: RefCell<VecDeque<(Conn, AbortHandle)>>,
@@ -88,6 +94,28 @@ struct Member {
     news: RefCell<BTreeSet<String>>,
     /// It has heard of every machine there was when it came.
     knows_all: Cell<bool>,
+    /// How many bytes more of news went to it than of circuits since then, while there were any.
+    ahead: Cell<usize>,
+}
+
+/// News and circuits get half of a busy connection each. By their bytes: a frame of news can be as long as eight turns
+/// of a circuit, and there is always another when a machine keeps changing.
+fn share(
+    ahead: &Cell<usize>,
+    news: impl FnOnce() -> Option<Data>,
+    mut circuits: impl FnMut() -> Option<Data>,
+) -> Option<Data> {
+    if ahead.get() > 0
+        && let Some(data) = circuits()
+    {
+        ahead.set(ahead.get().saturating_sub(data.length()));
+        return Some(data);
+    }
+    if let Some(data) = news() {
+        ahead.set(data.length());
+        return Some(data);
+    }
+    circuits()
 }
 
 /// Runs until it is killed, which it survives at any point.
@@ -128,6 +156,8 @@ pub fn run(options: Options, ready: impl FnOnce(&Ready)) -> io::Result<()> {
         machines: RefCell::new(machines),
         log: RefCell::default(),
         members: RefCell::default(),
+        changed: RefCell::default(),
+        told: RefCell::default(),
         relay: RefCell::default(),
         strangers: RefCell::default(),
         last_conn: Cell::new(0),
@@ -176,8 +206,6 @@ impl Hub {
                 _ = tick.tick() => {
                     self.machines.borrow_mut().tick(Instant::now(), unix());
                     self.settle();
-                    self.relay.borrow_mut().tick(Instant::now());
-                    self.wake_relayed();
                     let count = self.log.borrow_mut().count(Instant::now());
                     count.iter().for_each(|it| say(it));
                 }
@@ -358,8 +386,10 @@ impl Hub {
             outbox: Outbox::default(),
             news: RefCell::new(others),
             knows_all: Cell::new(false),
+            ahead: Cell::new(0),
         });
         member.outbox.say(&HubFrame::Welcome(named));
+        self.relay.borrow_mut().join(conn, &member.machine_id);
         self.members.borrow_mut().insert(conn, member.clone());
         member
     }
@@ -392,7 +422,7 @@ impl Hub {
                     }
                     Ok(MachineFrame::Unknown) => {}
                     Ok(frame) => {
-                        if let Err(refusal) = self.relay_frame(conn, member, frame) {
+                        if let Err(refusal) = self.relay_frame(conn, frame) {
                             return Ok(refusal);
                         }
                     }
@@ -445,21 +475,15 @@ impl Hub {
     }
 
     /// What a machine says of its circuits, and nothing else.
-    fn relay_frame(&self, conn: Conn, member: &Member, frame: MachineFrame) -> Result<(), Refusal> {
+    fn relay_frame(&self, conn: Conn, frame: MachineFrame) -> Result<(), Refusal> {
         let mut relay = self.relay.borrow_mut();
-        let now = Instant::now();
         match frame {
-            MachineFrame::Circuits => {
-                if relay.join(conn, &member.machine_id) {
-                    member.outbox.say(&HubFrame::Circuits);
-                }
-            }
             MachineFrame::CircuitOpen { circuit, to } => {
                 let is_known = self.machines.borrow().is_known(&to);
-                relay.open(now, conn, circuit, &to, is_known)?;
+                relay.open(conn, circuit, &to, is_known)?;
             }
             MachineFrame::CircuitWindow { circuit, bytes } => {
-                relay.window(now, conn, circuit, bytes)?;
+                relay.window(conn, circuit, bytes)?;
             }
             MachineFrame::CircuitClose { circuit, reason } => relay.close(conn, circuit, reason)?,
             _ => return Err(Refusal::BadFrame),
@@ -472,7 +496,7 @@ impl Hub {
     fn relay_data(&self, conn: Conn, message: &[u8]) -> Result<(), Refusal> {
         let (circuit, bytes) = frame::decode_data(message).ok_or(Refusal::BadFrame)?;
         let mut relay = self.relay.borrow_mut();
-        relay.data(Instant::now(), conn, circuit, bytes)?;
+        relay.data(conn, circuit, bytes)?;
         drop(relay);
         self.wake_relayed();
         Ok(())
@@ -492,15 +516,16 @@ impl Hub {
         }
     }
 
-    fn next_for(&self, conn: Conn, member: &Member) -> Option<socket::Data> {
+    fn next_for(&self, conn: Conn, member: &Member) -> Option<Data> {
         let first = self.relay.borrow_mut().next_first(conn);
         let first = first.map(|frame| socket::data(&frame));
-        first
-            .or_else(|| self.news_for(member))
-            .or_else(|| Some(self.relay.borrow_mut().next_turn(conn)?.into()))
+        first.or_else(|| {
+            let circuits = || Some(self.relay.borrow_mut().next_turn(conn)?.into());
+            share(&member.ahead, || self.news_for(member), circuits)
+        })
     }
 
-    fn news_for(&self, member: &Member) -> Option<socket::Data> {
+    fn news_for(&self, member: &Member) -> Option<Data> {
         let mut news = member.news.borrow_mut();
         while let Some(id) = news.pop_first() {
             if let Some(frame) = self.machines.borrow().view(&id, unix()) {
@@ -525,12 +550,10 @@ impl Hub {
                 member.outbox.close(refusal);
             }
         }
-        if !outcome.changed.is_empty() {
+        let changed = self.to_tell(outcome.changed);
+        if !changed.is_empty() {
             for member in members.values() {
-                let news = outcome
-                    .changed
-                    .iter()
-                    .filter(|it| **it != member.machine_id);
+                let news = changed.iter().filter(|it| **it != member.machine_id);
                 member.news.borrow_mut().extend(news.cloned());
                 member.outbox.wake();
             }
@@ -539,6 +562,20 @@ impl Hub {
             self.unsaved.borrow_mut().extend(outcome.unsaved);
             self.to_save.notify_one();
         }
+    }
+
+    /// Whom the others are to hear of now. The rest are told of in a later tick, as they are by then.
+    fn to_tell(&self, changed: BTreeSet<String>) -> BTreeSet<String> {
+        let now = Instant::now();
+        let mut told = self.told.borrow_mut();
+        told.retain(|_, at| now.duration_since(*at) < PACE);
+        let mut waiting = self.changed.borrow_mut();
+        waiting.extend(changed);
+        let ready: BTreeSet<_> = waiting
+            .extract_if(.., |id| !told.contains_key(id))
+            .collect();
+        told.extend(ready.iter().map(|id| (id.clone(), now)));
+        ready
     }
 
     /// Off this thread, so that no other connection waits for it.
@@ -573,16 +610,19 @@ impl Hub {
 
     async fn save_all(self: Rc<Self>) {
         loop {
-            let next = self.unsaved.borrow_mut().pop_first();
-            let Some(file) = next else {
+            let files = std::mem::take(&mut *self.unsaved.borrow_mut());
+            if files.is_empty() {
                 self.to_save.notified().await;
                 continue;
-            };
-            if let Err(error) = self.save(&file).await {
-                say(&format!("can't save {file:?}, and will try again: {error}"));
-                self.unsaved.borrow_mut().insert(file);
-                sleep(Duration::from_secs(5)).await;
             }
+            for file in files {
+                if let Err(error) = self.save(&file).await {
+                    say(&format!("can't save {file:?}, and will try again: {error}"));
+                    self.unsaved.borrow_mut().insert(file);
+                    sleep(Duration::from_secs(5)).await;
+                }
+            }
+            sleep(PACE).await;
         }
     }
 
@@ -755,5 +795,26 @@ impl From<Refusal> for Over {
 impl From<Ended> for Over {
     fn from(ended: Ended) -> Self {
         Self::Ended(ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn news_without_end_leaves_circuits_their_half() {
+        let ahead = Cell::new(0);
+        let of = |length: usize| Some(Data(vec![0; length].into()));
+        let mut went = [0; 2];
+        for _ in 0..1000 {
+            let data = share(&ahead, || of(40_000), || of(8_000)).unwrap();
+            went[usize::from(data.length() == 8_000)] += data.length();
+        }
+        assert!(went[0].abs_diff(went[1]) <= 40_000, "{went:?}");
+        // Whoever has nothing to say holds up nobody.
+        assert_eq!(share(&ahead, || of(1), || None).unwrap().length(), 1);
+        assert_eq!(share(&ahead, || None, || of(2)).unwrap().length(), 2);
+        assert!(share(&ahead, || None, || None).is_none());
     }
 }

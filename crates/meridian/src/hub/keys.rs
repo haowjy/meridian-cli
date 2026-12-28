@@ -40,6 +40,7 @@ use aws_lc_rs::signature::{
 use data_encoding::{BASE64URL_NOPAD, Encoding, HEXLOWER};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::fmt;
+use std::sync::Arc;
 
 const KEY_LENGTH: usize = 2592;
 const SIGNATURE_LENGTH: usize = 4627;
@@ -93,6 +94,11 @@ impl<const N: usize> Bytes<N> {
 }
 
 impl VerifyKey {
+    /// `None` when it isn't exactly what [`to_spki`](Self::to_spki) makes of a key.
+    pub fn from_spki(der: &[u8]) -> Option<Self> {
+        Self::new(der.strip_prefix(&SPKI_HEAD)?)
+    }
+
     /// As TLS shows it: DER of a `SubjectPublicKeyInfo` (RFC 5280, RFC 9881), always the same for one key.
     pub fn to_spki(&self) -> Vec<u8> {
         [&SPKI_HEAD[..], self.as_ref()].concat()
@@ -176,6 +182,15 @@ impl<'de> Deserialize<'de> for Hash {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         Self::parse(&text).ok_or_else(|| de::Error::custom("not a SHA-256 in hexadecimal"))
+    }
+}
+
+impl Fingerprint {
+    /// Whether the machine with this ID has this key, whatever its kind.
+    pub fn is_of(&self, machine_id: &str, key: &VerifyKey) -> bool {
+        let kinds = [Kind::Machine, Kind::Sandbox].into_iter();
+        let mut signed = kinds.map(|kind| Identity::signed(machine_id, kind, key));
+        signed.any(|signed| Self::of(&signed) == *self)
     }
 }
 
@@ -316,6 +331,21 @@ impl Identity {
     /// Whether it says the same of the same key. Two signatures of it always differ.
     pub fn is_same(&self, other: &Self) -> bool {
         self.own_signed() == other.own_signed()
+    }
+}
+
+/// The key that is this machine at any hub, and what it signed with it.
+#[derive(Clone)]
+pub struct Device {
+    pub key: Arc<SigningKey>,
+    pub identity: Identity,
+}
+
+impl Device {
+    pub fn new(key: SigningKey, machine_id: &str, kind: Kind) -> Self {
+        let identity = Identity::sign(&key, machine_id, kind);
+        let key = Arc::new(key);
+        Self { key, identity }
     }
 }
 
@@ -732,7 +762,6 @@ mod tests {
                 sig: hello_sig.clone(),
             },
             MachineFrame::Status(status.clone()),
-            MachineFrame::Circuits,
             MachineFrame::CircuitOpen {
                 circuit: 1,
                 to: "ba9876543210".to_owned(),
@@ -775,7 +804,6 @@ mod tests {
                 left: true,
             }),
             HubFrame::PeersEnd,
-            HubFrame::Circuits,
             HubFrame::CircuitOpen {
                 circuit: 2,
                 from: "ba9876543210".to_owned(),
@@ -786,7 +814,7 @@ mod tests {
             },
             HubFrame::CircuitClose {
                 circuit: 2,
-                reason: CircuitEnd::SlowSubscriber,
+                reason: CircuitEnd::MachineGone,
             },
             HubFrame::Left {
                 place: Place::GivenUp,

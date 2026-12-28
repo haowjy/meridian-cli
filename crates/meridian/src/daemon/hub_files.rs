@@ -3,7 +3,7 @@
 //! path: taking it for an absent one would lose a key, a trust or a drain.
 
 use super::peers::{self, TrustedPeer};
-use crate::hub::keys::{Identity, SigningKey};
+use crate::hub::keys::{Device, Identity, SigningKey};
 use crate::platform;
 use crate::transport::{Home, error, replace_private};
 use data_encoding::BASE64URL_NOPAD;
@@ -21,14 +21,7 @@ const DRAIN: &str = "drain.json";
 
 pub struct HubFiles(PathBuf);
 
-/// The key that is this machine at any hub, and what it signed with it. In one file, as neither is worth
-/// anything without the other.
-#[derive(Clone)]
-pub struct Device {
-    pub key: Arc<SigningKey>,
-    pub identity: Identity,
-}
-
+/// Both in one file, as neither is worth anything without the other.
 #[derive(Serialize, Deserialize)]
 struct DeviceFile {
     identity: Identity,

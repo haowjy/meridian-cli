@@ -1,4 +1,8 @@
+use super::super::frame::{self, HubFrame, MachineFrame};
+use super::super::keys::Identity;
 use super::super::keys::Kind;
+use super::super::socket::{Data, Outbox, Received};
+use super::super::stream::Line;
 use super::aws_lc_rs::cipher_suite::{TLS13_AES_128_GCM_SHA256, TLS13_CHACHA20_POLY1305_SHA256};
 use super::aws_lc_rs::kx_group::{MLKEM768, SECP384R1MLKEM1024, X25519, X25519MLKEM768};
 use super::*;
@@ -9,17 +13,8 @@ use tokio::join;
 use tokio_rustls::rustls::pki_types::PrivateKeyDer;
 use tokio_rustls::rustls::{ClientConnection, HandshakeKind, RootCertStore};
 
-struct Device {
-    key: Arc<SigningKey>,
-    identity: Identity,
-}
-
 fn device(id: &str) -> Device {
-    let key = SigningKey::generate();
-    Device {
-        identity: Identity::sign(&key, id, Kind::Machine),
-        key: Arc::new(key),
-    }
+    Device::new(SigningKey::generate(), id, Kind::Machine)
 }
 
 fn devices() -> [Device; 3] {
@@ -29,13 +24,22 @@ fn devices() -> [Device; 3] {
 type Made = Result<TlsStream<DuplexStream>, Failed>;
 
 impl Device {
+    fn trusted(&self) -> Trusted {
+        Trusted {
+            machine_id: self.identity.machine_id.clone(),
+            fingerprint: self.identity.fingerprint(),
+        }
+    }
+
     async fn connect(&self, stream: DuplexStream, required: &Self) -> Made {
-        let made = connect_over(stream, &self.key, &self.identity, &required.identity);
+        let trusted = required.trusted();
+        let made = connect_over(stream, self, &trusted);
         made.await.map_err(Failed::of)
     }
 
     async fn accept(&self, stream: DuplexStream, required: &Self) -> Made {
-        let made = accept_over(stream, &self.key, &self.identity, &required.identity);
+        let trusted = required.trusted();
+        let made = accept_over(stream, self, &trusted);
         made.await.map_err(Failed::of)
     }
 }
@@ -123,10 +127,10 @@ fn a_key_that_is_only_shown_proves_nothing() {
         let meant = meant(&a.identity.fingerprint(), &b.identity.fingerprint());
         let bad = |failed| {
             let bad: Error = CertificateError::BadSignature.into();
-            matches!(failed, Failed::Broken(it) if it.to_string() == bad.to_string())
+            matches!(failed, Failed::Unproven(it) if it.to_string() == bad.to_string())
         };
         let (one, two) = duplex(1 << 16);
-        let mut config = client(&a.key, &b.identity, meant.clone());
+        let mut config = client(&a.key, &b.trusted(), meant.clone());
         config.client_auth_cert_resolver =
             Arc::new(AlwaysResolvesClientRawPublicKeys::new(pretend(&a)));
         let one = TlsConnector::from(Arc::new(config)).connect("b".try_into().unwrap(), one);
@@ -134,7 +138,7 @@ fn a_key_that_is_only_shown_proves_nothing() {
         assert!(bad(why(two)));
 
         let (one, two) = duplex(1 << 16);
-        let mut config = server(&b.key, &a.identity, meant);
+        let mut config = server(&b.key, &a.trusted(), meant);
         config.cert_resolver = Arc::new(AlwaysResolvesServerRawPublicKeys::new(pretend(&b)));
         let two = TlsAcceptor::from(Arc::new(config)).accept(two);
         let (one, _two) = join!(a.connect(one, &b), two);
@@ -151,30 +155,35 @@ fn neither_side_takes_another_key_and_both_learn_it() {
             let (one, two) = duplex(1 << 16);
             let meant = meant(&a.identity.fingerprint(), &b.identity.fingerprint());
             // It says what `a` would say.
-            let config = Arc::new(client(&other.key, &b.identity, meant));
+            let config = Arc::new(client(&other.key, &b.trusted(), meant));
             let one = TlsConnector::from(config).connect("a".try_into().unwrap(), one);
             let (one, two) = join!(one, b.accept(two, &a));
-            assert!(matches!(why(two), Failed::WrongKey));
+            assert!(matches!(why(two), Failed::Unproven(_)));
             // As TLS has it, this one believes that there is a connection.
             let problem = one.unwrap().read_u8().await.unwrap_err();
-            assert!(matches!(Failed::of(problem), Failed::KeyRefused));
+            assert!(matches!(Failed::of(problem), Failed::Unproven(_)));
 
             // So our own waits for the other side's word, and never says that there is one.
             let (one, two) = duplex(1 << 16);
-            let one = connect_over(one, &other.key, &a.identity, &b.identity);
+            let posing = Device {
+                key: other.key.clone(),
+                identity: a.identity.clone(),
+            };
+            let b_trusted = b.trusted();
+            let one = connect_over(one, &posing, &b_trusted);
             let (one, two) = join!(one, b.accept(two, &a));
-            assert!(matches!(why(one.map_err(Failed::of)), Failed::KeyRefused));
-            assert!(matches!(why(two), Failed::WrongKey));
+            assert!(matches!(why(one.map_err(Failed::of)), Failed::Unproven(_)));
+            assert!(matches!(why(two), Failed::Unproven(_)));
 
             let (one, two) = duplex(1 << 16);
             let meant = super::meant(&b.identity.fingerprint(), &a.identity.fingerprint());
-            let config = Arc::new(server(&other.key, &b.identity, meant));
+            let config = Arc::new(server(&other.key, &b.trusted(), meant));
             let two = TlsAcceptor::from(config).accept(two);
             let (one, two) = join!(b.connect(one, &a), two);
-            assert!(matches!(why(one), Failed::WrongKey));
+            assert!(matches!(why(one), Failed::Unproven(_)));
             assert!(matches!(
                 Failed::of(two.map(drop).unwrap_err()),
-                Failed::KeyRefused
+                Failed::Unproven(_)
             ));
         }
     });
@@ -184,7 +193,7 @@ fn neither_side_takes_another_key_and_both_learn_it() {
 fn a_hub_that_mixes_circuits_up_gets_no_connection() {
     run(async {
         let [a, b, c] = devices();
-        let disagree = |made| matches!(why(made), Failed::Disagree);
+        let disagree = |made| matches!(why(made), Failed::Unproven(_));
         // What `a` opened comes back to it, as if `b` had.
         let (one, two) = duplex(1 << 16);
         let (one, two) = join!(a.connect(one, &b), a.accept(two, &b));
@@ -205,13 +214,13 @@ fn a_hub_that_mixes_circuits_up_gets_no_connection() {
         let one =
             tokio::time::timeout(LIMIT, async { join!(a.accept(one, &b), b.accept(two, &a)) });
         assert!(one.await.is_err(), "each waits for the other to begin");
+        assert!(matches!(check_other(&a, &a.trusted()), Err(Failed::Itself)));
+        let copy = Device {
+            key: a.key.clone(),
+            identity: Identity::sign(&a.key, "dddddddddddd", Kind::Sandbox),
+        };
         assert!(matches!(
-            check_other(&a.identity, &a.identity),
-            Err(Failed::Itself)
-        ));
-        let copy = Identity::sign(&a.key, "dddddddddddd", Kind::Machine);
-        assert!(matches!(
-            check_other(&a.identity, &copy),
+            check_other(&a, &copy.trusted()),
             Err(Failed::Itself)
         ));
     });
@@ -418,15 +427,15 @@ fn whoever_offers_anything_else_is_refused() {
             };
             join!(one, two)
         };
-        let good_client = || client(&a.key, &b.identity, meant(&a_id, &b_id));
-        let good_server = || server(&b.key, &a.identity, meant(&a_id, &b_id));
+        let good_client = || client(&a.key, &b.trusted(), meant(&a_id, &b_id));
+        let good_server = || server(&b.key, &a.trusted(), meant(&a_id, &b_id));
         // Unchanged, they are taken.
         assert_eq!(as_client(good_client()).await.0.unwrap(), TAKEN);
         assert_eq!(as_server(good_server()).await.1.unwrap(), 5);
 
         for provider in providers {
             let what = format!("{:?} {:?}", provider.kx_groups, provider.cipher_suites);
-            let required = Arc::new(Required(b.identity.verify_key.clone()));
+            let required = Arc::new(Required(b.trusted()));
             let shown = AlwaysResolvesClientRawPublicKeys::new(certified(&a.key));
             let mut config = ClientConfig::builder_with_provider(provider.clone())
                 .with_protocol_versions(&[&TLS13])
@@ -438,7 +447,7 @@ fn whoever_offers_anything_else_is_refused() {
             let (one, two) = as_client(config).await;
             assert!(one.is_err() && two.is_err(), "{what}");
 
-            let required = Arc::new(Required(a.identity.verify_key.clone()));
+            let required = Arc::new(Required(a.trusted()));
             let shown = AlwaysResolvesServerRawPublicKeys::new(certified(&b.key));
             let mut config = ServerConfig::builder_with_provider(provider)
                 .with_protocol_versions(&[&TLS13])
@@ -454,7 +463,7 @@ fn whoever_offers_anything_else_is_refused() {
             change(&mut config);
             let (one, two) = as_client(config).await;
             assert!(
-                one.is_err() && matches!(why(two), Failed::Disagree),
+                one.is_err() && matches!(why(two), Failed::Unproven(_)),
                 "{what}"
             );
         }
@@ -463,7 +472,7 @@ fn whoever_offers_anything_else_is_refused() {
             change(&mut config);
             let (one, two) = as_server(config).await;
             assert!(
-                two.is_err() && matches!(why_not(one), Failed::Disagree),
+                two.is_err() && matches!(why_not(one), Failed::Unproven(_)),
                 "{what}"
             );
         }
@@ -531,19 +540,194 @@ fn an_older_version_of_tls_is_refused() {
         hello.extend([0, 8, 0, 13, 0, 4, 0, 2, 9, 6]);
         let (mut one, two) = duplex(1 << 16);
         one.write_all(&hello).await.unwrap();
-        let problem = why(b.accept(two, &a).await).to_string();
+        let Failed::Unproven(problem) = why(b.accept(two, &a).await) else {
+            panic!("it is refused for that");
+        };
+        let problem = problem.to_string();
         assert!(problem.contains("SupportedVersions"), "{problem}");
     });
 }
 
+/// A hub between two machines in one program, which passes on what one says to the other until it lies. Both have only
+/// this one circuit, with the number 1 for whoever opened it.
+struct Hub {
+    lines: [Line; 2],
+}
+
+impl Hub {
+    fn new() -> Self {
+        let lines = [(); 2].map(|()| Line::new(Rc::new(Outbox::default())));
+        Self { lines }
+    }
+
+    fn translate(side: usize, Data(said): Data) -> Received<HubFrame> {
+        let circuit = [2, 1][side];
+        if said.is_binary() {
+            let mut bytes = said.into_data().to_vec();
+            bytes[..4].copy_from_slice(&u32::to_be_bytes(circuit));
+            return Received::Data(bytes.into());
+        }
+        let from = "aaaaaaaaaaaa".to_owned();
+        Received::Frame(match frame::decode(said.to_text().unwrap()).unwrap() {
+            MachineFrame::CircuitOpen { .. } => HubFrame::CircuitOpen { circuit, from },
+            MachineFrame::CircuitWindow { bytes, .. } => HubFrame::CircuitWindow { circuit, bytes },
+            MachineFrame::CircuitClose { reason, .. } => HubFrame::CircuitClose { circuit, reason },
+            _ => unreachable!(),
+        })
+    }
+
+    async fn pass(&self) {
+        loop {
+            for (side, line) in self.lines.iter().enumerate() {
+                while let Some(said) = line.next() {
+                    let other = &self.lines[1 - side];
+                    other.take(Self::translate(side, said)).unwrap();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn meet(&self, a: &Device, b: &Device) -> (Peer, Peer) {
+        let (one, two) = (self.lines[0].circuits(), self.lines[1].circuits());
+        let (a_trusted, b_trusted) = (a.trusted(), b.trusted());
+        let accept = async { accept(two.accept().await.unwrap(), b, &a_trusted).await };
+        let made = tokio::select! {
+            made = async { join!(connect(&one, a, &b_trusted), accept) } => made,
+            () = self.pass() => unreachable!(),
+        };
+        (made.0.unwrap(), made.1.unwrap())
+    }
+
+    /// To the one that opened it.
+    fn end(&self, reason: CircuitEnd) {
+        let end = HubFrame::CircuitClose { circuit: 1, reason };
+        self.lines[0].take(Received::Frame(end)).unwrap();
+    }
+}
+
+/// Else a half would be taken for the whole, and what was acted on would be asked for again.
 #[test]
-fn a_hub_that_knows_no_circuits_is_found_out() {
+fn a_connection_that_a_hub_ends_is_cut_off_and_nothing_else() {
     run(async {
         let [a, b, _] = devices();
-        let line = super::super::stream::Line::new(Rc::default());
-        let circuits = line.circuits();
-        let made = connect(&circuits, &a.key, &a.identity, &b.identity);
-        assert!(matches!(why_not(made.await), Failed::OldHub));
+        for reason in [
+            CircuitEnd::Done,
+            CircuitEnd::Refused,
+            CircuitEnd::Offline,
+            CircuitEnd::UnknownMachine,
+            CircuitEnd::TooMany,
+            CircuitEnd::MachineGone,
+            CircuitEnd::Unknown,
+        ] {
+            for writes_first in [false, true] {
+                let hub = Hub::new();
+                let (mut one, mut two) = hub.meet(&a, &b).await;
+                assert_eq!(one.machine_id(), b.identity.machine_id);
+                assert_eq!(two.machine_id(), a.identity.machine_id);
+                let talk = async {
+                    one.write_all(b"spawn").await.unwrap();
+                    two.read_exact(&mut [0; 5]).await.unwrap();
+                    two.write_all(b"half of an ans").await.unwrap();
+                    one.read_exact(&mut [0; 14]).await.unwrap();
+                };
+                tokio::select! {
+                    () = talk => {}
+                    () = hub.pass() => {}
+                }
+                hub.end(reason);
+                let is_cut = |problem: io::Error| {
+                    let text = problem.to_string();
+                    assert!(
+                        problem.get_ref().unwrap().is::<CutOff>(),
+                        "{reason:?}: {text}"
+                    );
+                    assert_eq!(text, CutOff.to_string());
+                };
+                if writes_first {
+                    is_cut(one.write_all(b"more").await.unwrap_err());
+                }
+                for _ in 0..3 {
+                    is_cut(one.read(&mut [0; 9]).await.unwrap_err());
+                    is_cut(one.write_all(b"more").await.unwrap_err());
+                    is_cut(one.shutdown().await.unwrap_err());
+                }
+            }
+        }
+    });
+}
+
+/// It says so before, and nothing that comes later makes it a cut.
+#[test]
+fn an_end_that_was_said_stays_one() {
+    run(async {
+        let [a, b, _] = devices();
+        let hub = Hub::new();
+        let (mut one, mut two) = hub.meet(&a, &b).await;
+        let talk = async {
+            two.write_all(b"an answer").await.unwrap();
+            two.shutdown().await.unwrap();
+            let mut heard = Vec::new();
+            one.read_to_end(&mut heard).await.unwrap();
+            assert_eq!(heard, b"an answer");
+            // The other direction is still open.
+            one.write_all(b"more").await.unwrap();
+            two.read_exact(&mut [0; 4]).await.unwrap();
+        };
+        tokio::select! {
+            () = talk => {}
+            () = hub.pass() => {}
+        }
+        hub.end(CircuitEnd::MachineGone);
+        assert!(one.write_all(b"more").await.is_err());
+        assert_eq!(one.read(&mut [0; 9]).await.unwrap(), 0);
+    });
+}
+
+/// It has asked, said that this is all, and waits while the other one works and reads nothing.
+#[test]
+fn an_answer_may_take_as_long_as_it_likes() {
+    run(async {
+        let [a, b, _] = devices();
+        let hub = Hub::new();
+        let (mut one, mut two) = hub.meet(&a, &b).await;
+        let ask = async {
+            one.write_all(b"ask").await.unwrap();
+            one.shutdown().await.unwrap();
+            let mut heard = Vec::new();
+            one.read_to_end(&mut heard).await.unwrap();
+            assert_eq!(heard, b"answer");
+        };
+        let work = async {
+            two.read_exact(&mut [0; 3]).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            two.write_all(b"answer").await.unwrap();
+            two.shutdown().await.unwrap();
+            assert_eq!(two.read(&mut [0; 1]).await.unwrap(), 0);
+        };
+        tokio::select! {
+            _ = async { join!(ask, work) } => {}
+            () = hub.pass() => {}
+        }
+    });
+}
+
+/// A person who reads it is under attack, or isn't, and neither side can know.
+#[test]
+fn no_failure_says_that_a_new_key_should_be_trusted() {
+    run(async {
+        let [a, b, c] = devices();
+        let text = |made: Made| why(made).to_string();
+        // An honest machine with a new key, and one of another version.
+        let (one, two) = duplex(1 << 16);
+        let (one, two) = join!(a.connect(one, &b), c.accept(two, &a));
+        let texts = [text(one), text(two)];
+        assert_eq!(texts[0], texts[1]);
+        assert!(!texts[0].contains("trust --") && !texts[0].contains("another key"));
+        // A hub that says so itself, in seven bytes that anybody can write.
+        let (one, mut two) = duplex(1 << 16);
+        two.write_all(&[21, 3, 3, 0, 2, 2, 49]).await.unwrap();
+        assert_eq!(text(a.connect(one, &b).await), texts[0]);
     });
 }
 
@@ -552,7 +736,7 @@ fn no_connection_goes_on_from_an_earlier_one() {
     run(async {
         let [a, b, _] = devices();
         let meant = meant(&a.identity.fingerprint(), &b.identity.fingerprint());
-        let mut config = client(&a.key, &b.identity, meant);
+        let mut config = client(&a.key, &b.trusted(), meant);
         // Unlike ours, this one would.
         config.resumption = Resumption::in_memory_sessions(8);
         config.enable_early_data = true;

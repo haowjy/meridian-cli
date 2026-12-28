@@ -2,7 +2,7 @@
 //! new work. Each step is on disk before the next, in an order that lets the same request finish it.
 
 use super::Daemon;
-use super::hub_files::{Device, Drain};
+use super::hub_files::Drain;
 use super::hub_problems::{explain, failed, invalid, key_unreadable, not_joined, problem, told};
 use super::hub_trust::problem_of;
 use super::link::Phase;
@@ -11,7 +11,7 @@ use crate::config::edit::{edit_section, user_file};
 use crate::config::schema::HubConfig;
 use crate::hub::dial;
 use crate::hub::frame::Names;
-use crate::hub::keys::{Identity, Kind, SigningKey, Token};
+use crate::hub::keys::{Device, Kind, SigningKey, Token};
 use crate::hub::socket::{Address, Ended};
 use crate::limits::Caller;
 use crate::machine::Machine;
@@ -21,7 +21,6 @@ use crate::wire::{ClientResponse, HubEnrolled, HubLeft, HubPlace, HubStatus, ref
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
@@ -208,12 +207,7 @@ impl Daemon {
 
     async fn new_device(&self, machine_id: &str, kind: Kind) -> io::Result<Device> {
         let machine_id = machine_id.to_owned();
-        let make = move || {
-            let key = SigningKey::generate();
-            let identity = Identity::sign(&key, &machine_id, kind);
-            let key = Arc::new(key);
-            Device { key, identity }
-        };
+        let make = move || Device::new(SigningKey::generate(), &machine_id, kind);
         let device = spawn_blocking(make).await?;
         self.hub_files().save_device(&device)?;
         Ok(device)

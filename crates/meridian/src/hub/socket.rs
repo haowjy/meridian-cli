@@ -338,7 +338,13 @@ impl Outbox {
 }
 
 /// A frame that waits for what goes first.
-pub struct Data(Message);
+pub struct Data(pub(super) Message);
+
+impl Data {
+    pub fn length(&self) -> usize {
+        self.0.len()
+    }
+}
 
 pub fn data(frame: &impl Serialize) -> Data {
     Data(message(frame))
