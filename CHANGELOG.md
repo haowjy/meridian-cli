@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.13] - 2026-12-28
+
+### Upgrade notes
+- A Pi session you started with an agent before this release switches prompt once, on its next resume or fork. On some models that turn re-reads the whole conversation uncached. Start a new session for a clean prompt. See [Your agent replaces Pi's prompt](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#your-agent-replaces-pis-prompt).
+- On Pi, your own `SYSTEM.md` now applies only when you launch without an agent. Put instructions every agent should follow in `APPEND_SYSTEM.md`.
+
+### Changed
+- On Pi, an agent's prompt now replaces Pi's own system prompt, so your agent is no longer also told it is a coding assistant. This covers spawns and interactive sessions, new, resumed and forked. Pi still adds your `APPEND_SYSTEM.md`, `AGENTS.md`, skills and tools. Without an agent, nothing changes. See [Your agent replaces Pi's prompt](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#your-agent-replaces-pis-prompt).
+
 ## [0.44.12] - 2026-12-28
 
 ### Added
