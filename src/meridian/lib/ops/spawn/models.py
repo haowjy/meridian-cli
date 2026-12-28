@@ -1,3 +1,4 @@
+import json
 import shlex
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
+from meridian.lib.harness.launch_types import HarnessRequest
 from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
@@ -315,6 +317,7 @@ class SpawnActionOutput(BaseModel):
     task_cwd_source: str | None = None
     task_cwd_work_item: str | None = None
     cli_command: tuple[str, ...] = ()
+    harness_requests: tuple[HarnessRequest, ...] = ()
     permission_report: EnforcementReport = ()
     exit_code: int | None = None
     duration_secs: float | None = None
@@ -444,6 +447,10 @@ class SpawnActionOutput(BaseModel):
                 wire["terminal_surface_mode"] = self.terminal_surface_mode
             if self.cli_command:
                 wire["cli_command"] = list(self.cli_command)
+            if self.harness_requests:
+                wire["harness_requests"] = [
+                    request.model_dump() for request in self.harness_requests
+                ]
             if self.permission_report:
                 wire["permission_report"] = [line.to_wire() for line in self.permission_report]
         return wire
@@ -584,6 +591,12 @@ class SpawnActionOutput(BaseModel):
             lines.append(pointer)
         if self.cli_command:
             lines.append(shlex.join(self.cli_command))
+        if self.harness_requests:
+            lines.append("Then sent to it:")
+            lines.extend(
+                f"  {request.method} {json.dumps(request.params, ensure_ascii=False)}"
+                for request in self.harness_requests
+            )
         if self.permission_report:
             lines.append("Permissions:")
             lines.extend(format_report_lines(self.permission_report))

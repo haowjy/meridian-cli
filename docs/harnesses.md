@@ -193,6 +193,10 @@ in the project (`meridian mars link .codex`); an unlinked harness is refused wit
    hidden instruction channels, so they stay out of the visible prompt,
 4. attaches the real Codex TUI to that server (`codex resume <thread-id> --remote <ws-url>`).
 
+A Codex spawn uses `app-server` too, without the TUI: Meridian starts the thread, then sends
+your task as its first turn. `meridian spawn --dry-run` prints that command and those requests
+([Preview with `--dry-run`](spawning.md#preview-with---dry-run)).
+
 You get a real Codex thread ID, session tracking, idle detection, and `meridian message` into
 the running TUI. The reasons for each step are in the Codex notes beside the harness code
 (`.context/codex-managed-primary.md` in the source tree).

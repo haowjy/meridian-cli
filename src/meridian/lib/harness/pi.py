@@ -386,9 +386,8 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         return apply_pi_relocations(plans)
 
     def bind_launch_paths(
-        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths, dry_run: bool
+        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths
     ) -> ResolvedLaunchSpec:
-        _ = dry_run
         return spec.model_copy(update={"prompt_file_path": launch.system_prompt.as_posix()})
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:

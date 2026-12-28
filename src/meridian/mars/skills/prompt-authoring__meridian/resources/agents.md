@@ -98,7 +98,7 @@ agent to follow `/NAME`.
 | Target | Launch source | `skills.load` delivery | Hides `model-invocable: false` | Sandbox & network | `--dry-run` prompt |
 |---|---|---|---|---|---|
 | `claude` | `.mars/agents/` | System prompt (inlined) | Yes (unless listed in `available` or native agent) | Enforced (Linux deny leaves loopback) | Written to file (not printed) |
-| `codex` | `.mars/agents/` | System prompt (inlined) | Yes (same shared-list caveat) | Enforced (local services reachable; no online `read-only`) | Printed inline in command |
+| `codex` | `.mars/agents/` | System prompt (inlined) | Yes (same shared-list caveat) | Enforced (local services reachable; no online `read-only`) | Printed in the requests under the command (`harness_requests` in JSON) |
 | `opencode` | `.mars/agents/` | System prompt (inlined) | No (dropped) | Neither enforced | Written to config file (not printed) |
 | `pi` | `.mars/agents/` | System prompt (inlined) | No | Neither enforced | Written to file (not printed) |
 | `agy` (spawn) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | First user message (inlined) | No (dropped) | Shell commands only; Meridian counts as unsandboxed + online | Not printed (user-turn projection) |

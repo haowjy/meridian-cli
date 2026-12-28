@@ -71,7 +71,7 @@ def _start_codex_recording_rpc(
         calls.append((method, params))
         if method == fails:
             raise _CodexRpcError(-32601, "refused")
-        if method in {"thread/start", "thread/resume", "thread/fork"}:
+        if method in {"thread/start", "thread/resume"}:
             return {"thread": {"id": "thread-123"}}
         return {}
 
