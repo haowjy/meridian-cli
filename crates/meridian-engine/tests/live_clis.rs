@@ -305,7 +305,8 @@ fn run_long_command_scenarios(label: &'static str, make_launch: impl Fn(&str) ->
 
         let tool_alive_after_cli_kill = pid_alive(tool_pid);
         let outcome = cleanup_attempt(&attempt_id, &record_path, Duration::from_secs(5)).unwrap();
-        let tool_alive_after_cleanup = pid_alive(tool_pid);
+        // Some CLIs' tools die with them, and one that is dying still has its number for a moment.
+        let tool_alive_after_cleanup = !wait_pid_gone(tool_pid, Duration::from_secs(1));
         let tool_released = release_tool(tool_pid, &release_file);
         println!(
             "[LIVE {OS}] {label} Scenario B (hard-kill CLI alone): tool_pid={tool_pid} alive_after_cli_kill={tool_alive_after_cli_kill}, alive_after_cleanup={tool_alive_after_cleanup}, cleanup={outcome:?}"
