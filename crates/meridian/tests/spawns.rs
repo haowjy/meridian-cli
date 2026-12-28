@@ -1532,25 +1532,64 @@ fn a_held_message_goes_along_once_though_the_daemon_is_killed_around_it() {
 }
 
 #[test]
-fn no_unrelated_agent_sees_what_is_held_for_another() {
+fn no_unrelated_agent_sees_what_has_not_reached_another() {
     let home = Home::new();
-    let handle = home.cold("60000");
-    home.hold(&handle, "for its eyes");
-    let looks = [
-        json(&["message", &handle, "of my own"]),
-        json(&["spawn", "show", &handle]),
-        json(&["spawn", "show", &handle, "--json"]),
-        json(&["spawn", "wait", &handle, "--timeout", "0"]),
-        json(&["spawn", "wait", &handle, "--timeout", "0", "--json"]),
+    let holding = home.cold("60000");
+    home.hold(&holding, "for its eyes");
+    // Held, and then sent to one that can't be started any more.
+    let gone = tempfile::tempdir().unwrap();
+    let program = gone.path().join(Path::new(AGENT).file_name().unwrap());
+    std::fs::copy(AGENT, &program).unwrap();
+    let args = spawn("two", &[]).into_iter();
+    let args = args.map(|it| {
+        if it == AGENT {
+            program.to_str().unwrap()
+        } else {
+            it
+        }
+    });
+    let woken = home.run(&args.collect::<Vec<_>>());
+    home.end(&woken);
+    std::thread::sleep(Duration::from_millis(1100));
+    home.output(&["message", &woken, "for its eyes"]);
+    gone.close().unwrap();
+    home.output(&["message", &woken, "--wake", "--held", "h1"]);
+    // Sent, and lost.
+    let lost = home.start("for its eyes", &["--lose-messages"]);
+    wait_for(|| {
+        std::fs::read_to_string(home.log(&lost)).is_ok_and(|it| it.contains("message.sending"))
+    });
+    kill(home.shim(&lost));
+    home.end(&lost);
+
+    let mut looks = vec![json(&["message", &holding, "of my own"])];
+    for handle in [&holding, &woken, &lost] {
+        looks.extend([
+            json(&["spawn", "show", handle]),
+            json(&["spawn", "show", handle, "--json"]),
+            json(&["spawn", "wait", handle, "--timeout", "0"]),
+            json(&["spawn", "wait", handle, "--timeout", "0", "--json"]),
+        ]);
+    }
+    looks.extend([
         json(&["spawn", "list", "--json"]),
         json(&["live", "--json"]),
-    ];
+    ]);
     let looks = looks.iter().flat_map(|it| ["--run-meridian", it.as_str()]);
     let seen = home.report("look", &looks.collect::<Vec<_>>());
     // Of the two that are held it sees its own.
     assert!(seen.contains("of my own"), "{seen}");
     assert!(!seen.contains("for its eyes"), "{seen}");
-    let held = home.show(&handle).held;
-    let texts: Vec<_> = held.iter().map(|it| it.text.as_str()).collect();
-    assert_eq!(texts, ["for its eyes", "of my own"]);
+    let texts = |handle: &str| {
+        let ThreadState {
+            held, undelivered, ..
+        } = home.show(handle);
+        let held: Vec<_> = held.into_iter().map(|it| it.text).collect();
+        let sent: Vec<_> = undelivered.into_iter().map(|it| it.text).collect();
+        (held.join(", "), sent.join(", "))
+    };
+    let is = |held: &str, sent: &str| (held.to_owned(), sent.to_owned());
+    assert_eq!(texts(&holding), is("for its eyes, of my own", ""));
+    assert_eq!(texts(&woken), is("for its eyes", ""));
+    assert_eq!(texts(&lost), is("", "for its eyes"));
 }

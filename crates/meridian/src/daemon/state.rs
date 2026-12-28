@@ -512,6 +512,9 @@ pub struct Message {
     /// The held messages whose text it brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carries: Vec<String>,
+    /// Its own text is that of one of these, which says what became of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_is_held: bool,
     /// The start on another machine that it came with, which gets the assignment's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to: Option<ReportTo>,
@@ -582,6 +585,7 @@ impl Message {
             reports: Vec::new(),
             asks: Vec::new(),
             carries: Vec::new(),
+            text_is_held: false,
             report_to: None,
             taken_ms: 0,
             state: MessageState::Waiting,
@@ -1757,19 +1761,20 @@ impl State {
     }
 
     pub fn undelivered(assignment: &Assignment) -> Vec<Undelivered> {
-        let mut undelivered = Vec::new();
-        // Reports stay owed.
-        for message in assignment.messages.iter().filter(|it| it.is_from_someone()) {
-            if !message.is_saved
-                && matches!(message.state, MessageState::Unknown | MessageState::NotSent)
-            {
-                undelivered.push(Undelivered {
-                    message: message.id.clone(),
-                    text: message.text.clone(),
-                    unknown: message.state == MessageState::Unknown,
-                });
-            }
-        }
-        undelivered
+        let is_undelivered = |it: &&Message| {
+            // Reports stay owed.
+            it.is_from_someone()
+                && !it.is_saved
+                && !it.text_is_held
+                && matches!(it.state, MessageState::Unknown | MessageState::NotSent)
+        };
+        let undelivered = assignment.messages.iter().filter(is_undelivered);
+        let undelivered = undelivered.map(|it| Undelivered {
+            message: it.id.clone(),
+            from: it.from.clone(),
+            text: it.text.clone(),
+            unknown: it.state == MessageState::Unknown,
+        });
+        undelivered.collect()
     }
 }

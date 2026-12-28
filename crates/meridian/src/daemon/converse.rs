@@ -70,6 +70,7 @@ impl Delivery {
             false => Default::default(),
         };
         let is_first = texts.is_empty();
+        let text_is_held = self.held.is_some();
         carries.extend(self.held);
         let mut notices: Vec<_> = notice.into_iter().chain(texts).collect();
         match is_note {
@@ -90,7 +91,7 @@ impl Delivery {
             (!notices.is_empty()).then(|| notices.join("\n\n")),
             self.may_join,
         );
-        message.carries = carries;
+        (message.carries, message.text_is_held) = (carries, text_is_held);
         message
     }
 }
@@ -363,7 +364,9 @@ impl Daemon {
             last.map(|it| it.id.clone())
         };
         if let Some(over) = over {
-            let state = self.describe(&thread, Some(&over), Reader::Nobody)?;
+            let mut state = self.describe(&thread, Some(&over), Reader::Asker)?;
+            // The others go with what comes now.
+            state.held.retain(|it| it.may_have_arrived);
             thread.borrow().leave_behind(&state)?;
         }
         self.start_process(thread, attempt, start)?;

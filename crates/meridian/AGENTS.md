@@ -65,9 +65,9 @@ is said at its head: read that before you change it.
   `State::ending` says for each purpose whether one that was lost fails the assignment.
 - **One function decides whether a message is held and whether what is held goes** (`Daemon::holds_back`). So a thread
   that has just finished an execution, and is warm, gets what is held for it before its assignment ends.
-- **A state is made for a reader** (`requests::Reader`), who may be nobody in particular, such as another machine or a
-  report that is sent on. The messages held for a thread are in it only for those who may read them (`held_for`). For
-  another reader, make the state again.
+- **A state is made for a reader** (`requests::Reader`), and `Daemon::describe` is the only way to one that is shown.
+  Text that hasn't arrived, held or sent, is in it only for those who may read it (`withhold`). `stands` has all of it.
+  For another reader, make the state again.
 - **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
   (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.

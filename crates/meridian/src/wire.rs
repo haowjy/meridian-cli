@@ -959,7 +959,7 @@ pub struct ThreadState {
     /// The latest that was taken for it, whether or not the CLI has it yet.
     #[serde(default)]
     pub last_message: Option<LastMessage>,
-    /// Messages the CLI never got, or may not have.
+    /// Messages the CLI never got, or may not have. One whose text was held is among those instead.
     pub undelivered: Vec<Undelivered>,
     /// Messages that didn't wake it, whatever its assignment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1018,13 +1018,15 @@ impl ThreadState {
         let last = self.last_message.as_mut().map(|it| &mut it.from);
         let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
         let uncertain = self.uncertain_reports.iter_mut();
-        let held = self.held.iter_mut();
+        let held = self.held.iter_mut().map(|it| &mut it.from);
+        let undelivered = self.undelivered.iter_mut().map(|it| &mut it.from);
         std::iter::once(&mut self.handle)
             .chain(one.into_iter().flatten())
             .chain(last)
             .chain(there)
             .chain(uncertain.map(|it| &mut it.handle))
-            .chain(held.map(|it| &mut it.from))
+            .chain(held)
+            .chain(undelivered)
             .chain(&mut self.waiting_for)
             .chain(&mut self.conflicted_with)
     }
@@ -1068,6 +1070,9 @@ pub struct LastMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Undelivered {
     pub message: String,
+    /// As in [`LastMessage`].
+    #[serde(default)]
+    pub from: String,
     pub text: String,
     /// It may have been read. When false it certainly wasn't, and can be sent again.
     pub unknown: bool,

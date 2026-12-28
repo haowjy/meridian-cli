@@ -9,7 +9,6 @@
 
 use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
-use super::requests::Reader;
 use super::state::{Debt, Fact, Message, Outcome, State};
 use super::thread::Thread;
 use super::waits::is_of_wait;
@@ -441,7 +440,7 @@ impl Daemon {
     fn report_of(&self, debt: &Debt) -> io::Result<Box<ThreadState>> {
         let is_known = self.threads.borrow().contains_key(&debt.spawn);
         let thread = self.thread(&debt.spawn)?;
-        let state = self.stands(&thread.borrow(), Some(&debt.assignment), Reader::Nobody);
+        let state = self.stands(&thread.borrow(), Some(&debt.assignment));
         if !is_known {
             self.threads.borrow_mut().remove(&debt.spawn);
         }

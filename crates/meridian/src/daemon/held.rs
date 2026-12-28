@@ -12,9 +12,7 @@
 
 use super::deliver::LONGEST;
 use super::receipts::Fate;
-use super::requests::Reader;
 use super::settings::cache_ttl_ms;
-use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::config::schema::WakePolicy;
 use crate::wire::{Held, HeldBecause, now_ms, utc};
@@ -65,7 +63,7 @@ impl HeldMessage {
         }
     }
 
-    fn state(&self) -> Held {
+    pub fn state(&self) -> Held {
         Held {
             id: self.id.clone(),
             from: self.from.clone(),
@@ -192,51 +190,6 @@ impl Daemon {
             WakePolicy::Never => (is_over || is_cold).then_some(HeldBecause::NeverWoken),
             WakePolicy::Warm => (is_cold && !is_small).then_some(HeldBecause::Cold),
         })
-    }
-
-    /// What a reader may know of the messages held for a thread: nobody but the one who sent it, the thread itself, those
-    /// above it and the person reads one. They are no part of an earlier assignment.
-    pub fn held_for(
-        &self,
-        thread: &Thread,
-        assignment: Option<&str>,
-        reader: Reader,
-    ) -> io::Result<Vec<Held>> {
-        let last = thread.state.assignments.last();
-        if assignment.is_some_and(|id| last.is_none_or(|it| it.id != id)) {
-            return Ok(Vec::new());
-        }
-        let mut held: Vec<_> = match &thread.said {
-            Some(said) => said.state.held.clone(),
-            None => thread.state.held.listed().map(HeldMessage::state).collect(),
-        };
-        let caller = match reader {
-            Reader::Caller(caller) if !held.is_empty() => caller,
-            Reader::Asker if last.is_some_and(|it| it.outcome.is_none()) => return Ok(held),
-            _ => return Ok(Vec::new()),
-        };
-        let handle = &thread.handle;
-        let is_own = self.is_own(caller, handle)?;
-        let mut key = caller.key();
-        if let Some(remote) = thread.state.process.remote() {
-            // That machine knows whoever is above it as the one that started it.
-            let who = match is_own && !caller.is_owner() {
-                true => &remote.asked.who,
-                false => &caller.who,
-            };
-            if caller.machine.is_none() {
-                key = format!("{}/{}", self.own_id(), who.key());
-            }
-            for it in held.iter_mut().filter(|it| !it.from.contains('/')) {
-                it.from = format!("{}/{}", remote.asked.machine, it.from);
-            }
-        }
-        let may_read_all = is_own || caller.handle() == Some(handle);
-        held.retain(|it| may_read_all || it.from == key);
-        for it in &mut held {
-            it.may_wake = caller.is_owner() || it.from == key;
-        }
-        Ok(held)
     }
 
     /// The IDs and the texts of those that go now. Only once the CLI has all that it was sent before, so that a thread

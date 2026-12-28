@@ -1,6 +1,7 @@
 //! One thread on disk: its journal, which is its record, its answers, and its process's log.
 
 use super::deliver::Owed;
+use super::held::HeldMessage;
 use super::index::{Found, Index, Summary};
 use super::room::Room;
 use super::state::{
@@ -10,8 +11,8 @@ use super::state::{
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
-    Awaited, Cursor, Held, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo,
-    ThreadState, now_ms, utc,
+    Awaited, Cursor, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo, ThreadState,
+    now_ms, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -835,14 +836,8 @@ impl Thread {
         }
     }
 
-    /// One assignment, by default the latest. `holds` are the reports that keep it open, and `held` what whoever asks
-    /// may know of the messages that are held for it.
-    pub fn describe(
-        &self,
-        assignment: Option<&str>,
-        holds: &[Debt],
-        mut held: Vec<Held>,
-    ) -> io::Result<ThreadState> {
+    /// One assignment, by default the latest. `holds` are the reports that keep it open.
+    pub fn describe(&self, assignment: Option<&str>, holds: &[Debt]) -> io::Result<ThreadState> {
         let state = &self.state;
         let found = match assignment {
             Some(id) => Some(self.assignment(id)?),
@@ -882,6 +877,10 @@ impl Thread {
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
+        // They are no part of an earlier assignment.
+        let is_last = found.map(|it| &it.id) == state.assignments.last().map(|it| &it.id);
+        let held = state.held.listed().filter(|_| is_last);
+        let mut held: Vec<_> = held.map(HeldMessage::state).collect();
         for message in &mut held {
             message.text = room.fit(&message.text, &self.journal_path());
         }

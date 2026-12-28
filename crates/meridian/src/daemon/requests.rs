@@ -104,14 +104,12 @@ impl Asked {
     }
 }
 
-/// For whom it is said how a thread stands. What is held for it isn't for everybody ([`Daemon::held_for`]).
+/// For whom it is said how a thread stands. What hasn't reached it isn't for everybody ([`Daemon::withhold`]).
 #[derive(Clone, Copy)]
 pub enum Reader<'a> {
     Caller(&'a Caller),
     /// The machine that has it run here, which looks itself at who asks.
     Asker,
-    /// It is kept, or goes into a report.
-    Nobody,
 }
 
 /// What a new spawn is started by, as it was when it was asked for.
@@ -663,17 +661,60 @@ impl Daemon {
         assignment: Option<&str>,
         reader: Reader,
     ) -> io::Result<Box<ThreadState>> {
-        let mut state = self.stands(&thread.borrow(), assignment, reader)?;
+        let thread = thread.borrow();
+        let mut state = self.stands(&thread, assignment)?;
+        self.withhold(&thread, &mut state, reader)?;
+        if let Reader::Caller(caller) = reader {
+            let debt = Debt {
+                spawn: thread.handle.clone(),
+                assignment: state.assignment.clone(),
+            };
+            state.may_not_have_arrived = self.is_unsure_of(caller, |it| *it == debt);
+        }
         self.last_told.update(|it| it + 1);
         state.sequence = Some(self.last_told.get());
         Ok(state)
     }
 
+    /// The only way out for text that hasn't arrived, held or sent: nobody reads any but the thread itself, those above
+    /// it, the person, and whoever sent it.
+    fn withhold(&self, thread: &Thread, state: &mut ThreadState, reader: Reader) -> io::Result<()> {
+        let Reader::Caller(caller) = reader else {
+            return Ok(());
+        };
+        if state.held.is_empty() && state.undelivered.is_empty() {
+            return Ok(());
+        }
+        let is_own = self.is_own(caller, &thread.handle)?;
+        let mut key = caller.key();
+        if let Some(remote) = thread.state.process.remote()
+            && caller.machine.is_none()
+        {
+            // That machine knows whoever is above it as the one that started it.
+            let who = match is_own && !caller.is_owner() {
+                true => &remote.asked.who,
+                false => &caller.who,
+            };
+            key = format!("{}/{}", self.own_id(), who.key());
+        }
+        let may_read_all = is_own || caller.handle() == Some(&thread.handle);
+        let may_read = |from: &String| may_read_all || *from == key;
+        state.undelivered.retain(|it| may_read(&it.from));
+        state.held.retain(|it| may_read(&it.from));
+        // Once it is over, only a command on its own machine goes on with it.
+        let is_elsewhere = caller.machine.is_some() || thread.state.process.remote().is_some();
+        let can_wake = !(state.ended && is_elsewhere);
+        for it in &mut state.held {
+            it.may_wake = can_wake && (caller.is_owner() || it.from == key);
+        }
+        Ok(())
+    }
+
+    /// With all that hasn't arrived, so not to be shown to anybody ([`Self::describe`]).
     pub fn stands(
         &self,
         thread: &Thread,
         assignment: Option<&str>,
-        reader: Reader,
     ) -> io::Result<Box<ThreadState>> {
         if let Some(id) = assignment
             && let Some(state) = thread.left_behind(id)?
@@ -681,8 +722,7 @@ impl Daemon {
             return Ok(state);
         }
         let handle = &thread.handle;
-        let held = self.held_for(thread, assignment, reader)?;
-        let mut state = thread.describe(assignment, &self.holds(&thread.state)?, held)?;
+        let mut state = thread.describe(assignment, &self.holds(&thread.state)?)?;
         state.conflicted_with = self.conflicts(handle);
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
@@ -691,13 +731,6 @@ impl Daemon {
             state.waiting_for = left.map(|it| it.0.clone()).collect();
         }
         self.describe_there(thread, &mut state)?;
-        if let Reader::Caller(caller) = reader {
-            let debt = Debt {
-                spawn: handle.clone(),
-                assignment: state.assignment.clone(),
-            };
-            state.may_not_have_arrived = self.is_unsure_of(caller, |it| *it == debt);
-        }
         if thread.state.is_chat() {
             // Whichever TUI shows it, or none, though its own may run on elsewhere.
             if !self.open_in(handle).is_empty() {
