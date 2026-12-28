@@ -14,6 +14,7 @@ use crate::hub::frame::{
 use crate::hub::keys::{Device, HubId};
 use crate::hub::retry::{Now, Retry, Step};
 use crate::hub::socket::{Address, Ended, Outbox, Socket};
+use crate::hub::stream::{Circuits, Line};
 use crate::machine::{Machine, is_machine_id, is_machine_name};
 use crate::transport::{Home, error, random_id};
 use crate::wire::{HubConnection, HubProblem, unix};
@@ -138,6 +139,8 @@ pub struct Link {
     instance_id: String,
     running: RefCell<Option<Running>>,
     view: RefCell<View>,
+    /// Of the last connection, which may be over: then they lead nowhere. With what this machine is there.
+    online: RefCell<Option<(Circuits, Rc<Device>)>>,
     /// For the task: something it goes by has changed.
     wake: Notify,
     /// For whoever waits for the task: a dial has gone one way or the other.
@@ -188,6 +191,7 @@ impl Link {
             instance_id: random_id()?,
             running: RefCell::default(),
             view: RefCell::default(),
+            online: RefCell::default(),
             wake: Notify::new(),
             tried: Notify::new(),
             wanted: Cell::new(0),
@@ -202,6 +206,18 @@ impl Link {
 
     pub fn is_connected(&self) -> bool {
         matches!(self.view().phase, Phase::Connected { .. })
+    }
+
+    /// To reach other machines with.
+    pub fn online(&self) -> Option<(Circuits, Rc<Device>)> {
+        self.online.borrow().clone()
+    }
+
+    /// This machine isn't trusted any more, or not with that key. Whatever goes on with it ends now.
+    pub fn cut(&self, machine_id: &str) {
+        if let Some((circuits, _)) = &*self.online.borrow() {
+            circuits.cut(machine_id);
+        }
     }
 
     /// What this machine says of itself may have changed.
@@ -251,6 +267,7 @@ impl Link {
             task.abort();
         }
         *self.view.borrow_mut() = View::default();
+        *self.online.borrow_mut() = None;
         self.tried.notify_waiters();
     }
 
@@ -377,9 +394,9 @@ impl Daemon {
             link.view.borrow_mut().phase = Phase::Dialing;
             let failure = match self.dial(&hub).await {
                 Err(failure) => Some(failure),
-                Ok((welcomed, said)) => {
+                Ok((welcomed, device, said)) => {
                     retry.connected(Now::get());
-                    let ended = self.stay(&mut retry, welcomed, said).await;
+                    let ended = self.stay(&mut retry, welcomed, device, said).await;
                     ended.map(|ended| Failure::of(&hub, &self.own_id(), &ended))
                 }
             };
@@ -393,9 +410,9 @@ impl Daemon {
     }
 
     /// Reach the hub and come in. The files are read each time, since they may have been repaired.
-    async fn dial(&self, hub: &HubAddress) -> Result<(Welcomed, Said), Failure> {
+    async fn dial(&self, hub: &HubAddress) -> Result<(Welcomed, Device, Said), Failure> {
         let device = self.device().map_err(Failure::own)?;
-        let id = device.identity.machine_id;
+        let id = device.identity.machine_id.clone();
         let names = own_names(&self.home, &id);
         let names = names.map_err(|error| Failure::own(told("not_ready", &error)))?;
         let own_id = id.clone();
@@ -404,7 +421,7 @@ impl Daemon {
         let greeted = greeted.await.map_err(ended)?;
         let said = self.own_status().unwrap_or_default();
         let instance = self.link.instance_id.clone();
-        let welcomed = greeted.hello(device.key, id, instance, names, told_now(&said));
+        let welcomed = greeted.hello(device.key.clone(), id, instance, names, told_now(&said));
         let welcomed = welcomed.await.map_err(ended)?;
         let Named {
             name,
@@ -417,7 +434,7 @@ impl Daemon {
         {
             return Err(ended(Ended::BadFrame));
         }
-        Ok((welcomed, said))
+        Ok((welcomed, device, said))
     }
 
     fn device(&self) -> Result<Device, HubProblem> {
@@ -446,15 +463,25 @@ impl Daemon {
     }
 
     /// While the connection lasts. `None` when it was given up here, for another one at once.
-    async fn stay(&self, retry: &mut Retry, welcomed: Welcomed, mut said: Said) -> Option<Ended> {
+    async fn stay(
+        self: &Rc<Self>,
+        retry: &mut Retry,
+        welcomed: Welcomed,
+        device: Device,
+        mut said: Said,
+    ) -> Option<Ended> {
         let link = &self.link;
         let Welcomed { socket, named } = welcomed;
         let Socket {
             mut sender,
             mut receiver,
         } = socket;
-        let outbox = Outbox::default();
-        let work = sender.work(&outbox, || None);
+        let outbox = Rc::new(Outbox::default());
+        let line = Line::new(outbox.clone());
+        let device = Rc::new(device);
+        spawn_local(self.clone().take_circuits(line.circuits(), device.clone()));
+        *link.online.borrow_mut() = Some((line.circuits(), device));
+        let work = sender.work(&outbox, || line.next());
         tokio::pin!(work);
         // What the hub says at first, until that is all of it.
         let mut first = Some((named, BTreeMap::new()));
@@ -479,10 +506,10 @@ impl Daemon {
                 Step::Sleep(limit) => limit,
             };
             tokio::select! {
-                frame = receiver.receive() => {
-                    let taken = match frame {
-                        Ok(frame) => self.take_frame(frame, &mut first).await,
-                        Err(ended) => Err(ended),
+                received = receiver.receive_any() => {
+                    let taken = match received.and_then(|it| line.take(it)) {
+                        Ok(Some(frame)) => self.take_frame(frame, &mut first).await,
+                        other => other.map(drop),
                     };
                     if let Err(ended) = taken {
                         return Some(ended);

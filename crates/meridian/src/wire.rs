@@ -226,7 +226,11 @@ pub struct ClientHello {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ClientRequest {
     #[serde(alias = "daemon.ping")]
-    Ping,
+    Ping {
+        /// Ask the daemon of this trusted machine, by its name or ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<String>,
+    },
     #[serde(alias = "spawn.create")]
     Spawn(SpawnRequest),
     /// Allow this client to start a chat's CLI in its own terminal. Then it tells how that went.
@@ -451,7 +455,7 @@ impl ClientRequest {
     /// What `op` is.
     pub fn wire_op(&self) -> &'static str {
         match self {
-            Self::Ping => "ping",
+            Self::Ping { .. } => "ping",
             Self::Spawn(_) => "spawn",
             Self::ChatStart(_) => "chat_start",
             Self::ChatStarted { .. } => "chat_started",

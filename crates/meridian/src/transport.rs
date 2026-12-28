@@ -465,6 +465,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         self.stream.flush().await
     }
 
+    /// Say that nothing more comes, and return once the other side has said so too. Whoever leaves before that can take
+    /// from it what it hasn't read yet.
+    pub async fn finish(mut self) -> io::Result<()> {
+        self.stream.shutdown().await?;
+        let mut rest = tokio::io::sink();
+        tokio::io::copy(&mut self.stream, &mut rest).await.map(drop)
+    }
+
     /// `None` once the other side is gone. Safe in a `select!`: what was read of a line is kept.
     pub async fn receive<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
         let room = LONGEST_LINE - self.partial.len();

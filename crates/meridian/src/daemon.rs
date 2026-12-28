@@ -11,6 +11,7 @@ mod launch;
 mod link;
 mod peers;
 mod process;
+mod remote;
 mod requests;
 mod room;
 mod settings;

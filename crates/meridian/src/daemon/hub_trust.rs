@@ -169,7 +169,7 @@ impl Daemon {
     }
 
     /// Why nothing can be asked of the hub now.
-    fn not_connected(&self) -> io::Error {
+    pub fn not_connected(&self) -> io::Error {
         let view = self.link.view();
         match (&view.problem, view.phase) {
             (Some(problem), _) => failed(problem),
@@ -325,6 +325,7 @@ impl Daemon {
             .filter(|it| it.machine_id == peer.machine_id)
             .for_each(|it| *it = peer.clone());
         files.save_trusted(trusted)?;
+        self.link.cut(&peer.machine_id);
         Ok(changed(&peer, HubChange::Replaced))
     }
 
@@ -369,6 +370,7 @@ impl Daemon {
         })?;
         let peer = trusted.remove(at);
         files.save_trusted(trusted)?;
+        self.link.cut(&peer.machine_id);
         Ok(changed(&peer, HubChange::Removed))
     }
 }

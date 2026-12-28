@@ -642,7 +642,10 @@ impl Daemon {
                 Ok(ClientResponse::Done)
             }
             ClientRequest::Done { handle } => self.waive(asked, &handle),
-            ClientRequest::Ping => Ok(ClientResponse::Pong {
+            ClientRequest::Ping {
+                machine: Some(machine),
+            } => self.ping_machine(&machine).await,
+            ClientRequest::Ping { machine: None } => Ok(ClientResponse::Pong {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
                 supervised: self.supervised,

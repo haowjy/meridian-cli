@@ -69,7 +69,8 @@ impl Served {
     fn daemon(&self) -> Option<(u32, bool)> {
         in_runtime(async {
             let mut daemon = self.inner.connect().await.ok()?;
-            let ping = Opening::client(Origin::owner(), None, ClientRequest::Ping);
+            let ping =
+                Opening::client(Origin::owner(), None, ClientRequest::Ping { machine: None });
             daemon.send(&ping).await.ok()?;
             match daemon.receive().await.ok()?? {
                 ClientResponse::Pong {

@@ -149,7 +149,7 @@ impl Home {
     }
 
     pub fn daemon(&self) -> u32 {
-        match self.ask(Claim::Owner, None, ClientRequest::Ping) {
+        match self.ask(Claim::Owner, None, ClientRequest::Ping { machine: None }) {
             ClientResponse::Pong { pid, .. } => pid,
             other => panic!("{other:?}"),
         }

@@ -1,16 +1,20 @@
 //! Two machines that speak with each other through a real `hub serve`.
 
+use super::home::Home;
 use super::serving::Hub;
 use super::{Mine, in_runtime};
 use meridian::hub::frame::CircuitEnd;
-use meridian::hub::keys::Device;
+use meridian::hub::keys::{Device, Fingerprint};
 use meridian::hub::peer::{self, CutOff, Failed, Peer, Trusted};
 use meridian::hub::socket::{Ended, Outbox, Socket};
 use meridian::hub::stream::{Circuits, Line};
+use serde_json::Value;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::join;
 use tokio::task::{JoinHandle, spawn_local};
+use tokio::time::sleep;
 
 const MIB: usize = 1 << 20;
 
@@ -75,7 +79,11 @@ impl Here {
     }
 
     async fn call(&self, other: &Mine) -> Result<Peer, Failed> {
-        peer::connect(&self.circuits, &self.mine.device(), &other.trusted()).await
+        self.call_trusted(&other.trusted()).await
+    }
+
+    async fn call_trusted(&self, other: &Trusted) -> Result<Peer, Failed> {
+        peer::connect(&self.circuits, &self.mine.device(), other).await
     }
 
     async fn answer(&self, other: &Mine) -> Result<Peer, Failed> {
@@ -227,5 +235,39 @@ fn nobody_is_reached_who_isnt_there_or_isnt_who_was_meant() {
         assert!(matches!(two, Err(Failed::Unproven(_))), "{two:?}");
         // And the hub's connections are none the worse for it.
         a.meet(&b).await;
+    });
+}
+
+/// A real daemon, which holds the connection open until the request comes.
+#[test]
+fn a_connection_ends_the_moment_that_its_machine_isnt_trusted_any_more() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let home = Home::new();
+        let ask = |args: &[&str]| -> Value {
+            serde_json::from_str(&home.run(&[&["hub"], args, &["--json"]].concat())).unwrap()
+        };
+        let token = hub.token(&[]).text();
+        let status = ask(&["join", &hub.url(), "--token", &token, "--no-service"]);
+        let text = |key: &str| status[key].as_str().unwrap();
+        let daemon = Trusted {
+            machine_id: text("machine_id").to_owned(),
+            fingerprint: Fingerprint::parse(text("fingerprint")).unwrap(),
+        };
+        let here = Here::new(&hub, "here").await;
+        let own = here.mine.trusted();
+        while !ask(&["list"]).to_string().contains(&own.machine_id) {
+            sleep(Duration::from_millis(20)).await;
+        }
+        let trust = ["trust", &own.machine_id, "--fingerprint"];
+        ask(&[&trust[..], &[&own.fingerprint.to_string()]].concat());
+        let mut peer = here.call_trusted(&daemon).await.unwrap();
+        let begun = Instant::now();
+        ask(&["trust", "--remove", &own.machine_id]);
+        is_cut(&mut peer).await;
+        // By itself it ends after ten seconds.
+        assert!(begun.elapsed() < Duration::from_secs(5), "{begun:?}");
+        let refused = here.call_trusted(&daemon).await.map(drop);
+        assert!(matches!(refused, Err(Failed::Circuit(CircuitEnd::Refused))));
     });
 }

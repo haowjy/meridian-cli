@@ -182,7 +182,11 @@ async fn is_running(home: &Home) -> io::Result<bool> {
     let ask = async {
         let mut daemon = home.connect().await?;
         daemon
-            .send(&Opening::client(Origin::owner(), None, ClientRequest::Ping))
+            .send(&Opening::client(
+                Origin::owner(),
+                None,
+                ClientRequest::Ping { machine: None },
+            ))
             .await?;
         daemon.receive().await
     };

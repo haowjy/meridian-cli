@@ -1,5 +1,8 @@
 //! Machines and a real `hub serve`, which is killed, asked twice and lied to.
 
+#[allow(dead_code, reason = "one test needs a home")]
+#[path = "support/home.rs"]
+mod home;
 #[path = "hub/peer.rs"]
 mod peer;
 #[path = "support/hub.rs"]

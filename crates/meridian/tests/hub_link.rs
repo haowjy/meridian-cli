@@ -10,7 +10,9 @@ use home::{Home, LIMIT};
 use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, Tombstone};
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket;
+use meridian::limits::Claim;
 use meridian::machine::Machine;
+use meridian::wire::{ClientRequest, ClientResponse};
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
@@ -106,6 +108,21 @@ impl Home {
     }
 }
 
+impl Home {
+    /// What the daemon of a machine that is trusted here says to this one's, or why it says nothing.
+    fn ping(&self, machine: &str) -> Result<ClientResponse, String> {
+        let machine = Some(machine.to_owned());
+        match self.ask(Claim::Owner, None, ClientRequest::Ping { machine }) {
+            ClientResponse::Error { code, .. } => Err(code.unwrap()),
+            answer => Ok(answer),
+        }
+    }
+}
+
+/// There is no operation yet that a machine may ask of another. So its refusal, inside the connection of the two, is
+/// what shows that it was reached.
+const REACHED: &str = "nothing_remote";
+
 fn problem_codes(status: &Value) -> Vec<&str> {
     let problems = status["problems"].as_array().unwrap().iter();
     problems.map(|it| it["code"].as_str().unwrap()).collect()
@@ -157,6 +174,63 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
     println!(
         "[HUB] of 24 kills: {with_key} with a key, {enrolled} enrolled, {configured} configured"
     );
+}
+
+#[test]
+fn trusted_machines_reach_each_other_through_a_hub() {
+    for mut hub in [Hub::start(), Hub::start_with_tls()] {
+        let url = hub.url();
+        let [laptop, desk, other] = ["laptop", "desk", "other"].map(machine);
+        let ca = serving::certificate();
+        let desk_id = desk.id();
+        for home in [&laptop, &desk, &other] {
+            let token = hub.token(&[]).text();
+            let mut join = vec!["join", &url, "--token", &token, "--no-service"];
+            if url.starts_with("wss") {
+                join.extend(["--ca-cert", ca.to_str().unwrap()]);
+            }
+            assert_eq!(home.hub(&join)["connection"], "connected");
+        }
+        laptop.trust(&desk);
+        other.trust(&desk);
+        // Only one of the two trusts the other.
+        assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unreachable");
+        desk.trust(&laptop);
+        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+        assert_eq!(desk.ping(&laptop.id()).unwrap_err(), REACHED);
+        assert_eq!(other.ping("desk").unwrap_err(), "machine_unreachable");
+        assert!(laptop.ping("other").is_err());
+
+        // The moment after it has come back, and after this one has, and the hub.
+        desk.kill_daemon();
+        desk.status();
+        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+        laptop.kill_daemon();
+        laptop.status();
+        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+        hub.restart();
+        laptop.until(&["status"], |it| it["connection"] == "connected");
+        desk.until(&["status"], |it| it["connection"] == "connected");
+        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+
+        desk.hub(&["trust", "--remove", "laptop"]);
+        assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unreachable");
+        // It has another key now, though the hub shows the right one.
+        let wrong = laptop.fingerprint();
+        let path = laptop.file("hub/trusted-peers.json");
+        let trusted = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, trusted.replace(&desk.fingerprint(), &wrong)).unwrap();
+        desk.trust(&laptop);
+        assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unproven");
+        std::fs::write(&path, trusted).unwrap();
+
+        // It has left, which nobody waits for.
+        desk.hub(&["leave"]);
+        laptop.sees(&desk_id, |it| it["presence"] == "left");
+        let begun = Instant::now();
+        laptop.ping("desk").unwrap_err();
+        assert!(begun.elapsed() < Duration::from_secs(2), "{begun:?}");
+    }
 }
 
 #[test]

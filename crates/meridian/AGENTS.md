@@ -222,6 +222,14 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   machine may be called so, and is then named by its own ID.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
+- **Whether a machine is trusted is read for each circuit, again when its turn comes, and never remembered**
+  (`daemon/remote.rs`). Whatever ends a trust also calls `Link::cut`: a connection that is there asks no more.
+- **No request to another machine is ever sent twice.** `Daemon::reach` tries again only until there is a `Peer`, as
+  until then nothing was sent, and only while the other can be expected within seconds. Add no retry after it.
+- **What another machine asks is refused as a whole** (`nothing_remote` in `answer_machine`). Whoever lets something
+  through there must take who asks from `Peer::machine_id`, never from the request, and send no token of a caller here.
+- **A machine that fails handshakes waits for its next** (`AFTER_FAILED`). A hub can repeat a trusted machine's opening
+  without end, and each costs the daemon's one thread about as much as a request.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
 - **Draining is checked where work begins** (`takes_new_work`): in `spawn`, `start_chat` and `wake`, right before
   the process is journaled, and in `profile`, before Mars is asked. Whatever starts a process anew checks it too.
