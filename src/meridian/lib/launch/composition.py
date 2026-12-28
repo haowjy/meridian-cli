@@ -56,6 +56,8 @@ class PromptDocument:
     path: str
     content: str
     skill_type: str = "reference"
+    body: str = ""
+    """A skill's own text, whichever way ``content`` delivers it."""
 
 
 @dataclass(frozen=True)

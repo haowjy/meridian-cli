@@ -26,11 +26,38 @@ harness programs a machine has on its `PATH`, run `meridian machine name --json`
 machine) or `meridian machine status` (the machines you saved). `meridian doctor` does not
 check harnesses.
 
-On this page: [Claude](#claude), [Codex](#codex), [OpenCode](#opencode), [Pi](#pi),
+On this page: [working rules](#working-rules-every-agent-gets), [Claude](#claude), [Codex](#codex), [OpenCode](#opencode), [Pi](#pi),
 [agy](#agy-antigravity).
 
 To customize what Claude Code, agy, or Pi shows in its footer, see
 [Harness statuslines](statusline.md).
+
+## Working rules every agent gets
+
+When you launch an agent, its profile takes the place of the harness's own system prompt. That
+keeps a storyteller from also being told it is a coding assistant, but it drops a few habits any
+agent needs. Meridian adds those back in a short `# Working rules` section, for spawns and
+interactive sessions, new and resumed:
+
+- keep files and changes the agent didn't make;
+- check the exact path before deleting or overwriting;
+- treat a new message as an addition to the task;
+- carry on after the conversation is summarized;
+- run independent tool calls at the same time.
+
+Some harnesses get a line or two of their own: Codex and Pi, which tools to edit files with, and
+Codex, that its updates are hidden once it finishes; OpenCode, which messages come from OpenCode
+and not from you.
+
+To read the exact text, preview an agent on a Codex model. The rules are in
+`developerInstructions`:
+
+```bash
+meridian spawn -a reviewer -m MODEL --harness codex --dry-run -p "task"
+```
+
+So a profile doesn't need to repeat them. If your agent should work differently, say so in its
+profile. A launch without an agent doesn't get this section.
 
 ## Claude
 
@@ -221,8 +248,8 @@ status_line = ["model-with-reasoning", "current-dir", "thread-name", "context-re
 A session you fork keeps the first line of the one it came from. Run `!echo $MERIDIAN_CHAT_ID` in
 the fork for its own ID.
 
-**A managed attach that fails stops the launch.** `meridian codex` does not fall back to a
-black-box Codex, because the hidden instructions and session tracking are the point of the
+**A managed attach that fails stops the launch.** `meridian codex` does not open plain
+Codex instead, because the hidden instructions and session tracking are the point of the
 command. Find the failing phase (app-server start, observer connection, bootstrap turn, TUI
 attach):
 
@@ -288,15 +315,31 @@ meridian opencode -a reviewer --prompt-file task.md
 
 Meridian sends the prompt to the session before the TUI opens, so it runs as your agent on your
 model, and the TUI opens on the answer as it streams. What you type next stays on that agent
-until you switch in the TUI. Differences from Codex:
+until you switch in the TUI.
 
-- **Attach failure falls back.** If the managed attach fails, Meridian logs a warning, removes
-  its sidecar processes and starts a black-box OpenCode TUI. Your provider and model choice still
-  apply, and Meridian's prompt rides a default agent in the launch config. Without the managed
-  attach, there is no message route: `meridian message` returns the no-route error. On 2.x, a
-  first prompt (`-p`, `--prompt-file`) in this TUI runs as OpenCode's Build agent, without your
-  agent's prompt or permission rules, and so do later turns. If the TUI's footer says `Build`,
-  quit and launch again, or switch agents in the TUI.
+**If OpenCode's server or TUI can't start, the launch stops.** As with Codex, Meridian does not
+open plain OpenCode instead: that session would run without your agent's instructions and
+permission rules. The error gives the reason, what to try and where the server's log is:
+
+```text
+error: The opencode launch stopped: OpenCode backend failed to start (exit=1).
+Error: ...
+
+Run `opencode` on its own to see whether it starts without Meridian.
+Server log: ~/.meridian/projects/.../spawns/p123/launches/1/stderr.log
+```
+
+1. Run `opencode` in the same directory. If it fails too, fix what it reports.
+2. If it works, read the server log, and preview the launch with `meridian opencode --dry-run`.
+3. Launch again. If the error says the session had already started, run the
+   `meridian --continue c123` it prints instead: your first prompt may already be in that session.
+
+If the server dies after that, the TUI reports only that it could not connect. The launch then ends
+with a warning that the opencode server stopped, its last output, and the `meridian --continue`
+command for the session.
+
+Differences from Codex:
+
 - **Native config is untouched.** Meridian passes the model, prompt, permissions and workspace
   grants through the launch config. It rejects invalid inherited OpenCode JSON instead of
   silently dropping it.
@@ -384,9 +427,10 @@ Spawns, resumed sessions and forks follow the same rule.
 - **Pi still adds** your `APPEND_SYSTEM.md`, the project's `AGENTS.md`, its skill list, MCP
   servers, the working directory and, in newer versions, the model's name. Every tool keeps its
   description, and the rules an extension's tool adds to the prompt (`promptGuidelines`) stay.
-- **Pi leaves out** its one-line tool list, the rules for its built-in tools, such as `read`
-  instead of `cat`, general advice such as "Be concise in your responses", and where its own
-  documentation is. Put what your agent needs of that in its profile.
+- **Pi leaves out** its one-line tool list, the rules for its built-in tools, general advice such
+  as "Be concise in your responses", and where its own documentation is. Meridian's
+  [working rules](#working-rules-every-agent-gets) still tell the agent to use `read`, `edit` and
+  `write` for files. Put anything else your agent needs of that in its profile.
 
 A session an agent started before Meridian replaced the prompt changes on its next resume or
 fork. Where the model accepts a new system message partway through, as current Claude, GPT and
@@ -587,14 +631,31 @@ leaves the spawn row unchanged and the interactive conversation untracked.
 Fresh interactive launches and spawns use a custom agent (`--agent`) by default. Run
 `meridian mars sync` to write its file under `.agy/agents/`. A spawn without that file
 composes the profile into its first stdin message instead, without `--agent` or a plugin.
-With `custom_agent = false`, spawns use this first-message delivery too. The guidance
-in that message may be summarized away if agy compacts; native custom-agent profiles
-remain agy's own instructions.
+With `custom_agent = false`, spawns use this first-message delivery too.
+
+Sync also puts the full text of the profile's loaded skills in that file. agy keeps the file as
+its instructions when it compacts a long conversation, so the agent keeps its profile and those
+skills. A spawn's first message carries only the skills the file doesn't hold as they are now:
+
+- skills you add with `--skills`;
+- skills from your `~/.mars` or from Meridian itself, which Mars keeps out of a project's agent
+  files;
+- a skill you edited since the last sync, or your own copy of a project skill. The message tells
+  the agent to follow this version instead of the one in the file.
+
+Run `meridian mars sync` after you edit a skill to move its text back into the file. agy reads the
+file only when a conversation starts, so a continued spawn gets its skills in the message again if
+the file has changed since then.
+
+When agy compacts, it keeps the start of a long first message and cuts the rest: on agy 1.6.4,
+about 49,000 characters stay. Meridian puts the report instructions near the top so a spawn still
+reports properly afterwards. Text further down, such as a large `-f` file or a long `--skills`
+skill, can be lost, so give a long-running spawn a path to read instead.
 
 If custom-agent billing changes, set `[harness.agy] custom_agent = false`, run
 `meridian mars sync`, and launch fresh. The sync removes agent files Mars wrote; the command
-then runs agy's default agent, and the plugin hook delivers the profile body and its skills
-line in a system message headed `# Agent Profile: <profile>`. A resume keeps the block; after
+then runs agy's default agent, and the plugin hook delivers the profile body and its loaded
+skills in a system message headed `# Agent Profile: <profile>`. A resume keeps the block; after
 compaction the hook injects it again. Conversations that started as custom agents keep that
 mode when continued.
 
@@ -682,9 +743,12 @@ need a project sync or an agy restart.
   stay available through `spawn wait` if you cannot run the watcher.
 - On agy 1.5.19 and later, other non-daemon tasks or subagents can still wake an idle
   session after 30 minutes. A model turn from that wake restarts the cache-warning clock.
-- After you cancel a turn with Esc, nothing wakes the session until you type, so a message
-  sent after Esc waits too. The idle push and cache warning
-  still go out.
+- After you stop a turn with Esc, a message or a finished spawn still wakes the session, and the
+  screen shows a `[Meridian] The user pressed Esc…` line. It tells the model to leave the work you
+  stopped alone until you ask for it again; a draft in your input box stays there. With agy's
+  terminal sandbox on (its default), nothing can wake the session after Esc: the message waits and
+  arrives with the next prompt you type. The idle push and cache warning still go out, but the
+  state reminder and keepwarm pings are skipped until another turn has run.
 - `agy` often offers the tool only from a conversation's second prompt.
 - `spawn cancel` on an interactive `agy` primary is refused ("this session runs in agy; end it there"), and
   `--fork` refuses an `agy` chat. `meridian --continue <chat>` starts the resume.

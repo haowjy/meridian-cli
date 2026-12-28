@@ -76,8 +76,7 @@ still participate in that merge.
 
 The prompt is a file reference in the reserved primary agent. Select that agent whenever
 opening or resuming a session: a resumed session can retain its prior agent, and
-`default_agent` alone does not override it. The V2 bare TUI cannot select an agent on
-resume. Replacing the base prompt preserves AGENTS.md, the skill listing and the
+`default_agent` alone does not override it. Replacing the base prompt preserves AGENTS.md, the skill listing and the
 environment block on both versions. The agent carries no model; V2 ignores that field.
 
 The prompt file must exist before OpenCode starts: a missing reference fails config
@@ -87,9 +86,7 @@ UTF-8 unescaped because a JSON Unicode escape becomes literal path text. Substit
 single-pass, so references inside the prompt remain text.
 
 A fresh session receives the selected model; continue preserves its native selection
-unless an explicit model switch is requested. V2 bare TUI needs `--standalone` so the
-launch environment takes effect; V1 rejects that flag. V2 bare TUI rejects `--model`,
-so it receives the fresh model via config. There is no working V2 effort channel.
+unless an explicit model switch is requested. There is no working V2 effort channel.
 
 OpenCode V2 migrates V1 databases in place and retains V1 tables. A V1 fallback after
 using V2 needs a separate data root. Storage readers choose V2 when `session_v2` exists,

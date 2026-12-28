@@ -221,8 +221,8 @@ class OpenCodeV2Connection(OpenCodeV1Connection):
         if self._server_password:
             return
         process = self._process
-        stream = getattr(process, "stdout", None)
-        if stream is None:
+        stream = process.stdout if process is not None else None
+        if process is None or stream is None:
             raise RuntimeError("OpenCode V2 server stdout was not captured")
         deadline = time.monotonic() + max(timeout_seconds, 0.1)
         while True:
@@ -240,7 +240,9 @@ class OpenCodeV2Connection(OpenCodeV1Connection):
                     "OpenCode V2 server did not print its password within the readiness budget"
                 ) from exc
             if not line:
-                if self._process_exited():
+                # EOF usually means the server is exiting: its stderr says why, once it's reaped.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(process.wait(), max(0.1, deadline - time.monotonic()))
                     raise self._startup_exit_exception()
                 raise RuntimeError("OpenCode V2 server closed stdout before printing its password")
             match = _SERVER_PASSWORD_RE.search(line.decode("utf-8", errors="replace"))

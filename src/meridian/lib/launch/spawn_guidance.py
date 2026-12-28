@@ -18,6 +18,7 @@ from meridian.lib.launch.composition import (
     CAPABILITIES_BLOCK_NAME,
     CompositionBlock,
     GuidancePhase,
+    join_content_blocks,
 )
 from meridian.lib.state.machine_ids import claim_root
 from meridian.plugin_api.types import SpawnKind
@@ -62,6 +63,19 @@ def _spawn_capabilities(*, offer: SpawnOffer) -> str:
         "Run `meridian spawn subagents --all` for other installed agents."
     )
 
+
+# Jimmy approved this wording and each harness's `RunPromptPolicy.working_rules`. What they
+# replace and how to recheck them: `lib/harness/AGENTS.md`, "Working rules".
+_WORKING_RULES = """\
+# Working rules
+
+- Files and changes you didn't make belong to the user or another agent.
+  Keep them. If they are in your way, ask.
+- Before you delete or overwrite something, check the exact path. Never
+  target a home folder or a whole project. If it's unclear what to remove, ask.
+- A new message while you work adds to the task, unless it clearly replaces it.
+- After the conversation is summarized, carry on from the summary. Don't start over.
+- Run tool calls that don't depend on each other at the same time."""
 
 _SPAWN_PROMPTING = """\
 # Prompting subagents
@@ -452,6 +466,7 @@ def _spawn_usage_contract(*, kind: SpawnKind, policy: RunPromptPolicy, offer: Sp
 
 def build_guidance_blocks(
     *,
+    has_agent: bool,
     offer: SpawnOffer | None,
     lead: bool,
     loaded_skills: frozenset[str],
@@ -461,10 +476,20 @@ def build_guidance_blocks(
     inbox_line: str | None = None,
     excluded_skills: frozenset[str] = frozenset(),
 ) -> tuple[CompositionBlock, ...]:
-    """``inbox_line`` says messages wait in the machine's inbox, for a primary at a fresh
+    """``has_agent``: the launch runs an agent, whose prompt replaces the harness's own.
+    ``inbox_line`` says messages wait in the machine's inbox, for a primary at a fresh
     launch."""
 
     blocks: list[CompositionBlock] = []
+    if has_agent:
+        blocks.append(
+            CompositionBlock(
+                "working-rules",
+                GuidancePhase.GUIDANCE,
+                3,
+                join_content_blocks(_WORKING_RULES, policy.working_rules or ""),
+            )
+        )
     blocks.append(
         CompositionBlock(
             "meridian-skills",

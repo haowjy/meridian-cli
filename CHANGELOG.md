@@ -6,6 +6,47 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.17] - 2026-12-28
+
+### Changed
+- `meridian opencode` stops with the server's error when OpenCode's server or TUI can't start, and says what to try next. It used to open plain OpenCode, without your agent's instructions and permission rules. See [OpenCode](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#opencode). (#1496)
+- `meridian spawn --dry-run` for an OpenCode agent shows `opencode serve`, the command that runs, instead of `opencode run`.
+
+### Fixed
+- An OpenCode first prompt is no longer sent a second time when the TUI can't start. The error gives the `meridian --continue` command for the session that has it.
+- An OpenCode 2.x server that exits at startup reports its own error instead of "closed stdout before printing its password".
+- `meridian codex` prints a readable error instead of a Python traceback when its app-server can't start.
+- When the OpenCode or Codex server dies while its TUI is open, the launch says so and shows the server's last output.
+- API keys, tokens and passwords in an OpenCode or Codex server's output are replaced with `<redacted>` in errors, warnings and spawn reports.
+
+## [0.44.16] - 2026-12-28
+
+### Changed
+- A message or a finished spawn now wakes an Antigravity (`agy`) session after you stop a turn with Esc. The screen shows a `[Meridian] The user pressed Esc…` line, which tells the model to leave the stopped work alone until you ask for it again. With `agy`'s terminal sandbox on (its default), the message still waits for your next prompt. See [agy](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#agy-antigravity).
+
+### Fixed
+- Pressing Esc just as an `agy` turn finished, or within a second of a model call, could leave the session marked as busy until you typed again.
+- A message waiting for an `agy` session was lost when you typed `/compact` before the model had seen it.
+- Typing `/compact` in an `agy` session with no watcher running no longer starts a model turn.
+
+## [0.44.15] - 2026-12-28
+
+### Added
+- `meridian init --add PACKAGE` makes the agent a package recommends your project's default, so the next plain `meridian` starts it. The first package that names one wins, and a default you already set stays. Package authors name it with `primary-agent` under `[package]`. See [Get started](https://github.com/haowjy/meridian-cli/blob/main/docs/getting-started.md#for-one-project).
+- `meridian mars check --offline` checks a package's own files without network. See [Without network](https://github.com/haowjy/mars-agents/blob/main/docs/cli/commands.md#without-network).
+
+### Changed
+- Meridian uses Mars 0.55.15. Run `meridian mars sync` to put the text of each agent's loaded skills in its Antigravity (`agy`) agent file. Agents then keep those skills when `agy` compacts a long conversation, and spawns no longer get them twice. A skill the file doesn't hold, or holds in an older version, still comes in the spawn's first message, and your personal copy of a skill wins.
+- With `[harness.agy] custom_agent = false`, interactive `agy` sessions get the full text of loaded skills instead of a line asking the agent to load them.
+
+### Fixed
+- An `agy` spawn with a long first message no longer loses its report instructions when `agy` compacts the conversation.
+
+## [0.44.14] - 2026-12-28
+
+### Added
+- Every agent you launch gets a few short working rules: keep files it didn't make, check a path before deleting or overwriting, treat a new message as an addition to the task, carry on after the conversation is summarized, and run independent tool calls together. Codex, Pi and OpenCode agents also get a line or two about their own tools or messages. Launches without an agent don't change. See [Working rules every agent gets](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#working-rules-every-agent-gets).
+
 ## [0.44.13] - 2026-12-28
 
 ### Upgrade notes

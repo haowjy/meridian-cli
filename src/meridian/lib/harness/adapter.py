@@ -132,7 +132,6 @@ class HarnessContract(BaseModel):
     launch_spec_cls: str
     bootstrap_mode: BootstrapMode
     workspace_roots: WorkspaceRoots = WorkspaceRoots.NONE
-    primary_attach_failure_policy: Literal["raise", "fallback_to_blackbox"] = "raise"
     #: Whether the black-box primary child needs the stderr log path env var
     #: injected so its runtime writes stderr to the spawn dir.
     primary_stderr_log: bool = False
@@ -164,6 +163,8 @@ class RunPromptPolicy(BaseModel):
     meridian_tool_note: str | None = None
     primary_waiting_line: str | None = None
     child_waiting_line: str | None = None
+    # Added to an agent's working rules on this harness (see AGENTS.md, "Working rules").
+    working_rules: str | None = None
 
 
 class SpawnParams(BaseModel):

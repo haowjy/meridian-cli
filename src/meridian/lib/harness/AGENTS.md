@@ -8,6 +8,41 @@ dropped without a record.
 OpenCode 1.x is legacy and frozen; new OpenCode work targets V2. Transcript and storage
 reads pick their dialect by DB schema, never by the installed binary or an env var.
 
+## Working rules
+
+> **STOP: check these when a harness version changes.** They stand in for text in the
+> harnesses' own prompts, and nothing fails when a harness changes that text.
+
+An agent's prompt replaces the harness's own, and useful rules go with it. Meridian gives every
+launch with an agent a short `# Working rules` block instead; a launch without one gets none.
+The rules for all harnesses are `_WORKING_RULES` in `launch/spawn_guidance.py`. A harness's own
+lines are `RunPromptPolicy.working_rules`, set in its adapter. Jimmy approved the wording: bring
+him a change to it, don't make one.
+
+| Line | What it replaces | Checked against (2026-12-28) |
+|---|---|---|
+| Files you didn't make | "NEVER revert existing changes you did not make", "treat unfamiliar files … as potential user work" | Codex 0.180.0 (gpt-5.5), Claude 2.1.358, OpenCode 2.6.7 |
+| Delete or overwrite | "Do not use `$HOME`, `~`, `/`, a workspace root …" as a target | Codex 0.180.0 (gpt-5.6-luna) |
+| A new message | "The user may send messages while you are working" | Codex 0.180.0 (gpt-5.5) |
+| After a summary | "Do not restart from scratch" | Codex 0.180.0 (gpt-5.5, gpt-6.x) |
+| Tool calls at the same time | "make all independent tool calls in parallel" | Claude 2.1.358, Codex 0.180.0, OpenCode 2.6.7 |
+| Codex: `apply_patch` | "Use `apply_patch` for manual code edits" | Codex 0.180.0 (gpt-5.5, gpt-5.6-luna; gpt-6.x prompts don't say it) |
+| Codex: hidden updates | earlier commentary updates "are collapsed" once the final answer shows | Codex 0.180.0 (gpt-6.x, gpt-5.6-luna) |
+| Pi: `read`, `edit`, `write` | "Use read to examine files instead of cat or sed" | Pi 1.12.0 |
+| OpenCode: both lines | the `<system-update>` and `<background-result>` lines under "# Harness" | OpenCode 2.6.7 |
+
+agy 1.6.4 has no line of its own, and its prompt wasn't compared with the general rules.
+
+To check again, read the prompt the harness sends with no agent and look for each quote:
+
+1. Point the harness's API base URL at a local server that logs request bodies and returns a
+   canned reply, in a scratch `HOME` with a fake key. Run the harness itself: under Meridian,
+   OpenCode loses its prompt even without an agent. Codex has one prompt per model, all in
+   `~/.codex/models_cache.json`. agy takes no fake server, so ask what changed upstream.
+2. If a quote is gone or says something else, or the harness now sends the rule beside an agent
+   too, tell Jimmy which line it affects. Look for new rules worth adding.
+3. Update the versions and date above, and the entry in [.context/TODO](.context/TODO).
+
 ## Bootstrap
 
 Importing a submodule must not load the adapters (a lint bars module-level bootstrap
@@ -195,9 +230,15 @@ for its scratch watch directory into the person's real agy settings, where it ou
 directory. Give a live agy test its own `HOME` too.
 
 The first stdin message carries guidance and task context. A native agent file carries
-the profile when available and enabled; otherwise the profile joins that first message.
+the profile and its loaded skills' text when available and enabled; otherwise they join that
+first message. A skill leaves the message only when the file holds its exact text
+(`without_held_skills` in `agy/content.py`), so anything that makes Mars's block differ costs a
+repeat, never a missing skill. `agy` reads the file once, when the conversation starts: judge a
+resumed conversation by the file it started with, not today's.
 Content projection receives the bound launch spec, never raw environment or mutable
-adapter state. After compaction, first-message guidance has no re-injection guarantee.
+adapter state. The spawn hook is off, so nothing re-injects the first message after a
+compaction. agy 1.6.4 then keeps the checkpoint's first 49,000 characters or so, the first
+message leading; what must survive goes near the top, as the report instruction does.
 Ask rules become denies headless; an empty result with `denied_actions` fails rather
 than silently succeeding. Native conversations remain in agy's own store and use the
 same transcript reader as interactive sessions.
@@ -251,23 +292,18 @@ same transcript reader as interactive sessions.
   PID of `agy`'s, so it works inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
-  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn or an `agy`
+  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn, a `/compact` or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
   which exits instead of waiting for a wake. When it
   doesn't ask, it removes `busy`. After two asks in a row end with no watcher, it
   skips 2 turn ends before asking again, then 4, 8, up to 32 (`backoff/<conversation>`); a
   `Stop` that sees a watcher running deletes that back-off file.
-  agy 1.5.15 fires no `Stop` on Esc, so a cancelled turn leaves the `busy` file, and after any
-  Esc agy makes no model call for a finished background command until the person types: a
-  message after Esc waits, and the watcher waits on `busy` alone (it stays running). Only the
-  idle sensor reads the cancel, through `agy/idle.py` `TurnState`: a new `executor_metadata`
-  row with termination reason 2 (`USER_CANCELED`) in the conversation's SQLite database after
-  the baseline noted while idle, or at the poll that sees the mark touched again (Esc and a
-  retyped prompt can both land between polls); until that read succeeds the turn counts as
-  running. That schema is undocumented (seen on 1.5.15); anything unreadable leaves the turn
-  running. An Esc within a second of a later model invocation, or before the first poll of a
-  sensor started mid-turn, can still be missed; a build that renumbers the enum could read a
-  mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
+  Esc leaves `busy` behind, since agy fires no `Stop` for a cancelled turn. `turn_running`
+  (`agy/idle.py`) removes it, so everything that reads the mark sees an idle session. It judges by
+  the newest `executor_metadata` row and step in the conversation's SQLite database
+  (`agy/turn_end.py`, also how the hook knows a turn was woken after an Esc); the rule is in the
+  state machine. That schema is undocumented (seen on 1.6.4); anything unreadable leaves the turn
+  running. agy's terminal sandbox (Auto mode) has
   its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
   start command names the process directory, and asks for no bypass,
   which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
@@ -291,9 +327,7 @@ same transcript reader as interactive sessions.
   before every agy launch. The adapter and the hook name the same watcher rule and
   user-wide MCP entry in `agy/user_settings.py`. Launch warns when it cannot add an entry;
   the hook records the warning in its log. A watcher that cannot see `watch/` or
-  open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
-  also read the busy mark and lock at their old places in the process directory, for a
-  project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.
+  open its lock says so and exits.
   These files live in the `agy` process directory and its part of `watch/`, so the notice
   sweep's removal of both is their only cleanup. Messages and child results arrive through
   `PreInvocation`.
@@ -321,8 +355,7 @@ same transcript reader as interactive sessions.
   This read grants no sandbox access; if the state is hidden, the shell has no session.
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's
   old stretch, then `sidecar.run`) with `AgyIdleSensor` (`lib/harness/agy/idle.py`). The
-  sensor asks `TurnState.running()` (same file) whether the turn is live: the `busy` file, plus
-  the cancel read above. Each poll that sees the turn start or stop (an Esc counts as a stop) reports
+  sensor asks `turn_running()` (same file) whether the turn is live, as above. Each poll that sees the turn start or stop (an Esc counts as a stop) reports
   it once through the hold's `record_turn_activity(launch, ...)`, which writes the row's
   `primary_meta.json` (`activity` only: an agy row has no runner and no other field); a failed
   write is logged to stderr and retried at the next poll. On each turn end the sensor reads the
@@ -347,8 +380,7 @@ same transcript reader as interactive sessions.
   the transcript tail to catch turns that finished while the MCP server was down.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
-  runs, no `busy` mark exists, and no turn end is unreported; the watcher never wakes for a
-  running turn or an Esc's leftover mark), reads the latest response's context tokens and, for
+  runs, no turn runs or awaits reporting, and Esc did not stop the last one), reads the latest response's context tokens and, for
   reminders, verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
   and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc).

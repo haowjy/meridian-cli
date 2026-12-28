@@ -236,7 +236,7 @@ fn live_has_what_trusted_machines_run_and_says_how_old_that_is() {
         let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
         args.extend(["--prompt", "x", "--arg", "--hold-ms", "--arg", "600000"]);
         let handle = within(home, directory, &args);
-        // Lists have the one that did something last first, so it has to be done with that.
+        // The one that changed last is listed first, so nothing is to change any more.
         home.wait_until(&handle, |it| !it.unfinished_text.is_empty());
         handle
     };
@@ -395,8 +395,6 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
         handle: "p1".to_owned(),
         text: text.to_owned(),
         may_join: true,
-        wake: false,
-        held: None,
         env: Vec::new(),
     };
     let sent = |answer| match answer {

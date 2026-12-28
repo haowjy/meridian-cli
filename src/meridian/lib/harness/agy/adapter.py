@@ -22,7 +22,7 @@ from meridian.lib.harness.adapter import (
 )
 from meridian.lib.harness.adapter_base import BaseHarnessAdapter
 from meridian.lib.harness.agy.billing_fallback import billing_fallback
-from meridian.lib.harness.agy.content import project_headless_content
+from meridian.lib.harness.agy.content import project_headless_content, without_held_skills
 from meridian.lib.harness.agy.events import AGY_EXTRACTOR, AGY_SEMANTICS
 from meridian.lib.harness.agy.idle import detect_ttl, format_idle_prompt
 from meridian.lib.harness.agy.permissions import (
@@ -38,11 +38,12 @@ from meridian.lib.harness.agy.state import (
     PROJECT_ENV,
     RUNNER_ENV,
     format_adopt_handle,
+    is_safe_id,
     native_store,
     process_dir,
     read_json,
 )
-from meridian.lib.harness.agy.transcript import AgyReader
+from meridian.lib.harness.agy.transcript import AgyReader, conversation_started_at
 from meridian.lib.harness.agy.user_settings import agy_user_settings
 from meridian.lib.harness.bundle import (
     HarnessProjectionPorts,
@@ -84,32 +85,48 @@ def bind_agy_spec(
 
     assert isinstance(spec, AgyLaunchSpec)
     custom_agent = billing_fallback(env[_CUSTOM_AGENT_ENV] == "true") is None
-    if custom_agent and spec.agent_name and not spec.continue_session_id:
-        agent_file = _agent_file(child_cwd, spec.agent_name)
-        if not agent_file.is_file():
+    agent_file_text: str | None = None
+    agent_instructions = ""
+    if custom_agent and spec.agent_name:
+        agent_file = (
+            child_cwd / ".agy" / "agents" / f"{spec.agent_name}.md"
+            if is_safe_id(spec.agent_name)
+            else None
+        )
+        if agent_file is not None and agent_file.is_file():
+            agent_file_text = agent_file.read_text(encoding="utf-8")
+            if not spec.interactive and _read_by_conversation(agent_file, spec.continue_session_id):
+                agent_instructions = agent_file_text
+        elif not spec.continue_session_id:
             if spec.interactive:
+                if agent_file is None:
+                    raise ValueError(f"invalid agent name {spec.agent_name!r}")
                 raise ValueError(
                     f"{agent_file} is missing; run `meridian mars sync` or set custom_agent = false"
                 )
             custom_agent = False
-    compiled = compile_agy_permissions(
-        spec,
-        child_cwd,
-        agent_file=(
-            _agent_file(child_cwd, spec.agent_name) if custom_agent and spec.agent_name else None
-        ),
-    )
+    compiled = compile_agy_permissions(spec, child_cwd, agent_file_text=agent_file_text)
     return spec.model_copy(
         update={
             "permissions": compiled,
             "extra_args": compiled.extra_args,
             "custom_agent": custom_agent,
+            "agent_instructions": agent_instructions,
         }
     )
 
 
-def _agent_file(child_cwd: Path, agent: str) -> Path:
-    return child_cwd / ".agy" / "agents" / f"{agent}.md"
+def _read_by_conversation(agent_file: Path, resumed: str | None) -> bool:
+    """Whether the conversation's system prompt has *agent_file* as it is now.
+
+    ``agy`` reads the file when a conversation starts and never again (1.6.4), so a resumed one
+    has it only if nothing has written the file since.
+    """
+
+    if resumed is None:
+        return True
+    started = conversation_started_at(native_store(), resumed)
+    return started is not None and agent_file.stat().st_mtime < started
 
 
 def _split_roots(spec: ResolvedLaunchSpec) -> tuple[list[Path], list[Path]]:
@@ -246,7 +263,13 @@ class AgyAdapter(AgyReader, BaseHarnessAdapter[ResolvedLaunchSpec]):
         assert isinstance(spec, AgyLaunchSpec)
         if not spec.interactive:
             if spec.custom_agent:
-                content = replace(content, agent_profile_body="")
+                content = replace(
+                    content,
+                    agent_profile_body="",
+                    supplemental_documents=without_held_skills(
+                        content.supplemental_documents, spec.agent_instructions
+                    ),
+                )
             return project_headless_content(content)
 
         prior_output = content.prior_output.strip()
