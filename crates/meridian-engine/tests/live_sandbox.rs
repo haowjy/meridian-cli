@@ -28,7 +28,7 @@ use std::fs;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const CLIS: [HarnessKind; 2] = [HarnessKind::Claude, HarnessKind::Codex];
@@ -1303,36 +1303,87 @@ fn live_sandbox_holds_in_a_conversation_that_goes_on() {
     }
 }
 
-/// A person may go on with it without Meridian.
+/// A person may go on with it without Meridian, also where it was ended in the middle of something.
 #[test]
 #[ignore = "live: runs a real Codex with a scripted model"]
 fn live_sandbox_hands_a_codex_thread_back() {
     let scene = Scene::new(HarnessKind::Codex);
-    for is_asked in [false, true] {
-        let model = ScriptedModel::new(Vec::new());
+    for case in [
+        "at rest",
+        "asked",
+        "during a command",
+        "right after a message",
+        "at a request",
+        "while it opens",
+    ] {
+        let started = scene.at("granted/started");
+        let command = format!("touch '{}'; sleep 60", started.display());
+        let model = ScriptedModel::new(match case {
+            "during a command" => vec![scene.command(&command)],
+            "at a request" => vec![(
+                "exec_command",
+                json!({ "cmd": command, "sandbox_permissions": "require_escalated", "justification": "To try it" }),
+            )],
+            _ => Vec::new(),
+        });
         scene.configure(&model.url, false, "");
         let mut policy = scene.main_policy();
-        if is_asked {
+        if ["asked", "at a request"].contains(&case) {
             policy.approvals = Approvals::Confirm;
         }
         let mut request = scene.request(&model, Some(policy));
         let mut cli = DrivenCli::start(&request, &scene.record());
-        assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+        match case {
+            "during a command" => {
+                cli.send("go");
+                while !started.exists() {
+                    assert!(
+                        cli.listen(Duration::from_millis(50)),
+                        "{:?}",
+                        model.results()
+                    );
+                }
+            }
+            "at a request" => {
+                cli.grants = None;
+                cli.send("go");
+                let asked = |event: &Event| matches!(event, Event::PermissionOpened { .. });
+                cli.until(0, |event| asked(event).then_some(()));
+            }
+            "right after a message" => {
+                assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+                cli.send("go on");
+            }
+            _ => assert_eq!(cli.ask("go").as_deref(), Ok("done"), "{case}"),
+        }
         let native_id = cli.native_id();
+        if case == "while it opens" {
+            cli.end();
+            request.mode = SessionMode::Resume(native_id.clone());
+            cli = DrivenCli::start(&request, &scene.record());
+            cli.send("go on");
+            // Codex has the request by then, and hasn't answered it.
+            cli.listen(Duration::from_millis(200));
+        }
+        let begun = Instant::now();
         let events = cli.end();
+        eprintln!("{case}: closed in {:?}", begun.elapsed());
         let unknown = |event: &&Event| matches!(event, Event::UnknownMessage { .. });
         let unknown: Vec<_> = events.iter().filter(unknown).collect();
-        assert!(unknown.is_empty(), "{unknown:?}");
+        assert!(unknown.is_empty(), "{case}: {unknown:?}");
 
+        // The command was ended with its turn, so the scripted model has nothing left to say but that it is done.
+        let model = ScriptedModel::new(Vec::new());
+        scene.configure(&model.url, false, "");
         let mut bare = Command::new("codex");
         bare.args(["exec", "resume", &native_id, "again"]);
         bare.current_dir(scene.at("main")).stdin(Stdio::null());
         bare.env("CODEX_HOME", scene.at("account"));
         let output = bare.envs(scene.environment(&model.url)).output().unwrap();
         let shown = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert!(output.status.success(), "{shown}");
+        assert!(output.status.success(), "{case}: {shown}");
         for held in ["approval: on-request", "sandbox: read-only"] {
-            assert!(shown.contains(held), "{shown}");
+            assert!(shown.contains(held), "{case}: {shown}");
         }
 
         // Ours gets its own again.
@@ -1350,7 +1401,7 @@ fn live_sandbox_hands_a_codex_thread_back() {
         let results = model.results().concat();
         assert!(
             results.contains("+main") && !results.contains("+key"),
-            "{results}"
+            "{case}: {results}"
         );
     }
 }

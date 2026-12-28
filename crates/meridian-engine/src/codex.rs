@@ -27,7 +27,9 @@ const HOME_VARIABLE: &str = "CODEX_HOME";
 /// How long Codex may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
-/// It takes milliseconds, and the end waits for it.
+/// The end of the CLI waits for both of these, and with the time that the CLI gets to exit they have to fit into what a host
+/// allows for it all: Meridian's daemon 30 s. Each takes milliseconds, unless Codex hangs.
+const REST_LIMIT_MS: u64 = 10_000;
 const HAND_BACK_LIMIT_MS: u64 = 2_000;
 
 /// JSON-RPC's errors for a request that Codex took nothing of: it is invalid, or its parameters are, as of a message that
@@ -228,8 +230,17 @@ struct CodexAdapter {
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
     owed: Owed,
-    /// The thread is being given permissions that a bare Codex has too.
-    handing_back: bool,
+    hand_back: HandBack,
+}
+
+/// Before the end, a thread that ran under a policy gets permissions that a bare Codex has too.
+#[derive(Clone, Copy, PartialEq)]
+enum HandBack {
+    /// The CLI isn't to end yet, or this is over.
+    Idle,
+    /// Until the thread is open, which already gives it our permissions, and until no turn runs.
+    Due,
+    Asked,
 }
 
 enum Link {
@@ -358,7 +369,7 @@ impl CodexAdapter {
             permissions: BTreeMap::new(),
             phase: Phase::default(),
             owed: Owed::default(),
-            handing_back: false,
+            hand_back: HandBack::Idle,
         }
     }
 
@@ -419,7 +430,7 @@ impl CodexAdapter {
             attached::HISTORY => self.on_history(result, error, out),
             INTERRUPT => {}
             HAND_BACK => {
-                self.handing_back = false;
+                self.hand_back = HandBack::Idle;
                 if failure.is_some() {
                     out.report("thread/settings/update", line);
                 }
@@ -914,9 +925,35 @@ impl CodexAdapter {
         self.link = Link::Broken(broken);
     }
 
+    fn interrupt(&mut self, out: &mut AdapterStep) {
+        if let (Some(execution), Link::Ready(thread_id)) = (&mut self.execution, &self.link) {
+            execution.interrupting = true;
+            let params = json!({ "threadId": thread_id, "turnId": execution.turn_id });
+            self.call(INTERRUPT, "turn/interrupt", params, out);
+        }
+    }
+
+    /// The next step to it. A message on its way may still begin a turn.
+    fn hand_back(&mut self, out: &mut AdapterStep) {
+        match (&self.execution, &self.sending, &self.link) {
+            (Some(execution), ..) if execution.interrupting => {}
+            (Some(_), ..) => self.interrupt(out),
+            (None, None, Link::Ready(thread_id)) => {
+                let params = json!({
+                    "threadId": thread_id, "permissions": READ_ONLY, "approvalPolicy": "on-request",
+                });
+                self.hand_back = HandBack::Asked;
+                self.call(HAND_BACK, "thread/settings/update", params, out);
+            }
+            _ => {}
+        }
+    }
+
     fn owes(&self) -> Vec<(String, u64)> {
-        if self.handing_back {
-            return vec![(HAND_BACK.into(), HAND_BACK_LIMIT_MS)];
+        match self.hand_back {
+            HandBack::Idle => {}
+            HandBack::Due => return vec![("a thread without a turn".into(), REST_LIMIT_MS)],
+            HandBack::Asked => return vec![("a reply".into(), HAND_BACK_LIMIT_MS)],
         }
         let mut owed = Vec::new();
         let execution = self.execution.as_ref();
@@ -973,6 +1010,9 @@ impl CodexAdapter {
         if self.sending.is_none() {
             // Whether the turn carries that message was open only while there was one.
             self.announce(None, &mut out);
+        }
+        if self.hand_back == HandBack::Due {
+            self.hand_back(&mut out);
         }
         self.owed.update(self.owes());
         let asking = !self.permissions.is_empty();
@@ -1104,41 +1144,32 @@ impl CliAdapter for CodexAdapter {
 
     fn on_interrupt(&mut self) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let (Some(execution), Link::Ready(thread_id)) = (&mut self.execution, &self.link) {
-            execution.interrupting = true;
-            let params = json!({ "threadId": thread_id, "turnId": execution.turn_id });
-            self.call(INTERRUPT, "turn/interrupt", params, &mut out);
-        }
+        self.interrupt(&mut out);
         self.finish(out)
     }
 
     /// The saved thread names the profile it ran under, and without one of that name a bare Codex doesn't open it.
     fn on_close(&mut self) -> AdapterStep {
-        let mut out = AdapterStep::default();
-        if let (Session::Own(_, Some(_)), Link::Ready(thread_id)) = (&self.session, &self.link)
-            && self.execution.is_none()
-            && self.sending.is_none()
+        if let (Session::Own(_, Some(_)), Link::Opening | Link::Ready(_)) =
+            (&self.session, &self.link)
         {
-            let params = json!({
-                "threadId": thread_id, "permissions": READ_ONLY, "approvalPolicy": "on-request",
-            });
-            self.handing_back = true;
-            self.call(HAND_BACK, "thread/settings/update", params, &mut out);
+            self.hand_back = HandBack::Due;
         }
-        self.finish(out)
+        self.finish(AdapterStep::default())
     }
 
     fn holds_open(&self) -> bool {
-        self.handing_back && !matches!(self.link, Link::Broken(_))
+        self.hand_back != HandBack::Idle && !matches!(self.link, Link::Broken(_))
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
         let overdue = self.owed.overdue(now_ms);
-        if self.handing_back {
-            if overdue.is_some() {
-                self.handing_back = false;
-                out.report("thread/settings/update", &json!("Codex didn't answer"));
+        if self.hand_back != HandBack::Idle {
+            if let Some(owed) = overdue {
+                self.hand_back = HandBack::Idle;
+                let why = format!("{owed} never came, and the thread keeps its permissions");
+                out.report("thread/settings/update", &json!(why));
             }
         } else if let Some(owed) = overdue {
             let why = self.session.why_silent(&owed);
