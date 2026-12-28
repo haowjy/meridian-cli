@@ -32,7 +32,7 @@ fi
 if [[ "$_BUILD_EXTENSIONS" -eq 1 ]]; then
   (cd "$_PI_RUNTIME_ROOT" && pnpm run build:extensions)
 fi
-for _bundle in managed-bash meridian-spawn-watch session-boundary user-append-prompt; do
+for _bundle in managed-bash meridian-spawn-watch session-boundary user-append-prompt tool-rules; do
   if [[ ! -f "$MERIDIAN_PI_EXTENSION_INSTALL_ROOT/$_bundle/index.js" ]]; then
     echo "WARN: missing $_bundle; prepare dependencies and use --build-extensions." >&2
   fi

@@ -23,7 +23,8 @@ message goes. It cannot spawn and is not offered to other agents (`model-invocab
 set in [`[inbox.router]`](configuration.md).
 
 A profile is a markdown file. The frontmatter sets routing and policy; the body is the agent's
-system prompt, which replaces Claude's default system prompt when passed through `--agent`. On
+system prompt, which replaces the harness's own coding prompt on Claude, Codex, OpenCode and Pi
+([what Pi still adds](../harnesses.md#your-agent-replaces-pis-prompt)). On
 `agy` a native custom agent carries the body by default. A spawn without a native agent
 file receives the body in its first stdin message; an interactive launch refuses the missing
 file and asks you to sync. With `custom_agent = false`, a spawn receives the body in its first
@@ -364,7 +365,7 @@ override = { append_instructions = "Verify each edit with a targeted test." }
 
 **How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher layer (`[package.agents.<name>]` < `~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
 
-**How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--append-system-prompt` on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
+**How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--system-prompt` (with an agent) or `--append-system-prompt` (without one) on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
 
 **Resume and model changes.** The launch snapshot stores the resolved pieces:
 

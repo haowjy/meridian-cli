@@ -68,10 +68,7 @@ from meridian.lib.harness.projections.pi_extension_projection import (
     resolve_extra_pi_extension_entrypoints,
     resolve_pi_extension_entrypoints,
 )
-from meridian.lib.harness.projections.project_pi_native_tui import (
-    project_pi_native_tui_spec_to_cli_args,
-)
-from meridian.lib.harness.projections.project_pi_rpc import (
+from meridian.lib.harness.projections.project_pi import (
     project_pi_spec_to_cli_args,
 )
 from meridian.lib.harness.projections.tool_extension_policy import (
@@ -190,16 +187,6 @@ def _write_pi_runtime_metadata_sidecar(
     )
 
 
-def _project_pi_subprocess_cli_args(
-    spec: ResolvedLaunchSpec,
-    *,
-    base_command: tuple[str, ...],
-) -> list[str]:
-    if spec.interactive:
-        return project_pi_native_tui_spec_to_cli_args(spec, base_command=base_command)
-    return project_pi_spec_to_cli_args(spec, base_command=base_command)
-
-
 class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     """Pi harness implementation for native installed ``pi`` launches."""
 
@@ -235,6 +222,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             "interactive",
             "continue_harness_session_id",
             "continue_fork",
+            "agent",
             "appended_system_prompt",
             "user_turn_content",
             "projected_roots",
@@ -245,7 +233,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         {
             "workspace_roots",
             "skills",
-            "agent",
             "adhoc_agent_payload",
             "model_override_explicit",
             "reference_items",
@@ -392,15 +379,20 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None
+        agent_name = (run.agent or "").strip() or None
         if run.pi_harness_profile is not None:
             pi_profile = run.pi_harness_profile
         else:
             pi_profile = resolve_pi_harness_profile(project_root=run.control_root)
+        prompt_mode = (
+            ("replace" if agent_name else "append") if run.appended_system_prompt else "none"
+        )
         meridian_entrypoints = resolve_pi_extension_entrypoints(
             PiExtensionLaunchProfile(
                 background_tasks_enabled=pi_profile.background_tasks_enabled(),
                 spawn_watch_enabled=pi_profile.spawn_watch.enabled,
                 interactive=run.interactive,
+                prompt_mode=prompt_mode,
             ),
         )
         extra_entrypoints: tuple[str, ...] = ()
@@ -427,7 +419,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             appended_system_prompt=run.appended_system_prompt,
             pi_extension_entrypoints=entrypoints,
             load_all_pi_extensions=pi_profile.load_all_pi_extensions,
-            agent_name=None,
+            agent_name=agent_name,
             skills=(),
         )
 
@@ -609,7 +601,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 TOOL_EVALUATOR_ENV: json.dumps(evaluator_argv()),
             }
         if spec.interactive and spec.prompt:
-            # Same condition as the prompt argument in project_pi_native_tui: the
+            # Same condition as the prompt argument in project_pi: the
             # meridian-message extension binds only after that prompt has started.
             overrides[PI_LAUNCH_PROMPT_ENV] = "1"
         return overrides
@@ -773,7 +765,7 @@ register_harness(
         adapter=PiAdapter(),
         spec_cls=ResolvedLaunchSpec,
         projections=HarnessProjectionPorts(
-            subprocess_cli_args=_project_pi_subprocess_cli_args,
+            subprocess_cli_args=project_pi_spec_to_cli_args,
             permission_report=lambda spec: compile_pi_permissions(spec)[1],
         ),
         semantics=PI_SEMANTICS,
