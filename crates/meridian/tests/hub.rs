@@ -205,7 +205,16 @@ fn a_hub_killed_at_any_moment_enrolls_the_machine_once() {
             let token = hub.token(&[]);
             let machine = Mine::new("laptop");
             let _socket = machine.ask_to_enroll(&hub, &token).await;
-            sleep(Duration::from_micros(300 * round)).await;
+            match round % 3 {
+                0 => {}
+                1 => sleep(Duration::from_micros(300 * round)).await,
+                // Whether it has been told by then is open.
+                _ => {
+                    while !hub.file(machine.id()).exists() {
+                        sleep(Duration::from_millis(1)).await;
+                    }
+                }
+            }
             hub.kill();
             written += usize::from(hub.file(machine.id()).exists());
             hub.restart();
@@ -217,6 +226,7 @@ fn a_hub_killed_at_any_moment_enrolls_the_machine_once() {
             machine.connect(&hub).await.unwrap();
         }
         println!("[HUB] of 16 enrollments, {written} were written before the kill");
+        assert!((5..16).contains(&written), "{written}");
     });
 }
 

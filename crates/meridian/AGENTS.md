@@ -188,6 +188,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a key because it
   left, never remove such an entry after a while, and don't look for signs of a copy: each guess has locked an original
   out. Only `hub revoke` ends a key, and only the hub's owner a quarantine, whoever leaves.
+- **A machine keeps what it hears of one that left or was revoked only if it trusts that one** (`Daemon::take_frame`).
+  Those entries grow for ever, and it ends a connection on which a hub names more machines than it will hold.
 - **Times cross the wire as how long until or since**, never as a time of day (`frame::until`, `frame::from_now`): two
   machines' clocks may differ by hours. Each side keeps them by its own clock.
 - **Why to close a connection counts in the middle of a frame too** (`Sender::work`), and one frame may take a minute.
@@ -199,6 +201,10 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   from the last valid configuration, whenever `[hub]` in that has changed (`subscribe_hub`). A request that depends
   on what the file says at this moment calls `reread_user_configuration` first: the look at the files' times that
   serves everything else leaves out one that has only just changed.
+- **`follow_hub` alone starts the link, and does nothing while the machine joins or leaves.** Whatever changes the key or
+  `[hub]` holds what `Daemon::change_hub` returns, and once that is dropped the link follows the configuration again,
+  after a failure too. Else a mere `hub status` during `leave` connects with the key that is being given up, and the hub
+  takes that for a copy of the home and forgets that this one left.
 - **`config/edit.rs` is the one place that writes to the person's `config.toml`.** It changes single keys and
   keeps comments, line ends, permissions and a link. Never write the file from parsed settings.
 - **A private file is written whole by `transport::replace_private`** and nothing else, over a temporary file of a
@@ -225,6 +231,10 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   writing and after reading. A second rule beside it could write a file that is refused from then on.
 - **What looks like an ID is only ever an ID**, never a name (`TrustedPeer::is_meant_by`, `Machines::find`). A
   machine whose name looks like one is found by its ID alone.
+- **A name that several machines of a hub have or had means none of them** (`Machines::find`): the owner's command lists
+  them and wants an ID. A machine that left or was revoked gives up its name, so another often has it. If one of them
+  were preferred, `hub revoke <name>` given twice could end the keys of two. For the same reason a next step that is
+  printed on one computer for another names a machine by its ID.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
 - **Whether a machine is trusted is read for each circuit, again when its turn comes, and never remembered**
@@ -278,6 +288,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   (`platform::private_directory`), never repaired silently. After a change to that command run it on a copied home,
   and then Meridian: on Windows one that looks right can leave the files with no access for anyone. Put links to a
   directory outside in that home, and compare its rights before and after: `icacls /T` goes through links, also with `/L`.
+  Run it as another administrator too, for which a task that runs as SYSTEM will do, and look at the owner of the home
+  itself afterwards: Meridian checks that of the directories in it, and wouldn't tell you.
 - **What a daemon that can't start says goes to `run/daemon.log`, and whoever waits for it passes that on**
   (`transport::DaemonLog`). A person hears of nothing else.
 - **Logging out can end the daemon and its agents**, a service or not (`platform::ends_at_logout`). Meridian says so
@@ -303,5 +315,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   every spawn that the service's daemon started. `Home::service_turn` keeps anyone from starting it meanwhile.
 - **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so a
   home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
+- **A test that kills something waits for what has been done, not for a time** (`Relay` in `tests/hub_link.rs`), and
+  fails when no kill fell on a step. By the clock, every kill on a slow machine comes before anything has happened. Nor
+  may a test depend on the session it runs in: `status` lists `ends_at_logout` only in some.
 - `tests/service.rs` makes real services of whoever runs it. When a run was killed before it cleaned up, look for
   `meridian-daemon-*` in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.

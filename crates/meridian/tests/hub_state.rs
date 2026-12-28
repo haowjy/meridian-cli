@@ -3,7 +3,7 @@
 use meridian::hub::frame::{HubFrame, LEASE, Names, Refusal, Status};
 use meridian::hub::keys::{Hash, Identity, Kind, Nonce, SigningKey};
 use meridian::hub::log::Log;
-use meridian::hub::presence::{Event, File, Machines, Record, TokenRecord};
+use meridian::hub::presence::{Event, File, Machines, Record, Standing, TokenRecord};
 use meridian::hub::retry::{Now, Retry, Step};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -85,6 +85,12 @@ impl Hub {
 
     fn leave(&mut self, at: u64, who: &Identity) -> Result<(), Refusal> {
         self.machines.leave(UNIX + at, who)
+    }
+
+    /// Whom a command can mean by this.
+    fn meant(&self, who: &str) -> Vec<String> {
+        let found = self.machines.find(who);
+        found.into_iter().map(|it| it.machine_id).collect()
     }
 
     fn has_left(&self, id: &str) -> bool {
@@ -204,11 +210,39 @@ fn a_name_is_one_machines() {
     );
     assert_eq!(hello(&mut hub, &a, "desk"), ("desk".to_owned(), None));
     assert_eq!(hello(&mut hub, &b, "laptop"), ("laptop".to_owned(), None));
-    assert_eq!(hub.machines.find("laptop").as_deref(), Some(B));
+    assert_eq!(hub.meant("laptop"), [B]);
     hub.machines.revoke(B, UNIX);
     assert_eq!(hello(&mut hub, &c, "laptop"), ("laptop".to_owned(), None));
-    assert_eq!(hub.machines.find("laptop").as_deref(), Some(C));
-    assert_eq!(hub.machines.find(B).as_deref(), Some(B));
+}
+
+/// Else `hub revoke desk`, given again because its answer was lost, revokes another machine than the first time.
+#[test]
+fn a_name_that_several_machines_had_means_none_of_them() {
+    let (a, b, c) = (identity(A), identity(B), identity(C));
+    let mut hub = Hub::new();
+    hub.enroll("many", &a, "desk").unwrap();
+    hub.machines.revoke(A, UNIX + 1);
+    assert_eq!(hub.meant("desk"), [A]);
+    hub.enroll("many", &b, "desk").unwrap();
+    assert_eq!(hub.meant("desk"), [A, B]);
+    hub.leave(2, &b).unwrap();
+    hub.enroll("many", &c, "desk").unwrap();
+    hub.hello(3, 1, &c, "run").unwrap();
+    let found = hub.machines.find("desk");
+    let found = found.iter().map(|it| (&*it.machine_id, it.standing, it.at));
+    assert_eq!(
+        found.collect::<Vec<_>>(),
+        [
+            (A, Standing::Revoked, Some(UNIX + 1)),
+            (B, Standing::Left, Some(UNIX + 2)),
+            (C, Standing::Online, None),
+        ]
+    );
+    // An ID always works, and is never a name.
+    assert_eq!(hub.meant(B), [B]);
+    hub.enroll("many", &identity("dddddddddddd"), "eeeeeeeeeeee")
+        .unwrap();
+    assert!(hub.meant("eeeeeeeeeeee").is_empty());
 }
 
 #[test]
@@ -345,9 +379,7 @@ fn a_machine_that_left_keeps_no_name() {
     let mut hub = Hub::new();
     hub.enroll("many", &a, "laptop").unwrap();
     hub.leave(0, &a).unwrap();
-    assert_eq!(hub.machines.find("laptop").as_deref(), Some(A));
     assert_eq!(hub.enroll("many", &b, "laptop"), Ok("laptop".to_owned()));
-    assert_eq!(hub.machines.find("laptop").as_deref(), Some(B));
     // A home that still is the first one comes back.
     hub.hello(1, 1, &a, "copy").unwrap();
     assert_eq!(hub.machines.record(A).unwrap().name, "laptop-2");

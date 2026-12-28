@@ -216,10 +216,13 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
         // PowerShell looks for the directories. No `$`, which PowerShell would replace where this is pasted, and
         // quoted, as it takes a `(` for its own. Without `*` a SID would be a name.
         let mut changes = vec!["icacls {} /reset /L /C /Q".to_owned()];
+        let mut give_top = String::new();
         if !is_owner {
             // Without the first, icacls may do nothing to it. The administrator may be another account than this one.
             changes.insert(0, "takeown /F {}".to_owned());
             changes.push(format!("icacls {{}} /setowner '*{own}' /L /C /Q"));
+            // Before the last line, which can end the refusal: nobody would look at the top's owner after that.
+            give_top = format!("icacls \"{whole}\" /setowner \"*{own}\" /Q\n");
         }
         let changes = changes.join("; ");
         let change_in = |directory: &str| changes.replace("{}", &format!("({directory} + '\\*')"));
@@ -228,7 +231,7 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
             "icacls \"{whole}\" /reset /Q\n\
              powershell -NoProfile -Command \"& {{ {}; Get-ChildItem -LiteralPath {quoted} -Recurse -Force -Attributes \
              Directory+!ReparsePoint | ForEach-Object {{ {} }} }} | Out-Null\"\n\
-             icacls \"{whole}\" /inheritance:r /grant:r \"*{own}:(OI)(CI)F\" /Q",
+             {give_top}icacls \"{whole}\" /inheritance:r /grant:r \"*{own}:(OI)(CI)F\" /Q",
             change_in(&quoted),
             change_in("(Get-Variable _ -ValueOnly).FullName"),
         );

@@ -519,7 +519,7 @@ async fn compare(
 }
 
 /// In groups that people can compare, and still one word to copy.
-fn grouped(fingerprint: &str) -> String {
+pub fn grouped(fingerprint: &str) -> String {
     let groups = fingerprint.as_bytes().chunks(4);
     let groups: Vec<_> = groups.map(String::from_utf8_lossy).collect();
     groups.join("-")
@@ -534,7 +534,7 @@ pub fn span(seconds: u64) -> String {
     }
 }
 
-fn ago(at: u64) -> String {
+pub fn ago(at: u64) -> String {
     format!("{} ago", span(unix().saturating_sub(at)))
 }
 

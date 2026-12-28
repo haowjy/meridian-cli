@@ -974,23 +974,26 @@ fn a_cancel_half_written_never_was_and_a_whole_one_is_carried_out() {
     assert_eq!(home.count("p1", "cancel.completed"), 1);
 }
 
-/// Wherever the kill falls: before the request arrives, around the write, or once it is answered.
+/// Wherever the kill falls: before the request arrives, around the write, or right after it.
 #[test]
 fn a_cancel_asked_for_as_the_daemon_is_killed_happens_once() {
     let home = Home::new();
-    for delay in [0, 2, 4, 6, 8, 12, 20] {
+    for delay in [Some(0), Some(4), Some(8), Some(12), None] {
         let (handle, _) = home.start_execution("one", "20000", &[]);
         let daemon = home.daemon();
         let mut cancel = home.command(&["spawn", "cancel", &handle]);
         let mut cancel = cancel.spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(delay));
+        match delay {
+            Some(delay) => std::thread::sleep(Duration::from_millis(delay)),
+            None => wait_for(|| home.count(&handle, "cancel.requested") == 1),
+        }
         kill(daemon);
-        assert!(cancel.wait().unwrap().success(), "after {delay} ms");
+        assert!(cancel.wait().unwrap().success(), "after {delay:?} ms");
         let state = home.end(&handle);
         assert_eq!(
             state.status,
             Status::Cancelled,
-            "after {delay} ms: {state:?}"
+            "after {delay:?} ms: {state:?}"
         );
         assert_eq!(home.count(&handle, "cancel.requested"), 1);
         assert_eq!(home.count(&handle, "process.ended"), 1);

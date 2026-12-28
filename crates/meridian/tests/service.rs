@@ -83,7 +83,8 @@ impl Served {
 
     /// As a person does, which starts a daemon if there is none.
     fn ask_something(&self) {
-        self.home.refusal(&["spawn", "show", "p99"]);
+        let answer = self.home.refusal(&["spawn", "show", "p99"]);
+        assert!(answer.contains("p99"), "no daemon has answered: {answer}");
     }
 
     fn wait_for_daemon(&self, what: &str, check: impl Fn(u32, bool) -> bool) -> u32 {
@@ -243,11 +244,18 @@ fn what_is_half_there_still_gives_a_daemon_and_installing_repairs_it() {
 
     // As when an installation was killed that could never have worked.
     let useless = Path::new(env!("CARGO_BIN_EXE_fake_daemon"));
-    let killed = in_runtime(async {
-        let install = service::install(&served.inner, useless);
-        tokio::time::timeout(Duration::from_secs(2), install).await
+    std::fs::remove_file(served.inner.service_mark()).unwrap();
+    in_runtime(async {
+        let is_marked = async {
+            while !served.inner.has_service() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::select! {
+            installed = service::install(&served.inner, useless) => panic!("{installed:?}"),
+            () = is_marked => {}
+        }
     });
-    assert!(killed.is_err() && served.inner.has_service());
     served.home.run(&["daemon", "stop"]);
     served.ask_something();
     assert!(!served.daemon().unwrap().1);

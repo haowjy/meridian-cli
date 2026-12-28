@@ -6,6 +6,7 @@ use crate::client::{Client, Preferences};
 use crate::command::{Args, Reply, absolute};
 use meridian::hub::admin::{AdminRequest, AdminResponse, ask};
 use meridian::hub::keys::Kind;
+use meridian::hub::presence::{Meant, Standing};
 use meridian::hub::server::{self, Options, Ready};
 use meridian::limits::Claim;
 use meridian::transport::Home;
@@ -30,12 +31,13 @@ const SERVER_USAGE: &str = "\
       --ttl <time>                 a number and s, m, h or d
       --uses <number>              how many machines it lets in
   meridian-next hub revoke <machine>
-      Never connect this machine again, given by its name or ID. Use it for a machine that was stolen, and
+      Never connect this machine again, given by its name or ID. A name that more than one machine has, or
+      had before it left or was revoked, does nothing but list them: then give the ID. Use it for a machine that was stolen, and
       for a home you gave away or can't reach: only this ends its key. `hub leave` doesn't, as a copy of the
       home may still need it. It can join again only with a new key and a new token. The machines that trust
       it still have to remove it themselves.
   meridian-next hub unquarantine <machine>
-      Let a machine connect again that was shut out because two copies of it ran. Run `hub leave` on the
+      Let a machine, named as for `revoke`, connect again that was shut out because two copies of it ran. Run `hub leave` on the
       copy first. The other comes back by itself.
   These four take --data-dir <path>, where the hub keeps its key, machines and tokens: by default
   hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
@@ -284,7 +286,7 @@ fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io:
             match (revokes, changed) {
                 (true, true) => format!(
                     "Revoked {name} ({machine_id}): this hub no longer connects it.\n{still}: a hub can't take \
-                     back trust. There, run `meridian-next hub trust --remove {name}`."
+                     back trust. There, run `meridian-next hub trust --remove {machine_id}`."
                 ),
                 (true, false) => format!("{name} ({machine_id}) was revoked before.\n{still}."),
                 (false, true) => format!(
@@ -295,7 +297,41 @@ fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io:
                 (false, false) => format!("{name} ({machine_id}) was not in quarantine."),
             }
         }
+        (_, AdminResponse::Several { name, machines }) => {
+            return Err(io::Error::other(describe_several(name, machines)));
+        }
         (_, AdminResponse::Error { message }) => return Err(io::Error::other(message.clone())),
     };
     Ok(text)
+}
+
+fn describe_several(name: &str, machines: &[Meant]) -> String {
+    let mut lines = vec![format!(
+        "{} machines have or had the name {name} in this hub, so nothing was changed. Give the ID of the one you mean:",
+        machines.len()
+    )];
+    lines.extend(machines.iter().map(|it| {
+        let standing = match it.standing {
+            Standing::Online => "online",
+            Standing::Offline => "offline, last seen",
+            Standing::Left => "left",
+            Standing::Revoked => "revoked",
+        };
+        let at = match (it.standing, it.at) {
+            (Standing::Online, _) => String::new(),
+            (_, Some(at)) => format!(" {}", own::ago(at)),
+            (_, None) => " never".to_owned(),
+        };
+        let quarantined = if it.quarantined {
+            ", in quarantine"
+        } else {
+            ""
+        };
+        format!(
+            "  {}  {standing}{at}{quarantined}, fingerprint {}",
+            it.machine_id,
+            own::grouped(&it.fingerprint.to_string())
+        )
+    }));
+    lines.join("\n")
 }

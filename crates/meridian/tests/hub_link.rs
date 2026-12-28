@@ -16,12 +16,16 @@ use meridian::wire::{ClientRequest, ClientResponse};
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::task::{LocalSet, spawn_local};
 use tokio::time::sleep;
 
@@ -123,41 +127,125 @@ impl Home {
 /// what shows that it was reached.
 const REACHED: &str = "nothing_remote";
 
+/// But not that agents end at a logout, which is so in some of the sessions that these tests can run in.
 fn problem_codes(status: &Value) -> Vec<&str> {
     let problems = status["problems"].as_array().unwrap().iter();
-    problems.map(|it| it["code"].as_str().unwrap()).collect()
+    let codes = problems.map(|it| it["code"].as_str().unwrap());
+    codes.filter(|it| *it != "ends_at_logout").collect()
+}
+
+/// Passes on what a machine and its hub say, piece by piece, and after so many pieces no more.
+struct Relay {
+    url: String,
+    left: Arc<AtomicUsize>,
+    /// Something is held back: all that comes before it has been done.
+    held: Receiver<()>,
+}
+
+impl Relay {
+    fn start(hub: &Hub, pieces: usize) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let left = Arc::new(AtomicUsize::new(pieces));
+        let (say, held) = channel();
+        let (hub, may) = (hub.url().replace("ws://", ""), left.clone());
+        std::thread::spawn(move || {
+            for machine in listener.incoming() {
+                let machine = machine.unwrap();
+                let Ok(hub) = TcpStream::connect(&hub) else {
+                    continue;
+                };
+                let back = (hub.try_clone().unwrap(), machine.try_clone().unwrap());
+                for (from, to) in [(machine, hub), back] {
+                    let (may, say) = (may.clone(), say.clone());
+                    std::thread::spawn(move || pass_on(from, to, &may, &say));
+                }
+            }
+        });
+        Self { url, left, held }
+    }
+
+    fn let_all_pass(&self) {
+        self.left.store(usize::MAX, Ordering::SeqCst);
+    }
+}
+
+fn pass_on(mut from: TcpStream, mut to: TcpStream, left: &AtomicUsize, say: &Sender<()>) {
+    let mut piece = [0; 16 << 10];
+    while let Ok(length @ 1..) = from.read(&mut piece) {
+        let one_less = |it: usize| it.checked_sub(1);
+        if left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
+            .is_err()
+        {
+            let _ = say.send(());
+            // Neither side hears that the connection is over.
+            loop {
+                std::thread::park();
+            }
+        }
+        if to.write_all(&piece[..length]).is_err() {
+            break;
+        }
+    }
+    let _ = to.shutdown(Shutdown::Both);
 }
 
 #[test]
 fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
     const CONFIG: &str = "# Mine.\n[hub] # my hub\ntags = [\"gpu\"] # fast\n\n[state]\n";
-    let hub = Hub::start();
-    let url = hub.url();
-    let (mut with_key, mut enrolled, mut configured) = (0, 0, 0);
-    for round in 0..24 {
+    let mut kills = [0; 4];
+    for round in 0.. {
+        // Of its own, or it names all the machines from before too.
+        let hub = Hub::start();
+        let relay = Relay::start(&hub, round);
+        let url = &relay.url;
         let home = machine(&format!("m{round}"));
         std::fs::write(home.file("config.toml"), CONFIG).unwrap();
         // For one machine: another key would be another machine, and refused.
         let token = hub.token(&[]).text();
         let id = home.id();
-        let mut join = home.command(&["hub", "join", &url, "--token", &token, "--no-service"]);
+        let mut join = home.command(&["hub", "join", url, "--token", &token, "--no-service"]);
         let mut join = join
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let daemon = home.daemon();
-        std::thread::sleep(Duration::from_millis(20 + 2 * round));
+        // Once one gets to its end, there has been a kill at every step before that.
+        let begun = Instant::now();
+        let is_done = loop {
+            if relay.held.recv_timeout(Duration::from_millis(5)).is_ok() {
+                break false;
+            }
+            if let Some(ended) = join.try_wait().unwrap() {
+                assert!(ended.success(), "it failed after {round} pieces");
+                break true;
+            }
+            assert!(begun.elapsed() < LIMIT, "it hangs after {round} pieces");
+        };
+        if is_done {
+            break;
+        }
         join.kill().unwrap();
         home::kill(daemon);
         join.wait().unwrap();
 
         let key = std::fs::read(home.file("hub/device.key")).ok();
-        with_key += usize::from(key.is_some());
-        enrolled += usize::from(hub.file(&id).exists());
         let config = std::fs::read_to_string(home.file("config.toml")).unwrap();
-        configured += usize::from(config.contains("url"));
-        let status = home.hub(&["join", &url, "--token", &token, "--no-service"]);
+        let steps = [
+            key.is_some(),
+            hub.file(&id).exists(),
+            config.contains("url"),
+        ];
+        let done = steps.iter().filter(|it| **it).count();
+        assert!(
+            steps[..done].iter().all(|it| *it),
+            "out of order: {steps:?}"
+        );
+        kills[done] += 1;
+        relay.let_all_pass();
+        let status = home.hub(&["join", url, "--token", &token, "--no-service"]);
         assert_eq!(status["connection"], "connected", "{status}");
         if let Some(key) = key {
             assert_eq!(key, std::fs::read(home.file("hub/device.key")).unwrap());
@@ -172,8 +260,9 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         }
     }
     println!(
-        "[HUB] of 24 kills: {with_key} with a key, {enrolled} enrolled, {configured} configured"
+        "[HUB] kills before there was a key, with one, once enrolled, once configured: {kills:?}"
     );
+    assert!(kills.iter().all(|it| *it > 0), "{kills:?}");
 }
 
 #[test]
@@ -628,9 +717,26 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
 
 /// A hub that lets everyone in and tells them what it likes.
 fn lying_hub(frames: Vec<HubFrame>) -> (String, Token) {
+    let (url, token, _) = late_hub(frames);
+    (url, token)
+}
+
+/// Each machine that came to connect or to leave, and leave for the hub to answer one that leaves.
+struct Late {
+    came: Receiver<&'static str>,
+    may_answer: Arc<Semaphore>,
+}
+
+fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
+    let (say, came) = channel();
+    let may_answer = Arc::new(Semaphore::new(0));
+    let late = Late {
+        came,
+        may_answer: may_answer.clone(),
+    };
     let key = Arc::new(SigningKey::generate());
     let token = Token::generate(key.hub_id());
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = channel();
     std::thread::spawn(move || {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = runtime.enable_all().build().unwrap();
@@ -639,14 +745,20 @@ fn lying_hub(frames: Vec<HubFrame>) -> (String, Token) {
             sender.send(listener.local_addr().unwrap()).unwrap();
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
-                spawn_local(lie(tcp, key.clone(), frames.clone()));
+                let late = (say.clone(), may_answer.clone());
+                spawn_local(lie(tcp, key.clone(), frames.clone(), late));
             }
         });
     });
-    (format!("ws://{}", receiver.recv().unwrap()), token)
+    (format!("ws://{}", receiver.recv().unwrap()), token, late)
 }
 
-async fn lie(tcp: tokio::net::TcpStream, key: Arc<SigningKey>, frames: Vec<HubFrame>) {
+async fn lie(
+    tcp: tokio::net::TcpStream,
+    key: Arc<SigningKey>,
+    frames: Vec<HubFrame>,
+    (say, may_answer): (Sender<&'static str>, Arc<Semaphore>),
+) {
     let mut socket = socket::accept(tcp, None).await.unwrap();
     let Ok(MachineFrame::Open {
         protocol_version,
@@ -679,7 +791,15 @@ async fn lie(tcp: tokio::net::TcpStream, key: Arc<SigningKey>, frames: Vec<HubFr
             let enrolled = HubFrame::Enrolled(named(names));
             socket.sender.send(&enrolled).await.unwrap();
         }
+        Ok(MachineFrame::Leave { .. }) => {
+            // Nobody listens any more when the test doesn't care.
+            if say.send("leave").is_ok() {
+                may_answer.acquire().await.unwrap().forget();
+                socket.sender.send(&HubFrame::Left).await.unwrap();
+            }
+        }
         Ok(MachineFrame::Hello { names, .. }) => {
+            let _ = say.send("hello");
             let welcome = HubFrame::Welcome(named(names));
             socket.sender.send(&welcome).await.unwrap();
             for frame in &frames {
@@ -798,6 +918,82 @@ fn a_lying_hub_changes_no_name_and_no_key() {
         ["trusted_peers_unreadable"]
     );
     assert_eq!(std::fs::read(&path).unwrap(), &before[..before.len() / 2]);
+}
+
+/// Else a connection with the key that is being given up undoes the leaving at the hub.
+#[test]
+fn nothing_connects_a_machine_that_is_leaving() {
+    let home = machine("laptop");
+    let (url, token, late) = late_hub(vec![HubFrame::PeersEnd]);
+    home.join_with(&url, &token);
+    let config = home.file("config.toml");
+    let joined = std::fs::read_to_string(&config).unwrap();
+    let start = |args: &[&str]| {
+        let mut command = home.command(args);
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let next = || late.came.recv_timeout(LIMIT).unwrap();
+    assert_eq!(next(), "hello");
+    let id = home.id();
+    let leave = start(&["hub", "leave", "--json"]);
+    assert_eq!(next(), "leave");
+    let reconnect = start(&["hub", "reconnect"]);
+    // One hub less to go by, and later a file that leaving can't take the hub out of.
+    std::fs::write(&config, joined.replace("[hub]", "[hub]\ntags = [\"new\"]")).unwrap();
+    assert_eq!(home.status()["connection"], "not_joined");
+    std::fs::write(&config, format!("{joined}\n[")).unwrap();
+    assert_eq!(home.status()["connection"], "not_joined");
+    let came = late.came.recv_timeout(Duration::from_millis(500));
+    assert_eq!(came, Err(RecvTimeoutError::Timeout));
+    late.may_answer.add_permits(1);
+    assert!(!leave.wait_with_output().unwrap().status.success());
+    assert!(!reconnect.wait_with_output().unwrap().status.success());
+
+    // It goes by the configuration again, though not as another machine than the key's.
+    let status = home.until(&["status"], |it| it["connection"] == "waiting");
+    assert!(problem_codes(&status).contains(&"not_ready"), "{status}");
+    std::fs::write(&config, joined).unwrap();
+    late.may_answer.add_permits(1);
+    let left = home.hub(&["leave"]);
+    assert_eq!(
+        (&left["machine_id"], &left["hub_not_told"]),
+        (&json!(id), &Value::Null)
+    );
+    assert_eq!(home.status()["connection"], "not_joined");
+    assert_eq!(late.came.try_iter().collect::<Vec<_>>(), ["leave"]);
+}
+
+/// A hub never forgets one that left, as it may come back.
+#[test]
+fn however_many_have_left_keep_nobody_out() {
+    let left = |id: String| {
+        HubFrame::Tombstone(Tombstone {
+            machine_id: id,
+            kind: Kind::Sandbox,
+            ago: 1,
+            left: true,
+        })
+    };
+    let peer = |id: &str, name: &str| {
+        let identity = Identity::sign(&SigningKey::generate(), id, Kind::Machine);
+        peer(identity, name)
+    };
+    let (gone, desk) = ("aaaaaaaaaaaa", "bbbbbbbbbbbb");
+    let mut frames = vec![
+        peer(gone, "gone"),
+        peer(desk, "desk"),
+        left(gone.to_owned()),
+    ];
+    frames.extend((0..3000).map(|it| left(format!("{it:012x}"))));
+    frames.push(HubFrame::PeersEnd);
+    let (url, token) = lying_hub(frames);
+    let home = machine("laptop");
+    home.join_with(&url, &token);
+    let list = home.hub(&["list"]);
+    let list = list["machines"].as_array().unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(list[0]["machine_id"], desk);
 }
 
 /// Else `trust --all` trusts only some of them, and says that this was all.
@@ -937,9 +1133,8 @@ fn joining_makes_a_service_and_leaving_removes_it() {
     let status = home.hub(&join);
     assert_eq!(status["connection"], "connected", "{status}");
     if status["service"].is_null() {
-        let problem = &status["problems"][0];
-        assert_eq!(problem["code"], "no_service", "{status}");
-        println!("[SKIP {}] {}", std::env::consts::OS, problem["message"]);
+        assert!(problem_codes(&status).contains(&"no_service"), "{status}");
+        println!("[SKIP {}] {}", std::env::consts::OS, status["problems"]);
         home.hub(&["leave"]);
         return;
     }

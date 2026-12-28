@@ -242,7 +242,11 @@ impl Home {
                 return Err(error(refused.kind(), why));
             }
             if Instant::now() >= next_start {
+                let asked = Instant::now();
                 self.start_daemon(image).await?;
+                // A service that brings no daemon takes seconds of this, and the one that is started in its place
+                // comes only after them.
+                nobody_since += asked.elapsed();
                 next_start = Instant::now() + START_AGAIN;
             }
             sleep(Duration::from_millis(5)).await;

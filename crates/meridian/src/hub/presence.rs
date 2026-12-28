@@ -4,7 +4,7 @@
 use super::frame::{
     HubFrame, LEASE, Named, Names, Peer, Refusal, Status, Tombstone, from_now, until,
 };
-use super::keys::{Identity, Kind, TokenId, TokenKey};
+use super::keys::{Fingerprint, Identity, Kind, TokenId, TokenKey};
 use super::retry::Now;
 use crate::machine::is_machine_id;
 use serde::{Deserialize, Serialize};
@@ -68,6 +68,27 @@ pub struct TokenRecord {
 pub enum File {
     Machine(String),
     Token(TokenId),
+}
+
+/// How it stands with a machine that the hub's owner named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Online,
+    Offline,
+    Left,
+    Revoked,
+}
+
+/// One of the machines that a word can mean, with what tells it from the others.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Meant {
+    pub machine_id: String,
+    pub standing: Standing,
+    /// When it was last seen, left or was revoked.
+    pub at: Option<u64>,
+    pub quarantined: bool,
+    pub fingerprint: Fingerprint,
 }
 
 /// What the hub's owner reads in its log.
@@ -134,6 +155,23 @@ impl Machine {
 
     fn is_here(&self) -> bool {
         self.is_active() && !self.record.left
+    }
+
+    fn meant(&self, id: &str) -> Meant {
+        let record = &self.record;
+        let (standing, at) = match (record.revoked_at, &self.link) {
+            (Some(at), _) => (Standing::Revoked, Some(at)),
+            _ if record.left => (Standing::Left, record.last_seen),
+            (None, Link::Offline) => (Standing::Offline, record.last_seen),
+            _ => (Standing::Online, None),
+        };
+        Meant {
+            machine_id: id.to_owned(),
+            standing,
+            at,
+            quarantined: record.quarantined,
+            fingerprint: record.identity.fingerprint(),
+        }
     }
 
     /// Another instance is there. Whether this shows that both run.
@@ -497,16 +535,21 @@ impl Machines {
         }
     }
 
-    /// By its ID, or else by its name. The name of one that isn't here any more may be another's by now, and what looks
-    /// like an ID is never taken for a name.
-    pub fn find(&self, who: &str) -> Option<String> {
-        let named = || {
-            let all = self.machines.iter();
-            all.filter(|(_, it)| it.record.name == who && !is_machine_id(who))
-                .min_by_key(|(_, it)| (!it.is_active(), it.record.left))
-        };
-        let found = self.machines.get_key_value(who).or_else(named);
-        found.map(|(id, _)| id.clone())
+    /// The machine with this ID, or all that have or had this name. What looks like an ID is never taken for a name.
+    /// None of several is preferred: what is done to the first changes which that is, and the same command given again
+    /// would reach another.
+    pub fn find(&self, who: &str) -> Vec<Meant> {
+        let is_id = is_machine_id(who);
+        let all = self.machines.iter();
+        all.filter(|(id, it)| {
+            if is_id {
+                *id == who
+            } else {
+                it.record.name == who
+            }
+        })
+        .map(|(id, it)| it.meant(id))
+        .collect()
     }
 
     /// A home has proved that it has this machine's key, and gives it up. It is said that the machine has left until

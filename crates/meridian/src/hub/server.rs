@@ -683,11 +683,7 @@ impl Hub {
     }
 
     async fn administer(&self, request: AdminRequest) -> io::Result<AdminResponse> {
-        let find = |who: &str| {
-            let found = self.machines.borrow().find(who);
-            found.ok_or_else(|| io::Error::other(format!("this hub has no machine {who}")))
-        };
-        let (id, changed) = match request {
+        let (who, change): (_, fn(&mut Machines, &str) -> bool) = match request {
             AdminRequest::CreateToken {
                 kind,
                 ttl_seconds,
@@ -714,17 +710,20 @@ impl Hub {
                     expires_at,
                 });
             }
-            AdminRequest::Revoke { machine } => {
-                let id = find(&machine)?;
-                let changed = self.machines.borrow_mut().revoke(&id, unix());
-                (id, changed)
-            }
-            AdminRequest::Unquarantine { machine } => {
-                let id = find(&machine)?;
-                let changed = self.machines.borrow_mut().unquarantine(&id);
-                (id, changed)
-            }
+            AdminRequest::Revoke { machine } => (machine, |all, id| all.revoke(id, unix())),
+            AdminRequest::Unquarantine { machine } => (machine, Machines::unquarantine),
         };
+        let mut machines = self.machines.borrow().find(&who);
+        if machines.len() > 1 {
+            return Ok(AdminResponse::Several {
+                name: who,
+                machines,
+            });
+        }
+        let found = machines.pop();
+        let found = found.ok_or_else(|| io::Error::other(format!("this hub has no machine {who}")));
+        let id = found?.machine_id;
+        let changed = change(&mut self.machines.borrow_mut(), &id);
         self.settle();
         let saved = self.save(&File::Machine(id.clone())).await;
         saved.map_err(|problem| {
