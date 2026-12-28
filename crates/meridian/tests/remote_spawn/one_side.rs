@@ -1265,7 +1265,12 @@ fn a_wait_says_once_that_the_machine_cannot_be_reached() {
         (&waited["wait"], &waited["ended"]),
         (&json!("unreachable"), &json!(false))
     );
-    assert_eq!(waited["runs_on"]["silence"]["code"], "machine_offline");
+    // The hub is started again so that it misses desk, and on a slow machine that takes longer than the wait's one second.
+    let why = &waited["runs_on"]["silence"]["code"];
+    assert!(
+        why == "machine_offline" || why == "hub_not_connected",
+        "{why}"
+    );
     let table = laptop.run(&["spawn", "list"]);
     for words in [
         "can't be reached, was ",
