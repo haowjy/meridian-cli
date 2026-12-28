@@ -8,13 +8,13 @@ use crate::hub::keys::Fingerprint;
 use crate::limits::refused;
 use crate::machine::{Machine, is_machine_id};
 use crate::wire::{
-    HubAnswer, HubCandidate, HubChange, HubMachine, HubMachines, HubPresence, HubProblem, HubTrust,
-    HubTrustChange, unix,
+    ClientResponse, HubCandidate, HubChange, HubMachine, HubMachines, HubPresence, HubProblem,
+    HubTrust, HubTrustChange, unix,
 };
 use std::io;
 
 /// As people compare it: in hyphenated groups, so that it is one word to copy.
-pub fn parse_fingerprint(text: &str) -> io::Result<Fingerprint> {
+fn parse_fingerprint(text: &str) -> io::Result<Fingerprint> {
     let digits: String = text
         .chars()
         .filter(|it| !matches!(it, '-' | ':' | ' '))
@@ -126,13 +126,13 @@ impl Daemon {
         })
     }
 
-    pub fn list(&self) -> io::Result<HubAnswer> {
+    pub fn list_machines(&self) -> io::Result<ClientResponse> {
         let trusted = self.hub_files().trusted()?;
         let own = self.own()?;
         let view = self.link.view();
         let is_connected = self.link.is_connected();
         let judged = judge(&own, &trusted, &view.known);
-        Ok(HubAnswer::Machines(HubMachines {
+        Ok(ClientResponse::HubMachines(HubMachines {
             connection: view.phase.connection(),
             machines: judged.iter().map(|it| describe(it, is_connected)).collect(),
         }))
@@ -210,12 +210,12 @@ impl Daemon {
         ))
     }
 
-    pub fn candidate(&self, who: &str) -> io::Result<HubAnswer> {
+    pub fn candidate(&self, who: &str) -> io::Result<ClientResponse> {
         let trusted = self.hub_files().trusted()?;
         let found = self.find(who, &trusted)?;
         let found = found.ok_or_else(|| self.no_machine(who, &trusted))?;
         let machine = self.shown(who, &found)?;
-        Ok(HubAnswer::Candidate(HubCandidate {
+        Ok(ClientResponse::HubCandidate(HubCandidate {
             name: match &found.trusted {
                 Some(peer) => peer.name.clone(),
                 None => {
@@ -276,12 +276,8 @@ impl Daemon {
         )))
     }
 
-    pub fn trust(
-        &self,
-        who: &str,
-        fingerprint: Fingerprint,
-        replace: bool,
-    ) -> io::Result<HubAnswer> {
+    pub fn trust(&self, who: &str, fingerprint: &str, replace: bool) -> io::Result<ClientResponse> {
+        let fingerprint = parse_fingerprint(fingerprint)?;
         let files = self.hub_files();
         let mut trusted = files.trusted()?;
         let found = self.find(who, &trusted)?;
@@ -333,7 +329,7 @@ impl Daemon {
     }
 
     /// A key that changed is never taken this way, nor a name that is another's.
-    pub fn trust_all(&self) -> io::Result<HubAnswer> {
+    pub fn trust_all(&self) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let trusted = files.trusted()?;
         if !self.link.is_connected() {
@@ -356,10 +352,10 @@ impl Daemon {
         if !approved.is_empty() {
             files.save_trusted([&trusted[..], &approved].concat())?;
         }
-        Ok(HubAnswer::Trust(answer))
+        Ok(ClientResponse::HubTrust(answer))
     }
 
-    pub fn distrust(&self, who: &str) -> io::Result<HubAnswer> {
+    pub fn distrust(&self, who: &str) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let mut trusted = files.trusted()?;
         let at = trusted.iter().position(|it| it.is_meant_by(who));
@@ -395,8 +391,8 @@ fn change(peer: &TrustedPeer, change: HubChange) -> HubTrustChange {
     }
 }
 
-fn changed(peer: &TrustedPeer, how: HubChange) -> HubAnswer {
-    HubAnswer::Trust(HubTrust {
+fn changed(peer: &TrustedPeer, how: HubChange) -> ClientResponse {
+    ClientResponse::HubTrust(HubTrust {
         machines: vec![change(peer, how)],
         skipped: Vec::new(),
     })

@@ -6,8 +6,8 @@
 
 use crate::limits::{Claim, Origin};
 use crate::platform;
-use crate::transport::{Home, error, replace_private};
-use crate::wire::{ClientRequest, ClientResponse, Opening};
+use crate::transport::{DaemonLog, Home, error, replace_private};
+use crate::wire::{ClientRequest, ClientResponse, Opening, refusal};
 use serde::Serialize;
 use std::fs;
 use std::io;
@@ -54,13 +54,16 @@ pub async fn install(home: &Home, program: &Path) -> io::Result<Description> {
     let handed_over = async {
         put_in(home, program).await?;
         stop(home, Origin::owner()).await?;
+        let log = DaemonLog::from_here(home);
         let starting = home.clone();
         blocking(move || starting.start_service()).await?;
         let begun = Instant::now();
         while !is_running(home).await.unwrap_or(false) {
             if begun.elapsed() > LIMIT {
-                let log = home.run("daemon.log");
-                let problem = format!("its daemon doesn't answer; see {}", log.display());
+                let problem = match log.last_words() {
+                    Some(words) => format!("its daemon can't run: {words}"),
+                    None => format!("its daemon doesn't answer; see {}", log.path.display()),
+                };
                 return Err(error(io::ErrorKind::TimedOut, problem));
             }
             sleep(Duration::from_millis(50)).await;
@@ -102,7 +105,7 @@ pub async fn stop(home: &Home, origin: Origin) -> io::Result<bool> {
         // The daemon has judged whoever asked. Without one nobody has.
         if !was_running && !is_owner {
             let problem = "only a person may stop the daemon";
-            return Err(error(io::ErrorKind::PermissionDenied, problem));
+            return Err(refusal(problem.to_owned(), Some("refused".to_owned())));
         }
         // One that keeps failing answers nobody, and would be started again.
         let home = home.clone();
@@ -143,7 +146,7 @@ pub fn run(root: &Path) -> io::Result<()> {
         Path::new(&program),
         &["daemon".into(), "--service".into()],
         &home.environment(),
-        &home.run("daemon.log"),
+        &home.log_for_daemon(),
     )
 }
 
@@ -161,7 +164,9 @@ pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
         .send(&Opening::client(origin, None, ClientRequest::DaemonStop))
         .await?;
     match daemon.receive().await {
-        Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
+        Ok(Some(ClientResponse::Error { message, code })) => {
+            return Err(refusal(message, code));
+        }
         Ok(Some(ClientResponse::Stopping)) => {}
         Ok(Some(other)) => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
         // It was just leaving by itself, its program having been replaced.

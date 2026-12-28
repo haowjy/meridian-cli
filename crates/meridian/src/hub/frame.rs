@@ -4,13 +4,13 @@
 //! machine                     hub
 //!   open            ->
 //!                   <-        challenge
-//!   enroll          ->                      once, with a token
+//!   enroll          ->                      once, with what a token gives
 //!                   <-        enrolled      and the connection is over
+//!   leave           ->                      or this, at the end
+//!                   <-        left          and the connection is over
 //!   hello           ->                      or this, every other time
 //!                   <-        welcome, then a peer or tombstone for each other machine, then peers_end
 //!   status          <->       peer, tombstone      as things change
-//!   leave           ->
-//!                   <-        left          and the connection is over
 //!   circuits        ->                      once, by a machine that takes circuits
 //!                   <-        circuits      from now on, either side may speak of them
 //! ```
@@ -37,16 +37,19 @@
 //! it still arrive, and then the `circuit_close`; after any other reason they may not. A circuit can't be closed in
 //! one direction only: that is for what is spoken inside.
 //!
-//! # Growing
+//! # Times and growing
+//!
+//! No machine reads another's clock, so a time is said as how many seconds it is from now, and each side counts from
+//! its own.
 //!
 //! Whether the other side lives is asked with WebSocket's own pings, by the machine.
 //!
 //! Neither side minds a field or a type it doesn't know, so both can be added. Anything else that changes needs
 //! another [`PROTOCOL_VERSION`].
 
-use super::keys::{Identity, Kind, Nonce, Signature, Token, VerifyKey};
+use super::keys::{Identity, Kind, Nonce, Proof, Signature, TokenId, VerifyKey};
 use crate::machine::is_machine_name;
-pub use crate::wire::HubAdmission as Admission;
+pub use crate::wire::{HubAdmission as Admission, HubPlace as Place};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -83,7 +86,8 @@ pub enum MachineFrame {
         nonce: Nonce,
     },
     Enroll {
-        token: Token,
+        token_id: TokenId,
+        proof: Proof,
         identity: Identity,
         #[serde(flatten)]
         names: Names,
@@ -101,8 +105,6 @@ pub enum MachineFrame {
     },
     /// All of it again, whatever has changed.
     Status(Status),
-    /// After `hello`, which has proved who asks: never let this key in again.
-    Leave,
     /// It takes circuits, and until now the hub said of it that it is offline to whoever opened one. A hub that doesn't
     /// know circuits says nothing to this.
     Circuits,
@@ -119,6 +121,12 @@ pub enum MachineFrame {
     CircuitClose {
         circuit: u32,
         reason: CircuitEnd,
+    },
+    /// Never let this key in again, unless another home may be this machine too.
+    Leave {
+        machine_id: String,
+        instance_id: String,
+        sig: Signature,
     },
     #[serde(other, skip_serializing)]
     Unknown,
@@ -141,8 +149,6 @@ pub enum HubFrame {
     Tombstone(Tombstone),
     /// Every machine has been named. One that wasn't is no longer there.
     PeersEnd,
-    /// It is on disk that this machine has left.
-    Left,
     Circuits,
     CircuitOpen {
         circuit: u32,
@@ -156,6 +162,10 @@ pub enum HubFrame {
     CircuitClose {
         circuit: u32,
         reason: CircuitEnd,
+    },
+    /// The leaving is on disk, and what became of the machine's place.
+    Left {
+        place: Place,
     },
     #[serde(other, skip_serializing)]
     Unknown,
@@ -222,14 +232,14 @@ pub struct Named {
     pub name_conflict: Option<String>,
 }
 
-/// What a machine says about itself. Nobody vouches for it. Times are seconds since 1970.
+/// What a machine says about itself. Nobody vouches for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     #[serde(default)]
     pub admission: Admission,
-    /// When it goes away, whatever still runs.
+    /// In how many seconds it goes away, whatever still runs. Below zero when that was before now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retire_at: Option<u64>,
+    pub retires_in: Option<i64>,
     #[serde(default)]
     pub capabilities: Capabilities,
     /// IDs of the projects it has. With too many for [`MAX_STATUS`], those used last.
@@ -255,9 +265,9 @@ pub struct Peer {
     #[serde(flatten)]
     pub names: Names,
     pub online: bool,
-    /// When it was last online, unless it is.
+    /// How many seconds ago it was last online, unless it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_seen: Option<u64>,
+    pub seen_ago: Option<u64>,
     pub status: Status,
 }
 
@@ -267,10 +277,21 @@ pub struct Peer {
 pub struct Tombstone {
     pub machine_id: String,
     pub kind: Kind,
-    pub at: u64,
+    /// How many seconds ago.
+    pub ago: u64,
     /// It said itself that it leaves.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub left: bool,
+}
+
+/// How long it is until then. Below zero when it was before now.
+pub fn until(at: u64, now: u64) -> i64 {
+    i64::try_from(i128::from(at) - i128::from(now)).unwrap_or(i64::MAX)
+}
+
+/// The other way round, by this machine's clock.
+pub fn from_now(seconds: i64, now: u64) -> u64 {
+    now.saturating_add_signed(seconds)
 }
 
 impl Names {
@@ -410,10 +431,10 @@ impl Refusal {
                 4403,
                 "identity_revoked: this key was revoked; enroll with a new one",
             ),
-            Self::TooSlow => (4408, "too_slow: nothing came in time"),
+            Self::TooSlow => (4408, "too_slow: nothing came or went in time"),
             Self::Duplicate => (
                 4409,
-                "duplicate_machine: two copies of this machine connect; see hub unquarantine",
+                "duplicate_machine: two copies of this machine connect",
             ),
             Self::Superseded => (4410, "superseded: this machine has connected again"),
             Self::Busy => (4429, "busy: the hub can't do this now"),
@@ -424,20 +445,25 @@ impl Refusal {
 }
 
 impl Closed {
-    /// Whether trying again soon is no use.
+    /// Whether trying again soon is no use. For a clone it is: the hub's owner lets it in again, and it is to come back
+    /// by itself then.
     pub fn is_lasting(&self) -> bool {
-        matches!(self.code, 4400 | 4401 | 4403 | 4409)
+        matches!(self.code, 4400 | 4401 | 4403)
+    }
+
+    /// The word for a program, and the sentence. Without a word all of it is the sentence.
+    pub fn parts(&self) -> (&str, &str) {
+        self.reason.split_once(": ").unwrap_or(("", &self.reason))
     }
 
     pub fn is(&self, refusal: Refusal) -> bool {
-        let word = |closed: &Self| closed.reason.split(':').next().map(str::to_owned);
-        word(self) == word(&refusal.closed())
+        self.parts().0 == refusal.closed().parts().0
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::keys::{Identity, Session, SigningKey};
+    use super::super::keys::{Identity, Session, SigningKey, Token};
     use super::*;
 
     #[test]
@@ -448,7 +474,7 @@ mod tests {
         let name = format!("m{}", "0".repeat(62));
         let names = Names::new(name.clone(), vec![name.clone(); 2 * MAX_FORMER_NAMES]);
         let mut status = Status {
-            retire_at: Some(u64::MAX),
+            retires_in: Some(i64::MIN),
             admission: Admission::Accepting,
             ..Status::default()
         };
@@ -463,7 +489,7 @@ mod tests {
             protocol_version: PROTOCOL_VERSION,
         };
         let token = Token::generate(session.hub_id);
-        let sig = session.sign_enroll(&key, &token, &identity);
+        let sig = session.sign_enroll(&key, &token.id(), &identity);
         assert!(names.is_valid() && status.is_valid());
         let hello = MachineFrame::Hello {
             machine_id: id.to_owned(),
@@ -473,7 +499,8 @@ mod tests {
             sig: sig.clone(),
         };
         let enroll = MachineFrame::Enroll {
-            token,
+            token_id: token.id(),
+            proof: session.prove(&token, &identity),
             identity: identity.clone(),
             names: names.clone(),
             sig,
@@ -482,7 +509,7 @@ mod tests {
             identity,
             names,
             online: false,
-            last_seen: Some(u64::MAX),
+            seen_ago: Some(u64::MAX),
             status,
         }));
         assert!(encode(&hello).is_some() && encode(&enroll).is_some());

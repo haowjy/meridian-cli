@@ -348,14 +348,14 @@ def test_stop_retries_unconfirmed_inbox_entries(agy_home: Path, shown_on_retry: 
     sender = _sender("p7")
     entry = turn_queue.enqueue("c1", "[Meridian] Message from spawn p7. Reply.\n\nping", sender)
 
-    assert _messages(run_hook("PreInvocation", pid, payload)) == [entry.render()]
+    assert _messages(run_hook("PreInvocation", pid, payload)) == entry.render_steps()
     assert entry.sender == sender
     assert run_hook("PreInvocation", pid, payload) is None  # no extra send mid-turn
     _stop_after_turn(agy_home, "c1")
     assert not inflight_path("c1").exists()
 
     if shown_on_retry:
-        assert _messages(run_hook("PreInvocation", pid, payload)) == [entry.render()]
+        assert _messages(run_hook("PreInvocation", pid, payload)) == entry.render_steps()
         transcript.parent.mkdir(parents=True)
         transcript.write_text(f"injected by a PreInvocation hook: [meridian:{entry.id}] ping\n")
         _stop_after_turn(agy_home, "c1")
@@ -363,7 +363,7 @@ def test_stop_retries_unconfirmed_inbox_entries(agy_home: Path, shown_on_retry: 
         assert not turn_queue.inbox_path("c1").exists()
     else:
         for _ in range(turn_queue.MAX_ATTEMPTS - 1):
-            assert _messages(run_hook("PreInvocation", pid, payload)) == [entry.render()]
+            assert _messages(run_hook("PreInvocation", pid, payload)) == entry.render_steps()
             _stop_after_turn(agy_home, "c1")
         assert run_hook("PreInvocation", pid, payload) is None
         _stop_after_turn(agy_home, "c1")
@@ -457,7 +457,7 @@ def test_prompts_are_queued_with_no_sender_only_while_a_watcher_runs(agy_home: P
     [
         ({"type": "PLANNER_RESPONSE", "input_tokens": 2, "cache_read_tokens": 99_998}, 100_000),
         ({"type": "PLANNER_RESPONSE", "input_tokens": 1, "cache_read_tokens": 99_998}, 99_999),
-        ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, None),
+        ({"type": "PLANNER_RESPONSE", "content": "usage missing"}, 200_000),
         ({"type": "CHECKPOINT"}, None),
     ],
 )
@@ -514,8 +514,8 @@ def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> Non
 
     claimed = turn_queue.claim("c1", None, proc_dir=agy_home / "proc", clock=clock)
     assert [e.text for e in claimed] == ["live", "near expiry", "old", "from a peer"]
-    assert "received it" not in live.render()
-    assert "say in your reply that you received it" in peer.render()
+    assert "received it" not in live.render_steps()[0]
+    assert "say in your reply that you received it" in peer.render_steps()[0]
 
     # Shown nowhere, so ``confirm`` re-queues them; one that expired since the claim is dropped.
     clock.advance(1)
@@ -737,12 +737,13 @@ def test_append_instructions_lifecycle_and_new_conversation(
     """Pins agy hook delivery: once, after compaction, on model change, and on /new."""
     from meridian.lib.core.domain import AppendInstructionPiece
     from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-    from meridian.lib.harness.agy.state import PROJECT_ENV
+    from meridian.lib.harness.agy.state import AGENT_ENV, PROJECT_ENV
     from meridian.lib.ops.runtime import resolve_runtime_root
     from meridian.lib.state import spawn_store
 
     monkeypatch.delenv("_MERIDIAN_AGY_RUNNER", raising=False)
     monkeypatch.setenv(PROJECT_ENV, str(agy_home))
+    monkeypatch.setenv(AGENT_ENV, "coder")
     pid = os.getpid()
     runtime_root = resolve_runtime_root(agy_home)
 

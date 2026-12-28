@@ -12,6 +12,7 @@ from meridian.lib.config.schema import ValueKind, config_field
 from meridian.lib.utils.json_shapes import json_list
 
 DEFAULT_COMPACT_MIN_TOKENS = 100_000
+DEFAULT_MIN_WARM_TOKENS = 100_000
 
 # Whether `meridian message` may start a session whose turn is over: while its cache is warm,
 # always, or never.
@@ -44,6 +45,7 @@ class HarnessIdleConfig(ConfigModel):
     keepwarm_pings: int = 3
     state_reminder: bool = True
     compact_min_tokens: Annotated[int, Field(ge=0)] = DEFAULT_COMPACT_MIN_TOKENS
+    min_warm_tokens: Annotated[int, Field(ge=0)] = DEFAULT_MIN_WARM_TOKENS
 
 
 class HarnessProfileConfig(ConfigModel):
@@ -91,6 +93,7 @@ def harness_idle_model(
         "keepwarm_pings": "int",
         "state_reminder": "bool",
         "compact_min_tokens": "int",
+        "min_warm_tokens": "int",
     }
     for field_name, model_field in HarnessIdleConfig.model_fields.items():
         option = config_field(

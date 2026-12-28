@@ -1,7 +1,7 @@
-//! A machine's side of the beginning of a connection: which hub this is, and then either enrolling there or
-//! coming in.
+//! A machine's side of the beginning of a connection: which hub this is, and then enrolling there, coming in or
+//! leaving.
 
-use super::frame::{HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Status};
+use super::frame::{HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Place, Status};
 use super::keys::{HubId, Identity, Nonce, Session, SigningKey, Token};
 use super::socket::{self, Address, Ended, Socket};
 use crate::transport::error;
@@ -79,19 +79,6 @@ pub struct Welcomed {
     pub named: Named,
 }
 
-impl Welcomed {
-    /// Returns once the hub has it on disk that this machine's key is worth nothing there any more.
-    pub async fn leave(mut self) -> Result<(), Ended> {
-        within(async {
-            self.socket.sender.send(&MachineFrame::Leave).await?;
-            // What it has to say of the other machines comes first.
-            while self.socket.receiver.receive::<HubFrame>().await? != HubFrame::Left {}
-            Ok(())
-        })
-        .await
-    }
-}
-
 impl Greeted {
     /// The key and the identity must be on disk before this, or a lost reply loses the machine. It can be repeated.
     pub async fn enroll(
@@ -103,20 +90,41 @@ impl Greeted {
     ) -> Result<Named, Ended> {
         within(async {
             let session = self.session;
-            let (token, identity, sig) = aside(move || {
-                let sig = session.sign_enroll(&key, &token, &identity);
-                (token, identity, sig)
-            })
-            .await?;
-            let enroll = MachineFrame::Enroll {
-                token,
+            let enroll = aside(move || MachineFrame::Enroll {
+                token_id: token.id(),
+                proof: session.prove(&token, &identity),
+                sig: session.sign_enroll(&key, &token.id(), &identity),
                 identity,
                 names,
-                sig,
-            };
+            })
+            .await?;
             self.socket.sender.send(&enroll).await?;
             match self.socket.receiver.receive().await? {
                 HubFrame::Enrolled(named) => Ok(named),
+                _ => Err(Ended::BadFrame),
+            }
+        })
+        .await
+    }
+
+    /// Returns once the hub has it on disk, with what became of the machine's place.
+    pub async fn leave(
+        mut self,
+        key: Arc<SigningKey>,
+        machine_id: String,
+        instance_id: String,
+    ) -> Result<Place, Ended> {
+        within(async {
+            let session = self.session;
+            let leave = aside(move || MachineFrame::Leave {
+                sig: session.sign_leave(&key, &machine_id, &instance_id),
+                machine_id,
+                instance_id,
+            })
+            .await?;
+            self.socket.sender.send(&leave).await?;
+            match self.socket.receiver.receive().await? {
+                HubFrame::Left { place } => Ok(place),
                 _ => Err(Ended::BadFrame),
             }
         })

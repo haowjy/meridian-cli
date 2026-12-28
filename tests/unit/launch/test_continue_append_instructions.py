@@ -56,6 +56,7 @@ def _fake_bundle(
         skills_loaded=(),
         skills_available=(),
         skills_missing=(),
+        subagents=(),
         append_instructions=append_instructions,
     )
 
@@ -79,7 +80,6 @@ def _continue_surface(
     return SurfacePolicyInput(
         surface=LaunchCompositionSurface.PRIMARY,
         catalog=catalog,
-        mars_agents=None,
         layers=(
             RuntimeOverrides(
                 model=requested_model if selection_source == "explicit_override" else None

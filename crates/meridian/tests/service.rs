@@ -30,7 +30,15 @@ impl Served {
         let mut home = Home::new();
         let name = format!("meridian-next{}", std::env::consts::EXE_SUFFIX);
         let program = home.work.path().join(name);
-        std::fs::copy(&home.program, &program).unwrap();
+        if cfg!(unix) {
+            // Not by this process: what another test starts meanwhile would have it open for writing for a moment, and
+            // Linux runs no such program.
+            let mut copy = std::process::Command::new("cp");
+            let copied = copy.arg(&home.program).arg(&program).status();
+            assert!(copied.unwrap().success());
+        } else {
+            std::fs::copy(&home.program, &program).unwrap();
+        }
         home.program = program;
         let inner = transport::Home::open(home.root.path()).unwrap();
         Self { home, inner }

@@ -2,7 +2,7 @@
 
 mod own;
 
-use crate::client::Client;
+use crate::client::{Client, Preferences};
 use crate::command::{Args, Reply, absolute};
 use meridian::hub::admin::{AdminRequest, AdminResponse, ask};
 use meridian::hub::keys::Kind;
@@ -24,19 +24,22 @@ const SERVER_USAGE: &str = "\
       --tls-cert <path>            its certificate and those above it, in PEM. Read again when renewed
       --tls-key <path>             the certificate's key, in PEM
   meridian-next hub token create [--kind <machine|sandbox>] [--ttl <time>] [--uses <number>]
-      Print a token that lets a machine join. By default for one machine, within 15m.
+      Print a token that lets a machine join. By default for one machine, within 15m. Whoever has it can
+      join in its place. So paste it where `hub join` asks for it, or send it there without showing it:
+      meridian-next hub token create | ssh <machine> meridian-next hub join <address>
       --ttl <time>                 a number and s, m, h or d
       --uses <number>              how many machines it lets in
   meridian-next hub revoke <machine>
       Never connect this machine again, given by its name or ID. It can join again only with a new key and a
       new token. The machines that trust it still have to remove it themselves.
   meridian-next hub unquarantine <machine>
-      Let a machine connect again that was shut out because two copies of it ran. End one of them first.
+      Let a machine connect again that was shut out because two copies of it ran. Run `hub leave` on the
+      copy, before this or after it. The other comes back by itself.
   These four take --data-dir <path>, where the hub keeps its key, machines and tokens: by default
   hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
 ";
 
-pub use own::AGENT_USAGE;
+pub use own::{AGENT_USAGE, Command as OwnCommand};
 
 pub fn usage() -> String {
     format!(
@@ -89,9 +92,9 @@ fn parse_ttl(text: &str) -> Option<u64> {
 
 impl Command {
     /// What follows `hub`.
-    pub fn parse(mut args: Vec<String>) -> Result<Self, String> {
+    pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
         if args.first().is_some_and(|it| own::NAMES.contains(&&**it)) {
-            return own::Command::parse(args).map(Self::Own);
+            return own::Command::parse(args, preferences).map(Self::Own);
         }
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
         let (name, length) = match words[..] {
@@ -107,8 +110,8 @@ impl Command {
                 );
             }
         };
-        let mut args = Args(args.split_off(length));
-        let json = args.flag("--json");
+        let mut args = Args::new(args.split_off(length));
+        let json = args.flag("--json") || preferences.json;
         let data_dir = args.value("--data-dir")?.map(absolute).transpose()?;
         let action = match name {
             "serve" => {
@@ -154,6 +157,13 @@ impl Command {
             data_dir,
             json,
         })
+    }
+
+    pub fn json(&self) -> bool {
+        match self {
+            Self::Own(command) => command.json,
+            Self::Hub { json, .. } => *json,
+        }
     }
 
     /// The hub has a runtime of its own.
@@ -208,6 +218,15 @@ impl Command {
                 }
                 let response = in_runtime()?.block_on(ask(&data_dir, &request))?;
                 println!("{}", describe(&request, &response, json)?);
+                if let (AdminRequest::CreateToken { ttl_seconds, .. }, false) = (&request, json) {
+                    // Apart from the token, which may go on to another program.
+                    let _ = writeln!(
+                        io::stderr(),
+                        "It is good for {}. On the machine that is to join, run `meridian-next hub join <address>` and \
+                         paste it there when asked: as an argument, others on that machine could read it.",
+                        own::span(*ttl_seconds)
+                    );
+                }
             }
         }
         Ok(ExitCode::SUCCESS)
@@ -215,17 +234,14 @@ impl Command {
 }
 
 /// A command as an agent gives it through its tool, where nobody can be asked anything.
-pub async fn perform_for_agent(args: Vec<String>, client: &Client) -> io::Result<Reply> {
-    let invalid = |problem: &str| io::Error::other(format!("{problem}\n{AGENT_USAGE}"));
+pub fn parse_for_agent(
+    args: Vec<String>,
+    preferences: &Preferences,
+) -> Result<own::Command, String> {
     let is_own = args.first().is_some_and(|it| own::NAMES.contains(&&**it));
-    let command = is_own.then(|| own::Command::parse(args)).transpose();
-    let command = command.map_err(|problem| invalid(&problem))?;
-    match command.filter(own::Command::is_for_agents) {
-        Some(command) => command.perform(client).await,
-        None => Err(invalid(
-            "only this machine's owner, at a shell, may do that. Here hub is for these",
-        )),
-    }
+    let command = is_own.then(|| own::Command::parse(args, preferences));
+    let command = command.transpose()?.filter(own::Command::is_for_agents);
+    command.ok_or_else(|| "only this machine's owner, at a shell, may do that".to_owned())
 }
 
 fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io::Result<String> {
@@ -269,7 +285,10 @@ fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io:
                      back trust. There, run `meridian-next hub trust --remove {name}`."
                 ),
                 (true, false) => format!("{name} ({machine_id}) was revoked before.\n{still}."),
-                (false, true) => format!("{name} ({machine_id}) may connect again."),
+                (false, true) => format!(
+                    "{name} ({machine_id}) may connect again, and does so by itself within half a minute.\nIf the copy is \
+                     still there, run `meridian-next hub leave` on that computer. That is all it needs."
+                ),
                 (false, false) => format!("{name} ({machine_id}) was not in quarantine."),
             }
         }

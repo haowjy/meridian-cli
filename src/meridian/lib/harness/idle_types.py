@@ -138,8 +138,9 @@ class PromptSink(Protocol):
     """A sensor whose harness takes a prompt from Meridian at the cache warning: the state
     reminder, and keepwarm pings. Sensors without it get neither.
 
-    ``prompt_facts`` reports whether the session can accept a prompt now and (for reminders)
-    its latest context token count and compaction capability, before core claims a slot.
+    ``prompt_facts`` reports whether the session can accept a prompt now, its context size
+    (``NativeStoreReader.read_context_tokens``) and, for reminders, its compaction
+    capability, before core claims a slot.
     ``send`` delivers an already-claimed prompt with core's ``nonce`` and rendered ``text``.
     ``expires_at`` is the epoch millisecond the cache goes cold: a prompt still undelivered
     then is worth nothing and the harness drops it.

@@ -227,21 +227,6 @@ class ConversationHolds:
             logger.warning("agy conversation %s was not held: %s", hold.conversation, error)
 
 
-def _may_spawn(project_root: Path, agent: str) -> bool:
-    from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.launch.policies import resolve_spawn_access
-    from meridian.lib.ops.mars import mars_resolve_agent
-
-    profile = None
-    if agent:
-        try:
-            path = mars_resolve_agent(project_root, agent)
-            profile = parse_agent_profile(path)
-        except (OSError, ValueError) as exc:
-            logger.warning("agy spawn access for %r: using no profile (%s)", agent, exc)
-    return resolve_spawn_access(profile, kind="primary").may_spawn
-
-
 def _is_live(held: HeldRow, conversation: str, launch_number: int) -> bool:
     from meridian.lib.state.spawn_status import read_derived
 
@@ -403,7 +388,7 @@ def _attach_launched_row(
         {
             "spawn_id": held.spawn_id,
             "chat_id": held.chat_id,
-            "agent": agent or target.agent or "",
+            "agent": agent,
             "project_root": project_root.as_posix(),
             "runtime_root": runtime_root.as_posix(),
             "launch_number": launch.n,
@@ -426,6 +411,9 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
     from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
     from meridian.lib.core.types import SpawnId
+    from meridian.lib.harness.agy.profile import conversation_agent
+    from meridian.lib.launch.policies import resolve_spawn_access
+    from meridian.lib.launch.policy_snapshot import persisted_agent_profile
     from meridian.lib.launch.primary_hold import PrimaryRow, primary_hold
     from meridian.lib.launch.request import SessionRequest
     from meridian.lib.launch.session_links import republish_chat_links
@@ -433,25 +421,8 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
     from meridian.lib.state import spawn_store
 
     conversation = hold.conversation
-    agent = str(request.get("agent") or "")
     model = str(request.get("model") or "")
     approval = request.get("approval") or None
-    # The command the person ran named this agent and approval; the snapshot is what a
-    # continue replays, so ``meridian agy --continue`` restores them.
-    provenance: dict[str, str] = {}
-    if agent:
-        provenance["agent_source"] = "cli"
-    if approval:
-        provenance["approval_source"] = "cli"
-    policy = LaunchPolicySnapshot(
-        model=model,
-        harness="agy",
-        agent=agent or None,
-        # The plugin records no rules: a continue asks Mars for the agent's current ones.
-        tool_rules_recorded=False,
-        execution_policy=ResolvedExecutionPolicy(approval=approval),
-        field_provenance=provenance,
-    )
     cwd = Path(str(request.get("cwd") or Path.home()))
     project_root = resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
     runtime_root = resolve_runtime_root(project_root)
@@ -465,7 +436,28 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             borrowed, hold.borrowed_launch_number, hold.borrowed_server = peer
             hold.row = borrowed
             return
-        may_spawn = _may_spawn(project_root, agent)
+        # Under the lock: a chat this conversation already has must be settled before it is read.
+        runs_as = conversation_agent(project_root, runtime_root, conversation, request)
+        profile, agent = runs_as.profile, runs_as.name or ""
+        may_spawn = resolve_spawn_access(profile, agent=agent, kind="primary").may_spawn
+        # The command the person ran named this agent and approval; the snapshot is what a
+        # continue replays, so ``meridian agy --continue`` restores them. The profile is there so
+        # the session keeps the list it started with.
+        provenance: dict[str, str] = {}
+        if agent:
+            provenance["agent_source"] = "cli"
+        if approval:
+            provenance["approval_source"] = "cli"
+        policy = LaunchPolicySnapshot(
+            model=model,
+            harness="agy",
+            agent=runs_as.name,
+            agent_profile=persisted_agent_profile(profile) if profile is not None else None,
+            # The plugin records no rules: a continue asks Mars for the agent's current ones.
+            tool_rules_recorded=False,
+            execution_policy=ResolvedExecutionPolicy(approval=approval),
+            field_provenance=provenance,
+        )
         adopt_spawn_id = request.get("adopt_spawn_id")
         if (
             isinstance(adopt_spawn_id, str)

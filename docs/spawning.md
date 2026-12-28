@@ -84,8 +84,9 @@ meridian spawn -a session-miner -p "What did I decide about the config format?" 
 ```
 
 A plain `meridian` session with no profile can delegate. If your session can spawn,
-`meridian spawn subagents` shows its profile's `subagents:` list, or this built-in when
-there's no list:
+`meridian spawn subagents` shows its
+[`subagents` list](agents.md#let-an-agent-start-other-agents), or this built-in when there's
+no list:
 
 - `session-miner` finds and quotes what the user said in past Meridian sessions. It is read-only and returns its quotes in its report.
 
@@ -360,7 +361,7 @@ c21568  live-probe    claude-haiku-5-5                -              working    
 c21559  voluma        product-lead (claude-opus-5-5)  -              idle 17m (warm)  -         -
 c21545  meridian-cli  tech-lead (claude-opus-5-5)     session-views  idle 3m (warm)   1 active  -
 
-Message: meridian message <chat_id> "..."  (--wake if COLD)
+Message: meridian message <chat_id> "..."  (add --wake if it is held)
 More: --details (spawn, agent, harness, cwd, attach)
 ```
 
@@ -376,7 +377,7 @@ STATE says what the session is doing:
 | `working` | A turn is running |
 | `waiting on you` | The harness is asking you something, such as a permission |
 | `idle 17m (warm)` | Idle for 17 minutes, its prompt cache still warm: a message is cheap |
-| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless you add `--wake` or set [`wake = "always"`](messaging.md#choose-when-a-message-wakes-a-session) |
+| `idle 47m (COLD)` | Its prompt cache has expired: a message re-reads the whole conversation, so `meridian message` holds it unless the session is [small](notifications.md#small-sessions-may-go-cold), you add `--wake` or you set [`wake = "always"`](messaging.md#choose-when-a-message-wakes-a-session) |
 | `idle` | Idle, with no turn timed yet |
 
 A session whose message socket can't be reached keeps its state and adds `, no route` (for

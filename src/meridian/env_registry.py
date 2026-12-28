@@ -176,6 +176,7 @@ _HARNESS_IDLE_VARS = tuple(
         ("KEEPWARM_PINGS", "keepwarm pings per stretch"),
         ("STATE_REMINDER", "state reminder toggle"),
         ("COMPACT_MIN_TOKENS", "minimum context size for the state reminder to offer compaction"),
+        ("MIN_WARM_TOKENS", "context size below which a session may go cold"),
     )
 )
 
@@ -270,6 +271,9 @@ ENV_VARS: tuple[EnvVar, ...] = (
     _public_config("MERIDIAN_IDLE_PUSH_SECONDS", "Idle push delay."),
     _public_config("MERIDIAN_IDLE_STATE_REMINDER", "Idle state-reminder default."),
     _public_config("MERIDIAN_IDLE_COMPACT_MIN_TOKENS", "Minimum context size for idle compaction."),
+    _public_config(
+        "MERIDIAN_IDLE_MIN_WARM_TOKENS", "Context size below which a session may go cold."
+    ),
     _public_config("MERIDIAN_IDLE_QUICK_TURN_PUSH_SECONDS", "Idle quick-turn push delay."),
     _public_config(
         "MERIDIAN_IDLE_WAKE", "Whether a message wakes a session: warm, always or never."

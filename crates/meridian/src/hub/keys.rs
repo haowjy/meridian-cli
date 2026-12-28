@@ -8,13 +8,20 @@
 //! |---|---|
 //! | `meridian hub v1: identity` | machine ID, kind, verify key |
 //! | `meridian hub v1: challenge` | hub ID, machine's nonce, hub's nonce, protocol version |
-//! | `meridian hub v1: enroll` | those four, SHA-256 of the token, fingerprint |
+//! | `meridian hub v1: enroll` | those four, token ID, fingerprint |
 //! | `meridian hub v1: hello` | those four, machine ID, instance ID |
+//! | `meridian hub v1: leave` | those four, machine ID, instance ID |
 //!
 //! A machine ID (12 characters), an instance ID (32) and a kind (`machine` or `sandbox`) are in ASCII, a key is
 //! its 2592 raw bytes, a hub ID, a nonce, a hash and a fingerprint 32 raw bytes, and the version four bytes,
 //! big-endian. A **fingerprint** is the SHA-256 of what `identity` signs. A **hub ID** is the SHA-256 of the
 //! fields `meridian hub v1: hub key` and the hub's key, which nothing signs.
+//!
+//! A **token** never leaves the machine that enrolls. Two values are made from its 32 secret bytes, each the
+//! HMAC-SHA-256 of a text in ASCII with those bytes as the key: the **token ID** of `meridian hub v1: token ID`, and the
+//! **token key** of `meridian hub v1: token key`. Neither gives the other. The machine sends the ID and a **proof**, the
+//! HMAC-SHA-256 with the token key of what `enroll` signs. The hub keeps the ID and the token key, and whoever reads the
+//! connection, as a proxy that ends TLS can, learns nothing that enrolls another key.
 //!
 //! A machine signs with the same key when it speaks TLS 1.3 with another (`peer.rs`). What is signed there begins with
 //! 64 spaces, and what is signed here with a length whose first byte is 0, so neither counts as the other.
@@ -25,6 +32,7 @@
 pub use crate::config::schema::HubKind as Kind;
 use crate::machine::is_machine_id;
 use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::hmac::{self, HMAC_SHA256};
 use aws_lc_rs::rand;
 use aws_lc_rs::signature::{
     KeyPair, ML_DSA_87, ML_DSA_87_SIGNING, PqdsaKeyPair, VerificationAlgorithm,
@@ -50,7 +58,10 @@ pub type Signature = Bytes<SIGNATURE_LENGTH>;
 /// Random, and never used for two connections.
 pub type Nonce = Bytes<32>;
 
-/// A SHA-256. In JSON, and for people, in lower-case hexadecimal.
+/// What a hub keeps to check who has a token.
+pub type TokenKey = Bytes<32>;
+
+/// A SHA-256, or an HMAC of it. In JSON, and for people, in lower-case hexadecimal.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hash([u8; 32]);
 
@@ -58,6 +69,10 @@ pub struct Hash([u8; 32]);
 pub type HubId = Hash;
 /// What two people compare to know that they mean the same machine and key.
 pub type Fingerprint = Hash;
+/// Names a token, and lets nobody use it.
+pub type TokenId = Hash;
+/// That whoever enrolls has the token: see [`Session::prove`].
+pub type Proof = Hash;
 
 fn decode<const N: usize>(encoding: &Encoding, text: &str) -> Option<[u8; N]> {
     let bytes = encoding.decode(text.as_bytes()).ok()?;
@@ -121,6 +136,11 @@ impl Hash {
     pub fn of(bytes: &[u8]) -> Self {
         let hash = digest(&SHA256, bytes);
         Self(hash.as_ref().try_into().expect("SHA-256 has 32 bytes"))
+    }
+
+    fn hmac(key: &[u8], bytes: &[u8]) -> Self {
+        let tag = hmac::sign(&hmac::Key::new(HMAC_SHA256, key), bytes);
+        Self(tag.as_ref().try_into().expect("SHA-256 has 32 bytes"))
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -325,8 +345,8 @@ impl Session {
         self.signed("meridian hub v1: challenge", &[])
     }
 
-    fn enroll(&self, token: &Token, identity: &Identity) -> Vec<u8> {
-        let (token, fingerprint) = (token.hash(), identity.fingerprint());
+    fn enroll(&self, token: &TokenId, identity: &Identity) -> Vec<u8> {
+        let fingerprint = identity.fingerprint();
         let more = [token.as_ref(), fingerprint.as_ref()];
         self.signed("meridian hub v1: enroll", &more)
     }
@@ -334,6 +354,11 @@ impl Session {
     fn hello(&self, machine_id: &str, instance_id: &str) -> Vec<u8> {
         let more = [machine_id.as_bytes(), instance_id.as_bytes()];
         self.signed("meridian hub v1: hello", &more)
+    }
+
+    fn leave(&self, machine_id: &str, instance_id: &str) -> Vec<u8> {
+        let more = [machine_id.as_bytes(), instance_id.as_bytes()];
+        self.signed("meridian hub v1: leave", &more)
     }
 
     pub fn sign_challenge(&self, key: &SigningKey) -> Signature {
@@ -345,13 +370,29 @@ impl Session {
         hub_id(hub_key) == self.hub_id && is_signed(hub_key, &self.challenge(), sig)
     }
 
-    pub fn sign_enroll(&self, key: &SigningKey, token: &Token, identity: &Identity) -> Signature {
+    pub fn sign_enroll(&self, key: &SigningKey, token: &TokenId, identity: &Identity) -> Signature {
         key.sign(&self.enroll(token, identity))
     }
 
     /// Whether whoever sent it has the key it wants to enroll.
-    pub fn is_enroll(&self, token: &Token, identity: &Identity, sig: &Signature) -> bool {
+    pub fn is_enroll(&self, token: &TokenId, identity: &Identity, sig: &Signature) -> bool {
         is_signed(&identity.verify_key, &self.enroll(token, identity), sig)
+    }
+
+    /// Good on this connection and for this identity only.
+    pub fn prove(&self, token: &Token, identity: &Identity) -> Proof {
+        Hash::hmac(token.key().as_ref(), &self.enroll(&token.id(), identity))
+    }
+
+    /// Whether whoever sent it has the token with this ID and key.
+    pub fn is_proof(
+        &self,
+        (id, key): (&TokenId, &TokenKey),
+        identity: &Identity,
+        proof: &Proof,
+    ) -> bool {
+        let key = hmac::Key::new(HMAC_SHA256, key.as_ref());
+        hmac::verify(&key, &self.enroll(id, identity), proof.as_ref()).is_ok()
     }
 
     pub fn sign_hello(&self, key: &SigningKey, machine_id: &str, instance_id: &str) -> Signature {
@@ -362,6 +403,16 @@ impl Session {
     pub fn is_hello(&self, identity: &Identity, instance_id: &str, sig: &Signature) -> bool {
         let hello = self.hello(&identity.machine_id, instance_id);
         is_signed(&identity.verify_key, &hello, sig)
+    }
+
+    pub fn sign_leave(&self, key: &SigningKey, machine_id: &str, instance_id: &str) -> Signature {
+        key.sign(&self.leave(machine_id, instance_id))
+    }
+
+    /// Whether the machine enrolled with this identity says that it leaves.
+    pub fn is_leave(&self, identity: &Identity, instance_id: &str, sig: &Signature) -> bool {
+        let leave = self.leave(&identity.machine_id, instance_id);
+        is_signed(&identity.verify_key, &leave, sig)
     }
 }
 
@@ -391,9 +442,13 @@ impl Token {
         })
     }
 
-    /// Of its text. All that a hub keeps of it, and its name there.
-    pub fn hash(&self) -> Hash {
-        Hash::of(self.text().as_bytes())
+    pub fn id(&self) -> TokenId {
+        Hash::hmac(&self.secret, b"meridian hub v1: token ID")
+    }
+
+    pub fn key(&self) -> TokenKey {
+        let key = Hash::hmac(&self.secret, b"meridian hub v1: token key");
+        Bytes(Box::new(key.0))
     }
 
     pub fn text(&self) -> String {
@@ -409,23 +464,10 @@ impl fmt::Debug for Token {
     }
 }
 
-impl Serialize for Token {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.text())
-    }
-}
-
-impl<'de> Deserialize<'de> for Token {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).ok_or_else(|| de::Error::custom("not an enrollment token"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::frame::{
-        self, CircuitEnd, HubFrame, MachineFrame, Names, Peer, Status, Tombstone,
+        self, CircuitEnd, HubFrame, MachineFrame, Names, Peer, Place, Status, Tombstone,
     };
     use super::super::peer::meant;
     use super::*;
@@ -463,12 +505,13 @@ mod tests {
             hub_nonce: read(&given["hub_nonce"]),
             protocol_version: read(&given["protocol_version"]),
         };
-        let token: Token = read(&given["token"]);
+        let token = Token::parse(given["token"].as_str().unwrap()).unwrap();
         let instance = given["instance_id"].as_str().unwrap();
         let identity: Identity = read(&vectors["identity"]);
         assert_eq!(session.hub_id, read(&vectors["hub_id"]));
         assert_eq!(token.hub_id, session.hub_id);
-        assert_eq!(token.hash(), read(&vectors["token_sha256"]));
+        assert_eq!(token.id(), read(&vectors["token_id"]));
+        assert_eq!(token.key(), read(&vectors["token_key"]));
         assert_eq!(identity.fingerprint(), read(&vectors["fingerprint"]));
         assert!(identity.is_valid());
 
@@ -484,11 +527,17 @@ mod tests {
         assert_eq!(bytes, session.challenge());
         assert!(session.is_challenge(hub_key.verify_key(), &sig));
         let (bytes, sig) = signed("enroll");
-        assert_eq!(bytes, session.enroll(&token, &identity));
-        assert!(session.is_enroll(&token, &identity, &sig));
+        assert_eq!(bytes, session.enroll(&token.id(), &identity));
+        assert!(session.is_enroll(&token.id(), &identity, &sig));
+        let proof = read(&vectors["token_proof"]);
+        assert_eq!(session.prove(&token, &identity), proof);
+        assert!(session.is_proof((&token.id(), &token.key()), &identity, &proof));
         let (bytes, sig) = signed("hello");
         assert_eq!(bytes, session.hello(machine_id, instance));
         assert!(session.is_hello(&identity, instance, &sig));
+        let (bytes, sig) = signed("leave");
+        assert_eq!(bytes, session.leave(machine_id, instance));
+        assert!(session.is_leave(&identity, instance, &sig));
 
         let between = &vectors["between_machines"];
         let spki = BASE64URL_NOPAD.encode(&machine_key.verify_key().to_spki());
@@ -564,6 +613,7 @@ mod tests {
         let hello = session.sign_hello(&key, &identity.machine_id, instance);
         assert!(session.is_hello(&identity, instance, &hello));
         assert!(!session.is_hello(&identity, other_instance, &hello));
+        assert!(!session.is_leave(&identity, instance, &hello));
         let challenge = session.sign_challenge(&hub_key);
         assert!(session.is_challenge(hub_key.verify_key(), &challenge));
         assert!(!session.is_challenge(key.verify_key(), &session.sign_challenge(&key)));
@@ -575,9 +625,19 @@ mod tests {
             Token::generate(session.hub_id),
             Token::generate(session.hub_id),
         );
-        let enroll = session.sign_enroll(&key, &token, &identity);
-        assert!(session.is_enroll(&token, &identity, &enroll));
-        assert!(!session.is_enroll(&other, &identity, &enroll));
+        let (id, other_id) = (token.id(), other.id());
+        let enroll = session.sign_enroll(&key, &id, &identity);
+        assert!(session.is_enroll(&id, &identity, &enroll));
+        assert!(!session.is_enroll(&other_id, &identity, &enroll));
+        let (proof, held) = (session.prove(&token, &identity), token.key());
+        assert!(session.is_proof((&id, &held), &identity, &proof));
+        assert!(!session.is_proof((&id, &other.key()), &identity, &proof));
+        assert!(!session.is_proof((&other_id, &held), &identity, &proof));
+        let another = Identity::sign(&hub_key, "0123456789ab", Kind::Machine);
+        assert!(!session.is_proof((&id, &held), &another, &proof));
+        for other in &others {
+            assert!(!other.is_proof((&id, &held), &identity, &proof));
+        }
         assert!(!session.is_hello(&identity, instance, &enroll));
 
         let mut sandbox = identity.clone();
@@ -585,7 +645,7 @@ mod tests {
         let mut renamed = identity.clone();
         renamed.machine_id = "0123456789ac".to_owned();
         assert!(identity.is_valid() && !sandbox.is_valid() && !renamed.is_valid());
-        assert!(!session.is_enroll(&token, &sandbox, &enroll));
+        assert!(!session.is_enroll(&id, &sandbox, &enroll));
         assert!(!session.is_hello(&renamed, instance, &hello));
     }
 
@@ -628,7 +688,9 @@ mod tests {
         let instance_id = "00112233445566778899aabbccddeeff";
         let identity = Identity::sign(&key, "0123456789ab", Kind::Machine);
         let hello_sig = session.sign_hello(&key, &identity.machine_id, instance_id);
-        let enroll_sig = session.sign_enroll(&key, &token, &identity);
+        let enroll_sig = session.sign_enroll(&key, &token.id(), &identity);
+        let leave_sig = session.sign_leave(&key, &identity.machine_id, instance_id);
+        let proof = session.prove(&token, &identity);
         let challenge_sig = session.sign_challenge(&hub_key);
         let entry =
             |bytes: Vec<u8>, sig: &Signature| json!({"bytes": HEXLOWER.encode(&bytes), "sig": sig});
@@ -638,7 +700,7 @@ mod tests {
         };
         let status: Status = read(&json!({
             "admission": "draining",
-            "retire_at": 1_800_000_000,
+            "retires_in": 7200,
             "capabilities": {
                 "os": "linux", "arch": "x86_64", "harnesses": ["claude", "codex"], "tags": ["gpu"],
             },
@@ -656,7 +718,8 @@ mod tests {
                 nonce: session.machine_nonce.clone(),
             },
             MachineFrame::Enroll {
-                token: token.clone(),
+                token_id: token.id(),
+                proof,
                 identity: identity.clone(),
                 names: names.clone(),
                 sig: enroll_sig.clone(),
@@ -669,7 +732,6 @@ mod tests {
                 sig: hello_sig.clone(),
             },
             MachineFrame::Status(status.clone()),
-            MachineFrame::Leave,
             MachineFrame::Circuits,
             MachineFrame::CircuitOpen {
                 circuit: 1,
@@ -682,6 +744,11 @@ mod tests {
             MachineFrame::CircuitClose {
                 circuit: 1,
                 reason: CircuitEnd::Done,
+            },
+            MachineFrame::Leave {
+                machine_id: identity.machine_id.clone(),
+                instance_id: instance_id.to_owned(),
+                sig: leave_sig.clone(),
             },
         ];
         let hub_frames = [
@@ -698,17 +765,16 @@ mod tests {
                 identity: identity.clone(),
                 names,
                 online: false,
-                last_seen: Some(1_790_000_000),
+                seen_ago: Some(3600),
                 status,
             })),
             HubFrame::Tombstone(Tombstone {
                 machine_id: "ba9876543210".to_owned(),
                 kind: Kind::Sandbox,
-                at: 1_790_000_000,
+                ago: 86_400,
                 left: true,
             }),
             HubFrame::PeersEnd,
-            HubFrame::Left,
             HubFrame::Circuits,
             HubFrame::CircuitOpen {
                 circuit: 2,
@@ -721,6 +787,13 @@ mod tests {
             HubFrame::CircuitClose {
                 circuit: 2,
                 reason: CircuitEnd::SlowSubscriber,
+            },
+            HubFrame::Left {
+                place: Place::GivenUp,
+            },
+            HubFrame::Left { place: Place::Kept },
+            HubFrame::Left {
+                place: Place::ShutOut,
             },
         ];
         let other_fingerprint = Hash::of(b"the other machine");
@@ -735,7 +808,7 @@ mod tests {
                 "machine_nonce": session.machine_nonce,
                 "hub_nonce": session.hub_nonce,
                 "protocol_version": session.protocol_version,
-                "token": token,
+                "token": token.text(),
                 "instance_id": instance_id,
                 "other_fingerprint": other_fingerprint,
             },
@@ -745,13 +818,16 @@ mod tests {
             },
             "data_message": { "circuit": 0x0102_0304, "bytes": HEXLOWER.encode(b"\x01\x02\x03\x04hello") },
             "hub_id": session.hub_id,
-            "token_sha256": token.hash(),
+            "token_id": token.id(),
+            "token_key": token.key(),
+            "token_proof": proof,
             "fingerprint": identity.fingerprint(),
             "signed": {
                 "identity": entry(identity.own_signed(), &identity.sig),
                 "challenge": entry(session.challenge(), &challenge_sig),
-                "enroll": entry(session.enroll(&token, &identity), &enroll_sig),
+                "enroll": entry(session.enroll(&token.id(), &identity), &enroll_sig),
                 "hello": entry(session.hello(&identity.machine_id, instance_id), &hello_sig),
+                "leave": entry(session.leave(&identity.machine_id, instance_id), &leave_sig),
             },
             "identity": identity,
             "machine_frames": machine_frames,

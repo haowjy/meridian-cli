@@ -1,9 +1,12 @@
 //! The commands that ask the daemon for something and print an answer. They print nothing themselves, since
 //! an agent also gives them through its `meridian` tool.
 
-use crate::client::{Client, unexpected};
+use crate::client::{Client, Preferences, unexpected};
+use crate::listing;
+use meridian::registry::describe as describe_operations;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, SpawnRequest, Status, ThreadState, WaitEnd,
+    Accepted, ClientRequest, ClientResponse, SpawnRequest, SpawnView, Status, ThreadState, WaitEnd,
+    refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -13,22 +16,32 @@ use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
 pub const USAGE: &str = "\
-  meridian-next spawn --harness <claude|codex|fake> --prompt <text> [options]
+  meridian-next spawn --agent <name> | --harness <claude|codex|fake> --prompt <text> [options]
       Run an agent and print its report.
+      --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
+                                   harness. --harness and --model overrule the last two
       --prompt-file <path>         read the prompt from a file, or from stdin with -
       --system-prompt-file <path>  give the agent these instructions
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
       --cwd <path>                 where it works; by default here
+      --work <name>                the work item it is part of; by default yours
+      --desc <text>                what it is for, in one line, for the lists
       --bg                         return at once; `spawn wait` gets the report
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
+  meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
+                           [--status <status>]
+      The latest spawns of this project, by default 20. --global lists every project's active ones.
+  meridian-next live [--global] [--local] [--details]
+      What runs now: this project's spawns and open chats, or everyone's with --global and outside of any
+      project. --local leaves out other machines, of which none is listed yet.
   meridian-next spawn show <handle>
       How it stands: its report, or its text so far, and what it waits for.
   meridian-next spawn wait <handle> [--timeout <seconds>]
-      Wait for the report of what it is working on now, by default 1800 seconds. It also returns when
-      the spawn asks for permission. It cancels nothing and can be repeated.
+      Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. It
+      also returns when the spawn asks for permission. It cancels nothing and can be repeated.
   meridian-next message <handle> <text> [--may-join=false]
       Tell it something. A working spawn reads it in its running execution, or after that with
       --may-join=false. An ended one starts again.
@@ -36,63 +49,165 @@ pub const USAGE: &str = "\
       End it and every spawn below it, and wait until they are gone.
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
+
+  meridian-next work list [--done]
+      This project's work items, or with --done those that are finished.
+  meridian-next standing [--work <name>]
+      The standing orders for agents of this project, and the work item that you are on.
+  meridian-next config show [--all]
+      Every setting here: its value, where that comes from, and when a change of it applies.
+  meridian-next config get <key>
+  meridian-next config reload [--dry-run] [--force]
+      Read the files again, which otherwise happens within seconds. With a mistake in them the settings
+      stay as they were. --dry-run only checks. --force has spawns whose prompt cache is still warm start by
+      the new settings too, next time; nothing that runs is ended.
+  meridian-next schema [<operation>]
+      What the daemon can be asked for, as JSON Schema.
 ";
 
 /// Goes last, for the commands listed before it.
-pub const JSON_USAGE: &str = "--json prints one JSON object.";
+pub const JSON_USAGE: &str = "\
+--json prints one JSON object, and an error as {\"error\": {\"code\", \"message\"}}.
+What follows a lone -- is taken as it is, such as a message that begins with --.";
 
 const DONE: u8 = 0;
 const FAILED: u8 = 1;
 const UNFINISHED: u8 = 3;
 /// What a cancel can take: 30 seconds to close, and cleaning up after.
 const CANCEL_WAIT: Duration = Duration::from_secs(60);
-const WAIT_SECONDS: u64 = 1800;
+const LISTED: usize = 20;
 
-/// Not after `--arg`, which may be passing it on.
+/// The options that take what follows them, whatever that looks like. An option that is added has to be here too.
+const WITH_VALUE: &[&str] = &[
+    "--agent",
+    "--arg",
+    "--ca-cert",
+    "--continue",
+    "--cwd",
+    "--data-dir",
+    "--desc",
+    "--fingerprint",
+    "--harness",
+    "--kind",
+    "--limit",
+    "--listen",
+    "--may-join",
+    "--model",
+    "--program",
+    "--prompt",
+    "--prompt-file",
+    "--retire-at",
+    "--status",
+    "--system-prompt-file",
+    "--timeout",
+    "--tls-cert",
+    "--tls-key",
+    "--token",
+    "--ttl",
+    "--uses",
+    "--view",
+    "--work",
+];
+
 pub fn asks_for_help(args: &[String]) -> bool {
-    let has = |name: &str| args.iter().any(|arg| arg == name);
-    (has("-h") || has("--help")) && !has("--arg")
+    let mut args = Args::new(args.to_vec());
+    args.flag("--help") || args.has_short_help()
+}
+
+/// Looked for before anything else is, so that a mistake in the rest is told as JSON too.
+pub fn asks_for_json(args: &[String]) -> bool {
+    Args::new(args.to_vec()).flag("--json")
+}
+
+pub fn error_json(code: &str, message: &str) -> String {
+    json!({ "error": { "code": code, "message": message } }).to_string()
+}
+
+enum Arg {
+    Word(String),
+    Option { name: String, value: Option<String> },
 }
 
 /// Arguments, from which options are taken out one by one. What is left at the end is a mistake.
-pub struct Args(pub Vec<String>);
+pub struct Args {
+    args: Vec<Arg>,
+    /// After a lone `--`.
+    rest: Vec<String>,
+}
 
 impl Args {
-    pub fn flag(&mut self, name: &str) -> bool {
-        let at = self.0.iter().position(|arg| arg == name);
-        at.map(|at| self.0.remove(at)).is_some()
+    pub fn new(args: Vec<String>) -> Self {
+        let mut left = args.into_iter();
+        let mut args = Vec::new();
+        while let Some(arg) = left.next() {
+            if arg == "--" {
+                break;
+            }
+            args.push(match arg.split_once('=') {
+                _ if !arg.starts_with("--") => Arg::Word(arg),
+                Some((name, value)) => Arg::Option {
+                    name: name.to_owned(),
+                    value: Some(value.to_owned()),
+                },
+                None => Arg::Option {
+                    value: match WITH_VALUE.contains(&arg.as_str()) {
+                        true => left.next(),
+                        false => None,
+                    },
+                    name: arg,
+                },
+            });
+        }
+        Self {
+            args,
+            rest: left.collect(),
+        }
+    }
+
+    fn take(&mut self, wanted: &str) -> Option<Option<String>> {
+        let is_it = |arg: &Arg| matches!(arg, Arg::Option { name, .. } if name == wanted);
+        let at = self.args.iter().position(is_it)?;
+        match self.args.remove(at) {
+            Arg::Option { value, .. } => Some(value),
+            Arg::Word(_) => None,
+        }
+    }
+
+    fn has_short_help(&self) -> bool {
+        let mut args = self.args.iter();
+        args.any(|arg| matches!(arg, Arg::Word(word) if word == "-h"))
+    }
+
+    /// One with a value is left, as a mistake.
+    pub fn flag(&mut self, wanted: &str) -> bool {
+        let is_it = |arg: &Arg| matches!(arg, Arg::Option { name, value: None } if name == wanted);
+        let at = self.args.iter().position(is_it);
+        at.map(|at| self.args.remove(at)).is_some()
     }
 
     pub fn value(&mut self, name: &str) -> Result<Option<String>, String> {
-        let with_equals = format!("{name}=");
-        let is_it = |arg: &String| arg == name || arg.starts_with(&with_equals);
-        let Some(at) = self.0.iter().position(is_it) else {
-            return Ok(None);
-        };
-        let arg = self.0.remove(at);
-        if let Some(value) = arg.strip_prefix(&with_equals) {
-            return Ok(Some(value.to_owned()));
-        }
-        match at < self.0.len() {
-            true => Ok(Some(self.0.remove(at))),
-            false => Err(format!("{name} needs a value")),
-        }
+        debug_assert!(WITH_VALUE.contains(&name), "{name}");
+        let taken = self.take(name);
+        let value = taken.map(|value| value.ok_or_else(|| format!("{name} needs a value")));
+        value.transpose()
     }
 
-    /// Each `--arg`. It takes whatever follows it, so those go before any other option is looked for.
-    pub fn passed(&mut self) -> Result<Vec<String>, String> {
-        let mut passed = Vec::new();
-        while let Some(arg) = self.value("--arg")? {
-            passed.push(arg);
-        }
-        Ok(passed)
+    /// Of one that may be there more than once.
+    pub fn values(&mut self, name: &str) -> Result<Vec<String>, String> {
+        std::iter::from_fn(|| self.value(name).transpose()).collect()
     }
 
     pub fn positional<const N: usize>(self, what: &str) -> Result<[String; N], String> {
-        if let Some(option) = self.0.iter().find(|arg| arg.starts_with("--")) {
-            return Err(format!("unknown option {option}"));
-        }
-        self.0.try_into().map_err(|_| format!("expected {what}"))
+        let words = self.words()?;
+        words.try_into().map_err(|_| format!("expected {what}"))
+    }
+
+    pub fn words(self) -> Result<Vec<String>, String> {
+        let words = self.args.into_iter().map(|arg| match arg {
+            Arg::Word(word) => Ok(word),
+            Arg::Option { name, .. } => Err(format!("unknown option {name}")),
+        });
+        words.chain(self.rest.into_iter().map(Ok)).collect()
     }
 }
 
@@ -113,6 +228,12 @@ pub enum Action {
     },
     Cancel(String),
     Done(String),
+    /// Everything that is one question and one answer.
+    Look {
+        request: Box<ClientRequest>,
+        details: bool,
+    },
+    Schema(Option<String>),
 }
 
 pub struct Command {
@@ -127,29 +248,40 @@ pub struct Reply {
 }
 
 impl Command {
-    pub fn parse(mut args: Vec<String>, may_read_stdin: bool) -> Result<Self, String> {
+    pub fn parse(
+        mut args: Vec<String>,
+        may_read_stdin: bool,
+        preferences: &Preferences,
+    ) -> Result<Self, String> {
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
         let (name, length) = match words[..] {
-            ["spawn", name @ ("show" | "wait" | "cancel" | "done")] => (name, 2),
-            ["spawn", ..] => ("spawn", 1),
-            ["message", ..] => ("message", 1),
+            [
+                "spawn",
+                name @ ("show" | "wait" | "cancel" | "done" | "list"),
+            ] => (name, 2),
+            ["work", "list"] => ("work list", 2),
+            ["config", "show"] => ("config show", 2),
+            ["config", "get"] => ("config get", 2),
+            ["config", "reload"] => ("config reload", 2),
+            [
+                name @ ("spawn" | "message" | "live" | "standing" | "schema"),
+                ..,
+            ] => (name, 1),
+            ["work", ..] => return Err("it is `work list`".to_owned()),
+            ["config", ..] => return Err("it is `config show`, `get` or `reload`".to_owned()),
             _ => return Err("unknown command".to_owned()),
         };
         let name = name.to_owned();
-        let mut args = Args(args.split_off(length));
-        let passed = match name.as_str() {
-            "spawn" => args.passed()?,
-            _ => Vec::new(),
-        };
-        let json = args.flag("--json");
+        let mut args = Args::new(args.split_off(length));
+        let json = args.flag("--json") || preferences.json;
         let action = match name.as_str() {
-            "spawn" => parse_spawn(args, passed, may_read_stdin)?,
+            "spawn" => parse_spawn(args, may_read_stdin)?,
             "wait" => {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
-                let timeout = timeout.unwrap_or(Ok(WAIT_SECONDS));
-                let seconds = timeout.map_err(|_| "--timeout needs whole seconds")?;
+                let timeout = timeout.transpose();
+                let timeout = timeout.map_err(|_| "--timeout needs whole seconds")?;
                 let [handle] = args.positional("one handle")?;
-                let timeout = Duration::from_secs(seconds);
+                let timeout = timeout.map_or(preferences.wait, Duration::from_secs);
                 Action::Wait { handle, timeout }
             }
             "message" => {
@@ -165,6 +297,16 @@ impl Command {
                     may_join,
                 }
             }
+            "schema" => {
+                let mut words = args.words()?;
+                let name = words.pop();
+                if !words.is_empty() {
+                    return Err("expected one operation at most".to_owned());
+                }
+                Action::Schema(name)
+            }
+            name @ ("list" | "live" | "standing" | "work list" | "config show" | "config get"
+            | "config reload") => parse_look(name, args)?,
             other => {
                 let [handle] = args.positional("one handle")?;
                 match other {
@@ -181,6 +323,8 @@ impl Command {
         let json = self.json;
         let mut code = DONE;
         let text = match self.action {
+            Action::Look { request, details } => look(client, *request, details, json).await?,
+            Action::Schema(name) => schema(name.as_deref(), json)?,
             Action::Spawn {
                 request,
                 background,
@@ -209,7 +353,9 @@ impl Command {
                     may_join,
                     env,
                 };
-                accepted_text(&accepted(client, request).await?, may_join, json)
+                let accepted = accepted(client, request).await?;
+                let warnings = say_warnings(client, &accepted.warnings, json);
+                warnings + &accepted_text(&accepted, may_join, json)
             }
             Action::Cancel(handle) => {
                 let assignment = client.show(&handle, None).await?.assignment;
@@ -256,11 +402,8 @@ pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn parse_spawn(
-    mut args: Args,
-    passed: Vec<String>,
-    may_read_stdin: bool,
-) -> Result<Action, String> {
+fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
+    let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
             "-" if !may_read_stdin => return Err("there is no stdin to read here".to_owned()),
@@ -272,10 +415,19 @@ fn parse_spawn(
     let background = args.flag("--bg");
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
+    let agent = args.value("--agent")?;
     let cwd = args.value("--cwd")?;
     let system_prompt = args.value("--system-prompt-file")?.map(read).transpose()?;
-    if resume.is_some() && (harness.is_some() || cwd.is_some() || system_prompt.is_some()) {
-        return Err("a continued spawn keeps its harness, directory and instructions".to_owned());
+    let description = args.value("--desc")?;
+    let work = args.value("--work")?;
+    let keeps = [&agent, &cwd, &system_prompt, &description];
+    if resume.is_some() && (harness.is_some() || keeps.iter().any(|it| it.is_some())) {
+        let problem = "a continued spawn keeps its agent, harness, directory, instructions and \
+                       description";
+        return Err(problem.to_owned());
+    }
+    if agent.is_some() && system_prompt.is_some() {
+        return Err("an --agent brings its own instructions".to_owned());
     }
     let program = parse_program(&mut args)?;
     let model = args.value("--model")?;
@@ -286,8 +438,8 @@ fn parse_spawn(
         (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
     };
     let [] = args.positional("only options")?;
-    if harness.is_none() && resume.is_none() {
-        return Err("--harness is required".to_owned());
+    if harness.is_none() && agent.is_none() && resume.is_none() {
+        return Err("--agent or --harness is required".to_owned());
     }
     let request = SpawnRequest {
         prompt,
@@ -299,11 +451,134 @@ fn parse_spawn(
         system_prompt,
         cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
         env: environment(),
+        agent,
+        work,
+        description,
     };
     Ok(Action::Spawn {
         request: Box::new(request),
         background,
     })
+}
+
+fn parse_look(name: &str, mut args: Args) -> Result<Action, String> {
+    let project_root = Some(absolute(".")?);
+    let mut details = false;
+    let request = match name {
+        "live" => {
+            details = args.flag("--details");
+            ClientRequest::Live {
+                project: None,
+                project_root,
+                global: args.flag("--global"),
+                local: args.flag("--local"),
+                details,
+            }
+        }
+        "list" => {
+            let view = match args.value("--view")?.as_deref() {
+                None => None,
+                Some("recent") => Some(SpawnView::Recent),
+                Some("active") => Some(SpawnView::Active),
+                Some("all") => Some(SpawnView::All),
+                Some(_) => return Err("--view is recent, active or all".to_owned()),
+            };
+            let limit = args.value("--limit")?.map(|it| it.parse()).transpose();
+            ClientRequest::SpawnList {
+                project: None,
+                project_root,
+                view,
+                limit: limit
+                    .map_err(|_| "--limit needs a number")?
+                    .unwrap_or(LISTED),
+                global: args.flag("--global"),
+                work: args.value("--work")?,
+                status: args.value("--status")?,
+            }
+        }
+        "work list" => ClientRequest::WorkList {
+            project_root,
+            done: args.flag("--done"),
+        },
+        "standing" => ClientRequest::Standing {
+            project_root,
+            work: args.value("--work")?,
+        },
+        "config show" => ClientRequest::ConfigShow {
+            project_root,
+            all: args.flag("--all"),
+        },
+        "config reload" => ClientRequest::ConfigReload {
+            project_root,
+            force: args.flag("--force"),
+            dry_run: args.flag("--dry-run"),
+        },
+        _ => {
+            let [key] = args.positional("one key")?;
+            let request = Box::new(ClientRequest::ConfigGet { project_root, key });
+            return Ok(Action::Look { request, details });
+        }
+    };
+    let [] = args.positional("only options")?;
+    Ok(Action::Look {
+        request: Box::new(request),
+        details,
+    })
+}
+
+async fn look(
+    client: &Client,
+    request: ClientRequest,
+    details: bool,
+    json: bool,
+) -> io::Result<String> {
+    let answer = client.ask(request).await?;
+    macro_rules! say {
+        ($answer:expr, $as_text:expr) => {
+            match json {
+                true => json!($answer).to_string(),
+                false => $as_text,
+            }
+        };
+    }
+    Ok(match &answer {
+        ClientResponse::Threads(list) => say!(list, listing::threads(list, details)),
+        ClientResponse::Work(list) => say!(list, listing::work(list)),
+        ClientResponse::Standing(orders) => say!(orders, listing::standing(orders)),
+        ClientResponse::ConfigShown(shown) => say!(shown, listing::config(shown)),
+        ClientResponse::ConfigSetting(setting) => say!(setting, listing::setting(setting)),
+        ClientResponse::ConfigReloaded(done) => say!(done, listing::reloaded(done)),
+        other => return Err(unexpected(other)),
+    })
+}
+
+/// Known here, so no daemon is asked.
+fn schema(name: Option<&str>, json: bool) -> io::Result<String> {
+    let schemas = describe_operations(name).ok_or_else(|| {
+        let name = name.unwrap_or_default();
+        let problem = format!("there is no operation {name}; `schema` lists them");
+        refusal(problem, Some("not_found".to_owned()))
+    })?;
+    Ok(match (name, json) {
+        (None, false) => listing::operations(&schemas),
+        (None, true) => json!(schemas).to_string(),
+        (Some(_), true) => json!(schemas.operations[0]).to_string(),
+        (Some(_), false) => serde_json::to_string_pretty(&schemas.operations[0])?,
+    })
+}
+
+/// To whoever watches. An agent sees no stderr of its tool, so it gets them with the answer; JSON has them.
+fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {
+    let lines = warnings.iter().map(|it| format!("Warning: {it}\n"));
+    let text: String = lines.collect();
+    match (client.origin.from_mcp, json) {
+        (true, true) => String::new(),
+        (true, false) => text,
+        (false, _) => {
+            eprint!("{text}");
+            String::new()
+        }
+    }
 }
 
 /// This command's own, for the agent it starts.
@@ -378,10 +653,11 @@ async fn spawn(
 ) -> io::Result<Reply> {
     let accepted = accepted(client, ClientRequest::Spawn(request)).await?;
     let handle = &accepted.handle;
+    let warnings = say_warnings(client, &accepted.warnings, json);
     if background {
         let text = match json {
             true => json!(accepted).to_string(),
-            false => handle.clone(),
+            false => warnings + handle,
         };
         return Ok(Reply { text, code: DONE });
     }
@@ -391,7 +667,7 @@ async fn spawn(
     let mut reply = waited.reply(json)?;
     // Nobody sees stderr there, and the agent may want to go on with it.
     if client.origin.from_mcp && !json {
-        reply.text = format!("{started}\n\n{}", reply.text);
+        reply.text = format!("{warnings}{started}\n\n{}", reply.text);
     }
     Ok(reply)
 }
@@ -449,7 +725,7 @@ impl Waited {
 }
 
 pub fn how_to_continue(handle: &str) -> String {
-    format!("To continue: meridian-next --continue {handle}")
+    format!("To continue with meridian:\nmeridian-next --continue {handle}")
 }
 
 pub fn describe(state: &ThreadState) -> String {
@@ -480,6 +756,25 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         && let Some(native) = &state.native_id
     {
         lines.push(format!("{} session {native}", state.harness.name()));
+    }
+    if waited.is_none() {
+        let path = |it: &Option<PathBuf>| it.as_ref().map(|it| it.display().to_string());
+        let project = path(&state.project_root).map(|it| format!("{it} (ID {})", state.project));
+        // Said only where it is another than what is said already.
+        let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.cwd);
+        let cwd = path(&state.cwd).filter(|_| state.cwd != state.project_root);
+        let about = [
+            ("For", state.description.clone()),
+            ("Agent", state.agent.clone()),
+            ("Model", state.model.clone()),
+            ("Work item", state.work.clone()),
+            ("Forked from", state.forked_from.clone()),
+            ("Project", project),
+            ("Works in", cwd),
+            ("Asked to work in", task_dir),
+        ];
+        let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));
+        lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
     }
     match (state.exit_signal, state.exit_code) {
         (Some(signal), _) => lines.push(format!("Its CLI was ended by signal {signal}")),

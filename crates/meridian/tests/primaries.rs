@@ -75,6 +75,34 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     assert_eq!(ended.status, Status::Ok, "nobody knows how it went");
 }
 
+/// A thread's project is the one it began in, or none, and never that of where its person stands.
+#[test]
+fn what_began_outside_any_project_goes_on_from_one_whose_configuration_is_broken() {
+    let home = Home::new();
+    // Not a temporary one: a machine may have a repository above those.
+    let outside = home.work.path().ancestors().last().unwrap();
+    std::fs::write(home.work.path().join("meridian.toml"), "broken").unwrap();
+    let run = |args: &[&str], directory: &std::path::Path| {
+        let output = home.command(args).current_dir(directory).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+        text(&output.stdout)
+    };
+    run(&TUI, outside);
+    run(&["--continue", "c1"], home.work.path());
+    assert_eq!(home.show("c1").project, "default");
+
+    let spawn = ["spawn", "--harness", "fake", "--prompt", "one"];
+    assert_eq!(run(&spawn, outside), "echo: one");
+    let again = ["spawn", "--continue", "p1", "--prompt", "two"];
+    assert_eq!(run(&again, home.work.path()), "echo: two");
+    let refused = home.refusal(&spawn);
+    assert!(refused.contains("can't be used"), "{refused}");
+}
+
 #[test]
 fn a_tui_that_cannot_start_ends_its_chat_at_once() {
     let home = Home::new();
@@ -288,7 +316,7 @@ fn only_the_tui_itself_says_where_it_is() {
             tool_use_id: None,
         };
         match home.ask_as(origin, None, request) {
-            ClientResponse::Error { message } => message,
+            ClientResponse::Error { message, .. } => message,
             other => panic!("{other:?}"),
         }
     };
@@ -724,7 +752,8 @@ mod unix {
         /// End the TUI with this code, which `meridian-next` passes on to the shell.
         fn finish(&mut self, handle: &str, code: i32) {
             self.enter(&format!("exit {code}"));
-            self.wait_for(&format!("To continue: meridian-next --continue {handle}"));
+            self.wait_for("To continue with meridian:");
+            self.wait_for(&format!("meridian-next --continue {handle}"));
             self.enter("echo code-$?");
             self.wait_for(&format!("code-{code}"));
         }

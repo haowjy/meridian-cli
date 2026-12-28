@@ -6,7 +6,7 @@ on the call that registers the conversation, and the session's own facts
 something to say pays for the launch stack.
 
 The static part offers agents as every launch does (``resolve_spawn_access``): from the
-conversation's profile, when the hook knows its name, and ``spawn.builtin_agents``.
+conversation's profile (``profile.py``) and ``spawn.builtin_agents``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from meridian.lib.harness.adapter import RunPromptPolicy
+    from meridian.lib.harness.agy.profile import ConversationAgent
     from meridian.lib.launch.policies import SpawnOffer
 
 # Heading the static guidance always carries, from ``build_capabilities_prompt``.
@@ -48,25 +49,31 @@ def _project_root(cwd: Path) -> Path:
     return resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
 
 
-def _spawn_offer(project_root: Path, agent: str | None) -> SpawnOffer | None:
-    from meridian.lib.catalog.agent import parse_agent_profile
+def _spawn_offer(project_root: Path, agent: ConversationAgent) -> SpawnOffer | None:
     from meridian.lib.config.loader import load_config
     from meridian.lib.launch.policies import resolve_spawn_access
-    from meridian.lib.ops.mars import mars_resolve_agent
 
-    # A broken meridian.toml or mars.toml falls back to the defaults: the session that has
-    # to fix it still gets Meridian's guidance.
-    profile = None
-    if agent is not None:
-        with suppress(ValueError, OSError):
-            profile = parse_agent_profile(mars_resolve_agent(project_root, agent))
+    # A broken meridian.toml falls back to the default: the session that has to fix it still
+    # gets Meridian's guidance.
     builtin_agents = True
     with suppress(ValueError, OSError):
         builtin_agents = load_config(project_root).builtin_agents
-    return resolve_spawn_access(profile, kind="primary", builtin_agents=builtin_agents).offer
+    return resolve_spawn_access(
+        agent.profile, agent=agent.name, kind="primary", builtin_agents=builtin_agents
+    ).offer
 
 
-def static_guidance(cwd: Path, agent: str | None) -> str:
+def conversation(cwd: Path, conversation_id: str, request: dict[str, Any]) -> ConversationAgent:
+    from meridian.lib.harness.agy.profile import conversation_agent
+    from meridian.lib.ops.runtime import resolve_runtime_root
+
+    project_root = _project_root(cwd)
+    return conversation_agent(
+        project_root, resolve_runtime_root(project_root), conversation_id, request
+    )
+
+
+def static_guidance(agent: ConversationAgent) -> str:
     """Skills index, capabilities without per-session IDs, spawn rules and prompting."""
 
     from meridian.lib.launch.composition import (
@@ -78,7 +85,7 @@ def static_guidance(cwd: Path, agent: str | None) -> str:
         build_guidance_blocks,
     )
 
-    project_root = _project_root(cwd)
+    project_root = agent.project_root
     policy = run_prompt_policy()
     offer = _spawn_offer(project_root, agent)
     capabilities = build_capabilities_prompt(
@@ -87,6 +94,7 @@ def static_guidance(cwd: Path, agent: str | None) -> str:
         control_root=project_root,
         task_dir=project_root,
         session_facts_follow=True,
+        standing_context=agent.profile is None or agent.profile.standing_context,
         policy=policy,
     )
     blocks = replace_capabilities_block(
@@ -121,59 +129,25 @@ def session_facts(row: dict[str, str]) -> str:
 
 
 def append_instructions(
-    cwd: Path,
-    *,
-    row: dict[str, Any] | None,
-    request: dict[str, Any] | None,
-    launch_spawn_id: str | None = None,
+    agent: ConversationAgent, *, row: dict[str, Any] | None, launch_spawn_id: str | None
 ) -> str:
-    """Per-model and per-agent instructions stored on this session's launch snapshot.
+    """The instructions recorded for the conversation, or for the launch it belongs to.
 
-    Checks the conversation's own row first, then ``request["adopt_spawn_id"]``, then
-    ``launch_spawn_id`` (the ``meridian agy`` launcher's row, so ``/new`` conversations in
-    the same ``agy`` process also receive the launch's instructions). Stops at the first
-    snapshot that explicitly recorded ``append_instructions`` (including an empty tuple).
+    Checks the conversation's own row and chat first, then ``launch_spawn_id``: the row of the
+    ``meridian agy`` that started this process, whose text a ``/new`` conversation also gets. That
+    text is for the launch's agent, so a conversation that runs as another one doesn't get it.
+    Stops at the first snapshot that recorded ``append_instructions`` (even an empty tuple).
     """
 
     from meridian.lib.launch.composition import snapshot_append_instructions
-    from meridian.lib.ops.runtime import resolve_runtime_root
     from meridian.lib.state.spawn_store import get_spawn, get_spawn_launch_policy_snapshot
 
-    candidates: list[tuple[str, Path | None]] = []
-    if row is not None:
-        raw_spawn_id = row.get("spawn_id")
-        raw_runtime_root = row.get("runtime_root")
-        row_runtime = (
-            Path(raw_runtime_root)
-            if isinstance(raw_runtime_root, str) and raw_runtime_root.strip()
-            else None
-        )
-        if isinstance(raw_spawn_id, str) and raw_spawn_id.strip():
-            candidates.append((raw_spawn_id.strip(), row_runtime))
-    if request is not None:
-        raw_adopt = request.get("adopt_spawn_id")
-        if isinstance(raw_adopt, str) and raw_adopt.strip():
-            candidates.append((raw_adopt.strip(), None))
-    if isinstance(launch_spawn_id, str) and launch_spawn_id.strip():
-        candidates.append((launch_spawn_id.strip(), None))
-    if not candidates:
-        return ""
-
-    default_runtime: Path | None = None
-    seen: set[str] = set()
-    for spawn_id, candidate_runtime in candidates:
-        if spawn_id in seen:
+    own = (str(row["spawn_id"]) if row is not None else None, agent.spawn_id)
+    for spawn_id in dict.fromkeys((*own, launch_spawn_id)):
+        record = get_spawn(agent.runtime_root, spawn_id) if spawn_id else None
+        if record is None or (spawn_id not in own and not agent.is_named(record.agent)):
             continue
-        seen.add(spawn_id)
-        if candidate_runtime is None:
-            if default_runtime is None:
-                default_runtime = resolve_runtime_root(_project_root(cwd))
-            candidate_runtime = default_runtime
-        record = get_spawn(candidate_runtime, spawn_id)
-        if record is None:
-            continue
-        snapshot = get_spawn_launch_policy_snapshot(candidate_runtime, record)
-        if snapshot is None or snapshot.append_instructions is None:
-            continue
-        return snapshot_append_instructions(snapshot)
+        snapshot = get_spawn_launch_policy_snapshot(agent.runtime_root, record)
+        if snapshot is not None and snapshot.append_instructions is not None:
+            return snapshot_append_instructions(snapshot)
     return ""

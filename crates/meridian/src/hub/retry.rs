@@ -34,6 +34,12 @@ impl Now {
             wall: SystemTime::now(),
         }
     }
+
+    /// Seconds since 1970.
+    pub fn unix(self) -> u64 {
+        let since = self.wall.duration_since(SystemTime::UNIX_EPOCH);
+        since.map_or(0, |it| it.as_secs())
+    }
 }
 
 /// What to do now.

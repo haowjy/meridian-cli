@@ -1,5 +1,5 @@
-//! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID never
-//! changes. The name is worked out once and kept, since a host's name can change by itself.
+//! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID
+//! changes only when a hub was left that goes on holding it. The name is worked out once and kept, since a host's name can change by itself.
 
 use crate::platform;
 use crate::transport::{Home, error, write_beside};
@@ -61,11 +61,29 @@ impl Machine {
     /// longer know it.
     pub fn read_or_create(home: &Home) -> io::Result<Self> {
         let path = home.root.join("machine.json");
-        match fs::read(&path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => create(&path)?,
-            found => return parse(&path, &found?),
+        if let Some(machine) = Self::read(home)? {
+            return Ok(machine);
         }
+        create(&path)?;
         parse(&path, &fs::read(&path)?)
+    }
+
+    /// Be nobody again: the next to need an identity makes another. For a home whose ID a hub
+    /// holds for a key that this one hasn't.
+    pub fn forget(home: &Home) -> io::Result<()> {
+        match fs::remove_file(home.root.join("machine.json")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => platform::sync_directory(&home.root),
+        }
+    }
+
+    /// `None` until something has needed an identity.
+    pub fn read(home: &Home) -> io::Result<Option<Self>> {
+        let path = home.root.join("machine.json");
+        match fs::read(&path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            found => parse(&path, &found?).map(Some),
+        }
     }
 }
 
@@ -100,6 +118,16 @@ fn parse(path: &Path, json: &[u8]) -> io::Result<Machine> {
     Ok(machine)
 }
 
+/// What this machine goes by here, also before it has an identity.
+pub fn name(home: &Home) -> String {
+    let known = Machine::read(home).ok().flatten();
+    known.map_or_else(first_name, |it| it.name)
+}
+
+fn first_name() -> String {
+    default_name(&platform::login_name(), &platform::host_name())
+}
+
 /// Whole, and only if it still isn't there: of two programs that do this at once, both read the first one's.
 fn create(path: &Path) -> io::Result<()> {
     let mut id = [0; 6];
@@ -107,7 +135,7 @@ fn create(path: &Path) -> io::Result<()> {
     let machine = Machine {
         v: VERSION,
         id: id.iter().map(|byte| format!("{byte:02x}")).collect(),
-        name: default_name(&platform::login_name(), &platform::host_name()),
+        name: first_name(),
         was: Vec::new(),
     };
     let mut json = serde_json::to_vec(&machine)?;

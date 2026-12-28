@@ -517,11 +517,11 @@ def test_a_warning_that_lands_while_busy_is_skipped_and_logged() -> None:
 
 def test_compaction_not_offered_and_skip_reach_debug_log() -> None:
     sensor = Sensor(CompactionOutcome(skip_reason="agy did not confirm compaction"))
-    sensor.context_tokens = 1200
+    sensor.context_tokens = 150_000
     _run(sensor, [TYPED, WARN, _COMPACT_REPLY], keepwarm_on=False, reminder=True)
 
     assert sensor.compaction_notes == [
-        "compaction not offered: context 1200 tokens below compact_min_tokens 200000",
+        "compaction not offered: context 150000 tokens below compact_min_tokens 200000",
     ]
     assert sensor.compactions == 0
 

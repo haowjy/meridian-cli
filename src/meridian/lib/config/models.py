@@ -11,6 +11,7 @@ from meridian.docs_location import doc_ref
 from meridian.lib.config.catalog import file_alias
 from meridian.lib.config.harness_models import (
     DEFAULT_COMPACT_MIN_TOKENS,
+    DEFAULT_MIN_WARM_TOKENS,
     HarnessConfig,
     HarnessProfileConfig,
     WakePolicy,
@@ -256,6 +257,17 @@ class IdleConfig(ConfigModel):
         ),
         Field(ge=0),
     ] = DEFAULT_COMPACT_MIN_TOKENS
+
+    min_warm_tokens: Annotated[
+        int,
+        config_field(
+            "idle.min_warm_tokens",
+            value_kind="int",
+            file_aliases=(file_alias("idle", "min_warm_tokens"),),
+            env_vars=("MERIDIAN_IDLE_MIN_WARM_TOKENS",),
+        ),
+        Field(ge=0),
+    ] = DEFAULT_MIN_WARM_TOKENS
 
 
 class NotifyConfig(ConfigModel):

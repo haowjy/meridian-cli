@@ -9,6 +9,7 @@ ordinary launch case, handled outside this module.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -22,14 +23,15 @@ class _BillingFallback:
     def launch_env(self, agent: str | None) -> dict[str, str]:
         return {_DELIVER_PROFILE_ENV: "1"} if agent else {}
 
-    def profile(self, cwd: Path, segment: Segment) -> str | None:
-        from meridian.lib.harness.agy.state import AGENT_ENV, is_safe_id
+    def profile(self, cwd: Path, segment: Segment, agent: Callable[[], str | None]) -> str | None:
+        from meridian.lib.harness.agy.state import is_safe_id
 
         if segment.held_profile:
             return None
-        name = segment.profile
-        if name is None and not segment.answered and os.environ.get(_DELIVER_PROFILE_ENV):
-            name = os.environ.get(AGENT_ENV) or None
+        starts_here = not segment.answered and os.environ.get(_DELIVER_PROFILE_ENV)
+        if segment.profile is None and not starts_here:
+            return None
+        name = agent()
         if name is None or not is_safe_id(name):
             return None
         block = self.profile_block(cwd, name)
@@ -47,17 +49,15 @@ class _BillingFallback:
         ``.agy/skills/``.
         """
 
-        from meridian.lib.catalog.agent import parse_agent_profile
         from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
         from meridian.lib.harness.agy.context import PROFILE_HEADING
         from meridian.lib.ops.mars import mars_agent_view
 
         try:
-            row = mars_agent_view(cwd, name).row
+            view = mars_agent_view(cwd, name)
         except MarsAgentNotFoundError:
             return None
-        profile = parse_agent_profile(Path(cast("str", row["source_path"])))
-        skills = cast("dict[str, list[str]]", row.get("skills_structured") or {})
+        skills = cast("dict[str, list[str]]", view.row.get("skills_structured") or {})
         load = tuple(dict.fromkeys(skills.get("load", ())))
         available = tuple(
             skill for skill in dict.fromkeys(skills.get("available", ())) if skill not in load
@@ -66,7 +66,7 @@ class _BillingFallback:
             f"{PROFILE_HEADING}{name}",
             f"You are running as the Meridian agent profile `{name}`. These instructions apply "
             "for the whole conversation.",
-            profile.body.strip(),
+            view.profile.body.strip(),
         ]
         if load:
             parts.append(

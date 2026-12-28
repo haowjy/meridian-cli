@@ -79,8 +79,8 @@ the bundle's `tools.rules` as the permission contract.
 
 `mars build launch-bundle --json`, run by `lib/launch/bundle_adapter.py`. The answer names the
 agent and its source, the routed model and harness, the effort, approval, sandbox and network
-policy, the tool rules and the loaded and missing skills. Meridian requires Mars 0.47.0 or newer,
-with bundle schema 4, and refuses a bundle without its routing fields.
+policy, the tool rules, the loaded and missing skills, and the agents it is offered to start.
+Meridian requires Mars 0.55.12 or newer, with bundle schema 5, and refuses a bundle without its routing fields.
 
 - Kind: external
 - Paths: `src/meridian/lib/launch/bundle_adapter.py`

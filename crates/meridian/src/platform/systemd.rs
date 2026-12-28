@@ -148,18 +148,9 @@ pub fn is_known(name: &str) -> io::Result<bool> {
 }
 
 pub fn starts() -> String {
-    // SAFETY: it only reads this process's user.
-    let user = unsafe { libc::geteuid() }.to_string();
-    let lingers = Command::new("loginctl")
-        .args(["show-user", "--value", "--property=Linger", &user])
-        .output()
-        .is_ok_and(|output| output.stdout.starts_with(b"yes"));
-    match lingers {
+    let starts = match super::linux::lingers() {
         true => "It starts when this machine starts.",
-        false => {
-            "It starts when you log in, and stops when you have logged out everywhere. To have it run from \
-             the machine's start on, run: loginctl enable-linger"
-        }
-    }
-    .to_owned()
+        false => "It starts when you log in, and ends when you have logged out everywhere.",
+    };
+    starts.to_owned()
 }

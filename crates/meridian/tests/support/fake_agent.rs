@@ -2,10 +2,17 @@
 //! execution, `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
 //!
 //! `--hold-ms N` keeps each execution open that long, using no CPU. `--alloc-mb N` holds that much
-//! memory. `--permission` asks in the middle of each execution. `--run C` runs a shell command in each
-//! and adds what it prints. `--leave-tool` starts a command that outlives this. `--background-ms N` runs
-//! work of its own after the first execution, then says so in one of its own. `--lose-messages` never
-//! says that it read one. `--linger-ms N` keeps it running that long after stdin closes.
+//! memory. `--permission` asks in the middle of each execution. `--background-ms N` runs work of its own
+//! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
+//! one. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
+//! running that long after stdin closes.
+//!
+//! What it does in each execution needs no shell, so that it is the same on every system.
+//! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
+//! that prints; several run one after the other. `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
+//! them to the `meridian` tool instead, and adds what that answers. `--show-env` adds the
+//! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
+//! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
 //! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable.
@@ -53,6 +60,16 @@ impl Options {
     fn value(&self, name: &str) -> Option<&str> {
         let at = self.0.iter().position(|arg| arg == name)?;
         Some(&self.0[at + 1])
+    }
+
+    /// Of an option that may be there more than once.
+    fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        let pairs = self.0.windows(2);
+        pairs.filter_map(move |pair| (pair[0] == name).then_some(&*pair[1]))
+    }
+
+    fn duration(&self, name: &str) -> Duration {
+        Duration::from_millis(self.number(name))
     }
 
     fn number(&self, name: &str) -> u64 {
@@ -104,16 +121,30 @@ impl Agent {
                 detail: serde_json::json!({"path": "/etc/hosts"}),
             });
         }
-        if let Some(command) = self.options.value("--run") {
-            let output = Command::new("sh").args(["-c", command]).output();
-            let output = output.expect("a shell");
-            for part in [output.stdout, output.stderr] {
-                let part = format!("\n{}", String::from_utf8_lossy(&part).trim());
-                say(&part);
-                text += &part;
-            }
+        for args in self.options.values("--run-meridian") {
+            let part = format!("\n{}", self.run_meridian(args));
+            say(&part);
+            text += &part;
         }
-        let end = Instant::now() + Duration::from_millis(self.options.number("--hold-ms"));
+        for args in self.options.values("--meridian-tool") {
+            let part = format!("\n{}", call_meridian_tool(args));
+            say(&part);
+            text += &part;
+        }
+        if self.options.has("--show-env") {
+            let names = std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned());
+            let mut names: Vec<_> = names.filter(|name| name.contains("MERIDIAN")).collect();
+            names.sort();
+            let part = format!("\n{}", names.join(" "));
+            say(&part);
+            text += &part;
+        }
+        let filling = "a".repeat(self.options.number("--fill") as usize);
+        if !filling.is_empty() {
+            say(&filling);
+            text += &filling;
+        }
+        let end = Instant::now() + self.options.duration("--hold-ms");
         loop {
             let until = asking.is_none().then_some(end);
             let part = match self.next(until)? {
@@ -125,6 +156,7 @@ impl Agent {
                     if allow { " [allowed]" } else { " [denied]" }.to_owned()
                 }
                 Some(FakeLine::Interrupt) => {
+                    std::thread::sleep(self.options.duration("--interrupt-ms"));
                     let (interrupt_id, text) = (None, String::new());
                     emit(&HarnessEvent::ExecutionCancelled { interrupt_id, text });
                     return Ok(());
@@ -153,20 +185,31 @@ impl Agent {
         Ok(())
     }
 
+    /// As a command of the agent's own.
+    fn run_meridian(&self, args: &str) -> String {
+        let args: Vec<String> = serde_json::from_str(args).expect("an array of arguments");
+        let set = self.options.values("--set-env");
+        let set = set.map(|it| it.split_once('=').expect("NAME=VALUE"));
+        let output = Command::new("meridian").args(args).envs(set).output();
+        let output = output.expect("meridian is on its PATH");
+        let text = [output.stdout, output.stderr].concat();
+        String::from_utf8_lossy(&text).trim().to_owned()
+    }
+
     fn work(&mut self) -> Result<(), Closed> {
         let native_id = match self.options.value("--resume") {
             Some(id) => id.to_owned(),
             None => format!("fake-{}", std::process::id()),
         };
         emit(&HarnessEvent::NativeBound { native_id });
-        let mut background = self.options.number("--background-ms");
+        let mut background = self.options.duration("--background-ms");
         let mut background_until = None;
         loop {
             if let Some(message) = self.waiting.pop_front() {
-                self.execute(Some(message), background > 0)?;
-                if background > 0 {
-                    background_until = Some(Instant::now() + Duration::from_millis(background));
-                    background = 0;
+                self.execute(Some(message), !background.is_zero())?;
+                if !background.is_zero() {
+                    background_until = Some(Instant::now() + background);
+                    background = Duration::ZERO;
                 }
                 continue;
             }
@@ -184,6 +227,28 @@ impl Agent {
             }
         }
     }
+}
+
+/// One call at an MCP server of its own, which ends with its stdin.
+fn call_meridian_tool(args: &str) -> String {
+    let args: Value = serde_json::from_str(args).expect("JSON");
+    let params = json!({ "name": "meridian", "arguments": { "args": args } });
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+    let mut command = Command::new("meridian");
+    command
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut server = command.spawn().expect("meridian is on its PATH");
+    let mut stdin = server.stdin.take().expect("it is piped");
+    writeln!(stdin, "{call}").expect("the MCP server reads this");
+    let stdout = server.stdout.take().expect("it is piped");
+    let mut answer = String::new();
+    let read = BufReader::new(stdout).read_line(&mut answer);
+    read.expect("the MCP server answers");
+    drop(stdin);
+    let _ = server.wait();
+    answer.trim().to_owned()
 }
 
 /// Not `println!`, which panics once the terminal is gone.
@@ -379,14 +444,18 @@ fn main() {
     if options.has("--tui") {
         return tui(&options);
     }
+    if options.has("--sleep-ms") {
+        return std::thread::sleep(options.duration("--sleep-ms"));
+    }
     let mut balloon = vec![0_u8; options.number("--alloc-mb") as usize * 1024 * 1024];
     for page in balloon.chunks_mut(4096) {
         page[0] = 1;
     }
-    let _tool = options.has("--leave-tool").then(|| {
-        let mut tool = Command::new("sleep");
-        tool.arg("20").stdout(Stdio::null()).stderr(Stdio::null());
-        tool.spawn().expect("sleep")
+    let _tool = options.value("--leave-sleep-ms").map(|sleep| {
+        let mut tool = Command::new(std::env::current_exe().expect("this program"));
+        tool.args(["--sleep-ms", sleep]).stdin(Stdio::null());
+        tool.stdout(Stdio::null()).stderr(Stdio::null());
+        tool.spawn().expect("this program again")
     });
     let (sender, lines) = channel();
     std::thread::spawn(move || {
@@ -401,7 +470,6 @@ fn main() {
         waiting: VecDeque::new(),
     };
     let _closed = agent.work();
-    let linger = agent.options.number("--linger-ms");
-    std::thread::sleep(Duration::from_millis(linger));
+    std::thread::sleep(agent.options.duration("--linger-ms"));
     drop(balloon);
 }

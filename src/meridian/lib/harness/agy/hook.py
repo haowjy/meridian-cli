@@ -19,6 +19,7 @@ import os
 import sys
 import time
 import traceback
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +53,7 @@ from meridian.lib.harness.agy.state import (
     write_private_json,
     write_seen,
 )
+from meridian.lib.harness.agy.steps import inject_reply, system_message_step
 from meridian.lib.harness.agy.user_settings import agy_user_settings
 from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.user_settings import ensure_user_settings
@@ -59,14 +61,6 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.mux import current_mux_terminal
 
 _ERROR_LOG_LIMIT = 256 * 1024
-
-
-def system_message_step(text: str) -> dict[str, Any]:
-    return {"systemMessage": {"systemMessage": text}}
-
-
-def inject_reply(texts: list[str]) -> str:
-    return json.dumps({"injectSteps": [system_message_step(text) for text in texts]})
 
 
 def run_hook(event: str, agy_pid: int, payload_text: str) -> str | None:
@@ -129,7 +123,7 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
     injections: list[dict[str, object]] = []
     try:
         for entry in turn_queue.claim(conversation, transcript, proc_dir=proc_dir):
-            texts.append(entry.render())
+            texts.extend(entry.render_steps())
             if entry.kind == "peer":
                 injections.append({"offset": entry.offset, "kind": "wake"})
             elif entry.kind == "prompt":
@@ -142,8 +136,8 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             from meridian.lib.harness.agy.child_results import collect_for_turn
 
             configure_logging()
-            if (delivery := collect_for_turn(proc_dir, conversation)) is not None:
-                texts.append(delivery)
+            if delivery_steps := collect_for_turn(proc_dir, conversation):
+                texts.extend(delivery_steps)
                 injections.append(
                     {"offset": turn_queue.transcript_size(transcript), "kind": "wake"}
                 )
@@ -256,8 +250,8 @@ def _guidance(
     transcript: str | None,
     *,
     registration: Segment | None,
-    request: dict[str, Any] | None = None,
-    agy_pid: int | None = None,
+    request: dict[str, Any],
+    agy_pid: int,
 ) -> list[str]:
     """The guidance blocks the model's current context lacks.
 
@@ -293,11 +287,16 @@ def _guidance(
         briefed.touch()
     write_seen(proc_dir, conversation, segment.end, transcript)
 
+    # Read once, by the first block that needs it: each block's failure loses only that block.
+    agent = cache(lambda: guidance.conversation(cwd, conversation, request))
     texts: list[str] = []
     if registered or recheck:
         try:
             fallback = billing_fallback(segment=segment)
-            if fallback is not None and (profile := fallback.profile(cwd, segment)) is not None:
+            if (
+                fallback is not None
+                and (profile := fallback.profile(cwd, segment, lambda: agent().name)) is not None
+            ):
                 texts.append(profile)
         except Exception:
             _log_error("profile")
@@ -305,7 +304,7 @@ def _guidance(
     # first row), so the static block is matched by its heading, the facts by their text.
     if (registered or recheck) and not segment.holds(guidance.STATIC_HEADING):
         try:
-            texts.append(guidance.static_guidance(cwd, _conversation_agent(segment)))
+            texts.append(guidance.static_guidance(agent()))
         except Exception:
             _log_error("static guidance")
     if row is not None and (facts_due or recheck):
@@ -317,13 +316,9 @@ def _guidance(
             _log_error("PreInvocation facts")
     if registered or recheck or facts_due:
         try:
-            launch_spawn_id = (
-                resolve_adopt_spawn_id(os.environ.get(ADOPT_ENV), agy_pid)
-                if agy_pid is not None
-                else None
-            )
+            launch_spawn_id = resolve_adopt_spawn_id(os.environ.get(ADOPT_ENV), agy_pid)
             instructions = guidance.append_instructions(
-                cwd, row=row, request=request, launch_spawn_id=launch_spawn_id
+                agent(), row=row, launch_spawn_id=launch_spawn_id
             )
             if instructions and not segment.holds(instructions):
                 texts.append(instructions)
@@ -372,7 +367,8 @@ def _register(
         "workspace_paths": payload.get("workspacePaths"),
         "transcript_path": payload.get("transcriptPath"),
         "model": payload.get("modelName"),
-        "agent": _conversation_agent(segment),
+        # Used only while the conversation has no record (``profile.py``).
+        "agent": _named_agent(segment),
         "approval": approval,
         "initial_offset": segment.open_turn_offset,
         "registered_at": time.time(),
@@ -390,10 +386,9 @@ def _register(
     return request
 
 
-def _conversation_agent(segment: Segment) -> str | None:
-    """The profile the hook gave the conversation, which keeps it whatever the process asks:
-    the next ``meridian agy --continue`` replays it. Otherwise what ``meridian agy`` set in
-    the command's environment, if the person ran it."""
+def _named_agent(segment: Segment) -> str | None:
+    """The profile the hook gave the conversation, whatever the process asks. Otherwise what
+    ``meridian agy`` set in the command's environment, if the person ran it."""
 
     return (segment.profile if is_safe_id(segment.profile) else None) or (
         os.environ.get(AGENT_ENV) or None

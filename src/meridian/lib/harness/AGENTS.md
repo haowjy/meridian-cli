@@ -112,6 +112,11 @@ A root is not added when its pointer resolves to an existing plugin or `.agents/
 holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
+`profile.py` decides which agent a conversation runs as, for the hook's guidance, the server's spawn
+access and the row it writes. What was recorded for the conversation's chat decides, even when that
+is no agent; the request file's `agent` counts only while the conversation has no record, since any
+process can reopen a conversation. The profile is the recorded one, else Mars's current one, which
+adoption records. A named agent with neither may not spawn.
 
 Fresh launches run the profile as an agy custom agent (`--agent`) by default.
 `agy/billing_fallback.py` owns explicit `custom_agent = false` delivery: the plugin's
@@ -212,10 +217,11 @@ same transcript reader as interactive sessions.
   whole transcript. Its guidance comes from the launch builders in `guidance.py` (local
   imports, about 0.4 s, so only the call that registers a conversation, the one `PreInvocation`
   after the row appears and the first one after a compaction pay it); never fork that text.
-  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot` (falling back from
-  `row` to `request["adopt_spawn_id"]` and then the process's `ADOPT_ENV` launch row when a
-  snapshot did not record `append_instructions`, so `/new` conversations in the same
-  `meridian agy` process also get the launch's text) and renders `# Instructions for <model>`
+  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot`, then the spawn
+  `profile.py` found for the conversation, then the process's `ADOPT_ENV` launch row, stopping at
+  the first that recorded `append_instructions`. The last gives `/new` conversations in the same
+  `meridian agy` process the launch's text; a conversation that runs as another agent than the
+  launch's gets none from it. It renders `# Instructions for <model>`
   with the shared composition builder, so interactive `meridian agy` gets the same per-model
   instructions once, re-injects them after `CHECKPOINT`, and injects the new model's block
   after `--continue -m`.
@@ -339,10 +345,11 @@ same transcript reader as interactive sessions.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
   runs, no `busy` mark exists, and no turn end is unreported; the watcher never exits for a
-  running turn or an Esc's leftover mark) and, for reminders, reads the latest response's context
-  tokens and verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
+  running turn or an Esc's leftover mark), reads the latest response's context tokens and, for
+  reminders, verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
   and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc).
+  Core skips a context under `min_warm_tokens`, leaving the prompt owed.
   Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
   context tokens against `compact_min_tokens`, renders the prompt text, and calls
   `AgyIdleSensor.send(nonce=..., text=..., expires_at=...)`, which queues the text through
@@ -382,11 +389,21 @@ same transcript reader as interactive sessions.
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving
   failure completes the row as failed.
-- `turn_queue.py`, `notices.py`: a queued message (`DeliveryKind.QUEUED`) is injected at the next
-  `PreInvocation` (`turn_queue.claim` moves it to in-flight and notes the transcript's size) and
-  confirmed at the turn's `Stop` (`turn_queue.confirm` looks for its `[meridian:<id>]` marker in the
-  transcript past the earliest noted size, which `agy` writes when it injects, before the model
-  call, so an Esc'd turn's marker is there too). An entry without its marker goes back to the
+- `turn_queue.py`, `notices.py`, `steps.py`: `agy` 1.6.4 cuts each `PreInvocation`-injected step at
+  48 KiB including its ~227-byte `<SYSTEM_MESSAGE>` wrapper, so `steps.py` splits injected text
+  into UTF-8-safe steps of at most 40 KiB (`MAX_STEP_BYTES` on the injected text alone, leaving
+  ~8 KiB of wrapper headroom), and `child_results.py` places the `spawn ack` instruction in its own
+  step. A queued message (`DeliveryKind.QUEUED`) is injected at the next `PreInvocation`
+  (`turn_queue.claim` moves it from `inbox/<conversation>.jsonl` to `inflight/<conversation>.jsonl`
+  and records the transcript's byte size as `offset`; `render_steps` opens every step with
+  `[meridian:message]` or `[meridian:prompt]` so `context.py`'s `_QUEUED` regex skips all parts
+  when scanning for guidance or agent profiles, and puts `[meridian:<id>:k/N]` at the tail of each
+  intermediate part k of N and `[meridian:<id>]` at the tail of a single-step or final part) and
+  confirmed at the turn's `Stop` (`turn_queue.confirm` requires every part's tail marker in the
+  transcript past the minimum `offset` across the unconfirmed in-flight batch; `agy` appends each
+  step to the transcript when it injects, before the model call, so an Esc'd turn's markers are
+  present while a truncated step is never confirmed). An entry missing any part's tail marker goes
+  back to the
   inbox, which wakes an idle session; a turn with no `Stop` leaves its batch in flight for the
   next one. Confirm runs before the watcher ask, since an ask's `continue` reply must not defer
   it. A message injected three times without showing stays in flight, uninjected, and is owed

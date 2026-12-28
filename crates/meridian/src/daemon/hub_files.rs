@@ -94,7 +94,7 @@ impl HubFiles {
             #[serde(flatten)]
             record: &'a T,
         }
-        platform::private_directory(&self.0)?;
+        platform::private_directory(&self.0, self.0.parent().unwrap_or(&self.0))?;
         let versioned = Versioned { v: VERSION, record };
         let mut json = serde_json::to_vec_pretty(&versioned)?;
         json.push(b'\n');

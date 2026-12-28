@@ -32,7 +32,7 @@ impl Registry {
     /// Only for the holder of the hub's lock.
     pub fn open(root: &Path) -> io::Result<Self> {
         for name in ["machines", "tokens"] {
-            platform::private_directory(&root.join(name))?;
+            platform::private_directory(&root.join(name), root)?;
         }
         let root = root.to_owned();
         Ok(Self { root })
@@ -67,7 +67,7 @@ impl Registry {
     }
 
     pub fn tokens(&self) -> io::Result<Vec<TokenRecord>> {
-        self.read_all("tokens", |it: &TokenRecord| it.hash.to_string())
+        self.read_all("tokens", |it: &TokenRecord| it.id.to_string())
     }
 
     /// A file that can't be read is left out, and so refuses what it would have let in.
@@ -106,7 +106,7 @@ impl Registry {
     pub fn write(&self, file: &File, contents: Option<&[u8]>) -> io::Result<()> {
         let path = match file {
             File::Machine(id) => format!("machines/{id}.json"),
-            File::Token(hash) => format!("tokens/{hash}.json"),
+            File::Token(id) => format!("tokens/{id}.json"),
         };
         let path = self.root.join(path);
         match contents {

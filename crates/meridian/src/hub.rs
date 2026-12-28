@@ -6,6 +6,7 @@ pub mod circuit;
 pub mod dial;
 pub mod frame;
 pub mod keys;
+pub mod log;
 pub mod peer;
 pub mod presence;
 mod registry;

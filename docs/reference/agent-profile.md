@@ -52,9 +52,10 @@ You summarize documents. Be concise. Return only the summary.
 | `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
 | `mode` | str | launch decides | `primary` or `subagent`; see [`mode`](#mode) |
+| `standing-context` | bool | `true` | `false` launches the agent knowing only its brief: it is not told to run `meridian standing`, so it never sees standing orders or the work item's goal. See [`standing-context`](#standing-context) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
 | `user-invocable` | bool | `true` | Accepted, with no effect on an agent: no harness's agent file carries it, and Meridian doesn't read it |
-| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name |
+| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name. `[agents.NAME] subagents` in Mars config [changes it](../agents.md#let-an-agent-start-other-agents) |
 | `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
 | `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
 | `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |
@@ -88,6 +89,31 @@ primary-mode profile launched as a spawn. On Claude, a primary-mode spawn gets n
 override from Meridian: its cache lifetime comes from the session's environment or Claude's own
 default, because these roles can wait on children longer than the spawn default. See Claude prompt
 caching in [harnesses.md](../harnesses.md).
+
+### `standing-context`
+
+```yaml
+# agents/reader-sim.md
+standing-context: false
+```
+
+Some agents are only useful if they know nothing but their brief: a reader that must judge a
+draft blind would be spoiled by the work item's goal ("fix chapter 3 so the betrayal feels
+earned"). Every session Meridian launches is told to run `meridian standing` when it starts,
+which prints the project's [standing orders](../work.md#standing-orders) and the work item's goal
+and status. With `standing-context: false`, that line is left out of the agent's launch guidance.
+
+Everything else stays: the work and task directory links, the knowledge base and context paths,
+the chat and spawn IDs, and anything the caller passes on purpose, such as `--goal`, `--from` or
+files named in the brief. A `--from` block still names the source's work item and goal, so leave it
+off a blind spawn.
+
+The harness itself still loads the repository's own `AGENTS.md` or `CLAUDE.md` (and Codex,
+OpenCode and Pi their equivalents); this key can't stop that. Keep a goal you want hidden out of
+those files.
+
+The key is defined by Mars and read by every host that launches the profile, so set it at the
+top level, not under `harness-overrides.meridian-cli`.
 
 ### `models`
 
@@ -327,22 +353,23 @@ override = { append_instructions = "Verify each edit with a targeted test." }
 
 `meridian spawn -a coder -m terra` gets all four, in this order. With `-m opus` it gets the first and the third. An agent's entry or rule named by alias applies only when the run is started by that alias; `[models.terra]` text also applies when it is started by the full model ID.
 
-**Where it can be set.** Five places accept `append_instructions`:
+**Where it can be set.** Six places accept `append_instructions`:
 
 - `[settings]` in your own config (applies to every run, with an agent or without). A package can't set it.
 - `[models.<alias>]` in Mars config or a package alias (applies whenever a run resolves to that alias's current model, whether started by alias or by full model ID).
+- `[package.agents.<name>]` in a package's `mars.toml` (requires Mars `>= 0.55.9`; extends a dependency's agent for everyone who installs the package).
 - `[agents.<name>]` in Mars config (applies to that agent on any model).
 - An entry in an agent's `models` list, in config or a package profile.
 - A `model-policies` rule's `override` (adds text for a model without changing the agent's default model).
 
-**How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher config layer (`~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
+**How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher layer (`[package.agents.<name>]` < `~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
 
 **How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--append-system-prompt` on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
 
 **Resume and model changes.** The launch snapshot stores the resolved pieces:
 
 - `--continue` on the same model replays the stored pieces. Sessions where `append_instructions` were not recorded (older builds, untracked sessions, or rows created by the `agy` plugin) resolve them on the next continue and store the result, using the alias the session was launched with while it still names the same model.
-- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. A continued or forked Codex session keeps the instructions it started with, so Meridian sends it one message with the new block, worded as replacing the earlier one, which stays in history until a compaction. If Codex refuses that message, the run goes on without the new text, its report says so (`meridian spawn wait` and `spawn show` print it; an interactive session prints it when it closes), and the next `--continue` sends it again. On `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them; `/new` conversations in the same `meridian agy` process also receive the launch's text.
+- `--continue -m MODEL` resolves `append_instructions` again with the recorded agent and the new model, and stores the result. A continued or forked Codex session keeps the instructions it started with, so Meridian sends it one message with the new block, worded as replacing the earlier one, which stays in history until a compaction. If Codex refuses that message, the run goes on without the new text, its report says so (`meridian spawn wait` and `spawn show` print it; an interactive session prints it when it closes), and the next `--continue` sends it again. On `agy`, the append-only transcript keeps earlier blocks alongside the new model's block, and the `# Instructions for <model>` heading distinguishes them; `/new` conversations in the same `meridian agy` process also receive the launch's text, and a conversation that runs as another agent doesn't.
 - `--fork`, `--fork-fresh`, `--from` and fallback to a backup model resolve for the model finally chosen.
 - Switching models inside a running harness (`/model`) does not change `append_instructions` mid-session.
 
@@ -711,8 +738,8 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   floor, and accepts completion signals only from the spawn or an ancestor in the same
   project.
 - **Spawn capability.** An explicit `capabilities.spawn` overrides the default. Otherwise,
-  a launch can spawn if its effective [mode](#mode) is primary or its profile has a non-empty
-  `subagents:` list. The list does not restrict which agent the caller selects. Spawning
+  a launch can spawn if its effective [mode](#mode) is primary or its `subagents` list, after
+  your [overlays](#overlays-agentsname), is non-empty. The list does not restrict which agent the caller selects. Spawning
   includes `--continue` and `--fork`. Sessions that cannot spawn can still
   preview a launch (`meridian spawn --dry-run`), send messages, list/read/offer inbox
   messages, cancel themselves or their descendants, and prepare a work path. Taking or releasing an inbox
@@ -762,12 +789,14 @@ override = { effort = "medium", sandbox = "workspace-write" }
 
 **Supported fields.** `model`, `models`, `cross-family` (requires Mars `>= 0.46.0`), `harness`, `effort`, `approval` (`default`, `confirm`,
 `auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
-`network` (`allow`, `deny`, `allowlist`), `tools` and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
+`network` (`allow`, `deny`, `allowlist`), `tools`, `skills` (`[agents.<name>.skills]` with `load` / `available`, `"..."` inheritance, and `{ skill = "x", drop = true }` drops; requires Mars `>= 0.55.9`), `subagents` (the same list form, with `{ subagent = "x", drop = true }`; requires Mars `>= 0.55.12`), and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
 `mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command
 and launch (an unknown `cross-family` category instead warns and is ignored). Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
 `[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval`,
 `network` and `append_instructions`. `timeout` is not supported; it resolves through CLI, environment, profile and
 Meridian config.
+
+**Package agent overlays.** A package can extend a dependency's agent with `[package.agents.<name>]` (`append-instructions` and `[package.agents.<name>.skills]`; requires Mars `>= 0.55.9`) in its own `mars.toml`. Package overlays apply below `~/.mars/config.toml`, so user, project, and local `[agents.<name>]` overlays always have the last word. They can't set `subagents`: whether an agent may start others is your choice ([Change an agent's skills](../agents.md#change-an-agents-skills)).
 
 **Tool rules.** A `[agents.<name>.tools]` table merges into the profile's tool policy. The form
 is a map of tool key to `allow`, `deny` or `ask`; an entry replaces the same key in the profile,

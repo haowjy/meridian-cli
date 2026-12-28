@@ -1,0 +1,220 @@
+//! Answers that list things or say how Meridian is set up. `--json` prints them as they are, so a name here
+//! is one that scripts read.
+
+use super::RemoteScope;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Which spawns to list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnView {
+    /// The latest, whatever their status.
+    Recent,
+    /// Those that may still change by themselves.
+    Active,
+    All,
+}
+
+/// Threads, the latest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadList {
+    /// This one's name.
+    pub machine: String,
+    /// The one project listed. Absent for every project here.
+    pub project_id: Option<String>,
+    pub project_name: Option<String>,
+    #[serde(rename = "spawns")]
+    pub threads: Vec<ThreadSummary>,
+    /// How many there are, when these aren't all.
+    pub total_count: Option<usize>,
+    pub truncated: bool,
+}
+
+/// One thread in a list. Times are UTC, as RFC 3339 has them.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadSummary {
+    pub handle: String,
+    /// `chat` or `spawn`.
+    pub kind: String,
+    /// The handle again, of a spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_id: Option<String>,
+    /// The handle again, of a chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    pub status: String,
+    /// It asks for a permission.
+    pub waiting_permission: bool,
+    pub idle: Option<IdleSummary>,
+    pub harness: Option<String>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub work_id: Option<String>,
+    pub desc: Option<String>,
+    pub parent: Option<String>,
+    pub forked_from: Option<String>,
+    pub project_id: String,
+    /// The project has the same ID on every machine. Never compare one that hasn't across machines.
+    pub project_shared: bool,
+    pub project_name: Option<String>,
+    pub project_root: Option<PathBuf>,
+    pub task_dir: Option<PathBuf>,
+    pub cwd: Option<PathBuf>,
+    /// What a person calls its terminal.
+    pub terminal: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Of its last process, once that has ended.
+    pub duration_secs: Option<f64>,
+    /// Of its last process, so far too.
+    pub elapsed_secs: Option<f64>,
+    /// Absent for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// How long ago another machine said this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_age_seconds: Option<u64>,
+}
+
+/// Since when a thread has had nothing to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct IdleSummary {
+    pub since: String,
+    pub seconds: u64,
+    /// Until when its provider keeps its prompt cache.
+    pub warm_until: String,
+    pub warm: bool,
+    /// Its provider doesn't say that, so it is a guess.
+    pub ttl_estimated: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct WorkList {
+    pub items: Vec<WorkItem>,
+    /// Why there are none, or what couldn't be read.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct WorkItem {
+    pub name: String,
+    pub status: Option<String>,
+    pub goal: Option<String>,
+    pub description: Option<String>,
+    pub created_at: Option<String>,
+    pub archived_at: Option<String>,
+    pub work_dir: PathBuf,
+}
+
+/// The orders that a project's people have for its agents, and the work of whoever asks.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StandingOrders {
+    pub project: Option<String>,
+    pub project_id: Option<String>,
+    pub agent: Option<String>,
+    /// Of an agent that asks: whether it may start spawns.
+    pub may_spawn: Option<bool>,
+    pub spawn_id: Option<String>,
+    pub chat_id: Option<String>,
+    pub standing: Vec<StandingFile>,
+    pub warnings: Vec<String>,
+    pub work: Option<WorkItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StandingFile {
+    /// `project`, or `agent` for the asking agent's own.
+    pub scope: String,
+    pub store: String,
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// What reading the configuration again did, or with `dry_run` would do.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigReloaded {
+    pub generation: u64,
+    pub dry_run: bool,
+    /// Keys by when their change applies: `live`, `next-spawn` or `restart`.
+    pub changed: BTreeMap<String, Vec<String>>,
+    pub warnings: Vec<ConfigNotice>,
+    pub forced: Option<ForcedRebuild>,
+}
+
+/// Which threads `config reload --force` has start by the new configuration next time.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ForcedRebuild {
+    pub warning: String,
+    pub marked: Vec<String>,
+    /// Open chats, which only their person restarts.
+    pub skipped_interactive: Vec<String>,
+    /// Their account is another one now, and a conversation can't move to it.
+    pub incompatible_identity: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigNotice {
+    pub code: String,
+    pub key: String,
+    pub path: Option<PathBuf>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigShown {
+    pub generation: u64,
+    pub project_id: Option<String>,
+    pub project_root: Option<PathBuf>,
+    /// Where Mars has this project's agents and models.
+    pub mars_root: Option<PathBuf>,
+    /// Why the files as they are now aren't in use.
+    pub last_reload_error: Option<String>,
+    pub warnings: Vec<ConfigNotice>,
+    pub settings: Vec<ConfigSetting>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConfigSetting {
+    pub key: String,
+    /// Absent when it isn't set and has no default.
+    pub value: Option<Value>,
+    /// The files it comes from, lowest first.
+    pub source: String,
+    /// When a change of it applies.
+    pub tier: String,
+    /// Which files may set it.
+    pub scope: String,
+    pub merge: String,
+    /// It is set, and only its owner is shown what to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OperationSchemas {
+    /// Meridian's version.
+    pub build: String,
+    pub operations: Vec<OperationSchema>,
+}
+
+/// All a client has to know to ask for one operation.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OperationSchema {
+    pub name: String,
+    /// What `op` is on the wire.
+    pub wire_op: String,
+    /// Absent for one that only Meridian's own programs use.
+    pub cli_command: Option<String>,
+    pub internal: bool,
+    /// What another machine needs to be allowed.
+    pub remote_scope: RemoteScope,
+    pub caller_policy: String,
+    /// Asking again without a request key does nothing more.
+    pub idempotent: bool,
+    pub input: Value,
+    pub output: Value,
+}

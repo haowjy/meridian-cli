@@ -121,17 +121,51 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Create the directory if needed, and refuse one that another user could read or put things in.
-pub fn private_directory(path: &Path) -> io::Result<()> {
+/// Create the directory if needed, and refuse one that another user could read or put things in. `whole` is the
+/// directory of Meridian's that it is in, or itself: what was copied together is repaired together.
+pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)?;
     let found = fs::symlink_metadata(path)?;
     // SAFETY: it only reads this process's user.
     let user = unsafe { libc::geteuid() };
-    if found.is_dir() && found.uid() == user && found.mode() & 0o077 == 0 {
+    let whole = whole.to_string_lossy().replace('\'', r"'\''");
+    let (why, repair) = if !found.is_dir() {
+        let repair = "Move it away: Meridian makes a directory there.".to_owned();
+        ("it is no directory", repair)
+    } else if found.uid() != user {
+        let repair = format!("sudo chown -R {user} '{whole}'");
+        ("it belongs to another user. To make it yours, run:", repair)
+    } else if found.mode() & 0o077 != 0 {
+        let repair = format!("chmod -R go= '{whole}'");
+        let why =
+            "other users have access to it, as after it was copied or restored. To repair it, run:";
+        (why, repair)
+    } else {
         return Ok(());
-    }
-    let problem = format!("{} must be this user's alone (mode 0700)", path.display());
+    };
+    let problem = format!(
+        "{} must be this user's alone (mode 0700), and {why}\n{repair}",
+        path.display()
+    );
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+/// Why agents that the daemon started end when the person logs out, and how to prevent it. `None` when they don't.
+/// `supervised` says that the daemon is the home's service.
+#[cfg(target_os = "linux")]
+pub fn ends_at_logout(_supervised: bool) -> Option<(&'static str, &'static str)> {
+    linux::ends_at_logout()
+}
+
+/// An agent of launchd's is in the session of whoever is logged in at the screen. At its end `loginwindow` kills all
+/// that is in it, also what has a session of its own by then. A daemon that was started over ssh isn't in it, and
+/// nothing says which one this is unless it is the service.
+#[cfg(target_os = "macos")]
+pub fn ends_at_logout(supervised: bool) -> Option<(&'static str, &'static str)> {
+    supervised.then_some((
+        "logging out at this Mac's screen ends Meridian's daemon and every agent it runs",
+        "Lock the screen or switch to another user instead of logging out, while agents run.",
+    ))
 }
 
 /// Make a rename in it last through a power cut.
@@ -141,8 +175,8 @@ pub fn sync_directory(path: &Path) -> io::Result<()> {
 
 /// Of the user this program runs as, whatever its environment says or leaves out.
 pub fn login_name() -> String {
-    // SAFETY: `getpwuid` gives nothing or an entry that is good until the next such call, and only what makes
-    // `machine.json` calls it.
+    // SAFETY: `getpwuid` gives nothing or an entry that is good until the next such call. The daemon calls it on its one
+    // thread, and a command on its own.
     let name = unsafe {
         let entry = libc::getpwuid(libc::geteuid());
         if entry.is_null() {
@@ -153,6 +187,7 @@ pub fn login_name() -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// What the machine calls itself. Empty when it can't say.
 pub fn host_name() -> String {
     let mut name = [0_u8; 256];
     // SAFETY: it writes at most as many bytes as is said.
@@ -271,7 +306,8 @@ fn socket(home: &Path, id: &str) -> io::Result<PathBuf> {
         // SAFETY: it only reads this process's user.
         directory = format!("/tmp/meridian-next-{}", unsafe { libc::geteuid() }).into();
     }
-    private_directory(&directory)?;
+    let is_in_home = directory.starts_with(home);
+    private_directory(&directory, if is_in_home { home } else { &directory })?;
     Ok(directory.join(name))
 }
 

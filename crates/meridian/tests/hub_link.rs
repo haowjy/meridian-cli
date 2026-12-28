@@ -14,7 +14,7 @@ use meridian::machine::Machine;
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -211,12 +211,13 @@ fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
     let hub = Hub::start();
     let (laptop, copy) = (machine("laptop"), Home::new());
     laptop.join(&hub);
-    std::fs::create_dir(copy.file("hub")).unwrap();
+    // Meridian makes the directory that is its user's alone, in each system's way.
+    copy.hub(&["drain"]);
+    copy.hub(&["drain", "--cancel"]);
+    copy.kill_daemon();
     for name in ["machine.json", "config.toml", "hub/device.key"] {
         std::fs::copy(laptop.file(name), copy.file(name)).unwrap();
     }
-    let mode = std::fs::metadata(laptop.file("hub")).unwrap().permissions();
-    std::fs::set_permissions(copy.file("hub"), mode).unwrap();
     // Each drives the other out, until the hub has seen enough.
     let begun = Instant::now();
     loop {
@@ -229,14 +230,122 @@ fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
     }
     copy.output(&["hub", "reconnect"]);
     assert_eq!(problem_codes(&copy.status()), ["duplicate_machine"]);
-    let left = copy.hub(&["leave"]);
-    assert!(left["hub_not_told"].is_string(), "{left}");
-    std::fs::remove_file(copy.file("machine.json")).unwrap();
+    let next = &laptop.status()["problems"][0]["next_step"];
+    let unquarantine = format!("hub unquarantine {}`", laptop.id());
+    assert!(next.as_str().unwrap().contains(&unquarantine), "{next}");
+    // The other way round would show the same: `a_copy_that_leaves_takes_nothing_from_the_original`.
     hub.admin(&["unquarantine", "laptop"]);
-    assert_eq!(laptop.hub(&["reconnect"])["connection"], "connected");
+    let left = copy.hub(&["leave"]);
+    assert_eq!(left["place"], "kept", "{left}");
+    // Nobody asks it to.
+    let begun = Instant::now();
+    laptop.until(&["status"], |it| it["connection"] == "connected");
+    assert!(begun.elapsed() < Duration::from_secs(31), "{begun:?}");
     copy.join(&hub);
     assert_ne!(copy.id(), laptop.id());
     assert_eq!(laptop.status()["connection"], "connected");
+}
+
+/// Whatever a machine did not get into it can't leave, and a key that nobody took in is no trace of it.
+#[test]
+fn a_refused_join_leaves_nothing_to_leave() {
+    let hub = Hub::start();
+    let home = machine("laptop");
+    let url = hub.url();
+    let made_up = Token::generate(hub.id).text();
+    let join = |token: &str, url: &str| {
+        let output = home.output(&[
+            "hub",
+            "join",
+            url,
+            "--token",
+            token,
+            "--no-service",
+            "--json",
+        ]);
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        answer["error"]["code"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(join(&made_up, &url), "token_unknown");
+    assert_eq!(join(&made_up, "ws://127.0.0.1:1"), "unreachable");
+    assert_eq!(join(&made_up, "ws://192.0.2.1:1"), "bad_address");
+    let tls = url.replace("ws://", "wss://");
+    let missing = home.file("missing.pem");
+    let missing = ["--ca-cert", missing.to_str().unwrap()];
+    let args = [
+        &["hub", "join", &tls, "--token", &made_up, "--json"][..],
+        &missing,
+    ]
+    .concat();
+    let said = home::text(&home.output(&args).stdout);
+    assert!(said.contains(r#""code":"bad_ca_cert""#), "{said}");
+    assert!(!home.file("hub/device.key").exists());
+    let status = home.status();
+    assert_eq!(status["fingerprint"], Value::Null, "{status}");
+    assert_eq!(problem_codes(&status), [""; 0]);
+    let left = home.hub(&["leave"]);
+    assert_eq!(
+        (&left["was_joined"], &left["was_unfinished"]),
+        (&json!(false), &json!(false))
+    );
+
+    // Cut off when nobody knows whether the hub took it in.
+    home.join(&hub);
+    let config = home.file("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let status = home.until(&["status"], |it| it["connection"] == "not_joined");
+    assert_eq!(status["fingerprint"], Value::Null, "{status}");
+    assert_eq!(problem_codes(&status), ["join_unfinished"]);
+    let left = home.hub(&["leave"]);
+    assert_eq!(
+        (&left["was_joined"], &left["was_unfinished"]),
+        (&json!(false), &json!(true))
+    );
+}
+
+#[test]
+fn a_token_is_read_from_standard_input() {
+    let hub = Hub::start();
+    let home = machine("laptop");
+    let url = hub.url();
+    let refused = home.hub_refusal(&["join", &url]);
+    assert!(refused.contains("needs a token"), "{refused}");
+    let mut join = home.command(&["hub", "join", &url, "--no-service"]);
+    let join = join.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut join = join.stderr(Stdio::piped()).spawn().unwrap();
+    let line = format!("{}\n", hub.token(&[]).text());
+    join.stdin
+        .take()
+        .unwrap()
+        .write_all(line.as_bytes())
+        .unwrap();
+    let joined = join.wait_with_output().unwrap();
+    assert!(joined.status.success(), "{joined:?}");
+    assert_eq!(home.status()["connection"], "connected");
+}
+
+/// As after a copy, where only the daemon looks at this directory, and a person hears of it from a command.
+#[cfg(unix)]
+#[test]
+fn whoever_asks_learns_why_the_daemon_wont_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = machine("laptop");
+    home.status();
+    home.run(&["daemon", "stop"]);
+    let open = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(home.state(), open).unwrap();
+    let refused = home.hub_refusal(&["status"]);
+    let whole = std::fs::canonicalize(home.root.path()).unwrap();
+    let repair = format!("chmod -R go= '{}'", whole.display());
+    assert!(
+        refused.contains("restored") && refused.contains(&repair),
+        "{refused}"
+    );
+    let done = std::process::Command::new("sh")
+        .args(["-c", &repair])
+        .status();
+    assert!(done.unwrap().success());
+    home.status();
 }
 
 #[test]
@@ -289,6 +398,8 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &old]);
     assert_eq!(laptop.hub(&["leave"])["was_joined"], true);
     assert!(!laptop.file("hub/device.key").exists());
+    // The hub goes on holding this ID for the key that is gone, and would take no other for it.
+    assert!(!laptop.file("machine.json").exists());
     assert_eq!(laptop.status()["trusted"], 1);
     laptop.hub(&["trust", "--remove", "desk"]);
     assert_eq!(laptop.status()["trusted"], 0);
@@ -330,8 +441,22 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
         |args: &[String]| home.refusal(&args.iter().map(String::as_str).collect::<Vec<_>>());
     let ended = run(&spawn("0"));
     home.end(&ended);
-    let running = run(&spawn("4000"));
-    home.wait_until(&running, |it| !it.unfinished_text.is_empty());
+    // In each execution it starts a spawn of its own.
+    let own = json!([
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--prompt",
+        "below"
+    ]);
+    let mut starts_another = spawn("4000");
+    starts_another
+        .extend(["--arg", "--run-meridian", "--arg", &own.to_string()].map(str::to_owned));
+    let running = run(&starts_another);
+    home.wait_until(&running, |it| it.unfinished_text.contains("echo: below"));
+    home.until(&["status"], |it| it["running"] == 1);
 
     let status = home.hub(&["drain", "--retire-at", "2h"]);
     assert_eq!(
@@ -340,10 +465,27 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
     );
     let is_draining = |refused: String| assert!(refused.contains("machine_draining"), "{refused}");
     is_draining(refusal(&spawn("0")));
-    is_draining(home.refusal(&["message", &ended, "again"]));
+    let asked = home.output(&["message", &ended, "again", "--json"]);
+    let answer: Value = serde_json::from_slice(&asked.stdout).unwrap();
+    assert_eq!(answer["error"]["code"], "machine_draining", "{answer}");
     is_draining(home.refusal(&["spawn", "--continue", &ended, "--prompt", "again"]));
     is_draining(home.refusal(&["chat", "--harness", "fake", "--program", AGENT]));
-    home.run(&["message", &running, "one more"]);
+    // Mars isn't asked about an agent that can't be started anyway.
+    is_draining(home.refusal(&["spawn", "--agent", "anyone", "--prompt", "work"]));
+    is_draining(home.refusal(&["chat", "--agent", "anyone"]));
+    // It would start by the new settings next time, but there is none.
+    home.run(&["config", "reload", "--force"]);
+    is_draining(home.refusal(&["message", &ended, "again"]));
+    for looks in [
+        &["live"][..],
+        &["spawn", "list"],
+        &["standing"],
+        &["work", "list"],
+    ] {
+        home.run(looks);
+    }
+    assert_eq!(home.status()["running"], 1, "looking starts nothing");
+    home.run(&["message", &running, "one more", "--may-join", "false"]);
     let row = other.sees(&id, |it| it["admission"] == "draining");
     assert!(row["retire_at"].is_u64(), "{row}");
 
@@ -351,6 +493,7 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
     assert_eq!(home.status()["admission"], "draining");
     let done = home.end(&running);
     assert!(done.report.contains("one more"), "{}", done.report);
+    is_draining(done.report);
     home.until(&["status"], |it| it["admission"] == "drained");
     other.sees(&id, |it| it["admission"] == "drained");
     home.kill_daemon();
@@ -441,7 +584,7 @@ fn peer(identity: Identity, name: &str) -> HubFrame {
             was: Vec::new(),
         },
         online: true,
-        last_seen: None,
+        seen_ago: None,
         status: Status::default(),
     }))
 }
@@ -504,7 +647,7 @@ fn a_lying_hub_changes_no_name_and_no_key() {
     let gone = HubFrame::Tombstone(Tombstone {
         machine_id: desk_id.clone(),
         kind: Kind::Machine,
-        at: 1,
+        ago: 1,
         left: false,
     });
     let (url, token) = lying_hub(vec![gone, HubFrame::PeersEnd]);
@@ -617,48 +760,37 @@ fn an_agent_only_looks() {
         "drain --cancel",
         "reconnect",
     ];
-    let call = |command: &str| {
-        let args: Vec<_> = command.split(' ').collect();
-        let params = json!({"name": "meridian", "arguments": {"args": args}});
-        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string()
+    let hub_args = |command: &str| {
+        let args: Vec<_> = ["hub"].into_iter().chain(command.split(' ')).collect();
+        json!(args).to_string()
     };
-    let mut script = String::new();
-    let mut calls = vec![call("hub status --json")];
-    for command in owners {
-        script += &format!("meridian hub {command} 2>&1; echo \"code $?\"\n");
-        calls.push(call(&format!("hub {command}")));
-    }
-    // The tool ends with its stdin, whatever it is still doing.
-    let calls = calls.join("\n");
-    script += &format!("(echo '{calls}'; sleep 2) | meridian mcp\n");
-    script += "echo LOOKS\nmeridian hub status\nmeridian hub list\n";
-    let handle = home.run(&[
-        "spawn",
-        "--bg",
-        "--harness",
-        "fake",
-        "--program",
-        AGENT,
-        "--prompt",
-        "look",
-        "--arg",
-        "--run",
-        "--arg",
-        &script,
-    ]);
-    let report = home.end(&handle).report;
-    let (refused, looked) = report.split_once("LOOKS").expect(&report);
+    // At its shell, or with its tool.
+    let look = |commands: &[&str]| {
+        let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+        args.extend(["--prompt", "look"]);
+        let commands: Vec<_> = commands.iter().map(|it| hub_args(it)).collect();
+        for way in ["--run-meridian", "--meridian-tool"] {
+            for command in &commands {
+                args.extend(["--arg", way, "--arg", command]);
+            }
+        }
+        home.end(&home.run(&args)).report
+    };
+    let refused = look(&owners);
     assert_eq!(
         refused.matches("only this machine's owner").count(),
         2 * owners.len(),
-        "{report}"
+        "{refused}"
     );
-    assert_eq!(refused.matches("code 1").count(), owners.len(), "{report}");
-    assert!(
-        refused.contains(r#"\"connection\":\"connected\""#),
-        "{report}"
+    let looked = look(&["status", "list", "status --json"]);
+    assert_eq!(
+        looked.matches("Connected to its hub").count(),
+        2,
+        "{looked}"
     );
-    assert!(looked.contains("Connected to"), "{report}");
+    assert!(looked.contains(r#""connection":"connected""#), "{looked}");
+    // An address can hold a password.
+    assert!(!looked.contains(&url), "{looked}");
     let after = home.status();
     assert_eq!(after["connected_since"], status["connected_since"]);
     assert_eq!(

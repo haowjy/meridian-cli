@@ -444,6 +444,7 @@ const KEEPWARM_COMMAND = { command: 'keepwarm', origin: COMPOSER, presentation: 
 const LEAD = 20_000
 const WARN_MS = 10 * 60_000
 const EXPIRY_MARGIN_MS = 60_000
+const COLD_REASON = 'It is too late to send an idle prompt before the cache goes cold.'
 const SUMMARY = { role: 'user', text: 'summary', toolUses: [] } as const
 const COMPACTION = { messages: [SUMMARY] } as never
 
@@ -551,6 +552,11 @@ function keepwarmHost(lead = LEAD, opts: { remind?: boolean; keepwarm?: boolean;
     if (sub === 'claim') {
       const kind = nextKind()
       if (!warned || ended || kind === undefined) return { action: 'skip', reason: 'no-prompt-due' }
+      if (((h as Host & { clockNow?: () => number }).clockNow?.() ?? now) >= coldAt) {
+        ended = true
+        reminderOwed = false
+        return { action: 'end', reason: COLD_REASON }
+      }
       const rawTokens = flag(args, '--context-tokens')
       const tokens = rawTokens !== undefined ? Number(rawTokens) : undefined
       let compactOffered = false
@@ -581,6 +587,7 @@ function keepwarmHost(lead = LEAD, opts: { remind?: boolean; keepwarm?: boolean;
 
 function installWithCore(on: On, h: Host) {
   const clock = install(on, h)
+  ;(h as Host & { clockNow?: () => number }).clockNow = () => clock.now()
   const syncClock = async (ms: number) => {
     const setNow = (h as Host & { setNow?: (t: number) => void }).setNow
     if (setNow !== undefined) setNow(clock.now() + ms)
@@ -681,7 +688,7 @@ test('a user return cancels a ping that waits for the box and the chained ping',
   expect(h.submitted).toEqual([]) // the user came back while the ping waited
 })
 
-test('a ping held by a draft gives up before the cache expires and calls keepwarm end', async ($, on) => {
+test('a ping held by a draft gives up before the cache expires and lets core end the prompts', async ($, on) => {
   const MINUTE = 60_000
   const h = keepwarmHost(50 * MINUTE) // a 1-hour cache: the warning comes 50 minutes after the turn, 10 before expiry
   const clock = installWithCore(on, h)
@@ -694,7 +701,7 @@ test('a ping held by a draft gives up before the cache expires and calls keepwar
   h.box = '' // the user clears the box at minute 70
   await clock.advance(10 * MINUTE)
   expect(h.submitted).toEqual([])
-  expect(calls(h, 'keepwarm').some(args => args[1] === 'end')).toBe(true)
+  expect((await $.command.run({ ...IDLE_COMMAND, args: '' })).text).toContain(COLD_REASON)
 })
 
 test('a warning acted on 90 s late gets no ping once a draft holds the box to the expiry', async ($, on) => {
@@ -966,7 +973,7 @@ test('a cold deadline ends the stretch\'s pings: a later arm does not ping', asy
   await clock.advance(MINUTE)
   expect(h.submitted).toEqual([])
   const status = (await $.command.run({ ...IDLE_COMMAND, args: '' })).text ?? ''
-  expect(status).toContain("prompts are over: the cache would be cold")
+  expect(status).toContain(`prompts are over: ${COLD_REASON}`)
 
   await $.turn.start({ text: 'later', turnId: 't2' })
   await $.turn.complete({ ...MAIN_TURN, turnId: 't2' })

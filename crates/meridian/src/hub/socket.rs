@@ -43,6 +43,8 @@ use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config, client_as
 
 /// How long the other side has to say that it closes too.
 const CLOSE_LIMIT: Duration = Duration::from_secs(2);
+/// How long the other side may take for one frame. It has [`MAX_FRAME`] at most, so whoever needs longer takes nothing.
+const SEND_LIMIT: Duration = Duration::from_secs(60);
 
 trait Duplex: AsyncRead + AsyncWrite + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Unpin> Duplex for T {}
@@ -97,6 +99,10 @@ pub enum Ended {
     BadFrame,
     /// It isn't the hub it should be.
     WrongHub,
+    /// No hub can be where it was looked for, whoever is away or not.
+    WrongAddress(String),
+    /// The certificate that is to be trusted can't be read.
+    WrongCaCert(String),
     Broken(io::Error),
 }
 
@@ -106,7 +112,8 @@ impl Ended {
         match self {
             Self::Closed(closed) => closed.is_lasting(),
             Self::BadFrame | Self::WrongHub => true,
-            Self::Broken(_) => false,
+            // The owner may put it right at any time, on either machine.
+            Self::WrongAddress(_) | Self::WrongCaCert(_) | Self::Broken(_) => false,
         }
     }
 }
@@ -120,6 +127,7 @@ impl std::fmt::Display for Ended {
             Self::Closed(Closed { reason, .. }) => f.write_str(reason),
             Self::BadFrame => f.write_str("what it sent can't be read"),
             Self::WrongHub => f.write_str("this is another hub than the one that was joined"),
+            Self::WrongAddress(why) | Self::WrongCaCert(why) => f.write_str(why),
             Self::Broken(error) => write!(f, "{error}"),
         }
     }
@@ -257,21 +265,30 @@ impl Sender {
     }
 
     /// Send what is put in the outbox, and between that one frame of `data` at a time, which is asked for only
-    /// once it can go. Returns why to close, once that is there.
+    /// once it can go. Returns why to close as soon as that is there, also in the middle of a frame, since the
+    /// other side may have stopped reading.
     pub async fn work(
         &mut self,
         outbox: &Outbox,
         mut data: impl FnMut() -> Option<Data>,
     ) -> Result<Refusal, Ended> {
-        loop {
-            if let Some(refusal) = outbox.closing.get() {
-                return Ok(refusal);
+        let send = async {
+            loop {
+                let first = outbox.first.borrow_mut().pop_front();
+                let Some(message) = first.or_else(|| Some(data()?.0)) else {
+                    outbox.wake.notified().await;
+                    continue;
+                };
+                match timeout(SEND_LIMIT, self.0.send(message)).await {
+                    Ok(sent) => sent?,
+                    Err(_) => return Ok(Refusal::TooSlow),
+                }
             }
-            let first = outbox.first.borrow_mut().pop_front();
-            match first.or_else(|| Some(data()?.0)) {
-                Some(message) => self.0.send(message).await?,
-                None => outbox.wake.notified().await,
-            }
+        };
+        tokio::select! {
+            biased;
+            refusal = outbox.closed() => Ok(refusal),
+            ended = send => ended,
         }
     }
 }
@@ -281,6 +298,7 @@ impl Sender {
 pub struct Outbox {
     first: RefCell<VecDeque<Message>>,
     closing: Cell<Option<Refusal>>,
+    closes: Notify,
     wake: Notify,
 }
 
@@ -301,7 +319,16 @@ impl Outbox {
     pub fn close(&self, refusal: Refusal) {
         let first = self.closing.get().unwrap_or(refusal);
         self.closing.set(Some(first));
-        self.wake.notify_one();
+        self.closes.notify_one();
+    }
+
+    async fn closed(&self) -> Refusal {
+        loop {
+            if let Some(refusal) = self.closing.get() {
+                return refusal;
+            }
+            self.closes.notified().await;
+        }
     }
 
     /// There is new data.
@@ -438,21 +465,20 @@ impl Address {
 }
 
 /// Reads the system's certificates, which can take some milliseconds.
-fn connector(more: Option<&Path>) -> io::Result<TlsConnector> {
+fn connector(more: Option<&Path>) -> Result<TlsConnector, Ended> {
     let mut roots = RootCertStore::empty();
     let system = rustls_native_certs::load_native_certs();
     roots.add_parsable_certificates(system.certs);
     if let Some(path) = more {
-        let problem = |why: String| {
-            error(
-                io::ErrorKind::InvalidData,
-                format!("{}: {why}", path.display()),
-            )
-        };
+        let problem = |why: String| Ended::WrongCaCert(format!("{}: {why}", path.display()));
         let certificates = CertificateDer::pem_file_iter(path);
+        let before = roots.len();
         for it in certificates.map_err(|error| problem(error.to_string()))? {
             let it = it.map_err(|error| problem(error.to_string()))?;
             roots.add(it).map_err(|error| problem(error.to_string()))?;
+        }
+        if roots.len() == before {
+            return Err(problem("there is no certificate in it".to_owned()));
         }
     }
     let config = ClientConfig::builder_with_provider(provider())
@@ -502,6 +528,46 @@ fn explain(problem: io::Error) -> io::Error {
     }
 }
 
+fn why_no_tls(problem: io::Error) -> Ended {
+    let inner = problem.get_ref().and_then(|it| it.downcast_ref());
+    if matches!(inner, Some(rustls::Error::InvalidMessage(_))) {
+        let why = "what answers there has no TLS. A hub without it, on this machine, is at ws://";
+        return Ended::WrongAddress(why.to_owned());
+    }
+    // A hub without TLS does this, and so does a tunnel whose other end is away.
+    if problem.kind() == io::ErrorKind::UnexpectedEof {
+        let why = "what answers there ended the connection before there was TLS. If it goes on doing so, it may be a hub \
+                   without TLS, which is at ws://";
+        return Ended::Broken(error(problem.kind(), why));
+    }
+    Ended::Broken(explain(problem))
+}
+
+fn why_no_websocket(problem: tungstenite::Error) -> Ended {
+    match problem {
+        tungstenite::Error::Http(answer) => {
+            let status = answer.status();
+            match status.is_server_error() {
+                // Of a proxy whose hub is away.
+                true => Ended::Broken(io::Error::other(format!("it answers HTTP {status}"))),
+                false => Ended::WrongAddress(format!(
+                    "what answers there isn't a Meridian hub (HTTP {status})"
+                )),
+            }
+        }
+        tungstenite::Error::Protocol(ProtocolError::HandshakeIncomplete) => {
+            Ended::Broken(io::ErrorKind::ConnectionReset.into())
+        }
+        tungstenite::Error::Protocol(_)
+        | tungstenite::Error::HttpFormat(_)
+        | tungstenite::Error::Utf8 => {
+            let why = "what answers there doesn't speak HTTP. If the hub has TLS, it is at wss://";
+            Ended::WrongAddress(why.to_owned())
+        }
+        other => other.into(),
+    }
+}
+
 /// The machine's end. `certificates` are trusted besides the system's. The caller limits how long it may take.
 pub async fn connect(address: &Address, certificates: Option<&Path>) -> Result<Socket, Ended> {
     let Address {
@@ -518,7 +584,7 @@ pub async fn connect(address: &Address, certificates: Option<&Path>) -> Result<S
         let own: Vec<_> = found.filter(|it| it.ip().is_loopback()).collect();
         if own.is_empty() {
             let why = format!("{host} is another machine, so its hub needs wss://");
-            return Err(error(io::ErrorKind::InvalidInput, why).into());
+            return Err(Ended::WrongAddress(why));
         }
         TcpStream::connect(&own[..]).await?
     };
@@ -528,12 +594,37 @@ pub async fn connect(address: &Address, certificates: Option<&Path>) -> Result<S
         let connector = tokio::task::spawn_blocking(move || connector(certificates.as_deref()));
         let connector = connector.await.map_err(io::Error::other)??;
         let name = ServerName::try_from(bare.to_owned()).map_err(io::Error::other)?;
-        Box::new(connector.connect(name, stream).await.map_err(explain)?)
+        let secured = connector.connect(name, stream).await;
+        Box::new(secured.map_err(why_no_tls)?)
     } else {
         Box::new(stream)
     };
     let scheme = if *secure { "wss" } else { "ws" };
     let url = format!("{scheme}://{host}:{port}{path}{PATH}");
-    let (stream, _) = client_async_with_config(url, stream, Some(config())).await?;
+    let upgraded = client_async_with_config(url, stream, Some(config())).await;
+    let (stream, _) = upgraded.map_err(why_no_websocket)?;
     Ok(Socket::new(stream, heard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Tokio's clock is stopped, and goes on by itself while nothing but time is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn whoever_takes_nothing_is_given_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("ws://{}", listener.local_addr().unwrap());
+        let address = Address::parse(&address).unwrap();
+        let hub = async { accept(listener.accept().await.unwrap().0, None).await };
+        let (hub, machine) = tokio::join!(hub, connect(&address, None));
+        let (mut hub, _reads_nothing) = (hub.unwrap(), machine.unwrap());
+        let begun = tokio::time::Instant::now();
+        let text = "a".repeat(MAX_FRAME / 2);
+        let outbox = Outbox::default();
+        let ended = hub.sender.work(&outbox, || Some(data(&text))).await;
+        assert_eq!(ended.unwrap(), Refusal::TooSlow);
+        assert!(begun.elapsed() >= SEND_LIMIT);
+    }
 }

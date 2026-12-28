@@ -6,6 +6,42 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.8] - 2026-12-28
+
+### Added
+- Choose which agents an installed agent is offered, and so whether it may start any when it runs as a spawn, with `[agents.NAME] subagents = [...]` in Mars config. An empty list takes the permission away. `--continue` keeps the list a session started with. See [Let an agent start other agents](https://github.com/haowjy/meridian-cli/blob/main/docs/agents.md#let-an-agent-start-other-agents).
+
+### Changed
+- Meridian requires Mars 0.55.12, installed with it.
+
+### Fixed
+- An `agy` session whose agent can't be found or read can no longer start agents. Before, it could, even if the agent's profile forbade it.
+- An `agy` conversation keeps the agent it started with, whichever process reopens it. Reopening it from another agent's session could give it that agent's permission to start agents, or take its own away.
+- An `agy` conversation whose stored launch settings are missing or damaged keeps its agent. It used to reopen with no agent and could start others.
+- `--continue` of a session with no stored launch settings keeps its agent and uses the agent's current profile.
+- `meridian spawn subagents` keeps showing the list a session started with when the config changes later.
+
+## [0.44.7] - 2026-12-28
+
+### Added
+- Agent profiles take a top-level `standing-context` key (boolean, default `true`). With
+  `standing-context: false`, a launch no longer tells the agent to run `meridian standing`, so a
+  blind agent such as a reader simulator never sees the project's standing orders or the work
+  item's goal. Paths, chat lines and a `--goal` you pass still reach it.
+
+## [0.44.6] - 2026-12-27
+
+### Added
+- `[idle] min_warm_tokens` (default 100,000; also per harness and by environment variable): Meridian no longer keeps the cache warm for a session with a smaller context. `meridian message` reaches it without `--wake` after its cache expires, whether it is idle or a finished spawn, and it gets no keepwarm pings or state reminder. Cancelled spawns and `wake = "never"` still hold. `0` restores the old behavior. If you set `compact_min_tokens` below 100,000, set `min_warm_tokens` as low, or sessions between the two get no reminder and so no offer to compact. See [Small sessions may go cold](https://github.com/haowjy/meridian-cli/blob/main/docs/notifications.md#small-sessions-may-go-cold).
+
+### Changed
+- When `meridian message` holds a message because the session's prompt cache has expired, the error gives the session's context size and the `min_warm_tokens` setting, or says the size is unknown.
+
+## [0.44.5] - 2026-12-27
+
+### Fixed
+- `agy` primary sessions no longer lose the tail of child-result deliveries or peer messages larger than 48 KiB: `PreInvocation` hook injections split into UTF-8-safe steps of at most 40 KiB, the `spawn ack` instruction (telling the model to acknowledge delivered child results via `mcp_meridian_meridian`) rides in its own step, and queued messages are confirmed by tail markers so a truncated step is never marked delivered.
+
 ## [0.44.4] - 2026-12-27
 
 ### Changed

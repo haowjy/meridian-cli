@@ -1,5 +1,6 @@
 //! A Meridian home for one test, and commands run in it as a person at a shell runs them.
 
+use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
@@ -65,9 +66,9 @@ impl Home {
 
     pub fn run(&self, args: &[&str]) -> String {
         let output = self.output(args);
-        let problem = text(&output.stderr);
-        assert!(output.status.success(), "{args:?}: {problem}");
-        text(&output.stdout)
+        let (answer, problem) = (text(&output.stdout), text(&output.stderr));
+        assert!(output.status.success(), "{args:?}: {problem}{answer}");
+        answer
     }
 
     pub fn refusal(&self, args: &[&str]) -> String {
@@ -101,8 +102,14 @@ impl Home {
         self.root.path().join("state")
     }
 
+    /// Of the directory where commands run.
+    pub fn project(&self) -> PathBuf {
+        let id = resolve_project_identity(self.work.path(), None).id;
+        self.state().join("projects").join(id)
+    }
+
     pub fn threads(&self) -> PathBuf {
-        self.state().join("projects/default/threads")
+        self.project().join("threads")
     }
 
     #[allow(dead_code, reason = "not every test reads one")]
@@ -184,9 +191,9 @@ pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
 pub fn kill(pid: u32) {
     let pid = pid.to_string();
     let killed = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).status()
+        Command::new("taskkill").args(["/F", "/PID", &pid]).output()
     } else {
-        Command::new("kill").args(["-9", &pid]).status()
+        Command::new("kill").args(["-9", &pid]).output()
     };
-    assert!(killed.unwrap().success());
+    assert!(killed.unwrap().status.success(), "{pid} is gone already");
 }

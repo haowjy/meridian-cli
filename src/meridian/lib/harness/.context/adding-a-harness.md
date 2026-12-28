@@ -42,7 +42,7 @@ modules in `_run_bootstrap()` and register the adapter in
 `HarnessRegistry.with_defaults()`. Beyond those, a harness declares what it can do
 and the rest of the code asks the adapter or the registry:
 `contract.bootstrap_mode` marks a managed primary, `contract.workspace_roots` says how
-it takes workspace roots, and `read_last_model()` and `native_session_evidence()`
+it takes workspace roots, and `read_last_model()`, `read_context_tokens()` and `native_session_evidence()`
 read its native session files. CLI help and shortcuts derive from `HarnessId`.
 
 Two places outside `lib/harness/` still name harnesses, and a new harness edits

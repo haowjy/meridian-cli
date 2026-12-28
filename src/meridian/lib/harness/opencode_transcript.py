@@ -11,6 +11,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal, Protocol, cast
 
+from meridian.lib.harness.common import summed_tokens
 from meridian.lib.harness.opencode_storage import resolve_opencode_home_dir
 from meridian.lib.harness.transcript_frame import TranscriptValidation
 from meridian.lib.utils.json_shapes import json_object, loads_json_object
@@ -660,6 +661,29 @@ def read_last_model(
     return _model_ref(raw_model)
 
 
+def read_context_tokens(session_id: str, db_path: Path) -> int | None:
+    """What the newest V2 response read. None after a compaction, whose row counts only the
+    old context, and for a V1 database."""
+
+    with closing(connect_readonly(db_path)) as connection:
+        if db_schema(connection) != "sqlite_v2":
+            return None
+        for kind, raw_data in connection.execute(
+            "SELECT type, data FROM session_message "
+            "WHERE session_id=? AND type IN ('assistant', 'compaction') ORDER BY seq DESC",
+            (session_id,),
+        ):
+            if kind == "compaction":
+                return None
+            message = loads_json_object(str(raw_data)) or {}
+            usage = json_object(message.get("tokens")) or {}
+            cache = json_object(usage.get("cache")) or {}
+            tokens = summed_tokens({**cache, "input": usage.get("input")}, "input", "read", "write")
+            if tokens is not None:
+                return tokens
+    return None
+
+
 def interpret_opencode_record(
     event: dict[str, object],
     *,
@@ -851,6 +875,7 @@ __all__ = [
     "opencode_db_any_session_exists",
     "opencode_db_session_exists",
     "opencode_db_v2_session_exists",
+    "read_context_tokens",
     "read_last_model",
     "resolve_opencode_db_path",
     "v2_message_event",

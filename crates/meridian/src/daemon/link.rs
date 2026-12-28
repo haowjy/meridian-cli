@@ -3,12 +3,14 @@
 //! local, and nothing the hub says counts as true.
 
 use super::Daemon;
-use super::hub_files::HubFiles;
+use super::hub_files::{Device, HubFiles};
 use super::hub_problems::{explain, key_unreadable, problem, told};
 use super::peers::{Known, KnownMachine};
 use crate::config::schema::HubConfig;
 use crate::hub::dial::{self, Welcomed};
-use crate::hub::frame::{Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Status};
+use crate::hub::frame::{
+    Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Place, Status, from_now, until,
+};
 use crate::hub::keys::HubId;
 use crate::hub::retry::{Now, Retry, Step};
 use crate::hub::socket::{Address, Ended, Outbox, Socket};
@@ -46,7 +48,7 @@ impl HubAddress {
             let hub_id = hub_id
                 .ok_or("hub.url is set, but hub.hub_id isn't, which says which hub is meant")?;
             let hub_id = HubId::parse(hub_id).ok_or("hub.hub_id isn't a hub's ID")?;
-            let is_said = own_status(config, Admission::Accepting, None).is_valid();
+            let is_said = own_status(config, Admission::Accepting).is_valid();
             is_said
                 .then_some(())
                 .ok_or("hub.tags are too long, or have a control character in them")?;
@@ -61,10 +63,21 @@ impl HubAddress {
     }
 }
 
-fn own_status(config: &HubConfig, admission: Admission, retire_at: Option<u64>) -> Status {
+/// What is told of this machine, and when it goes away.
+type Said = (Status, Option<u64>);
+
+/// As it is sent now.
+fn told_now((status, retire_at): &Said) -> Status {
+    Status {
+        retires_in: retire_at.map(|at| until(at, unix())),
+        ..status.clone()
+    }
+}
+
+fn own_status(config: &HubConfig, admission: Admission) -> Status {
     Status {
         admission,
-        retire_at,
+        retires_in: None,
         capabilities: Capabilities {
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
@@ -144,9 +157,9 @@ struct Failure {
 }
 
 impl Failure {
-    fn of(hub: &HubAddress, ended: &Ended) -> Self {
+    fn of(hub: &HubAddress, machine_id: &str, ended: &Ended) -> Self {
         Self {
-            problem: explain(&hub.url, ended),
+            problem: explain(&hub.url, machine_id, ended),
             lasting: ended.is_lasting(),
         }
     }
@@ -244,7 +257,7 @@ impl Link {
     fn failed(&self, failure: Failure, next_try: Duration) {
         let mut view = self.view.borrow_mut();
         view.phase = Phase::Waiting {
-            next_try: unix() + next_try.as_secs(),
+            next_try: unix() + next_try.as_secs_f64().ceil() as u64,
         };
         view.problem = Some(failure.problem);
     }
@@ -332,9 +345,15 @@ impl Daemon {
         open.count()
     }
 
-    fn own_status(&self) -> Option<Status> {
+    fn own_status(&self) -> Option<Said> {
         let (admission, retire_at) = self.admission();
-        Some(own_status(&self.hub_config()?, admission, retire_at))
+        Some((own_status(&self.hub_config()?, admission), retire_at))
+    }
+
+    /// For what is said to its owner. Empty before it has an identity.
+    pub fn own_id(&self) -> String {
+        let machine = Machine::read(&self.home).ok().flatten();
+        machine.map_or(String::new(), |it| it.id)
     }
 
     /// Until it is stopped.
@@ -361,7 +380,7 @@ impl Daemon {
                 Ok((welcomed, said)) => {
                     retry.connected(Now::get());
                     let ended = self.stay(&mut retry, welcomed, said).await;
-                    ended.map(|ended| Failure::of(&hub, &ended))
+                    ended.map(|ended| Failure::of(&hub, &self.own_id(), &ended))
                 }
             };
             if let Some(failure) = failure {
@@ -374,27 +393,18 @@ impl Daemon {
     }
 
     /// Reach the hub and come in. The files are read each time, since they may have been repaired.
-    async fn dial(&self, hub: &HubAddress) -> Result<(Welcomed, Status), Failure> {
-        let device = self
-            .hub_files()
-            .device()
-            .map_err(|error| Failure::own(key_unreadable(&error)))?;
-        let device = device.ok_or_else(|| {
-            Failure::own(problem(
-                "no_key",
-                "[hub] names a hub, but this machine has no key for it".to_owned(),
-                "Join it with a token, or run `meridian-next hub leave` to forget the hub.",
-            ))
-        })?;
+    async fn dial(&self, hub: &HubAddress) -> Result<(Welcomed, Said), Failure> {
+        let device = self.device().map_err(Failure::own)?;
         let id = device.identity.machine_id;
         let names = own_names(&self.home, &id);
         let names = names.map_err(|error| Failure::own(told("not_ready", &error)))?;
-        let ended = |ended: Ended| Failure::of(hub, &ended);
+        let own_id = id.clone();
+        let ended = |ended: Ended| Failure::of(hub, &own_id, &ended);
         let greeted = dial::greet(&hub.address, hub.ca_cert.as_deref(), hub.hub_id);
         let greeted = greeted.await.map_err(ended)?;
-        let status = self.own_status().unwrap_or_default();
+        let said = self.own_status().unwrap_or_default();
         let instance = self.link.instance_id.clone();
-        let welcomed = greeted.hello(device.key, id, instance, names, status.clone());
+        let welcomed = greeted.hello(device.key, id, instance, names, told_now(&said));
         let welcomed = welcomed.await.map_err(ended)?;
         let Named {
             name,
@@ -407,21 +417,36 @@ impl Daemon {
         {
             return Err(ended(Ended::BadFrame));
         }
-        Ok((welcomed, status))
+        Ok((welcomed, said))
     }
 
-    /// Have the hub forget this machine's key. Any connection there was is superseded by the one this takes.
-    pub async fn tell_leaving(&self, hub: &HubAddress) -> Result<(), HubProblem> {
+    fn device(&self) -> Result<Device, HubProblem> {
+        let device = self.hub_files().device();
+        device
+            .map_err(|error| key_unreadable(&error))?
+            .ok_or_else(|| {
+                problem(
+                    "no_key",
+                    "[hub] names a hub, but this machine has no key for it".to_owned(),
+                    "Join it with a token, or run `meridian-next hub leave` to forget the hub.",
+                )
+            })
+    }
+
+    /// Have the hub forget this machine's key, unless another home may have it too. That one's connection goes on.
+    pub async fn tell_leaving(&self, hub: &HubAddress) -> Result<Place, HubProblem> {
+        let Device { key, identity } = self.device()?;
+        let id = identity.machine_id;
         let told = async {
-            let (welcomed, _) = self.dial(hub).await?;
-            let left = welcomed.leave().await;
-            left.map_err(|ended| Failure::of(hub, &ended))
+            let greeted = dial::greet(&hub.address, hub.ca_cert.as_deref(), hub.hub_id).await?;
+            let instance = self.link.instance_id.clone();
+            greeted.leave(key, id.clone(), instance).await
         };
-        told.await.map_err(|failure| failure.problem)
+        told.await.map_err(|ended| explain(&hub.url, &id, &ended))
     }
 
     /// While the connection lasts. `None` when it was given up here, for another one at once.
-    async fn stay(&self, retry: &mut Retry, welcomed: Welcomed, mut said: Status) -> Option<Ended> {
+    async fn stay(&self, retry: &mut Retry, welcomed: Welcomed, mut said: Said) -> Option<Ended> {
         let link = &self.link;
         let Welcomed { socket, named } = welcomed;
         let Socket {
@@ -440,10 +465,10 @@ impl Daemon {
                 return None;
             }
             if std::mem::take(&mut look)
-                && let Some(status) = self.own_status().filter(|it| *it != said)
+                && let Some(new) = self.own_status().filter(|it| *it != said)
             {
-                outbox.say(&MachineFrame::Status(status.clone()));
-                said = status;
+                outbox.say(&MachineFrame::Status(told_now(&new)));
+                said = new;
             }
             let limit = match retry.step(Now::get(), receiver.heard()) {
                 Step::Ping => {
@@ -498,9 +523,9 @@ impl Daemon {
                         kind,
                         fingerprint,
                         online: peer.online,
-                        last_seen: peer.last_seen,
+                        last_seen: peer.seen_ago.map(|it| unix().saturating_sub(it)),
                         admission: peer.status.admission,
-                        retire_at: peer.status.retire_at,
+                        retire_at: peer.status.retires_in.map(|it| from_now(it, unix())),
                         os: capabilities.os,
                         arch: capabilities.arch,
                         tags: capabilities.tags,
@@ -509,7 +534,7 @@ impl Daemon {
                 (id, known)
             }
             HubFrame::Tombstone(it) if is_machine_id(&it.machine_id) => {
-                let (at, left) = (it.at, it.left);
+                let (at, left) = (unix().saturating_sub(it.ago), it.left);
                 (it.machine_id, Known::Gone { at, left })
             }
             HubFrame::PeersEnd => {
