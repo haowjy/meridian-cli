@@ -693,16 +693,9 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
             )
             if config.session_id_observer is not None:
                 config.session_id_observer(self._session_id)
-            # The V1 ``opencode attach`` subcommand has no ``--prompt`` flag.
-            # Prime managed V1 sessions through the same native message API as
-            # headless launches; V2's bare TUI owns its supported --prompt arg.
-            endpoint = self.observer_endpoint
-            attach_owns_prompt = (
-                self._primary_observer_mode
-                and endpoint is not None
-                and endpoint.attach_style == "server"
-            )
-            if not attach_owns_prompt:
+            # A primary's prompt goes this way too: OpenCode's TUI submits its own
+            # ``--prompt`` with its default agent and model, not the session's.
+            if config.prompt.strip():
                 await self._subscribe_before_prompt()
                 await self._post_session_message(
                     config.prompt,

@@ -275,12 +275,24 @@ or `"v2"`, or the `MERIDIAN_HARNESS_OPENCODE_VERSION` variable
 ([reference/configuration.md](reference/configuration.md)).
 
 Like Codex, a managed OpenCode primary attaches its TUI directly to your terminal (see
-Codex's terminal notes above, including `reset`). Differences from Codex:
+Codex's terminal notes above, including `reset`). To start it on a task, pass the first prompt:
+
+```bash
+meridian opencode -a reviewer -p "Review the last commit"
+meridian opencode -a reviewer --prompt-file task.md
+```
+
+Meridian sends the prompt to the session before the TUI opens, so it runs as your agent on your
+model, and the TUI opens on the answer as it streams. What you type next stays on that agent
+until you switch in the TUI. Differences from Codex:
 
 - **Attach failure falls back.** If the managed attach fails, Meridian logs a warning, removes
   its sidecar processes and starts a black-box OpenCode TUI. Your provider and model choice still
   apply, and Meridian's prompt rides a default agent in the launch config. Without the managed
-  attach, there is no message route: `meridian message` returns the no-route error.
+  attach, there is no message route: `meridian message` returns the no-route error. On 2.x, a
+  first prompt (`-p`, `--prompt-file`) in this TUI runs as OpenCode's Build agent, without your
+  agent's prompt or permission rules, and so do later turns. If the TUI's footer says `Build`,
+  quit and launch again, or switch agents in the TUI.
 - **Native config is untouched.** Meridian passes the model, prompt, permissions and workspace
   grants through the launch config. It rejects invalid inherited OpenCode JSON instead of
   silently dropping it.

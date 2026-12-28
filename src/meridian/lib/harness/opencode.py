@@ -280,10 +280,15 @@ def project_opencode_primary_preview(
         attach_command=attach_command,
         steps=(
             *steps,
+            *(
+                ("Send the first prompt to the session, then attach the TUI.",)
+                if spec.prompt.strip()
+                else ()
+            ),
             "Preserve inherited configuration; the bound config selects Meridian's policy agent.",
             "Launch, inspections and bootstrap share one startup deadline.",
             "Native configuration and actual message model are unavailable in dry-run.",
-            "Fail on rejected configuration; no black-box fallback.",
+            "If the managed attach fails, start OpenCode's own TUI without it.",
         ),
         model=spec.model if not continuing else None,
     )
