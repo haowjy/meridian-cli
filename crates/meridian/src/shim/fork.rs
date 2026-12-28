@@ -3,9 +3,8 @@
 
 use super::{Complaint, planned_environment, read_lines, request, session_mode};
 use crate::wire::ShimLaunch;
-use meridian_engine::adapter::{
-    AdapterStep, CliAdapter, Connection, LaunchPlan, Readiness, adapter, plan_launch,
-};
+use meridian_engine::adapter::{Connection, LaunchPlan, Readiness, plan_launch};
+use meridian_engine::core::{Engine, EngineStep};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{AttemptSpec, CliStdio, DEFAULT_GRACE, LaunchMode, RunningCli, start_cli};
 use std::fs::File;
@@ -44,7 +43,7 @@ impl Forking {
         let (run, input, lines) = start(launch, plan)?;
         let stop = Arc::new(AtomicBool::new(false));
         let maker = Maker {
-            adapter: adapter(&request),
+            engine: Engine::new(&request, None),
             input,
             lines,
             stop: stop.clone(),
@@ -78,6 +77,7 @@ fn start(
         cwd: Some(launch.cwd.clone()),
         env,
         mode: LaunchMode::Contained,
+        mount_points: plan.mount_points,
         stdin_piped: true,
         stdout_piped: true,
         stderr_piped: true,
@@ -128,7 +128,7 @@ impl Run {
 }
 
 struct Maker {
-    adapter: Box<dyn CliAdapter>,
+    engine: Engine,
     input: Sender<String>,
     lines: Receiver<Option<String>>,
     stop: Arc<AtomicBool>,
@@ -138,32 +138,31 @@ impl Maker {
     /// The new session's ID, or `None` where the CLI ended without one.
     fn make(mut self) -> Result<Option<String>, String> {
         let begun = Instant::now();
-        // Which has it open the conversation, though none is ever sent.
-        let mut step = self.adapter.on_message_waiting("");
+        let mut step = self.engine.open_conversation();
         loop {
             if let Some(native_id) = self.carry_out(step)? {
                 return Ok(Some(native_id));
             }
             // After each line too: its time runs out however much it prints.
-            let tick = self.adapter.on_tick(begun.elapsed().as_millis() as u64);
+            let tick = self.engine.tick(begun.elapsed().as_millis() as u64);
             self.carry_out(tick)?;
             if self.stop.load(Ordering::Relaxed) {
                 return Err("it was stopped".to_owned());
             }
             step = match self.lines.recv_timeout(LOOK) {
-                Ok(Some(line)) => self.adapter.on_stdout_line(&line),
-                Err(RecvTimeoutError::Timeout) => AdapterStep::default(),
+                Ok(Some(line)) => self.engine.stdout_line(&line),
+                Err(RecvTimeoutError::Timeout) => EngineStep::default(),
                 Ok(None) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
             };
         }
     }
 
     /// The new session's ID, once it is there.
-    fn carry_out(&self, step: AdapterStep) -> Result<Option<String>, String> {
+    fn carry_out(&self, step: EngineStep) -> Result<Option<String>, String> {
         for line in step.lines_to_write {
             let _ = self.input.send(line);
         }
-        if let Readiness::Never(why) = self.adapter.readiness() {
+        if let Readiness::Never(why) = self.engine.readiness() {
             return Err(why);
         }
         Ok(step.events.into_iter().find_map(|event| match event {

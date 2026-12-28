@@ -15,6 +15,8 @@ test = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Codex keeps in it whether the user trusts a project.
+toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

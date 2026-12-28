@@ -1,11 +1,14 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
+mod sandbox;
+
 use crate::contract::{
     AcpProgram, AdapterStep, CliAdapter, Harness, HarnessCapabilities, HarnessKind, LaunchError,
     LaunchPlan, LaunchRequest, Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled,
     failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::Approvals;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -63,12 +66,14 @@ impl Harness for Agy {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
+        let policy = request.sandbox.as_ref();
+        plan.enforcement = policy.map(|policy| sandbox::report(request, policy));
         plan.env.push(runner_marker());
         Ok(plan)
     }
 
     /// Only its ACP server can fork, and calls no model for it.
-    fn stand_in(&self, request: &LaunchRequest) -> Option<LaunchRequest> {
+    fn fork_launch(&self, request: &LaunchRequest) -> Option<LaunchRequest> {
         if !matches!(request.mode, SessionMode::Fork(_)) {
             return None;
         }
@@ -81,7 +86,11 @@ impl Harness for Agy {
         });
         server.extra_env.push(runner_marker());
         // They are for the process that resumes the fork.
-        (server.model, server.effort, server.lockdown) = (None, None, false);
+        (server.model, server.effort) = (None, None);
+        if let Some(policy) = &mut server.sandbox {
+            // Nobody is there to be asked while a fork is made.
+            policy.approvals = Approvals::Deny;
+        }
         Some(server)
     }
 
@@ -108,7 +117,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         --disable-slash-commands";
     args.extend(fixed.split_whitespace().map(OsString::from));
     let mut flag = |name: &str, value: &str| args.extend([name.into(), value.into()]);
-    // A fork's launch is its stand-in's.
+    // A fork is made by `fork_launch`'s process, which gets none of these.
     if let SessionMode::Resume(id) = &request.mode {
         flag("--conversation", id);
     }
@@ -118,9 +127,12 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(effort) = &request.effort {
         flag("--effort", effort);
     }
-    if request.lockdown {
-        // Of its modes, only this one holds against the user's own allow rules. It denies without asking.
-        flag("--settings", r#"{"toolPermission":"strict"}"#);
+    if let Some(policy) = &request.sandbox {
+        let settings = sandbox::settings(request, policy);
+        flag("--settings", &settings.to_string());
+        if policy.approvals == Approvals::Deny {
+            args.push("--sandbox".into());
+        }
     }
     args
 }

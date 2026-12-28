@@ -22,14 +22,37 @@ person's TUI needs, which a CLI without one leaves alone.
 `http::run`, which turns each line into a request and back. The adapter still only reads and writes lines
 (`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
+**To end a CLI that runs, the host gives `Input::Close` and goes on until a step says `close_stdin`.** The adapter may have a
+last thing to do (`on_close`): Codex's stops a turn that runs and hands its thread back, for at most 12 seconds. The engine gives
+that up by the clock, so ticks have to come meanwhile. **Of a CLI that
+ended by itself the host says `Input::Ended`** before it ends what is left, or the engine goes on sending to it.
+
+**What a launch may touch is `LaunchRequest::sandbox`** (`sandbox.rs`), and each CLI's module turns it into its settings and an
+`EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`). **When you change a setting, change
+what the report says of it**: nothing but the live test notices a report that says too much. The host gives the facts that the
+report depends on: the CLI's version, and what `setup::read_user_setup` finds in the user's files, for which it needs the
+environment that the CLI will get. The host decides by the report before the launch, and an adapter checks the rest
+(`checked_later`) before it opens a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
+itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a CLI that it starts only with `Engine::new`, which takes
+the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
+on that system and from that version on; for anything else say why not, to a person. What holds, what the words mean (ledger,
+stand-in, litter, reopened) and why the settings are as they are:
+[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). A person's TUI takes no policy yet.
+
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
 
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
-it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+it) and `pure_files` (no I/O). If it reads settings from a file in the project, `empty_project_file` names that file and a content
+that sets nothing. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
+
+**A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the
+report with `LaunchRequest::report_from`, which takes the version that the live test ran (`SHOWN`). `read_setup` says what the
+user's files open again. On Linux `MountPoints` in the plan says which protected files have to be held, and what the CLI
+leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
 
 - **An adapter never sees a `\\?\` directory of Windows that works without it.** `adapter.rs` and `start_cli` take it off
   with `resolve::plain_path`, for every host. Give a directory that enters elsewhere to that function too: Pi can't
@@ -40,8 +63,10 @@ it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its 
   resume, or go on in the
   one to fork. If it returns a reason, fail with that and take nothing more from the process.
 - **Every CLI can fork, one of them in two runs** (`HarnessCapabilities::forks_apart`): `agy` forks only as an ACP
-  server. `Harness::stand_in` gives the launch to plan for that server. The server calls no model, and the session that it
+  server. `Harness::fork_launch` gives the launch to plan for that server. The server calls no model, and the session that it
   binds is the fork. The host then ends the server, and starts the CLI itself to resume that session (`shim/fork.rs` in `crates/meridian`).
+  `LaunchPlan::enforcement` of such a fork is the report of the CLI that goes on with it, since every turn runs there. So a host gives
+  the same policy to both launches, and hands its engine over with `Engine::go_on_with`, which takes the second request.
 - **A fork keeps all that goes into its prompt's beginning**, or the provider's cache misses. `Harness::forks_cold`
   says for which CLIs and models it misses whatever the host does.
 - **A CLI with no setting for a system prompt** puts it ahead of the first message with `Preamble`.
@@ -71,7 +96,7 @@ it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its 
   execution's end: Claude starts the message as its next execution, and Codex may refuse it only after
   `turn/completed`. After a refusal the core sends it again.
 - **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
-  exception is a conversation shared with a person's TUI (`tui::attach_to_tui`): there the first answer wins, so one
+  exception is a conversation shared with a person's TUI (`Engine::attached`): there the first answer wins, so one
   that isn't ours is left to the TUI.
 - **What a CLI doesn't say proves nothing.** A message was refused, taken, or nobody knows. Only an error that is known to
   mean that nothing was taken is a refusal, after which the core sends it again. After any other it stays sent until
@@ -118,7 +143,7 @@ without which nothing fails is needless, or the simulation doesn't do what it is
 
 ## Beside a person's TUI
 
-`tui::attach_to_tui` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
+`Engine::attached` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
 connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
 settings and executions are the person's. An execution goes through the same functions as in a process of our own, so
 the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Reply::Lost`,
@@ -150,6 +175,11 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
   on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and a cleanup only while there is something left to kill.
+- **A stand-in is there until the last CLI that needs it is gone** (`platform/mount_points.rs`). It is an empty file or directory that
+  the engine lays where a protected one is missing, since on Linux a sandbox can't protect a path with nothing there. What is
+  laid and who needs it is in one file, the ledger, which no agent can reach. An entry is written before the disk changes and
+  removed after. Keep nothing of that in the repositories, and follow no link there: agents write in them.
+  [Why there are any](.context/clis.md#protected-files-that-arent-there).
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - **On Linux a process whose first thread has exited reads as a zombie** while its other threads
   run. It is dead only when no other thread is left.
@@ -160,4 +190,5 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
 
 `tests/gate.rs` is the gate, run on all three systems by `rust.yml`. Its processes are
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The
-`MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only.
+`MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only. So does
+`MERIDIAN_ENGINE_KILL_AT_STEP`, with which `tests/stand_ins.rs` kills a program after each change that it makes to the stand-ins.

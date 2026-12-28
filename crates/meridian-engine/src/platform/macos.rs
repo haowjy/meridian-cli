@@ -1,6 +1,9 @@
 use super::RunningProcess;
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 use std::ptr::{null, null_mut};
 
 /// From `<sys/proc_info.h>`; the libc crate doesn't have it.
@@ -164,6 +167,15 @@ pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
             }
         }
     }
+}
+
+/// To start in. Fails where a link is anywhere in the path.
+pub fn open_directory(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    let options = options
+        .read(true)
+        .custom_flags(libc::O_SEARCH | libc::O_NOFOLLOW_ANY);
+    options.open(path)
 }
 
 /// Async-signal-safe.

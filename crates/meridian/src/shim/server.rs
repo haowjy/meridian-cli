@@ -200,6 +200,7 @@ impl Server {
             cwd: Some(self.launch.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
+            mount_points: Default::default(),
             stdin_piped: false,
             stdout_piped: false,
             stderr_piped: true,

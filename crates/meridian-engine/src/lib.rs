@@ -22,6 +22,8 @@ mod pi;
 mod platform;
 mod record;
 mod resolve;
+mod sandbox;
+pub mod setup;
 mod tui;
 #[cfg(windows)]
 pub mod windows_process;
@@ -30,6 +32,7 @@ pub use record::{AttemptFile, AttemptRecord, read as read_attempt};
 pub use resolve::{ResolvedCommand, plain_path, resolve_executable};
 
 use record::{ClaimRecord, PublishResult, publish_once};
+use sandbox::MountPoints;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -62,10 +65,13 @@ pub struct AttemptSpec {
     /// Resolved as [`resolve_executable`] does, on `env`'s `PATH` if it has one.
     pub program: PathBuf,
     pub args: Vec<OsString>,
+    /// By its canonical path, which the host has checked. On Unix the CLI isn't started if a link is in it by then.
     pub cwd: Option<PathBuf>,
     /// The CLI's whole environment, to which only [`ATTEMPT_VARIABLE`] is added.
     pub env: Vec<(OsString, OsString)>,
     pub mode: LaunchMode,
+    /// Of [`adapter::LaunchPlan`]. Only for a contained CLI: they last until it ends.
+    pub mount_points: Option<MountPoints>,
     /// A stream that isn't piped is the terminal's for a native TUI, and empty for a contained CLI.
     pub stdin_piped: bool,
     pub stdout_piped: bool,
@@ -143,6 +149,7 @@ pub struct RunningCli {
     record: AttemptRecord,
     process: platform::Process,
     ended: Option<ExitOutcome>,
+    warning: Option<Box<str>>,
 }
 
 /// This program's ends of the streams that are piped.
@@ -166,12 +173,14 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
         .retain(|(name, _)| !same_variable(name, ATTEMPT_VARIABLE));
     spec.env
         .push((ATTEMPT_VARIABLE.into(), spec.attempt_id.clone().into()));
-    let (record, process, [stdin, stdout, stderr]) = platform::launch(&spec)?;
+    let launched = platform::launch(&spec)?;
     let cli = RunningCli {
-        record,
-        process,
+        record: launched.record,
+        process: launched.process,
         ended: None,
+        warning: launched.warning.map(String::into_boxed_str),
     };
+    let [stdin, stdout, stderr] = launched.streams;
     let stdio = CliStdio {
         stdin,
         stdout,
@@ -183,6 +192,11 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
 impl RunningCli {
     pub fn record(&self) -> &AttemptRecord {
         &self.record
+    }
+
+    /// For the user: how the protection is weaker than the launch's report says.
+    pub fn warning(&self) -> Option<&str> {
+        self.warning.as_deref()
     }
 
     /// Interrupt the execution of a CLI that has no message for it: a signal on Unix, which it may
@@ -209,6 +223,7 @@ impl RunningCli {
         let outcome = outcome.ok_or(EngineError::StillRunning {
             pid: self.record.pid,
         })?;
+        platform::sweep(&self.record);
         self.ended = Some(outcome.clone());
         Ok(outcome)
     }
@@ -319,7 +334,11 @@ pub fn cleanup_record(
     record: &AttemptRecord,
     wait_timeout: Duration,
 ) -> Result<CleanupOutcome, EngineError> {
-    Ok(platform::cleanup(record, wait_timeout)?)
+    let outcome = platform::cleanup(record, wait_timeout)?;
+    if matches!(outcome, CleanupOutcome::Clean { .. }) {
+        platform::sweep(record);
+    }
+    Ok(outcome)
 }
 
 /// Block, without polling, until the recorded process has exited: at once if it is gone already. It

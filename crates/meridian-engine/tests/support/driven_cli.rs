@@ -1,6 +1,6 @@
 //! A real CLI, launched as an adapter plans it and driven by the engine, for the live tests.
 
-use meridian_engine::adapter::{Connection, LaunchRequest, adapter, plan_launch};
+use meridian_engine::adapter::{Connection, LaunchPlan, LaunchRequest, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::{AttemptSpec, CliStdio, ExitOutcome, LaunchMode, RunningCli, start_cli};
@@ -34,6 +34,7 @@ pub struct DrivenCli {
     lines: Vec<String>,
     /// What every request for permission is answered with. None leaves it open.
     pub grants: Option<bool>,
+    may_end: bool,
 }
 
 /// Read a stream to its end on a thread of its own, so that the CLI never blocks on a full pipe.
@@ -58,7 +59,11 @@ fn message_id() -> String {
 
 impl DrivenCli {
     pub fn start(request: &LaunchRequest, record_path: &Path) -> Self {
-        let plan = plan_launch(request).unwrap();
+        Self::start_plan(request, plan_launch(request).unwrap(), record_path)
+    }
+
+    pub fn start_plan(request: &LaunchRequest, plan: LaunchPlan, record_path: &Path) -> Self {
+        let engine = Engine::new(request, plan.cache_lifetime_secs);
         let mut env: Vec<_> = std::env::vars_os()
             .filter(|(name, _)| !plan.env_remove.contains(name))
             .filter(|(name, _)| !plan.env.iter().any(|(set, _)| set == name))
@@ -74,11 +79,13 @@ impl DrivenCli {
             cwd: Some(request.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
+            mount_points: plan.mount_points,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,
         })
         .unwrap();
+        assert_eq!(cli.warning(), None);
         let CliStdio {
             stdin,
             stdout,
@@ -98,7 +105,7 @@ impl DrivenCli {
             }
         };
         let mut driven = Self {
-            engine: Engine::new(adapter(request), plan.cache_lifetime_secs),
+            engine,
             cli,
             input: Some((stdin, requests.unwrap())),
             cutter,
@@ -108,6 +115,7 @@ impl DrivenCli {
             events: Vec::new(),
             lines: Vec::new(),
             grants: Some(true),
+            may_end: false,
         };
         driven.input(Input::Opened);
         driven
@@ -130,6 +138,7 @@ impl DrivenCli {
         if step.request_signal_interrupt {
             self.cli.interrupt().unwrap();
         }
+        self.may_end |= step.close_stdin;
         self.events.extend(step.events.iter().cloned());
         for event in step.events {
             if let Event::PermissionOpened { id, .. } = event
@@ -144,6 +153,18 @@ impl DrivenCli {
     pub fn input(&mut self, input: Input) {
         let step = self.engine.input(input);
         self.take(step);
+    }
+
+    /// Opens the conversation without a message.
+    pub fn open(&mut self) {
+        let step = self.engine.open_conversation();
+        self.take(step);
+    }
+
+    pub fn has_sent(&self, method: &str) -> bool {
+        self.lines
+            .iter()
+            .any(|it| it.contains(" > ") && it.contains(method))
     }
 
     pub fn send(&mut self, text: &str) {
@@ -186,14 +207,26 @@ impl DrivenCli {
         }
     }
 
+    /// As a host does it: when the engine says that the CLI may end.
+    fn close(&mut self) {
+        self.input(Input::Close);
+        let limit = Instant::now() + Duration::from_secs(10);
+        while !self.may_end && Instant::now() < limit && self.listen(Duration::from_millis(50)) {}
+        assert!(self.may_end || self.has_exited(), "it never let go");
+    }
+
     fn end_cli(&mut self, grace: Duration) -> ExitOutcome {
         let stdin = self.input.take().map(|(stdin, _)| stdin);
         self.cli.end(stdin, grace).unwrap()
     }
 
-    fn exited(&mut self) {
+    fn has_exited(&self) -> bool {
         let is_exit = |event: &Event| matches!(event, Event::HarnessExited { .. });
-        if self.events.iter().any(is_exit) {
+        self.events.iter().any(is_exit)
+    }
+
+    fn exited(&mut self) {
+        if self.has_exited() {
             return;
         }
         let exit = self.end_cli(Duration::from_secs(10));
@@ -237,6 +270,7 @@ impl DrivenCli {
 
     /// All that happened, the CLI's exit too.
     pub fn end(mut self) -> Vec<Event> {
+        self.close();
         self.end_cli(Duration::from_secs(10));
         // A tool that it left may hold its output open.
         self.listen(Duration::from_secs(1));

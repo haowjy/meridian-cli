@@ -1,4 +1,4 @@
-use super::{KILL_WAIT, at, poll, publish};
+use super::{KILL_WAIT, Launched, at, poll, publish};
 use crate::record::AttemptRecord;
 use crate::windows_process::{Creation, check, null_stream, own};
 use crate::{
@@ -90,9 +90,7 @@ fn own_stream(stream: usize) -> io::Result<OwnedHandle> {
     handle.try_clone_to_owned()
 }
 
-pub fn launch(
-    spec: &AttemptSpec,
-) -> Result<(AttemptRecord, Process, [Option<File>; 3]), EngineError> {
+pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
     let mut ours = [None, None, None];
     let piped = [spec.stdin_piped, spec.stdout_piped, spec.stderr_piped];
     let mut stream = |stream: usize| -> io::Result<OwnedHandle> {
@@ -131,7 +129,7 @@ pub fn launch(
     .create()
     .map_err(at("create the CLI's process"))?;
 
-    let record = publish(spec, created.pid, birth(&created.process)?)?;
+    let (record, warning) = publish(spec, created.pid, birth(&created.process)?)?;
     // SAFETY: the thread's handle is open.
     if unsafe { ResumeThread(created.thread.as_raw_handle()) } == u32::MAX {
         return Err(at("run the CLI")(io::Error::last_os_error()));
@@ -146,7 +144,12 @@ pub fn launch(
         }
     };
     let process = created.process;
-    Ok((record, Process { process, job }, ours))
+    Ok(Launched {
+        record,
+        process: Process { process, job },
+        streams: ours,
+        warning,
+    })
 }
 
 // --- Ending a CLI ---

@@ -1,6 +1,6 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
-use meridian_engine::adapter::{CliAdapter, HarnessKind, LaunchRequest, SessionMode, adapter};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::Value;
@@ -89,18 +89,33 @@ pub struct Run {
     pub signalled: bool,
 }
 
+/// With a whole path, on any system.
+pub fn ask_first(request: &mut LaunchRequest) {
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.ledger = if cfg!(windows) {
+        r"C:\ledger"
+    } else {
+        "/ledger"
+    }
+    .into();
+}
+
 impl Run {
-    pub fn new(kind: HarnessKind, mode: SessionMode, lockdown: bool, recording: &str) -> Self {
+    pub fn new(kind: HarnessKind, mode: SessionMode, asks_first: bool, recording: &str) -> Self {
         let mut request = LaunchRequest::new(kind, mode, "/work".into());
-        request.lockdown = lockdown;
+        // The recordings are from there.
+        request.system = System::Linux;
+        if asks_first {
+            ask_first(&mut request);
+        }
         Self::of(&request, recording)
     }
 
     pub fn of(request: &LaunchRequest, recording: &str) -> Self {
-        Self::with(adapter(request), recording)
+        Self::with(Engine::new(request, None), recording)
     }
 
-    pub fn with(adapter: Box<dyn CliAdapter>, recording: &str) -> Self {
+    pub fn with(engine: Engine, recording: &str) -> Self {
         let recorded = match recording {
             "" => Vec::new(),
             name => lines(name),
@@ -108,7 +123,7 @@ impl Run {
         let read = recorded.iter().filter_map(|line| line.strip_prefix("< "));
         let lines: Vec<_> = read.map(str::to_owned).collect();
         let mut run = Self {
-            engine: Engine::new(adapter, None),
+            engine,
             recording: lines.into_iter(),
             events: Vec::new(),
             written: Vec::new(),

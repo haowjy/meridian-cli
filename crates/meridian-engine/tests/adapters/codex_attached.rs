@@ -1,8 +1,8 @@
 //! Codex's thread that a person has open too, over the engine's second connection to the TUI's server.
 
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, StreamState, attach_to_tui};
-use meridian_engine::core::Input;
+use meridian_engine::adapter::{HarnessKind, StreamState};
+use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
 
@@ -16,7 +16,7 @@ fn lost() -> Value {
 
 fn attached(thread: &str, recording: &str) -> Run {
     Run::with(
-        attach_to_tui(HarnessKind::Codex, thread).unwrap(),
+        Engine::attached(HarnessKind::Codex, thread).unwrap(),
         recording,
     )
 }

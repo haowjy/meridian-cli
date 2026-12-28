@@ -11,12 +11,38 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
+/// Only Linux needs any.
+#[cfg(not(target_os = "linux"))]
+mod mount_points {
+    use crate::record::AttemptRecord;
+    use crate::sandbox::MountPoints;
+
+    pub fn lay(_: &MountPoints, _: &AttemptRecord) -> std::io::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    pub fn sweep(_: &AttemptRecord) {}
+}
+#[cfg(target_os = "linux")]
+mod mount_points;
+pub(crate) use mount_points::sweep;
+
 use crate::record::{AttemptFile, AttemptRecord, PublishResult, publish_once};
 use crate::{AttemptSpec, EngineError};
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// A CLI that runs.
+pub(crate) struct Launched {
+    pub record: AttemptRecord,
+    pub process: Process,
+    /// This program's ends.
+    pub streams: [Option<File>; 3],
+    /// For the user.
+    pub warning: Option<String>,
+}
 
 /// How long something killed gets to disappear.
 const KILL_WAIT: Duration = Duration::from_secs(5);
@@ -42,21 +68,37 @@ fn at(step: &'static str) -> impl FnOnce(io::Error) -> EngineError {
 
 /// Record a process that exists but is held before the CLI's own code. The caller lets it go only
 /// if this succeeds, and the process ends without running anything if the caller dies first.
-fn publish(spec: &AttemptSpec, pid: u32, birth: String) -> Result<AttemptRecord, EngineError> {
+/// Stand-ins are laid only after that, so that a kill leaves none which no record names.
+fn publish(
+    spec: &AttemptSpec,
+    pid: u32,
+    birth: String,
+) -> Result<(AttemptRecord, Option<String>), EngineError> {
     wait_while_paused("MERIDIAN_ENGINE_PAUSE_BEFORE_PUBLISH", pid)?;
     let record = AttemptRecord {
         attempt_id: spec.attempt_id.clone(),
         mode: spec.mode,
         pid,
         birth,
+        ledger: spec.mount_points.as_ref().map(|it| it.ledger.clone()),
     };
     let published = publish_once(&spec.record_path, &AttemptFile::Started(record.clone()))
         .map_err(at("publish the CLI's record"))?;
     if let PublishResult::Lost(_) = published {
         return Err(EngineError::AttemptClaimed);
     }
+    let laid = spec.mount_points.as_ref();
+    let laid = laid.map_or(Ok(Vec::new()), |it| mount_points::lay(it, &record));
+    let problems = laid.map_err(at("write down what holds the place of protected files"))?;
     wait_while_paused("MERIDIAN_ENGINE_PAUSE_AFTER_PUBLISH", pid)?;
-    Ok(record)
+    let warning = (!problems.is_empty()).then(|| {
+        format!(
+            "Meridian can't hold the place of some missing protected files, so only the CLI does. Once another vendor's CLI \
+             ends a command in the same directory they may be open, and git may show empty files. {}",
+            problems.join("; ")
+        )
+    });
+    Ok((record, warning))
 }
 
 /// Where the gate holds a launch still: while the file this variable names exists. Debug builds only.

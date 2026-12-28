@@ -993,7 +993,7 @@ fn opencode_never_waits_for_good() {
 fn opencode_launch_is_a_server_of_its_own_that_keeps_what_the_user_denied() {
     let mut asked = request(SessionMode::Fresh);
     asked.cli_version = Some("opencode v2.6.7".into());
-    asked.lockdown = true;
+    ask_first(&mut asked);
     let plan = plan_launch(&asked).unwrap();
     assert_eq!(plan.args, ["serve", "--stdio", "--port", "0"]);
     assert!(matches!(plan.connection, Connection::Http(_)));
@@ -1009,8 +1009,8 @@ fn opencode_launch_is_a_server_of_its_own_that_keeps_what_the_user_denied() {
     let refusal = |request: &LaunchRequest| plan_launch(request).unwrap_err().to_string();
     let inherited = ("OPENCODE_CONFIG_CONTENT".into(), "{}".into());
     asked.extra_env.push(inherited);
-    assert!(refusal(&asked).contains("lockdown"));
-    asked.lockdown = false;
+    assert!(refusal(&asked).contains("a policy that asks"));
+    asked.sandbox = None;
     asked.cli_version = Some("opencode v2.6.6".into());
     assert!(refusal(&asked).contains("too old"));
     asked.cli_version = None;
