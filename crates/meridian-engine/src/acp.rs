@@ -3,7 +3,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Preamble, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 const VERSION: u64 = 1;
 
-/// How long an agent may take over a request. Loading a long conversation takes seconds.
+/// How long an agent may take to open a conversation. Loading a long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
 /// How long a prompt may go without a sign that it is being worked on. Nothing acknowledges one, and some
 /// agents don't show that the model thinks.
@@ -99,8 +99,7 @@ struct AcpAdapter {
     prompt: Option<Prompt>,
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
-    /// Runs while the agent owes a reply, a first sign of work, or an interrupted execution its end.
-    reply_timer: Timer,
+    owed: Owed,
 }
 
 enum Link {
@@ -172,7 +171,7 @@ impl AcpAdapter {
             prompt: None,
             permissions: BTreeMap::new(),
             phase: Phase::default(),
-            reply_timer: Timer::Off,
+            owed: Owed::default(),
             request: request.clone(),
         }
     }
@@ -192,11 +191,6 @@ impl AcpAdapter {
             (None, Some(id)) => self.on_reply(id.as_str().unwrap_or_default(), line, out),
             (None, None) => out.report("untyped", line),
         }
-    }
-
-    fn call(&mut self, id: &str, method: &str, params: Value, out: &mut AdapterStep) {
-        self.reply_timer = Timer::Armed(REPLY_LIMIT_MS);
-        out.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
     }
 
     fn on_reply(&mut self, id: &str, line: &Value, out: &mut AdapterStep) {
@@ -249,7 +243,7 @@ impl AcpAdapter {
                 return self.give_up("fork_failed", "a fork isn't supported", out);
             }
         };
-        self.call(SESSION, method, params, out);
+        call(SESSION, method, params, out);
     }
 
     fn on_session(&mut self, result: &Value, error: Option<String>, out: &mut AdapterStep) {
@@ -282,9 +276,8 @@ impl AcpAdapter {
                 "configId": id,
                 "value": setting.value,
             });
-            return self.call(SETTING, "session/set_config_option", params, out);
+            return call(SETTING, "session/set_config_option", params, out);
         }
-        self.reply_timer = Timer::Off;
         self.link = Link::Ready;
         // Only now: a conversation that never opened has no message, nor the system prompt.
         let native_id = self.session_id.clone();
@@ -321,7 +314,6 @@ impl AcpAdapter {
     fn enter(&mut self, out: &mut AdapterStep) {
         if let Some(prompt) = self.prompt.as_mut().filter(|prompt| !prompt.started) {
             prompt.started = true;
-            self.reply_timer = Timer::Off;
             self.preamble.arrived();
             let message_ids = vec![prompt.id.clone()];
             out.events
@@ -370,7 +362,6 @@ impl AcpAdapter {
         if error.is_none() {
             self.enter(out);
         }
-        self.reply_timer = Timer::Off;
         let Some(prompt) = self.prompt.take() else {
             return;
         };
@@ -492,12 +483,32 @@ impl AcpAdapter {
                 false => HarnessEvent::MessageUnknown { id: prompt.id },
             });
         }
-        self.reply_timer = Timer::Off;
         self.link = Link::Broken(broken);
         out.request_signal_interrupt = true;
     }
 
+    fn owes(&self) -> Vec<(String, u64)> {
+        let mut owed = Vec::new();
+        if let Link::Opening = self.link {
+            owed.push(("the open conversation".into(), REPLY_LIMIT_MS));
+        }
+        if let Some(prompt) = &self.prompt {
+            if !prompt.started {
+                let sign = format!("a sign of work on message {}", prompt.id);
+                owed.push((sign, FIRST_SIGN_LIMIT_MS));
+            }
+            if prompt.interrupting {
+                owed.push((
+                    "the end of an interrupted execution".into(),
+                    INTERRUPT_LIMIT_MS,
+                ));
+            }
+        }
+        owed
+    }
+
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        self.owed.update(self.owes());
         let running = self.prompt.as_ref().is_some_and(|it| it.started);
         let asking = !self.permissions.is_empty();
         self.phase.update(running, asking, &mut out);
@@ -581,9 +592,9 @@ impl CliAdapter for AcpAdapter {
                     "version": env!("CARGO_PKG_VERSION"),
                 },
             });
-            self.call(INITIALIZE, "initialize", params, &mut out);
+            call(INITIALIZE, "initialize", params, &mut out);
         }
-        out
+        self.finish(out)
     }
 
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
@@ -608,13 +619,12 @@ impl CliAdapter for AcpAdapter {
             "sessionId": self.session_id,
             "prompt": [{ "type": "text", "text": self.preamble.before(text) }],
         });
-        self.call(id, "session/prompt", params, &mut out);
-        self.reply_timer = Timer::Armed(FIRST_SIGN_LIMIT_MS);
+        call(id, "session/prompt", params, &mut out);
         self.prompt = Some(Prompt {
             id: id.into(),
             ..Prompt::default()
         });
-        out
+        self.finish(out)
     }
 
     /// The protocol has no place for the message.
@@ -654,18 +664,22 @@ impl CliAdapter for AcpAdapter {
             let params = json!({ "sessionId": self.session_id });
             out.write(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
             self.withdraw(|_| true, "result", &no_choice(), &mut out);
-            self.reply_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
         }
         self.finish(out)
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.reply_timer.fired(now_ms) {
-            self.give_up("protocol_changed", "no answer to a request", &mut out);
+        if let Some(owed) = self.owed.overdue(now_ms) {
+            let why = format!("{owed} never came");
+            self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)
     }
+}
+
+fn call(id: &str, method: &str, params: Value, out: &mut AdapterStep) {
+    out.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
 }
 
 fn answer(rpc_id: &Value, field: &str, content: &Value, out: &mut AdapterStep) {

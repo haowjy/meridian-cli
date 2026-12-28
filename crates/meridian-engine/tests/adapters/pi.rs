@@ -386,6 +386,41 @@ fn pi_interrupt_waits_for_the_message_before_it_and_never_hangs() {
     assert_eq!(briefs(&step.events), ["error protocol_changed"]);
 }
 
+/// Pi says that it began on the message before it answers to it.
+#[test]
+fn pi_interrupt_waits_for_a_reply_that_comes_late() {
+    let mut run = execution();
+    run.input(message("b", true));
+    run.input(interrupt(Some("m")));
+    run.feed(starts("user", "text of b"));
+    run.expect(&["sending b", "joined b"]);
+    assert_eq!(types(&run.written()), ["prompt"]);
+    run.feed(disposition("b", "queued"));
+    assert_eq!(types(&run.written()), ["clear_queue", "abort"]);
+    run.feed(reply(
+        "engine:clear",
+        json!({ "steering": [], "followUp": [] }),
+    ));
+    run.feed(settled(true));
+    run.expect(&["cancelled the-interrupt"]);
+
+    // Without it nothing more is written, and the interrupt still ends.
+    let mut run = execution();
+    run.input(message("b", true));
+    run.feed(starts("user", "text of b"));
+    run.input(message("c", true));
+    assert_eq!(types(&run.written()), ["prompt"]);
+    run.input(interrupt(Some("m")));
+    run.tick(0);
+    run.tick(30_000);
+    run.expect(&[
+        "sending b",
+        "joined b",
+        "error protocol_changed",
+        "failed c",
+    ]);
+}
+
 fn ends(stop_reason: &str, error: Option<&str>) -> Value {
     let content = json!([
         { "type": "thinking", "thinking": "hm" },

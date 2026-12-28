@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
-/// How long Pi may take over a command. Opening a long conversation takes seconds.
+/// How long Pi may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
 /// Pi may compact a conversation before it takes a message, which is a model call over all of it.
@@ -160,13 +160,14 @@ struct PiAdapter {
     skills: Vec<PathBuf>,
     link: Link,
     sending: Option<Sending>,
+    /// The message whose command Pi hasn't answered, also once an execution carries it.
+    unanswered: Option<String>,
     execution: Option<Execution>,
     stop: Stop,
     questions: BTreeMap<String, Question>,
     phase: Phase,
     compacting: bool,
-    /// Runs while Pi owes something.
-    timer: Timer,
+    owed: Owed,
 }
 
 enum Link {
@@ -224,18 +225,14 @@ impl PiAdapter {
             skills: skills.collect(),
             link: Link::New,
             sending: None,
+            unanswered: None,
             execution: None,
             stop: Stop::No,
             questions: BTreeMap::new(),
             phase: Phase::default(),
             compacting: false,
-            timer: Timer::Off,
+            owed: Owed::default(),
         }
-    }
-
-    fn call(&mut self, id: &str, command: &str, out: &mut AdapterStep) {
-        out.write(json!({ "id": id, "type": command }));
-        self.timer = Timer::Off;
     }
 
     fn on_line(&mut self, line: &Value, out: &mut AdapterStep) {
@@ -275,7 +272,6 @@ impl PiAdapter {
     fn compact(&mut self, runs: bool) {
         self.compacting = runs;
         self.phase.compacting = runs;
-        self.timer = Timer::Off;
     }
 
     /// One model call's.
@@ -319,7 +315,7 @@ impl PiAdapter {
         if self.skills.is_empty() {
             self.link = Link::Ready;
         } else {
-            self.call(COMMANDS, "get_commands", out);
+            call(COMMANDS, "get_commands", out);
         }
     }
 
@@ -348,8 +344,24 @@ impl PiAdapter {
         line: &Value,
         out: &mut AdapterStep,
     ) {
-        let written = |it: &&mut Sending| it.id == id && it.state == SendingState::Written;
-        let Some(sending) = self.sending.as_mut().filter(written) else {
+        if self.unanswered.take_if(|it| it == id).is_none() {
+            return;
+        }
+        self.take_in_reply(id, error, line, out);
+        if self.stop == Stop::Wanted && !matches!(self.link, Link::Broken(_)) {
+            self.write_stop(out);
+        }
+    }
+
+    fn take_in_reply(
+        &mut self,
+        id: &str,
+        error: Option<&str>,
+        line: &Value,
+        out: &mut AdapterStep,
+    ) {
+        // An execution may have begun on it already.
+        let Some(sending) = self.sending.as_mut().filter(|it| it.id == id) else {
             return;
         };
         // Pi refuses a message only before it takes it.
@@ -373,9 +385,6 @@ impl PiAdapter {
             self.sending = None;
             let (id, reason) = (id.into(), without_names(refusal));
             out.events.push(HarnessEvent::MessageFailed { id, reason });
-        }
-        if self.stop == Stop::Wanted {
-            self.write_stop(out);
         }
     }
 
@@ -458,7 +467,7 @@ impl PiAdapter {
         // One still in Pi's queue would lie there until the next execution.
         let queued = |it: &Sending| it.state == SendingState::Queued;
         if self.sending.as_ref().is_some_and(queued) {
-            self.call(CLEAR, "clear_queue", out);
+            call(CLEAR, "clear_queue", out);
         }
     }
 
@@ -511,9 +520,9 @@ impl PiAdapter {
     /// In this order. A message left in the queue would run after the next one, and a question that nobody
     /// answers can hold up `abort` for good.
     fn write_stop(&mut self, out: &mut AdapterStep) {
-        self.call(CLEAR, "clear_queue", out);
+        call(CLEAR, "clear_queue", out);
         self.withdraw(|_| true, out);
-        self.call(ABORT, "abort", out);
+        call(ABORT, "abort", out);
         self.stop = Stop::Written;
     }
 
@@ -532,29 +541,41 @@ impl PiAdapter {
         out.request_signal_interrupt = true;
     }
 
-    /// How long Pi may take over what it owes. A question that is open may be what holds it up.
-    fn limit(&self) -> Option<u64> {
-        let owes = match self.sending.as_ref().map(|it| it.state) {
-            Some(SendingState::Written | SendingState::Accepted) => true,
-            Some(SendingState::Queued) => self.execution.is_none(),
-            None => false,
-        };
+    fn owes(&self) -> Vec<(String, u64)> {
+        let mut owed = Vec::new();
         match self.link {
-            Link::New | Link::Broken(_) => None,
-            Link::Opening => Some(REPLY_LIMIT_MS),
-            Link::Ready if self.stop != Stop::No => Some(INTERRUPT_LIMIT_MS),
-            Link::Ready if !owes || !self.questions.is_empty() => None,
-            Link::Ready if self.compacting => Some(COMPACTION_LIMIT_MS),
-            Link::Ready => Some(REPLY_LIMIT_MS),
+            Link::New | Link::Broken(_) => return owed,
+            Link::Opening => owed.push(("the open conversation".into(), REPLY_LIMIT_MS)),
+            Link::Ready => {}
         }
+        if self.stop != Stop::No {
+            owed.push((
+                "the end of an interrupted execution".into(),
+                INTERRUPT_LIMIT_MS,
+            ));
+        }
+        // A question that is open may be what holds up the rest.
+        if !self.questions.is_empty() {
+            return owed;
+        }
+        if self.compacting {
+            owed.push(("the end of a compaction".into(), COMPACTION_LIMIT_MS));
+            return owed;
+        }
+        if let Some(id) = &self.unanswered {
+            owed.push((format!("the reply to message {id}"), REPLY_LIMIT_MS));
+        }
+        if let Some(Sending { id, state, .. }) = &self.sending
+            && (*state == SendingState::Accepted
+                || (*state == SendingState::Queued && self.execution.is_none()))
+        {
+            owed.push((format!("what became of message {id}"), REPLY_LIMIT_MS));
+        }
+        owed
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
-        match (self.limit(), &self.timer) {
-            (None, _) => self.timer = Timer::Off,
-            (Some(limit_ms), Timer::Off) => self.timer = Timer::Armed(limit_ms),
-            _ => {}
-        }
+        self.owed.update(self.owes());
         let asking = !self.questions.is_empty();
         self.phase
             .update(self.execution.is_some(), asking, &mut out);
@@ -569,8 +590,8 @@ impl CliAdapter for PiAdapter {
 
     fn readiness(&self) -> Readiness {
         match &self.link {
-            // Pi would lose one that comes before it has answered to `abort`.
-            Link::Ready if self.stop == Stop::No => Readiness::Ready,
+            // Pi would lose one that comes before it has answered to `abort`, and an interrupt waits for one reply.
+            Link::Ready if self.stop == Stop::No && self.unanswered.is_none() => Readiness::Ready,
             Link::Broken(reason) => Readiness::Never(reason.clone()),
             _ => Readiness::NotYet,
         }
@@ -582,7 +603,7 @@ impl CliAdapter for PiAdapter {
             self.link = Link::Opening;
             // Only its reply names the session. It is also the line that Pi takes for a no when it asks
             // whether to fork a session of another directory.
-            self.call(STATE, "get_state", &mut out);
+            call(STATE, "get_state", &mut out);
         }
         self.finish(out)
     }
@@ -613,7 +634,7 @@ impl CliAdapter for PiAdapter {
             "message": text,
             "streamingBehavior": "steer",
         }));
-        self.timer = Timer::Off;
+        self.unanswered = Some(id.into());
         self.finish(out)
     }
 
@@ -651,9 +672,7 @@ impl CliAdapter for PiAdapter {
         if self.execution.is_none() || !matches!(self.link, Link::Ready) {
             return out;
         }
-        self.timer = Timer::Off;
-        let unanswered = |it: &Sending| it.state == SendingState::Written;
-        if self.sending.as_ref().is_some_and(unanswered) {
+        if self.unanswered.is_some() {
             self.stop = Stop::Wanted;
             // An extension may ask before Pi answers to the message.
             self.withdraw(|_| true, &mut out);
@@ -666,8 +685,9 @@ impl CliAdapter for PiAdapter {
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
         self.withdraw(|it| it.expiry.fired(now_ms), &mut out);
-        if self.timer.fired(now_ms) {
-            self.give_up("protocol_changed", "no answer to a command", &mut out);
+        if let Some(owed) = self.owed.overdue(now_ms) {
+            let why = format!("{owed} never came");
+            self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)
     }
@@ -684,6 +704,10 @@ impl CliAdapter for PiAdapter {
         }
         AdapterStep::default()
     }
+}
+
+fn call(id: &str, command: &str, out: &mut AdapterStep) {
+    out.write(json!({ "id": id, "type": command }));
 }
 
 /// Pi takes each `..` out of a path together with the name before it, and leaves symlinks as they are.

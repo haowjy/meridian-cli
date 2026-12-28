@@ -634,6 +634,44 @@ fn attached_gives_up_without_a_signal() {
 }
 
 #[test]
+fn attached_gives_each_thing_owed_a_time_of_its_own() {
+    let now = || json!([turn("t", "inProgress", json!([user("a")]))]);
+    // What is still open is told by a reply that never comes.
+    let mut run = running();
+    run.feed(asks(5, "t"));
+    reconnect(&mut run, now());
+    run.tick(0);
+    run.feed(piece("t", "m1", "more"));
+    run.tick(119_999);
+    run.expect(&["asks commandExecution"]);
+    run.tick(120_000);
+    run.expect(&["closed withdrawn", "error protocol_changed", "exited"]);
+
+    // An interrupt, whatever else goes on.
+    let mut run = running();
+    run.input(interrupt(Some("a")));
+    run.tick(0);
+    run.tick(20_000);
+    reconnect(&mut run, now());
+    run.feed(settled());
+    run.tick(29_999);
+    run.expect(&[]);
+    run.tick(30_000);
+    run.expect(&["error protocol_changed", "exited"]);
+
+    // A connection that is there and gone again.
+    let mut run = running();
+    for at in 0..6 {
+        run.feed(lost());
+        run.tick(at * 20_000);
+        open(&mut run);
+    }
+    run.expect(&[]);
+    run.tick(120_000);
+    run.expect(&["error protocol_changed", "exited"]);
+}
+
+#[test]
 fn attached_tells_of_usage_once_over_a_lost_connection() {
     let usage = |turn: &str, input: u64, last: u64| {
         let [total, last] = [input, last].map(|it| json!({ "inputTokens": it, "outputTokens": 1 }));

@@ -708,6 +708,41 @@ fn opencode_never_waits_for_good() {
     wait(&mut run);
     run.expect(&["error protocol_changed"]);
 
+    // An interrupt's time doesn't begin anew with each request, nor a look's with each connection.
+    let mut run = working();
+    run.input(interrupt(Some("a")));
+    run.tick(0);
+    lose(&mut run);
+    connect(&mut run);
+    run.tick(29_999);
+    run.expect(&[]);
+    run.tick(30_000);
+    run.expect(&["error protocol_changed"]);
+    assert!(run.signalled);
+    let mut run = working();
+    for at in 0..6 {
+        lose(&mut run);
+        run.tick(at * 20_000);
+        connect(&mut run);
+    }
+    run.expect(&[]);
+    run.tick(120_000);
+    run.expect(&["error protocol_changed"]);
+
+    // For an answer to be taken.
+    let mut run = working();
+    let ask = json!({ "id": "1", "sessionID": "s", "action": "shell" });
+    event(&mut run, "permission.asked", ask);
+    run.answer(true);
+    run.tick(0);
+    event(
+        &mut run,
+        "session.step.started",
+        json!({ "assistantMessageID": "m" }),
+    );
+    run.tick(120_000);
+    run.expect(&["asks shell", "closed allow", "error protocol_changed"]);
+
     // An execution may take as long as it wants, with a message that waits for its next step.
     let mut run = working();
     run.input(message("b", true));

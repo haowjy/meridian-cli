@@ -34,6 +34,8 @@ pub(super) struct Shared {
     turns: u32,
     /// Something happened in the thread while it was being opened.
     stirred: bool,
+    /// `SETTLED` was asked for, and its reply isn't here.
+    pub is_unsettled: bool,
     /// Why the connection is lost.
     pub lost: Option<String>,
 }
@@ -44,6 +46,7 @@ pub(crate) fn attach(thread_id: &str) -> Box<dyn CliAdapter> {
         bound: false,
         turns: FEW_TURNS,
         stirred: false,
+        is_unsettled: false,
         lost: None,
     };
     Box::new(CodexAdapter::new(Session::Shared(shared), LOST, None))
@@ -70,6 +73,7 @@ impl CodexAdapter {
             StreamState::Lost => {
                 shared.lost = Some(detail.unwrap_or_default());
                 shared.stirred = false;
+                shared.is_unsettled = false;
                 self.link = LOST;
                 if let Some(sending) = &mut self.sending {
                     sending.lost = true;
@@ -200,18 +204,23 @@ impl CodexAdapter {
     }
 
     fn ask_what_is_settled(&mut self, out: &mut AdapterStep) {
-        let Session::Shared(shared) = &self.session else {
+        let Session::Shared(shared) = &mut self.session else {
             return;
         };
+        shared.is_unsettled = true;
         let params = json!({ "threadId": shared.thread_id });
         self.call(SETTLED, "thread/read", params, out);
     }
 
     /// Any other reply is about a message.
     pub(super) fn on_settled(&mut self, request: &str, out: &mut AdapterStep) -> bool {
+        let Session::Shared(shared) = &mut self.session else {
+            return false;
+        };
         if request != SETTLED {
             return false;
         }
+        shared.is_unsettled = false;
         self.withdraw(|_, permission| !permission.repeated, out);
         if let Some(Sending {
             id,

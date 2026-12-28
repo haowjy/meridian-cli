@@ -43,6 +43,9 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **An adapter that can't write a message now says so in `readiness`** and never holds one. While a message waits,
   the core calls `on_message_waiting` after every step, which begins a handshake that only a message is worth, and can
   still withdraw it. A process that can't be used any more is `Never`: the core fails what waits, with the reason.
+- **An adapter waits for nothing without a time.** `owes` names from its state all that the CLI owes: a reply, an
+  interrupted execution's end, how things stand after a lost connection. `Owed` gives each a time of its own, which only
+  its own coming ends. A single timer that every request sets anew lets an interrupt wait for good.
 - **Only the adapter says that a message it was given can no longer start.** The core can't settle it at an
   execution's end: Claude starts it as its next one, and Codex may refuse it only after `turn/completed`, which means
   it can be sent again.

@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Preamble, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
+    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -107,13 +107,14 @@ struct AgyAdapter {
     /// How many of its `denied_actions` are known: each result repeats those of the whole process.
     denied: usize,
     phase: Phase,
-    /// Runs while it owes its first line, the start of a message's execution or its exit.
-    timer: Timer,
+    owed: Owed,
 }
 
 enum Link {
-    /// It hasn't said which conversation it opened.
-    Starting,
+    /// It hasn't said which conversation it opened. A message may wait for that.
+    Starting {
+        awaited: bool,
+    },
     Ready,
     /// It was interrupted or it failed, so it exits. A message written now would be lost.
     Ending,
@@ -135,14 +136,14 @@ impl AgyAdapter {
         Self {
             mode: request.mode.clone(),
             preamble: Preamble::new(request),
-            link: Link::Starting,
+            link: Link::Starting { awaited: false },
             native_id: None,
             is_bound: false,
             sending: None,
             execution: None,
             denied: 0,
             phase: Phase::default(),
-            timer: Timer::Off,
+            owed: Owed::default(),
         }
     }
 
@@ -183,7 +184,6 @@ impl AgyAdapter {
         }
         self.native_id = Some(id.into());
         self.link = Link::Ready;
-        self.timer = Timer::Off;
     }
 
     fn on_step(&mut self, step: &Value, line: &Value, out: &mut AdapterStep) {
@@ -237,7 +237,6 @@ impl AgyAdapter {
             return out.report("step_update/user_input", line);
         };
         self.link = Link::Ready;
-        self.timer = Timer::Off;
         self.preamble.arrived();
         self.execution = Some(Execution::default());
         let message_ids = vec![id];
@@ -253,7 +252,7 @@ impl AgyAdapter {
     }
 
     fn on_result(&mut self, result: &Value, line: &Value, out: &mut AdapterStep) {
-        if matches!(self.link, Link::Starting) {
+        if matches!(self.link, Link::Starting { .. }) {
             let detail = text(result, "/error").unwrap_or("it ended before it opened one");
             return self.give_up(self.mode.failure(), detail, out);
         }
@@ -265,13 +264,8 @@ impl AgyAdapter {
         self.denied = denied_actions(result).len();
         // It exits after every other.
         if result["status"] != "SUCCESS" {
-            self.leave();
+            self.link = Link::Ending;
         }
-    }
-
-    fn leave(&mut self) {
-        self.link = Link::Ending;
-        self.timer = Timer::Armed(EXIT_LIMIT_MS);
     }
 
     /// End the execution as failed and take nothing more from this process.
@@ -285,11 +279,30 @@ impl AgyAdapter {
             out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.link = Link::Broken(broken);
-        self.timer = Timer::Off;
         out.request_signal_interrupt = true;
     }
 
+    fn owes(&self) -> Vec<(String, u64)> {
+        let mut owed = Vec::new();
+        match self.link {
+            Link::Starting { awaited: true } => {
+                let opened = "word of which conversation it opened";
+                owed.push((opened.into(), START_LIMIT_MS));
+            }
+            Link::Ending => {
+                let exit = "its exit after an interrupt or a failure";
+                owed.push((exit.into(), EXIT_LIMIT_MS));
+            }
+            _ => {}
+        }
+        if let Some(id) = &self.sending {
+            owed.push((format!("the execution of message {id}"), START_LIMIT_MS));
+        }
+        owed
+    }
+
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        self.owed.update(self.owes());
         self.phase.update(self.execution.is_some(), false, &mut out);
         out
     }
@@ -303,16 +316,16 @@ impl CliAdapter for AgyAdapter {
     fn readiness(&self) -> Readiness {
         match &self.link {
             Link::Ready => Readiness::Ready,
-            Link::Starting | Link::Ending => Readiness::NotYet,
+            Link::Starting { .. } | Link::Ending => Readiness::NotYet,
             Link::Broken(reason) => Readiness::Never(reason.clone()),
         }
     }
 
     fn on_message_waiting(&mut self, _: &str) -> AdapterStep {
-        if matches!((&self.link, &self.timer), (Link::Starting, Timer::Off)) {
-            self.timer = Timer::Armed(START_LIMIT_MS);
+        if let Link::Starting { awaited } = &mut self.link {
+            *awaited = true;
         }
-        AdapterStep::default()
+        self.finish(AdapterStep::default())
     }
 
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
@@ -331,8 +344,7 @@ impl CliAdapter for AgyAdapter {
         let message = json!({ "role": "user", "content": content });
         out.write(json!({ "event": "user", "message": message }));
         self.sending = Some(id.into());
-        self.timer = Timer::Armed(START_LIMIT_MS);
-        out
+        self.finish(out)
     }
 
     fn on_answer_permission(&mut self, _: &str, _: bool, _: Option<&str>) -> AdapterStep {
@@ -344,21 +356,17 @@ impl CliAdapter for AgyAdapter {
         let mut out = AdapterStep::default();
         if let Some(execution) = &mut self.execution {
             execution.interrupted = true;
-            self.leave();
+            self.link = Link::Ending;
             out.request_signal_interrupt = true;
         }
-        out
+        self.finish(out)
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.timer.fired(now_ms) {
-            let detail = match self.link {
-                Link::Starting => "it never said which conversation it opened",
-                Link::Ending => "it didn't exit after an interrupt or a failure",
-                _ => "it never began on a message",
-            };
-            self.give_up("protocol_changed", detail, &mut out);
+        if let Some(owed) = self.owed.overdue(now_ms) {
+            let detail = format!("{owed} never came");
+            self.give_up("protocol_changed", &detail, &mut out);
         }
         self.finish(out)
     }

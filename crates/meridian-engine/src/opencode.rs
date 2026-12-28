@@ -6,15 +6,16 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
-    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Phase, Readiness, SessionMode,
-    StreamState, Timer, Usage, cancelled, failed, text, withdrawn,
+    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, Readiness,
+    SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 
-/// How long something may stay owed: a reply, the stream, the start of a message's execution.
+/// How long OpenCode may take over a request, over the start of a message's execution, and until it is known how things
+/// stand.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
@@ -179,8 +180,9 @@ struct OpenCodeAdapter {
     job_results: BTreeSet<String>,
     background_reported: bool,
     phase: Phase,
-    /// Runs while anything is owed.
-    owed_timer: Timer,
+    /// The requests without a reply.
+    unanswered: BTreeSet<String>,
+    owed: Owed,
 }
 
 enum Link {
@@ -369,7 +371,8 @@ impl OpenCodeAdapter {
             job_results: BTreeSet::new(),
             background_reported: false,
             phase: Phase::default(),
-            owed_timer: Timer::Off,
+            unanswered: BTreeSet::new(),
+            owed: Owed::default(),
         }
     }
 
@@ -381,9 +384,10 @@ impl OpenCodeAdapter {
         body: Option<Value>,
         out: &mut AdapterStep,
     ) {
-        self.owed_timer = Timer::Armed(REPLY_LIMIT_MS);
+        let id = id.into();
+        self.unanswered.insert(id.clone());
         out.write(json!(HttpRequest {
-            id: id.into(),
+            id,
             method: method.into(),
             path: path.into(),
             body,
@@ -478,6 +482,7 @@ impl OpenCodeAdapter {
     }
 
     fn on_reply(&mut self, id: &str, reply: &Reply, out: &mut AdapterStep) {
+        self.unanswered.remove(id);
         if id.starts_with(OPEN) {
             return self.on_opening(id, reply, out);
         }
@@ -1357,30 +1362,43 @@ impl OpenCodeAdapter {
         }
     }
 
-    fn is_owed(&self) -> bool {
-        let message = match &self.sending {
-            // The execution that runs takes it in its own time.
-            Some(Sending {
-                stage: Stage::Waiting,
-                withdrawal: None,
-                ..
-            }) => self.execution.is_none(),
-            Some(_) => true,
-            None => false,
+    fn owes(&self) -> Vec<(String, u64)> {
+        let mut owed = Vec::new();
+        if let Link::Broken(_) = self.link {
+            return owed;
+        }
+        for request in &self.unanswered {
+            owed.push((format!("the reply to {request}"), REPLY_LIMIT_MS));
+        }
+        // It runs from when the stream was lost, however often it is lost again before all is told.
+        let is_behind = match self.link {
+            Link::Awaited => true,
+            Link::Ready => !self.hears_all(),
+            _ => false,
         };
-        let opening = matches!(self.link, Link::Awaited | Link::Opening);
-        let setting = matches!(self.model, Model::Setting);
-        let stream = matches!(self.link, Link::Ready) && !self.connected;
-        let interrupting = self.execution.as_ref().is_some_and(|it| it.interrupting);
-        message || opening || setting || stream || interrupting || self.look.is_some()
+        if is_behind {
+            owed.push(("word of how things stand".into(), REPLY_LIMIT_MS));
+        }
+        if let Some(sending) = &self.sending {
+            let id = &sending.id;
+            if sending.withdrawal.is_some() {
+                owed.push((format!("the withdrawal of message {id}"), REPLY_LIMIT_MS));
+            } else if sending.stage == Stage::Waiting && self.execution.is_none() {
+                // One that runs takes it in its own time.
+                owed.push((format!("the execution of message {id}"), REPLY_LIMIT_MS));
+            }
+        }
+        if self.execution.as_ref().is_some_and(|it| it.interrupting) {
+            owed.push((
+                "the end of an interrupted execution".into(),
+                INTERRUPT_LIMIT_MS,
+            ));
+        }
+        owed
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
-        if !self.is_owed() {
-            self.owed_timer = Timer::Off;
-        } else if matches!(self.owed_timer, Timer::Off) {
-            self.owed_timer = Timer::Armed(REPLY_LIMIT_MS);
-        }
+        self.owed.update(self.owes());
         // Over only once the execution that a job's result starts has ended.
         if self.has_background() || self.execution.is_none() {
             self.report_background(&mut out);
@@ -1506,17 +1524,16 @@ impl CliAdapter for OpenCodeAdapter {
             execution.interrupting = true;
             let path = self.path("/interrupt");
             self.call(format!("{NOTED}interrupt"), "POST", path, None, &mut out);
-            self.owed_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
         }
-        out
+        self.finish(out)
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.owed_timer.fired(now_ms) {
+        if let Some(owed) = self.owed.overdue(now_ms) {
             let why = match &self.lost {
                 Some(lost) => format!("its events are lost: {lost}"),
-                None => "no answer to a request".into(),
+                None => format!("{owed} never came"),
             };
             self.give_up("protocol_changed", &why, &mut out);
         }

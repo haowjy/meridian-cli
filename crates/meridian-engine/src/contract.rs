@@ -4,6 +4,7 @@
 use crate::events::HarnessEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::path::PathBuf;
@@ -551,6 +552,37 @@ impl Timer {
             _ => {}
         }
         false
+    }
+}
+
+/// All that a CLI still owes, each by what it is and with a time of its own. An adapter works out from its state what
+/// is owed, so only what was waited for ends the wait, and nothing else puts it off.
+#[derive(Debug, Default)]
+pub(crate) struct Owed(BTreeMap<String, Timer>);
+
+impl Owed {
+    /// What is owed now, with how long it may take from when it began to be. To call after every step.
+    pub fn update(&mut self, owed: Vec<(String, u64)>) {
+        let mut before = std::mem::take(&mut self.0);
+        self.0 = owed
+            .into_iter()
+            .map(|(what, limit_ms)| {
+                let timer = before.remove(&what).unwrap_or(Timer::Armed(limit_ms));
+                (what, timer)
+            })
+            .collect();
+    }
+
+    /// What didn't come in its time.
+    pub fn overdue(&mut self, now_ms: u64) -> Option<String> {
+        let mut overdue = None;
+        for (what, timer) in &mut self.0 {
+            // Every one of them has to hear of the clock.
+            if timer.fired(now_ms) {
+                overdue.get_or_insert_with(|| what.clone());
+            }
+        }
+        overdue
     }
 }
 

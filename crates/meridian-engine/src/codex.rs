@@ -9,7 +9,7 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use attached::Shared;
@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-/// How long Codex may take over a request. Resuming a long conversation takes seconds.
+/// How long Codex may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
@@ -167,12 +167,17 @@ impl Session {
         }
     }
 
-    fn why_silent(&self) -> String {
+    /// Whether what came with a new connection isn't complete yet.
+    fn is_unsettled(&self) -> bool {
+        matches!(self, Self::Shared(shared) if shared.is_unsettled)
+    }
+
+    fn why_silent(&self, owed: &str) -> String {
         match self {
             Self::Shared(Shared {
                 lost: Some(lost), ..
             }) => format!("the connection is lost: {lost}"),
-            _ => "no answer to a request".into(),
+            _ => format!("{owed} never came"),
         }
     }
 
@@ -201,8 +206,7 @@ struct CodexAdapter {
     total: Option<Usage>,
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
-    /// Runs while Codex owes a reply, or an interrupted execution its end.
-    reply_timer: Timer,
+    owed: Owed,
 }
 
 enum Link {
@@ -316,7 +320,7 @@ impl CodexAdapter {
             total,
             permissions: BTreeMap::new(),
             phase: Phase::default(),
-            reply_timer: Timer::Off,
+            owed: Owed::default(),
         }
     }
 
@@ -330,7 +334,6 @@ impl CodexAdapter {
     }
 
     fn call(&mut self, id: &str, method: &str, params: Value, out: &mut AdapterStep) {
-        self.reply_timer = Timer::Armed(REPLY_LIMIT_MS);
         out.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
     }
 
@@ -754,7 +757,6 @@ impl CodexAdapter {
         if let (Some(execution), Link::Ready(thread_id)) = (&self.execution, &self.link) {
             let params = json!({ "threadId": thread_id, "turnId": execution.turn_id });
             self.call(INTERRUPT, "turn/interrupt", params, out);
-            self.reply_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
         }
     }
 
@@ -782,26 +784,48 @@ impl CodexAdapter {
         self.link = Link::Broken(broken);
     }
 
-    fn is_owed(&self) -> bool {
-        let message = match &self.sending {
-            // The execution that runs takes it in its own time.
-            Some(Sending { turn: Some(_), .. }) => self.execution.is_none(),
-            Some(_) => true,
-            None => false,
-        };
+    fn owes(&self) -> Vec<(String, u64)> {
+        let mut owed = Vec::new();
         let execution = self.execution.as_ref();
-        message
-            || matches!(self.link, Link::Opening | Link::Lost { awaited: true })
-            || matches!(self.link, Link::Lost { .. }) && execution.is_some()
-            || execution.is_some_and(|execution| execution.interrupting)
+        let waits = self.sending.is_some() || execution.is_some();
+        let is_behind = match self.link {
+            Link::Opening => true,
+            // The host may take its time while nobody waits.
+            Link::Lost { awaited } => awaited || waits,
+            Link::Ready(_) | Link::Unsaved(_) => self.session.is_unsettled(),
+            Link::New | Link::Broken(_) => false,
+        };
+        if is_behind {
+            owed.push(("the conversation as it stands".into(), REPLY_LIMIT_MS));
+        }
+        match &self.sending {
+            Some(Sending {
+                id,
+                turn: None,
+                lost: false,
+                ..
+            }) => {
+                owed.push((format!("the reply to message {id}"), REPLY_LIMIT_MS));
+            }
+            // An execution that runs takes it in its own time.
+            Some(Sending {
+                id, turn: Some(_), ..
+            }) if execution.is_none() => {
+                owed.push((format!("the execution of message {id}"), REPLY_LIMIT_MS));
+            }
+            _ => {}
+        }
+        if execution.is_some_and(|it| it.interrupting) {
+            owed.push((
+                "the end of an interrupted execution".into(),
+                INTERRUPT_LIMIT_MS,
+            ));
+        }
+        owed
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
-        if !self.is_owed() {
-            self.reply_timer = Timer::Off;
-        } else if matches!(self.reply_timer, Timer::Off) {
-            self.reply_timer = Timer::Armed(REPLY_LIMIT_MS);
-        }
+        self.owed.update(self.owes());
         let asking = !self.permissions.is_empty();
         let runs = self.execution.as_ref().is_some_and(|it| it.announced);
         self.phase.update(runs, asking, &mut out);
@@ -875,7 +899,7 @@ impl CliAdapter for CodexAdapter {
             lost: false,
         });
         self.call(id, method, params, &mut out);
-        out
+        self.finish(out)
     }
 
     fn on_answer_permission(
@@ -936,13 +960,13 @@ impl CliAdapter for CodexAdapter {
             execution.interrupting = true;
             self.interrupt(&mut out);
         }
-        out
+        self.finish(out)
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.reply_timer.fired(now_ms) {
-            let why = self.session.why_silent();
+        if let Some(owed) = self.owed.overdue(now_ms) {
+            let why = self.session.why_silent(&owed);
             self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)

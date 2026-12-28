@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
+    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -152,7 +152,7 @@ struct ClaudeAdapter {
     tools: BTreeMap<String, String>,
     phase: Phase,
     background: Background,
-    interrupt_timer: Timer,
+    owed: Owed,
     interrupts: u32,
     /// The limit of a plan that is used up, as last reported.
     spent: Option<Value>,
@@ -193,7 +193,7 @@ impl ClaudeAdapter {
             tools: BTreeMap::new(),
             phase: Phase::default(),
             background: Background::None,
-            interrupt_timer: Timer::Off,
+            owed: Owed::default(),
             interrupts: 0,
             spent: None,
             broken: None,
@@ -482,7 +482,6 @@ impl ClaudeAdapter {
     fn end_execution(&mut self, execution: Execution, ending: HarnessEvent, out: &mut AdapterStep) {
         out.events.push(ending);
         self.tools.clear();
-        self.interrupt_timer = Timer::Off;
         if let Background::Settling(timer) = &mut self.background {
             if execution.follows_background {
                 self.background = Background::None;
@@ -508,6 +507,13 @@ impl ClaudeAdapter {
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        let interrupting = |it: &Execution| it.interrupting;
+        let interrupted = self.execution.as_ref().is_some_and(interrupting);
+        let end = (
+            "the end of an interrupted execution".into(),
+            INTERRUPT_LIMIT_MS,
+        );
+        self.owed.update(Vec::from_iter(interrupted.then_some(end)));
         let asking = !self.permissions.is_empty();
         self.phase
             .update(self.execution.is_some(), asking, &mut out);
@@ -589,7 +595,6 @@ impl CliAdapter for ClaudeAdapter {
         let mut out = AdapterStep::default();
         if let Some(execution) = &mut self.execution {
             execution.interrupting = true;
-            self.interrupt_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
             self.interrupts += 1;
             let line = json!({
                 "type": "control_request",
@@ -598,12 +603,12 @@ impl CliAdapter for ClaudeAdapter {
             });
             out.write(line);
         }
-        out
+        self.finish(out)
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.interrupt_timer.fired(now_ms) {
+        if self.owed.overdue(now_ms).is_some() {
             self.give_up(
                 "protocol_changed",
                 "an interrupt didn't end the execution",
