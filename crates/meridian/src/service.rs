@@ -54,10 +54,10 @@ pub async fn install(home: &Home, program: &Path) -> io::Result<Description> {
     let handed_over = async {
         put_in(home, program).await?;
         stop(home, Origin::owner()).await?;
+        let log = DaemonLog::from_here(home);
         let starting = home.clone();
         blocking(move || starting.start_service()).await?;
         let begun = Instant::now();
-        let log = DaemonLog::from_here(home);
         while !is_running(home).await.unwrap_or(false) {
             if begun.elapsed() > LIMIT {
                 let problem = match log.last_words() {
