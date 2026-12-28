@@ -107,10 +107,20 @@ impl Client {
 
     /// `ConnectionReset` when whoever was asked went away before the answer.
     pub async fn ask_once(&self, request: ClientRequest, key: &str) -> io::Result<ClientResponse> {
+        let answer = self.ask_and_stay(request, key).await?;
+        Ok(answer.0)
+    }
+
+    /// Also returns the connection, on which more is to be said.
+    pub async fn ask_and_stay(
+        &self,
+        request: ClientRequest,
+        key: &str,
+    ) -> io::Result<(ClientResponse, Connection<ClientStream>)> {
         let mut daemon = self.open(request, Some(key.to_owned())).await?;
         match daemon.receive().await {
             Ok(Some(ClientResponse::Error { message, code })) => Err(refusal(message, code)),
-            Ok(Some(response)) => Ok(response),
+            Ok(Some(response)) => Ok((response, daemon)),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
             Ok(None) | Err(_) => Err(gone()),
         }

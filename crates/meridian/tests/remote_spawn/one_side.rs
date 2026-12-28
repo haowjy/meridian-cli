@@ -704,7 +704,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     let report = report_of(asked(21, last, &with_child));
     assert!(report.contains("deepest level"), "{report}");
     let report = report_of(asked(22, all.clone(), &with_child));
-    assert!(report.ends_with("p4"), "{report}");
+    assert!(report.contains("## p4: ok"), "{report}");
 
     // And an owner's to what this one's owner allows.
     desk.configure("remote_sandbox_ceiling = \"workspace-write\"");

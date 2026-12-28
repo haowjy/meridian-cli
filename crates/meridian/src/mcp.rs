@@ -6,7 +6,7 @@
 //! (`claudecode/toolUseId`), and its `PreToolUse` hook has reported before which conversation that call is from.
 
 use crate::client::{Client, Preferences, code_of};
-use crate::command::{Command, JSON_USAGE, USAGE, asks_for_help, asks_for_json, error_json};
+use crate::command::{Command, JSON_USAGE, Reply, USAGE, asks_for_help, asks_for_json, error_json};
 use crate::hub_commands;
 use meridian::limits::Origin;
 use meridian_engine::adapter::caller_of_tool;
@@ -128,14 +128,18 @@ async fn answer_call(id: &Value, params: Value) -> io::Result<()> {
     let Ok(args) = serde_json::from_value::<Vec<String>>(args) else {
         return fail(id, INVALID_PARAMS, "args is a list of words");
     };
-    let (text, is_error) = perform(args, Origin::of_mcp_call(caller_of_tool(&params))).await;
-    let content = json!([{ "type": "text", "text": text }]);
-    succeed(id, json!({ "content": content, "isError": is_error }))
+    let reply = perform(args, Origin::of_mcp_call(caller_of_tool(&params))).await;
+    let content = json!([{ "type": "text", "text": reply.text }]);
+    // One that hasn't finished yet is no error: the text says how it stands.
+    let is_error = matches!(reply.code, 1 | 2);
+    succeed(id, json!({ "content": content, "isError": is_error }))?;
+    reply.confirm().await;
+    Ok(())
 }
 
-async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> (String, bool) {
+async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> Reply {
     if asks_for_help(&args) {
-        return (usage(), false);
+        return Reply::new(usage(), false, 0);
     }
     let mut json = asks_for_json(&args);
     let preferences = Preferences::here().inspect(|it| json |= it.json);
@@ -147,12 +151,10 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> (String, 
     });
     let command = match command {
         Ok(command) => command,
-        Err(problem) if json => return (error_json("usage", &problem), true),
+        Err(problem) if json => return Reply::new(error_json("usage", &problem), json, 2),
         Err(problem) => {
-            return (
-                format!("{problem}. This tool takes these commands:\n{}", usage()),
-                true,
-            );
+            let text = format!("{problem}. This tool takes these commands:\n{}", usage());
+            return Reply::new(text, json, 2);
         }
     };
     let client = origin.map(|origin| Client {
@@ -164,12 +166,10 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> (String, 
         (Ok(client), Program::Hub(command)) => command.perform(&client).await,
         (Err(error), _) => Err(error),
     };
-    match reply {
-        // One that hasn't finished yet is no error: the text says how it stands.
-        Ok(reply) => (reply.text, matches!(reply.code, 1 | 2)),
-        Err(error) if json => (error_json(code_of(&error), &error.to_string()), true),
-        Err(error) => (error.to_string(), true),
-    }
+    reply.unwrap_or_else(|error| match json {
+        true => Reply::new(error_json(code_of(&error), &error.to_string()), json, 1),
+        false => Reply::new(error.to_string(), json, 1),
+    })
 }
 
 enum Program {

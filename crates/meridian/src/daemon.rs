@@ -5,6 +5,7 @@ mod callers;
 mod context;
 mod converse;
 mod courier;
+mod deliver;
 mod forward;
 mod guests;
 mod heard;
@@ -19,6 +20,7 @@ mod live;
 mod peers;
 mod place;
 mod process;
+mod receipts;
 mod remote;
 mod requests;
 mod room;
@@ -29,6 +31,7 @@ mod silence;
 pub mod state;
 mod thread;
 mod views;
+mod waits;
 
 use crate::ShimLock;
 use crate::config::snapshot::ConfigStore;
@@ -47,7 +50,7 @@ use index::{Found, Index};
 use link::Link;
 use remote::Via;
 use silence::Unmet;
-use state::{Debt, Fact, ProcessState, State};
+use state::ProcessState;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
@@ -60,6 +63,7 @@ use thread::Thread;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{LocalSet, spawn_local, yield_now};
 use tokio::time::{Instant, interval, sleep};
+use waits::Waits;
 
 type Shared = Rc<RefCell<Thread>>;
 
@@ -90,6 +94,7 @@ struct Daemon {
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
+    waits: Waits,
     stop: Notify,
     link: Link,
     guests: Guests,
@@ -207,6 +212,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
+        waits: Waits::default(),
         stop: Notify::new(),
         link: Link::new()?,
         guests: Guests::default(),
@@ -387,7 +393,10 @@ impl Daemon {
     /// Never while someone holds it: a second copy would write the same journal.
     fn forget_closed(&self) {
         let mut threads = self.threads.borrow_mut();
-        threads.retain(|_, it| Rc::strong_count(it) > 1 || it.borrow().state.is_open());
+        threads.retain(|_, it| {
+            let is_needed = |it: &Thread| it.state.is_open() || it.is_unindexed();
+            Rc::strong_count(it) > 1 || is_needed(&it.borrow())
+        });
     }
 
     /// Reads only the journals of threads that a killed or stopped daemon left open. What their logs
@@ -441,96 +450,6 @@ impl Daemon {
         self.follow_up();
         self.forget_closed();
         Ok(())
-    }
-
-    /// The spawns of a thread that have something to do now, whoever gave it to them.
-    fn running_below(&self, handle: &str) -> Vec<String> {
-        let threads = self.threads.borrow();
-        let threads = threads.values().map(|it| it.borrow());
-        let running = threads.filter(|it| {
-            it.state.parent.as_deref() == Some(handle) && it.state.open_assignment().is_some()
-        });
-        let mut running: Vec<_> = running.map(|it| it.handle.clone()).collect();
-        running.sort();
-        running
-    }
-
-    /// The reports that each thread is still to get from what runs, by the thread. They stay owed to whoever asked,
-    /// also when another thread goes on with the spawn.
-    fn debts(&self) -> HashMap<String, Vec<Debt>> {
-        let mut debts: HashMap<_, Vec<_>> = HashMap::new();
-        for thread in self.threads.borrow().values() {
-            let thread = thread.borrow();
-            let Some(assignment) = thread.state.open_assignment() else {
-                continue;
-            };
-            for asker in State::owed_to(assignment) {
-                debts.entry(asker.to_owned()).or_default().push(Debt {
-                    spawn: thread.handle.clone(),
-                    assignment: assignment.id.clone(),
-                });
-            }
-        }
-        debts.values_mut().for_each(|debts| {
-            debts.sort();
-            debts.dedup();
-        });
-        debts
-    }
-
-    /// The debts that keep a thread's assignment open.
-    fn holds(&self, state: &State) -> Vec<Debt> {
-        let mut debts = self.debts().remove(&state.handle).unwrap_or_default();
-        debts.retain(|it| state.is_held_by(it));
-        debts
-    }
-
-    /// End every assignment that nothing keeps open, then complete every cancel whose CLIs are gone. Called
-    /// after any change. It goes by how things stand, not by what changed, so the next call also does
-    /// what an earlier one couldn't write.
-    fn follow_up(&self) {
-        let failed = Cell::new(false);
-        let record = |thread: &mut Thread, fact| {
-            let written = thread.record(vec![fact]);
-            if let Err(error) = &written {
-                failed.set(true);
-                if !self.unwritten.get() {
-                    daemon_log!("can't write {}'s journal: {error}", thread.handle);
-                }
-            }
-            written.is_ok()
-        };
-        // The end of one may be what another waits for.
-        let mut more = true;
-        while std::mem::take(&mut more) {
-            let mut debts = self.debts();
-            for thread in self.in_memory() {
-                let (handle, ending) = {
-                    let thread = thread.borrow();
-                    if thread.behind {
-                        continue;
-                    }
-                    let mut holds = debts.remove(&thread.handle).unwrap_or_default();
-                    holds.retain(|it| thread.state.is_held_by(it));
-                    (thread.handle.clone(), thread.state.ending(&holds))
-                };
-                if let Some((outcome, reason)) = ending {
-                    let ended = Fact::AssignmentEnded {
-                        outcome,
-                        reason,
-                        running: self.running_below(&handle),
-                    };
-                    more |= record(&mut thread.borrow_mut(), ended);
-                }
-            }
-        }
-        for thread in self.in_memory() {
-            let covers = thread.borrow().state.cancel.clone();
-            if covers.is_some_and(|covers| !covers.iter().any(|it| self.is_running(&it.0, it.1))) {
-                record(&mut thread.borrow_mut(), Fact::CancelCompleted);
-            }
-        }
-        self.unwritten.set(failed.get());
     }
 
     fn is_running(&self, handle: &str, proc_num: u32) -> bool {

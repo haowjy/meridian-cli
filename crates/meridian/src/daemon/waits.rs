@@ -1,0 +1,406 @@
+//! `spawn wait`. While one is open, the reports that it waits for don't come to its caller by themselves, and those in
+//! its answer never do, once the client has said that it printed them.
+//!
+//! **A wait is as live as its connection.** What it was about to take is owed as before when that ends early. Once the
+//! answer is journaled and nobody says that it was printed, nobody can tell whether the agent has it, so the reports in
+//! it are sent once more.
+
+use super::requests::{Asked, LOOK_AGAIN, invalid};
+use super::state::{Debt, Fact, State};
+use super::thread::Thread;
+use super::{Daemon, Shared};
+use crate::transport::Connection;
+use crate::wire::{Awaited, ClientResponse, Printed, ThreadState, WaitEnd};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::io;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
+use tokio::task::spawn_local;
+use tokio::time::{Instant, interval_at, sleep};
+
+/// The states in one answer, which has to fit in one line.
+const LONGEST: usize = 3 << 20;
+const INTENT: &str = "wait.";
+
+/// Whether an intent is the answer to a wait, and not a message.
+pub fn is_of_wait(intent: &str) -> bool {
+    intent.starts_with(INTENT)
+}
+
+/// What a client waits for.
+pub struct Wanted {
+    pub of: Vec<Awaited>,
+    pub timeout_ms: Option<u64>,
+    pub through_permissions: bool,
+    pub takes: bool,
+}
+
+/// In place of the whole answer in the journal of the caller: the reports are its spawns' own, and stay as they are.
+#[derive(Serialize, Deserialize)]
+struct Given {
+    given: String,
+}
+
+struct Open {
+    caller: String,
+    intent: String,
+    debts: Vec<Debt>,
+}
+
+/// The waits of this daemon's clients that take reports.
+#[derive(Default)]
+pub struct Waits {
+    open: RefCell<BTreeMap<u64, Open>>,
+    last: Cell<u64>,
+}
+
+impl Waits {
+    pub fn is_waited_for(&self, caller: &str, debt: &Debt) -> bool {
+        let open = self.open.borrow();
+        let mut open = open.values().filter(|it| it.caller == caller);
+        open.any(|it| it.debts.contains(debt))
+    }
+
+    /// Whether the client of this one is still there.
+    pub fn is_open(&self, caller: &str, intent: &str) -> bool {
+        let open = self.open.borrow();
+        let mut open = open.values();
+        open.any(|it| it.caller == caller && it.intent == intent)
+    }
+}
+
+/// However a wait ends, its reports are free again.
+struct Claim {
+    daemon: Rc<Daemon>,
+    number: u64,
+    caller: String,
+    intent: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.daemon.waits.open.borrow_mut().remove(&self.number);
+    }
+}
+
+struct Answer {
+    response: ClientResponse,
+    /// It gives the caller reports, under the intent of the wait.
+    gives: bool,
+}
+
+impl Daemon {
+    /// Before anything is awaited, so that none of it is sent meanwhile.
+    fn claim(self: &Rc<Self>, asked: &Asked, wanted: &Wanted) -> io::Result<Option<Claim>> {
+        let Some(caller) = asked.caller.handle().filter(|_| wanted.takes) else {
+            return Ok(None);
+        };
+        let key = asked.key();
+        let key = key.ok_or_else(|| invalid("a wait that takes reports needs a key"))?;
+        let intent = format!("{INTENT}{key}");
+        let debts = wanted.of.iter().map(|it| Debt {
+            spawn: it.handle.clone(),
+            assignment: it.assignment.clone(),
+        });
+        let open = Open {
+            caller: caller.to_owned(),
+            intent: intent.clone(),
+            debts: debts.collect(),
+        };
+        self.waits.last.update(|it| it + 1);
+        let number = self.waits.last.get();
+        self.waits.open.borrow_mut().insert(number, open);
+        Ok(Some(Claim {
+            daemon: self.clone(),
+            number,
+            caller: caller.to_owned(),
+            intent,
+        }))
+    }
+
+    /// Sends the answer itself, as the client then says whether it was printed. An error is still to be answered with.
+    pub async fn serve_wait<S: AsyncRead + AsyncWrite + Unpin>(
+        self: &Rc<Self>,
+        asked: &mut Asked,
+        wanted: Wanted,
+        connection: &mut Connection<S>,
+    ) -> io::Result<()> {
+        let claim = self.claim(asked, &wanted)?;
+        let is_claimed = claim.is_some();
+        let served = self.serve_claimed(asked, wanted, claim, connection).await;
+        if is_claimed {
+            // What it didn't take may be due now.
+            self.follow_up();
+        }
+        served
+    }
+
+    async fn serve_claimed<S: AsyncRead + AsyncWrite + Unpin>(
+        self: &Rc<Self>,
+        asked: &mut Asked,
+        wanted: Wanted,
+        claim: Option<Claim>,
+        connection: &mut Connection<S>,
+    ) -> io::Result<()> {
+        let answer = tokio::select! {
+            answer = self.answer_wait(asked, &wanted, claim.as_ref()) => answer?,
+            // Whoever leaves before the answer has asked for nothing.
+            _ = connection.receive::<IgnoredAny>() => return Ok(()),
+        };
+        let mut response = answer.response;
+        self.name_for(asked, &mut response);
+        let sent = connection.send(&response).await;
+        if let Some(claim) = claim.filter(|_| answer.gives) {
+            let is_printed =
+                sent.is_ok() && matches!(connection.receive::<Printed>().await, Ok(Some(_)));
+            let id = claim.intent.clone();
+            let fact = match is_printed {
+                true => Fact::ReportsConfirmed { id },
+                false => Fact::ReportsLost { id },
+            };
+            let caller = self.thread(&claim.caller)?;
+            // When this can't be written, `follow_up` counts it as lost.
+            if let Err(error) = caller.borrow_mut().record(vec![fact]) {
+                super::daemon_log!("can't write {}'s journal: {error}", claim.caller);
+            }
+        }
+        // The answer is out, so whatever failed since isn't one.
+        sent.or(Ok(()))
+    }
+
+    async fn answer_wait(
+        self: &Rc<Self>,
+        asked: &mut Asked,
+        wanted: &Wanted,
+        claim: Option<&Claim>,
+    ) -> io::Result<Answer> {
+        for it in &wanted.of {
+            self.caught_up(asked, &it.handle).await?;
+        }
+        if let Some(claim) = claim
+            && let Some(kept) = self.kept_answer(asked)?
+        {
+            serde_json::from_str::<Given>(&kept)?;
+            let caller = self.thread(&claim.caller)?;
+            let given = caller
+                .borrow()
+                .state
+                .receipts
+                .debts_of(&claim.intent)
+                .to_vec();
+            let is_given = |it: &Awaited| given.iter().any(|debt| Awaited::from(debt) == *it);
+            let (given, left): (Vec<_>, Vec<_>) = wanted.of.iter().cloned().partition(is_given);
+            let states = given.iter().map(|it| self.awaited(it));
+            let states = states.collect::<io::Result<_>>()?;
+            let response = answer_with(WaitEnd::Finished, states, left)?;
+            return Ok(Answer {
+                response,
+                gives: true,
+            });
+        }
+        self.permit(asked)?;
+        let reason = self.wait(wanted).await?;
+        self.admit(asked)?;
+        let (states, left) = self.fitting(&wanted.of)?;
+        let moved = self.has_moved(asked);
+        let mut on_their_way = Vec::new();
+        let mut gives = false;
+        if let Some(claim) = claim.filter(|_| !moved) {
+            // Its process may have ended or been cancelled meanwhile.
+            self.identify_again(asked)?;
+            let is_answered = |debt: &Debt| {
+                let is_it =
+                    |it: &ThreadState| it.handle == debt.spawn && it.assignment == debt.assignment;
+                states.iter().any(|it| is_it(it) && it.status.is_over())
+            };
+            let caller = self.thread(&claim.caller)?;
+            let owed = self.all_owed_to(&claim.caller)?.into_iter();
+            // One that is being cancelled shows as over only once it is.
+            let owed = owed.filter(|it| it.ready_ms.is_some() && is_answered(&it.debt));
+            let mut debts: Vec<_> = owed.map(|it| it.debt).collect();
+            let mut caller = caller.borrow_mut();
+            let receipts = &caller.state.receipts;
+            let coming = debts.iter().filter(|it| receipts.is_on_its_way(it));
+            on_their_way = Debt::spawns(&coming.cloned().collect::<Vec<_>>());
+            debts.retain(|it| receipts.is_free(it));
+            gives = !debts.is_empty();
+            if gives {
+                let id = claim.intent.clone();
+                let given = Given { given: id.clone() };
+                let record = asked.record_as(serde_json::to_value(given)?);
+                caller.record_request(vec![Fact::ReportsGiven { id, debts }], record)?;
+            }
+        }
+        let mut response = answer_with(reason, states, left)?;
+        if let ClientResponse::Waited {
+            on_their_way: coming,
+            caller_moved,
+            ..
+        } = &mut response
+        {
+            (*coming, *caller_moved) = (on_their_way, moved);
+        }
+        Ok(Answer { response, gives })
+    }
+
+    fn awaited(&self, it: &Awaited) -> io::Result<ThreadState> {
+        let thread = self.thread(&it.handle)?;
+        Ok(*self.describe(&thread, Some(&it.assignment))?)
+    }
+
+    /// As many as one answer holds, those that are over first, and the others.
+    fn fitting(&self, wanted: &[Awaited]) -> io::Result<(Vec<ThreadState>, Vec<Awaited>)> {
+        let states = wanted.iter().map(|it| self.awaited(it));
+        let states: Vec<_> = states.collect::<io::Result<_>>()?;
+        let (over, open): (Vec<_>, Vec<_>) = states.into_iter().partition(|it| it.status.is_over());
+        let (mut fitting, mut left) = (Vec::new(), Vec::new());
+        let mut length = 0;
+        for state in over.into_iter().chain(open) {
+            length += serde_json::to_vec(&state)?.len();
+            if length <= LONGEST || fitting.is_empty() {
+                fitting.push(state);
+            } else {
+                left.push(Awaited {
+                    handle: state.handle,
+                    assignment: state.assignment,
+                });
+            }
+        }
+        Ok((fitting, left))
+    }
+
+    /// Until all of them are over, or something else of one is to be told.
+    async fn wait(self: &Rc<Self>, wanted: &Wanted) -> io::Result<WaitEnd> {
+        let threads = wanted.of.iter().map(|it| self.thread(&it.handle));
+        let threads: Vec<Shared> = threads.collect::<io::Result<_>>()?;
+        let changed: Vec<Rc<Notify>> = threads
+            .iter()
+            .map(|it| it.borrow().changed.clone())
+            .collect();
+        let timeout = async {
+            match wanted.timeout_ms {
+                Some(limit) => sleep(Duration::from_millis(limit)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(timeout);
+        let mut timed_out = false;
+        let is_told = |it: &Thread| it.state.process.remote().is_some_and(|it| it.is_told);
+        let was_told: Vec<_> = threads.iter().map(|it| is_told(&it.borrow())).collect();
+        let look_at_all = || -> Vec<_> {
+            let elsewhere = wanted
+                .of
+                .iter()
+                .filter(|it| self.runs_there(&it.handle).is_some());
+            let look = elsewhere.map(|it| {
+                let (daemon, handle) = (self.clone(), it.handle.clone());
+                spawn_local(async move { daemon.look_there(&handle).await })
+            });
+            look.collect()
+        };
+        // What was said last may be of before a connection was lost.
+        let looked = async {
+            for look in look_at_all() {
+                look.await.map_err(io::Error::other)??;
+            }
+            io::Result::Ok(())
+        };
+        tokio::select! {
+            looked = looked => looked?,
+            () = &mut timeout => timed_out = true,
+        }
+        let mut look = interval_at(Instant::now() + LOOK_AGAIN, LOOK_AGAIN);
+        loop {
+            let mut changes: Vec<_> = changed.iter().map(|it| Box::pin(it.notified())).collect();
+            let mut are_over = true;
+            for ((it, thread), was_told) in wanted.of.iter().zip(&threads).zip(&was_told) {
+                let thread = thread.borrow();
+                if thread
+                    .state
+                    .status(thread.assignment(&it.assignment)?)
+                    .is_over()
+                {
+                    continue;
+                }
+                are_over = false;
+                if !thread.permissions().is_empty() && !wanted.through_permissions {
+                    return Ok(WaitEnd::Permission);
+                }
+                // Whoever waits again knows it.
+                if is_told(&thread) && !was_told {
+                    return Ok(WaitEnd::Unreachable);
+                }
+            }
+            if are_over {
+                return Ok(WaitEnd::Finished);
+            }
+            if timed_out {
+                return Ok(WaitEnd::Timeout);
+            }
+            tokio::select! {
+                () = any(&mut changes) => {}
+                () = &mut timeout => timed_out = true,
+                // Whoever waits is to learn that nothing comes any more, and nobody but that machine can tell.
+                _ = look.tick() => drop(look_at_all()),
+            }
+        }
+    }
+
+    /// What `spawn wait` without a handle waits for.
+    pub fn owed(&self, asked: &Asked) -> io::Result<ClientResponse> {
+        let caller = asked.caller.handle().ok_or_else(|| {
+            invalid(
+                "only an agent that Meridian started is owed reports. Name the spawn to wait for",
+            )
+        })?;
+        let owed = self.all_owed_to(caller)?;
+        let caller = self.thread(caller)?;
+        let caller = caller.borrow();
+        let State { receipts, .. } = &caller.state;
+        let debts: Vec<_> = owed.into_iter().map(|it| it.debt).collect();
+        let coming = debts.iter().filter(|it| receipts.is_on_its_way(it));
+        let on_their_way = Debt::spawns(&coming.cloned().collect::<Vec<_>>());
+        let free = debts.iter().filter(|it| receipts.is_free(it));
+        Ok(ClientResponse::Owed {
+            reports: free.map(Awaited::from).collect(),
+            on_their_way,
+        })
+    }
+}
+
+fn answer_with(
+    reason: WaitEnd,
+    states: Vec<ThreadState>,
+    left: Vec<Awaited>,
+) -> io::Result<ClientResponse> {
+    let mut states = states.into_iter();
+    let first = states
+        .next()
+        .ok_or_else(|| invalid("nothing to wait for"))?;
+    Ok(ClientResponse::Waited {
+        reason,
+        thread: Box::new(first),
+        also: states.collect(),
+        left,
+        on_their_way: Vec::new(),
+        caller_moved: false,
+    })
+}
+
+async fn any<F: Future<Output = ()>>(futures: &mut [Pin<Box<F>>]) {
+    std::future::poll_fn(|context| {
+        let is_ready = |it: &mut Pin<Box<F>>| it.as_mut().poll(context).is_ready();
+        match futures.iter_mut().any(is_ready) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    })
+    .await;
+}

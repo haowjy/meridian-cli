@@ -4,10 +4,11 @@
 //! **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
 //! CLI died, and the lines just before it look like an ordinary failure.
 
-use crate::limits::{Limits, Who};
+use super::receipts::{Fate, Receipts};
+use crate::limits::{Limits, Who, is_handle};
 use crate::wire::{
-    CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status, TerminalInfo,
-    Undelivered,
+    Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
+    TerminalInfo, Undelivered,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{HarnessKind, capabilities};
@@ -337,6 +338,17 @@ pub enum Fact {
         /// Spawns it had started that still ran.
         running: Vec<String>,
     },
+    /// A thread here that joined the assignment on the machine where it runs gets its report too.
+    #[serde(rename = "report.owed_to")]
+    ReportOwedTo { assignment: String, to: String },
+    /// An answer to this thread's `spawn wait` gives it these reports. The two after it say whether that was printed.
+    #[serde(rename = "reports.given")]
+    ReportsGiven { id: String, debts: Vec<Debt> },
+    #[serde(rename = "reports.confirmed")]
+    ReportsConfirmed { id: String },
+    /// Nobody can tell.
+    #[serde(rename = "reports.lost")]
+    ReportsLost { id: String },
     /// The machine that asked for this assignment has its report.
     #[serde(rename = "report.taken")]
     ReportTaken { assignment: String },
@@ -401,12 +413,27 @@ pub struct Debt {
 }
 
 impl Debt {
+    /// Without the assignment it could show a later one.
+    pub fn show_command(&self) -> String {
+        let Self { spawn, assignment } = self;
+        format!("meridian-next spawn show {spawn} --assignment {assignment}")
+    }
+
     /// Each once.
     pub fn spawns(debts: &[Self]) -> Vec<String> {
         let mut spawns: Vec<_> = debts.iter().map(|it| it.spawn.clone()).collect();
         spawns.sort();
         spawns.dedup();
         spawns
+    }
+}
+
+impl From<&Debt> for Awaited {
+    fn from(debt: &Debt) -> Self {
+        Self {
+            handle: debt.spawn.clone(),
+            assignment: debt.assignment.clone(),
+        }
     }
 }
 
@@ -443,6 +470,9 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     pub may_join: bool,
+    /// The reports that it brings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<Debt>,
     /// The start on another machine that it came with, which gets the assignment's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to: Option<ReportTo>,
@@ -467,6 +497,8 @@ pub enum Purpose {
     Request,
     /// Something to know about somebody else's request.
     Note,
+    /// Reports that the thread is owed. One that doesn't arrive is sent again.
+    Reports,
 }
 
 /// A start as the machine that asked for it knows it.
@@ -497,11 +529,31 @@ impl Message {
             text,
             notice,
             may_join,
+            reports: Vec::new(),
             report_to: None,
             taken_ms: 0,
             state: MessageState::Waiting,
             is_saved: false,
             interrupt_asked: false,
+        }
+    }
+
+    /// Reports that a thread is owed, put together in this text. It starts an execution of its own, so that nothing
+    /// is interrupted.
+    pub fn of_reports(id: String, reports: Vec<Debt>, text: String) -> Self {
+        let from = "meridian".to_owned();
+        Self {
+            reports,
+            ..Self::new(id, from, Purpose::Reports, false, text, None, false)
+        }
+    }
+
+    /// Of the reports in it, once that is settled.
+    fn fate(&self) -> Option<Fate> {
+        match &self.state {
+            _ if self.is_saved => Some(Fate::Arrived),
+            MessageState::Unknown => Some(Fate::Unknown),
+            it => it.is_settled().then_some(Fate::NotArrived),
         }
     }
 }
@@ -551,7 +603,11 @@ pub struct Assignment {
     /// Permission requests that were declined.
     pub declined: Vec<String>,
     pub outcome: Option<(Outcome, Option<String>)>,
+    /// When it ended, and so since when its report is ready.
+    pub ended_ms: Option<u64>,
     pub running: Vec<String>,
+    /// Threads that joined it where it runs, on another machine.
+    joined_there: Vec<String>,
     /// The process that it was opened in.
     pub proc_num: u32,
     /// The machine that asked for it has its report.
@@ -597,8 +653,8 @@ pub struct State {
     /// Its harness has something of it on disk. A CLI names a conversation before it has written any of it.
     is_saved: bool,
     pub assignments: Vec<Assignment>,
-    /// The reports that it let go of.
-    waived: BTreeSet<Debt>,
+    /// What became of the reports that it is owed.
+    pub receipts: Receipts,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -652,6 +708,8 @@ pub struct ProcessState {
     /// How far its log was read.
     pub read: Position,
     pub execution: Option<Execution>,
+    /// When its last execution completed, by the journal.
+    pub rested_ms: Option<u64>,
     pub executions: u32,
     pub worked: bool,
     /// Until the execution that answers it has ended.
@@ -774,6 +832,19 @@ impl State {
             }
         });
         self.moved_on.retain(|it| it.ended.is_none());
+        self.settle_reports();
+    }
+
+    /// What has become of the messages with reports in them.
+    fn settle_reports(&mut self) {
+        let messages = self.assignments.last().map(|it| &it.messages);
+        for message in messages.into_iter().flatten() {
+            if self.receipts.is_open(&message.id)
+                && let Some(fate) = message.fate()
+            {
+                self.receipts.settle(&message.id, fate);
+            }
+        }
     }
 
     /// The process with this number stands in for the last one meanwhile. Nothing is left to say of an
@@ -860,6 +931,9 @@ impl State {
             Fact::CliAuthorized { .. } => self.process.authorized = true,
             Fact::Message(mut message) => {
                 message.taken_ms = ts_ms;
+                if message.purpose == Purpose::Reports {
+                    self.receipts.intend(&message.id, &message.reports);
+                }
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),
@@ -881,7 +955,9 @@ impl State {
                         failure: None,
                         declined: Vec::new(),
                         outcome: None,
+                        ended_ms: None,
                         running: Vec::new(),
+                        joined_there: Vec::new(),
                         proc_num: self.process.proc_num,
                         is_taken: false,
                     }),
@@ -917,7 +993,7 @@ impl State {
                 self.on_open_assignment(|assignment| assignment.interrupted = true)
             }
             Fact::AssignmentWaived { debts } => {
-                self.waived.extend(debts);
+                self.receipts.let_go(debts);
                 self.on_open_assignment(|assignment| assignment.waived = true);
             }
             Fact::AssignmentEnded {
@@ -927,7 +1003,17 @@ impl State {
             } => self.on_open_assignment(|assignment| {
                 assignment.outcome = Some((outcome, reason));
                 assignment.running = running;
+                assignment.ended_ms = Some(ts_ms);
             }),
+            Fact::ReportOwedTo { assignment, to } => {
+                let mut assignments = self.assignments.iter_mut();
+                if let Some(it) = assignments.find(|it| it.id == assignment) {
+                    it.joined_there.push(to);
+                }
+            }
+            Fact::ReportsGiven { id, debts } => self.receipts.intend(&id, &debts),
+            Fact::ReportsConfirmed { id } => self.receipts.settle(&id, Fate::Arrived),
+            Fact::ReportsLost { id } => self.receipts.settle(&id, Fate::Unknown),
             Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
             Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
             Fact::AcceptedThere { handle, warnings } => self.process.on_remote(|it| {
@@ -1080,7 +1166,10 @@ impl State {
             HarnessEvent::PermissionClosed { id, .. } => {
                 self.process.permissions.retain(|it| it.id != id)
             }
-            HarnessEvent::ExecutionCompleted { .. } => self.end_execution(&MessageState::Answered),
+            HarnessEvent::ExecutionCompleted { .. } => {
+                self.end_execution(&MessageState::Answered);
+                self.process.rested_ms = Some(ts_ms);
+            }
             HarnessEvent::ExecutionCancelled { .. } => {
                 self.end_execution(&MessageState::Interrupted)
             }
@@ -1284,10 +1373,12 @@ impl State {
         self.process.command_id(self.process.last_seq + 1)
     }
 
-    /// The threads the assignment's report goes to.
-    pub fn owed_to(assignment: &Assignment) -> impl Iterator<Item = &str> {
+    /// The threads the assignment's report goes to, each once. Other callers have no journal to say what they got.
+    pub fn owed_to(assignment: &Assignment) -> BTreeSet<&str> {
         let owed = assignment.messages.iter().filter(|message| message.owed);
-        owed.map(|message| message.from.as_str())
+        let owed = owed.map(|message| message.from.as_str());
+        let joined = assignment.joined_there.iter().map(String::as_str);
+        owed.chain(joined).filter(|it| is_handle(it)).collect()
     }
 
     /// This process's first command after `sent` that its log doesn't show as taken. Closing covers all
@@ -1319,8 +1410,18 @@ impl State {
             .map(|(seq, _)| *seq)
     }
 
-    pub fn is_held_by(&self, debt: &Debt) -> bool {
-        !self.waived.contains(debt)
+    /// Since when it has had nothing to do though its assignment is open, if that is so and its CLI can be given
+    /// something.
+    pub fn idle_since(&self) -> Option<u64> {
+        let process = &self.process;
+        let assignment = self.open_assignment()?;
+        let is_there = process.recipe().is_some()
+            && process.ended.is_none()
+            && process.exit.is_none()
+            && !process.cancelling;
+        let settled = assignment.messages.iter().all(|it| it.state.is_settled());
+        let is_idle = is_there && settled && process.execution.is_none();
+        process.rested_ms.filter(|_| is_idle)
     }
 
     /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.
@@ -1339,9 +1440,18 @@ impl State {
             || is(|it| it.state == MessageState::Interrupted && it.owed)
             || (interrupted && !answered);
         let mut problems: Vec<String> = assignment.failure.iter().cloned().collect();
-        // What it isn't asked to answer may be lost, unless it was woken for that.
-        let counts =
-            |at: usize, it: &Message| at == 0 || it.purpose == Purpose::Request || it.is_saved;
+        // What it isn't asked to answer may be lost, unless it was woken for that. A CLI that takes no reports would
+        // be given them again and again.
+        let counts = |at: usize, it: &Message| {
+            let is_refused = matches!(it.state, MessageState::Failed(_));
+            at == 0
+                || it.is_saved
+                || match it.purpose {
+                    Purpose::Request => true,
+                    Purpose::Note => false,
+                    Purpose::Reports => is_refused,
+                }
+        };
         let messages = assignment.messages.iter().enumerate();
         for (_, message) in messages.filter(|(at, it)| counts(*at, it)) {
             let problem = match &message.state {
@@ -1455,7 +1565,9 @@ impl State {
 
     pub fn undelivered(assignment: &Assignment) -> Vec<Undelivered> {
         let mut undelivered = Vec::new();
-        for message in &assignment.messages {
+        // Reports stay owed.
+        let messages = assignment.messages.iter();
+        for message in messages.filter(|it| it.purpose != Purpose::Reports) {
             if matches!(message.state, MessageState::Unknown | MessageState::NotSent) {
                 undelivered.push(Undelivered {
                     message: message.id.clone(),

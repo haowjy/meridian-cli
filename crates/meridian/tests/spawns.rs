@@ -1066,13 +1066,10 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     // Three levels below a person, and no fourth.
     let third = nested("three", &["--run-meridian", &nested("four", &[])]);
     let second = nested("two", &["--run-meridian", &third]);
-    let mut report = home.report("one", &["--run-meridian", &second]);
-    for prompt in ["one", "two"] {
-        let child = report.strip_prefix(&format!("echo: {prompt}\n"));
-        let child = child.unwrap_or_else(|| panic!("{report}"));
-        report = home.end(child).report;
-    }
-    assert!(report.contains("deepest level"), "{report}");
+    home.report("one", &["--run-meridian", &second]);
+    let third = home.end("p7");
+    assert_eq!(third.parent.as_deref(), Some("p6"));
+    assert!(third.report.contains("deepest level"), "{third:?}");
 }
 
 /// What Python Meridian says of a session that may do everything.
@@ -1136,7 +1133,7 @@ fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     assert!(refused.contains("may not spawn"), "{refused}");
     let refused = inside("read-only", true);
     assert!(refused.contains("read-only"), "{refused}");
-    assert_eq!(inside("danger-full-access", true), "echo: one\np4");
+    inside("danger-full-access", true);
     assert_eq!(home.end("p4").parent.as_deref(), Some("p3"));
 }
 
@@ -1270,7 +1267,11 @@ fn a_cancel_covers_every_spawn_below_and_survives_the_daemon() {
     let woken = home.end("p1");
     assert_eq!(woken.status, Status::Ok);
     assert_eq!(woken.native_id, state.native_id);
-    assert!(woken.report.contains("cut off"), "{}", woken.report);
+    // Then it was given the report of the spawn that was cancelled with it.
+    let first = home.journal("p1").with_file_name("answers").join("2-1.md");
+    let first = std::fs::read_to_string(first).unwrap();
+    assert!(first.contains("cut off"), "{first}");
+    assert!(woken.report.contains("p2: cancelled"), "{}", woken.report);
 }
 
 fn cancel_while_killing(tree: Tree) {

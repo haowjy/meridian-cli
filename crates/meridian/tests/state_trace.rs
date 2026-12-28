@@ -251,7 +251,7 @@ impl World {
                 let holds = Vec::from_iter(holding.then(debt));
                 let holds: Vec<_> = holds
                     .into_iter()
-                    .filter(|it| self.state.is_held_by(it))
+                    .filter(|it| self.state.receipts.is_held(it))
                     .collect();
                 if let Some((outcome, reason)) = self.state.ending(&holds) {
                     let running = Debt::spawns(&holds);
@@ -425,7 +425,7 @@ impl World {
                 MessageState::Waiting | MessageState::Sending | MessageState::InExecution
             )
         });
-        prop_assert!(!assignment.waived || !state.is_held_by(&debt()));
+        prop_assert!(!assignment.waived || !state.receipts.is_held(&debt()));
         for holding in [vec![], vec![debt()]] {
             let ending = state.ending(&holding);
             if process.ended.is_some() {
@@ -590,7 +590,7 @@ fn view(state: &State, sent: u64) -> String {
             assignments.collect::<Vec<_>>(),
             (
                 [state.ending(&[]), state.ending(&[debt()])],
-                state.is_held_by(&debt()),
+                state.receipts.is_held(&debt()),
             ),
             [
                 state.next_command(&state.process, 0),

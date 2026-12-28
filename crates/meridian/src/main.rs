@@ -21,7 +21,7 @@ use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
 use plain::plain;
 use serde_json::json;
-use std::io;
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 const CHAT_USAGE: &str = "\
@@ -178,10 +178,14 @@ impl Program {
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {
                 let reply = command.perform(client).await?;
+                let code = reply.code;
                 if !reply.text.is_empty() {
-                    println!("{}", reply.text);
+                    let mut out = io::stdout().lock();
+                    writeln!(out, "{}", reply.text)?;
+                    out.flush()?;
                 }
-                Ok(reply.code.into())
+                reply.confirm().await;
+                Ok(code.into())
             }
         }
     }

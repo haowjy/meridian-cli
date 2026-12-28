@@ -5,10 +5,10 @@ use crate::client::{Client, Preferences, unexpected};
 use crate::listing;
 use crate::plain::plain;
 use meridian::registry::describe as describe_operations;
-use meridian::transport::random_id;
+use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, LastMessage, RunsOn, SpawnRequest, SpawnView, Status,
-    ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ClientRequest, ClientResponse, LastMessage, Printed, RunsOn, SpawnRequest,
+    SpawnView, Status, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -31,7 +31,8 @@ pub const USAGE: &str = "\
       --cwd <path>                 where it works; by default here
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
-      --bg                         return at once; `spawn wait` gets the report
+      --bg                         return at once. A spawn gets the report by itself once its turn has ended;
+                                   a person or a chat gets it with `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
@@ -57,12 +58,15 @@ pub const USAGE: &str = "\
       machine under MACHINE. It is left out by --local. `spawn show <handle>` says where it runs, too.
       --refresh                    wait until the others have answered, up to 10 seconds
       --details                    more about each
-  meridian-next spawn show <handle>
-      How it stands: its report, or its text so far, and what it waits for.
-  meridian-next spawn wait <handle> [--timeout <seconds>]
-      Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. It
-      also returns when the spawn asks for permission, both with exit code 3. It cancels nothing and can be
-      repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
+  meridian-next spawn show <handle> [--assignment <id>]
+      How it stands: its report, or its text so far, and what it waits for. By default for the latest work it was
+      given; a report that came to you names its own with --assignment.
+  meridian-next spawn wait [<handle>] [--timeout <seconds>]
+      Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
+      handle: for every report that you are owed. A spawn is given the reports of the spawns it started by itself,
+      once its turn has ended, so waiting is for when you need one before you go on. A report that you got from
+      here doesn't come again. It also returns when the spawn asks for permission, both with exit code 3. It
+      cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
       with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
       the spawn isn't over then, and `spawn show` says why and what to do.
   meridian-next message <handle> <text> [--may-join=false]
@@ -111,6 +115,7 @@ const LISTED: usize = 20;
 const WITH_VALUE: &[&str] = &[
     "--agent",
     "--arg",
+    "--assignment",
     "--ca-cert",
     "--continue",
     "--cwd",
@@ -247,9 +252,13 @@ pub enum Action {
         request: Box<SpawnRequest>,
         background: bool,
     },
-    Show(String),
-    Wait {
+    Show {
         handle: String,
+        assignment: Option<String>,
+    },
+    Wait {
+        /// Absent for every report that is owed.
+        handle: Option<String>,
         timeout: Duration,
     },
     Message {
@@ -280,12 +289,25 @@ pub struct Command {
 pub struct Reply {
     pub text: String,
     pub code: u8,
+    /// Whoever gave the reports in it is to hear that they were printed.
+    givers: Vec<Connection<ClientStream>>,
 }
 
 impl Reply {
     pub fn new(text: String, json: bool, code: u8) -> Self {
         let text = if json { text } else { plain(&text) };
-        Self { text, code }
+        Self {
+            text,
+            code,
+            givers: Vec::new(),
+        }
+    }
+
+    /// Once the agent has the text for good. Without this the reports in it come again.
+    pub async fn confirm(self) {
+        for mut giver in self.givers {
+            let _ = giver.send(&Printed {}).await;
+        }
     }
 }
 
@@ -323,7 +345,14 @@ impl Command {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
                 let timeout = timeout.transpose();
                 let timeout = timeout.map_err(|_| "--timeout needs whole seconds")?;
-                let [handle] = args.positional("one handle")?;
+                let mut handles = args.words()?;
+                let handle = handles.pop();
+                if !handles.is_empty() {
+                    return Err("expected one handle at most".to_owned());
+                }
+                if handle.is_none() && machine.is_some() {
+                    return Err("name the spawn on that machine to wait for".to_owned());
+                }
                 let timeout = timeout.map_or(preferences.wait, Duration::from_secs);
                 Action::Wait { handle, timeout }
             }
@@ -360,12 +389,14 @@ impl Command {
                 let [handle] = args.positional("one handle")?;
                 Action::Cancel { handle, give_up }
             }
-            other => {
+            "show" => {
+                let assignment = args.value("--assignment")?;
                 let [handle] = args.positional("one handle")?;
-                match other {
-                    "show" => Action::Show(handle),
-                    _ => Action::Done(handle),
-                }
+                Action::Show { handle, assignment }
+            }
+            _ => {
+                let [handle] = args.positional("one handle")?;
+                Action::Done(handle)
             }
         };
         Ok(Self {
@@ -393,12 +424,25 @@ impl Command {
                 }
                 return spawn(client, *request, background, json).await;
             }
-            Action::Show(handle) => thread_text(&client.show(&handle, None).await?, json, None)?,
-            Action::Wait { handle, timeout } => {
-                let it = client.settle_on(&handle).await?;
-                let waited = wait(client, &it.handle, &it.assignment, Some(timeout), false).await?;
-                return waited.reply(json);
+            Action::Show { handle, assignment } => {
+                thread_text(&client.show(&handle, assignment).await?, json, None)?
             }
+            Action::Wait {
+                handle: Some(handle),
+                timeout,
+            } => {
+                let it = client.settle_on(&handle).await?;
+                let waiting = Waiting {
+                    timeout: Some(timeout),
+                    takes: true,
+                    ..Waiting::on(it.handle, it.assignment)
+                };
+                return waiting.wait(client).await?.reply(json);
+            }
+            Action::Wait {
+                handle: None,
+                timeout,
+            } => return wait_for_owed(client, timeout, json).await,
             Action::Message {
                 handle,
                 text,
@@ -424,7 +468,12 @@ impl Command {
                     give_up,
                 };
                 done(client, request).await?;
-                let waited = wait(client, &handle, &assignment, Some(CANCEL_WAIT), true).await?;
+                let waiting = Waiting {
+                    timeout: Some(CANCEL_WAIT),
+                    through_permissions: true,
+                    ..Waiting::on(handle, assignment)
+                };
+                let waited = waiting.wait(client).await?;
                 if waited.reason != WaitEnd::Finished {
                     code = UNFINISHED;
                 }
@@ -697,42 +746,132 @@ async fn done(client: &Client, request: ClientRequest) -> io::Result<()> {
     }
 }
 
-/// On this assignment alone, whatever the thread is asked next, and across daemons.
-async fn wait(
-    client: &Client,
-    handle: &str,
-    assignment: &str,
+/// On these assignments alone, whatever their threads are asked next, and across daemons.
+struct Waiting {
+    of: Vec<Awaited>,
     timeout: Option<Duration>,
     through_permissions: bool,
-) -> io::Result<Waited> {
-    let begun = Instant::now();
-    loop {
-        let left = timeout.map(|timeout| timeout.saturating_sub(begun.elapsed()));
-        let request = ClientRequest::Wait {
-            handle: handle.to_owned(),
-            assignment: assignment.to_owned(),
-            timeout_ms: left.map(|left| left.as_millis() as u64),
-            through_permissions,
-        };
-        // Not `ask`, which would wait as long again.
-        match client.ask_once(request, &random_id()?).await {
-            Ok(ClientResponse::Waited {
-                reason,
-                thread,
-                caller_moved,
-            }) => {
-                return Ok(Waited {
-                    reason,
-                    thread: *thread,
-                    caller_moved,
-                });
-            }
-            Ok(other) => return Err(unexpected(&other)),
-            // The next daemon knows the assignment too.
-            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
-            Err(error) => return Err(error),
+    /// The reports are for this agent to have, so they don't come to it again.
+    takes: bool,
+}
+
+impl Waiting {
+    fn on(handle: String, assignment: String) -> Self {
+        Self {
+            of: vec![Awaited { handle, assignment }],
+            timeout: None,
+            through_permissions: false,
+            takes: false,
         }
     }
+
+    async fn wait(self, client: &Client) -> io::Result<Waited> {
+        let begun = Instant::now();
+        // The same for as long as this is asked, so that the next daemon knows what the last one gave.
+        let key = random_id()?;
+        let mut also = self.of;
+        let Awaited { handle, assignment } = also.remove(0);
+        loop {
+            let left = self.timeout.map(|it| it.saturating_sub(begun.elapsed()));
+            let request = ClientRequest::Wait {
+                handle: handle.clone(),
+                assignment: assignment.clone(),
+                also: also.clone(),
+                timeout_ms: left.map(|left| left.as_millis() as u64),
+                through_permissions: self.through_permissions,
+                takes: self.takes,
+            };
+            // Not `ask`, which would wait as long again.
+            match client.ask_and_stay(request, &key).await {
+                Ok((
+                    ClientResponse::Waited {
+                        reason,
+                        thread,
+                        also,
+                        left,
+                        on_their_way,
+                        caller_moved,
+                    },
+                    giver,
+                )) => {
+                    return Ok(Waited {
+                        reason,
+                        thread: *thread,
+                        also,
+                        left,
+                        on_their_way,
+                        caller_moved,
+                        giver,
+                    });
+                }
+                Ok((other, _)) => return Err(unexpected(&other)),
+                // The next daemon knows the assignments too.
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+/// `spawn wait` without a handle.
+async fn wait_for_owed(client: &Client, timeout: Duration, json: bool) -> io::Result<Reply> {
+    let begun = Instant::now();
+    let (mut left, coming) = match client.ask(ClientRequest::Owed).await? {
+        ClientResponse::Owed {
+            reports,
+            on_their_way,
+        } => (reports, on_their_way),
+        other => return Err(unexpected(&other)),
+    };
+    let mut givers = Vec::new();
+    let mut states = Vec::new();
+    let mut texts = Vec::new();
+    let mut end = WaitEnd::Finished;
+    if !coming.is_empty() {
+        texts.push(format!(
+            "The report of {} is on its way to you.",
+            coming.join(", ")
+        ));
+    } else if left.is_empty() {
+        texts.push("You are owed no report.".to_owned());
+    }
+    // One answer may not have room for all of them.
+    while end == WaitEnd::Finished && !left.is_empty() {
+        let waiting = Waiting {
+            of: std::mem::take(&mut left),
+            timeout: Some(timeout.saturating_sub(begun.elapsed())),
+            through_permissions: false,
+            takes: true,
+        };
+        let waited = waiting.wait(client).await?;
+        end = waited.reason;
+        texts.extend(waited.notes());
+        for state in std::iter::once(waited.thread).chain(waited.also) {
+            let text = thread_text(&state, false, Some(end))?;
+            // The report of one that did well doesn't say whose it is.
+            texts.push(match state.status {
+                Status::Ok => format!("{}\n\n{text}", describe(&state)),
+                _ => text,
+            });
+            states.push(state);
+        }
+        left = waited.left;
+        givers.push(waited.giver);
+    }
+    let is_bad = |it: &ThreadState| it.status.is_over() && it.status != Status::Ok;
+    let code = match end {
+        WaitEnd::Finished if states.iter().any(is_bad) => FAILED,
+        WaitEnd::Finished => DONE,
+        _ => UNFINISHED,
+    };
+    let text = match json {
+        true => json!({ "wait": end, "spawns": states, "on_their_way": coming }).to_string(),
+        false => texts.join("\n\n"),
+    };
+    Ok(Reply {
+        givers,
+        ..Reply::new(text, json, code)
+    })
 }
 
 async fn spawn(
@@ -755,8 +894,11 @@ async fn spawn(
     }
     let started = format!("{handle} started");
     eprintln!("{started}");
-    let waited = wait(client, handle, &accepted.assignment, None, false).await?;
-    let mut reply = waited.reply(json)?;
+    let waiting = Waiting {
+        takes: true,
+        ..Waiting::on(handle.clone(), accepted.assignment.clone())
+    };
+    let mut reply = waiting.wait(client).await?.reply(json)?;
     // Nobody sees stderr there, and the agent may want to go on with it.
     if client.origin.from_mcp && !json {
         reply.text = format!("{warnings}{started}\n\n{}", reply.text);
@@ -789,30 +931,53 @@ fn accepted_text(accepted: &Accepted, may_join: bool, json: bool) -> String {
 struct Waited {
     reason: WaitEnd,
     thread: ThreadState,
+    also: Vec<ThreadState>,
+    left: Vec<Awaited>,
+    on_their_way: Vec<String>,
     caller_moved: bool,
+    giver: Connection<ClientStream>,
 }
 
 impl Waited {
-    fn reply(&self, json: bool) -> io::Result<Reply> {
+    /// What else there is to say of the answer.
+    fn notes(&self) -> Vec<String> {
         const MOVED: &str = "Note: the chat moved to another conversation while this wait was \
                              running; the report may not have reached the original conversation";
-        let mut text = thread_text(&self.thread, json, Some(self.reason))?;
-        if self.caller_moved {
-            text = match json {
-                true => {
-                    let mut value: Value = serde_json::from_str(&text)?;
-                    value["note"] = json!(MOVED);
-                    value.to_string()
-                }
-                false => format!("{text}\n\n{MOVED}"),
-            };
+        let mut notes = Vec::new();
+        if !self.on_their_way.is_empty() {
+            notes.push(format!(
+                "Note: the report of {} was on its way to you already, so it comes again by itself",
+                self.on_their_way.join(", ")
+            ));
         }
+        if self.caller_moved {
+            notes.push(MOVED.to_owned());
+        }
+        notes
+    }
+
+    /// Of a wait for one.
+    fn reply(self, json: bool) -> io::Result<Reply> {
+        let text = thread_text(&self.thread, json, Some(self.reason))?;
+        let notes = self.notes();
+        let text = match json {
+            _ if notes.is_empty() => text,
+            true => {
+                let mut value: Value = serde_json::from_str(&text)?;
+                value["note"] = json!(notes.join("\n"));
+                value.to_string()
+            }
+            false => format!("{text}\n\n{}", notes.join("\n")),
+        };
         let code = match (self.reason, self.thread.status) {
             (WaitEnd::Finished, Status::Ok) => DONE,
             (WaitEnd::Finished, _) => FAILED,
             _ => UNFINISHED,
         };
-        Ok(Reply::new(text, json, code))
+        Ok(Reply {
+            givers: vec![self.giver],
+            ..Reply::new(text, json, code)
+        })
     }
 }
 
@@ -984,6 +1149,12 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             true => format!("It may or may not have read: {}", message.text),
             false => format!("Not sent: {}", message.text),
         });
+    }
+    for it in &state.uncertain_reports {
+        let Awaited { handle, assignment } = it;
+        lines.push(format!(
+            "The report of {handle} may not have reached it: meridian-next spawn show {handle} --assignment {assignment}"
+        ));
     }
     if let Some(other) = &state.moved_to {
         lines.push(format!("Its program runs on and shows {other} now"));

@@ -6,6 +6,7 @@ use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::remote::{Via, finish};
 use super::requests::{Asked, goes_to_runner, may_control};
+use super::state::{Fact, State};
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
 use crate::hub::peer::{self, Failed, Peer};
@@ -254,7 +255,7 @@ impl Daemon {
                             _ => false,
                         };
                         awaits_report |= is_over(&response);
-                        self.say_of(&machine.name, spawn, &mut response)?;
+                        self.say_of(&asked, &machine.name, spawn, &mut response)?;
                         awaits_report &= !is_over(&response);
                     }
                     let from = spawn.is_none().then_some(machine);
@@ -391,6 +392,7 @@ impl Daemon {
     /// An answer about a spawn there, as one about its thread here.
     fn say_of(
         &self,
+        asked: &Asked,
         machine: &str,
         spawn: &Shared,
         response: &mut ClientResponse,
@@ -401,10 +403,28 @@ impl Daemon {
                 *state = self.describe(spawn, None)?;
             }
             ClientResponse::Accepted(accepted) => {
-                let spawn = spawn.borrow();
-                accepted.handle.clone_from(&spawn.handle);
-                let open = spawn.state.assignments.last();
-                accepted.assignment = open.map_or(String::new(), |it| it.id.clone());
+                let (handle, joined, owed_to) = {
+                    let spawn = spawn.borrow();
+                    let joined = spawn.state.assignments.last();
+                    let owed_to = joined.map(State::owed_to).unwrap_or_default();
+                    let owed_to: Vec<_> = owed_to.into_iter().map(str::to_owned).collect();
+                    let joined = joined.map_or(String::new(), |it| it.id.clone());
+                    (spawn.handle.clone(), joined, owed_to)
+                };
+                // Only this machine knows which of its threads asked, and so whom it owes the report. It may be over
+                // already.
+                if let Some(caller) = asked.caller.handle()
+                    && self.is_below(&handle, caller)?
+                    && !owed_to.iter().any(|it| it == caller)
+                {
+                    let owed = Fact::ReportOwedTo {
+                        assignment: joined.clone(),
+                        to: caller.to_owned(),
+                    };
+                    spawn.borrow_mut().record(vec![owed])?;
+                    self.follow_up();
+                }
+                (accepted.handle, accepted.assignment) = (handle, joined);
             }
             ClientResponse::Error { message, .. } => *message = answered(machine, message),
             _ => {}

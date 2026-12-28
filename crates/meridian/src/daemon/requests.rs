@@ -4,7 +4,8 @@
 
 use super::converse::{Delivery, Takeover};
 use super::launch::{
-    Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,
+    Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
+    tui_instructions,
 };
 use super::live::Look;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
@@ -17,13 +18,15 @@ use super::state::{
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
+use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
-    Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
-    CommandKind, Cursor, OperationSchemas, RemoteScope, SpawnRequest, Status, ThreadState, WaitEnd,
+    Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
+    ClientResponse, CommandKind, Cursor, OperationSchemas, RemoteScope, SpawnRequest, Status,
+    ThreadState,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -38,10 +41,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{spawn_local, yield_now};
-use tokio::time::{Instant as Moment, interval_at, sleep, timeout};
+use tokio::time::timeout;
 
 /// How often whoever waits for a spawn elsewhere has that machine asked how it stands.
-const LOOK_AGAIN: Duration = Duration::from_secs(30);
+pub const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
 const LONGEST_MESSAGE: usize = 3 << 20;
 
@@ -67,15 +70,21 @@ pub struct Asked {
 impl Asked {
     /// For the journal entry that is the request's effect.
     pub fn record(&self, response: &ClientResponse) -> io::Result<Option<RequestRecord>> {
-        let Some(key) = &self.key else {
-            return Ok(None);
-        };
-        Ok(Some(RequestRecord {
+        Ok(self.record_as(serde_json::to_value(response)?))
+    }
+
+    /// With something else than the whole answer, which can be put together again from it.
+    pub fn record_as(&self, answer: Value) -> Option<RequestRecord> {
+        Some(RequestRecord {
             caller: self.requester(),
-            key: key.clone(),
+            key: self.key.clone()?,
             input_hash: self.input_hash.clone(),
-            answer: serde_json::to_value(response)?,
-        }))
+            answer,
+        })
+    }
+
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
     }
 
     /// Whose request key it is. That of a start is its machine's, whoever there asked for it and whoever asks after it.
@@ -101,7 +110,8 @@ pub struct Prepared {
     pub warnings: Vec<String>,
 }
 
-/// Of the request without its environment, which may be secret and may differ when it is repeated.
+/// Of the request without what may differ when it is repeated: its environment, which may be secret too, and the time
+/// that is left to wait.
 fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<String> {
     // Its key is random and only ever means one input. Either machine may have another build by the time that it is asked
     // for again, which could write the same input in another way.
@@ -111,6 +121,7 @@ fn input_hash(request: &ClientRequest, runs_on: Option<&str>) -> io::Result<Stri
     let mut request = serde_json::to_value(request)?;
     if let Some(fields) = request.as_object_mut() {
         fields.remove("env");
+        fields.remove("timeout_ms");
     }
     Ok(hash(format!("{}{request}", runs_on.unwrap_or_default())))
 }
@@ -193,6 +204,26 @@ impl Daemon {
                 // The caller sees the connection close when this daemon has stopped.
                 return std::future::pending().await;
             }
+            ClientRequest::Wait {
+                handle,
+                assignment,
+                also,
+                timeout_ms,
+                through_permissions,
+                takes,
+            } => {
+                let first = Awaited { handle, assignment };
+                let wanted = Wanted {
+                    of: std::iter::once(first).chain(also).collect(),
+                    timeout_ms,
+                    through_permissions,
+                    takes,
+                };
+                match self.serve_wait(&mut asked, wanted, connection).await {
+                    Ok(()) => return Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
             ClientRequest::Attach { handle, after } => {
                 match self.attach(&mut asked, &handle, after, connection).await {
                     Ok(()) => return Ok(()),
@@ -222,7 +253,7 @@ impl Daemon {
     }
 
     /// Another machine's daemon does it for its own clients.
-    fn name_for(&self, asked: &Asked, response: &mut ClientResponse) {
+    pub fn name_for(&self, asked: &Asked, response: &mut ClientResponse) {
         if matches!(asked.via, Via::Local) {
             self.name_threads(response, None);
         }
@@ -257,7 +288,7 @@ impl Daemon {
     }
 
     /// Before an answer that took a while: another machine's owner may have been shut out meanwhile.
-    fn admit(&self, asked: &mut Asked) -> io::Result<()> {
+    pub fn admit(&self, asked: &mut Asked) -> io::Result<()> {
         match asked.via {
             Via::Local => Ok(()),
             Via::Machine { .. } => self.identify_again(asked),
@@ -265,7 +296,7 @@ impl Daemon {
     }
 
     /// Returns once what the thread's log has is taken in. It holds up only who asks about this one.
-    async fn caught_up(&self, asked: &mut Asked, handle: &str) -> io::Result<()> {
+    pub async fn caught_up(&self, asked: &mut Asked, handle: &str) -> io::Result<()> {
         let thread = self.thread(handle)?;
         let changed = thread.borrow().changed.clone();
         loop {
@@ -302,6 +333,12 @@ impl Daemon {
 
     /// The first attempt's answer, when this is a repeated one.
     pub fn repeated(&self, asked: &Asked) -> io::Result<Option<ClientResponse>> {
+        let answer = self.kept_answer(asked)?;
+        Ok(answer.map(|it| serde_json::from_str(&it)).transpose()?)
+    }
+
+    /// What was journaled for it.
+    pub fn kept_answer(&self, asked: &Asked) -> io::Result<Option<String>> {
         let Some(key) = &asked.key else {
             return Ok(None);
         };
@@ -309,8 +346,7 @@ impl Daemon {
             Some((hash, _)) if hash != asked.input_hash => {
                 Err(invalid("this request key was used for something else"))
             }
-            Some((_, answer)) => Ok(Some(serde_json::from_str(&answer)?)),
-            None => Ok(None),
+            found => Ok(found.map(|(_, answer)| answer)),
         }
     }
 
@@ -423,21 +459,6 @@ impl Daemon {
                 let state = self.describe(&thread, assignment.as_deref())?;
                 Ok(ClientResponse::Thread(state))
             }
-            ClientRequest::Wait {
-                handle,
-                assignment,
-                timeout_ms,
-                through_permissions,
-            } => {
-                let waited = self.wait(&handle, &assignment, timeout_ms, through_permissions);
-                let (reason, thread) = waited.await?;
-                self.admit(asked)?;
-                Ok(ClientResponse::Waited {
-                    reason,
-                    thread,
-                    caller_moved: self.has_moved(asked),
-                })
-            }
             ClientRequest::Answer {
                 handle,
                 request_id,
@@ -498,6 +519,7 @@ impl Daemon {
                 let who = asked.caller.who.clone();
                 Ok(ClientResponse::Threads(self.live(who, scope, look).await?))
             }
+            ClientRequest::Owed => self.owed(asked),
             ClientRequest::ThreadListSummary => {
                 let everything = self.scope(asked, None, None, true)?;
                 // What another one runs is that one's to say.
@@ -584,6 +606,7 @@ impl Daemon {
             } => self.take_report(asked, &handle, &start, &state),
             ClientRequest::RemoteStart(_)
             | ClientRequest::Attach { .. }
+            | ClientRequest::Wait { .. }
             | ClientRequest::DaemonStop
             | ClientRequest::ReportConversation { .. } => {
                 unreachable!("answered before")
@@ -602,14 +625,18 @@ impl Daemon {
         Ok(state)
     }
 
-    fn stands(&self, thread: &Thread, assignment: Option<&str>) -> io::Result<Box<ThreadState>> {
+    pub fn stands(
+        &self,
+        thread: &Thread,
+        assignment: Option<&str>,
+    ) -> io::Result<Box<ThreadState>> {
         if let Some(id) = assignment
             && let Some(state) = thread.left_behind(id)?
         {
             return Ok(state);
         }
         let handle = &thread.handle;
-        let mut state = thread.describe(assignment, &self.holds(&thread.state))?;
+        let mut state = thread.describe(assignment, &self.holds(&thread.state)?)?;
         state.conflicted_with = self.conflicts(handle);
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
@@ -706,7 +733,7 @@ impl Daemon {
         if request.system_prompt.is_some() {
             return Err(invalid("an agent brings its own instructions"));
         }
-        let wanted = Wanted {
+        let wanted = WantedProfile {
             agent,
             harness: request.harness,
             model: request.model.take(),
@@ -827,7 +854,7 @@ impl Daemon {
             }
             (None, None) => None,
             (None, Some(agent)) => {
-                let wanted = Wanted {
+                let wanted = WantedProfile {
                     agent,
                     harness: request.harness,
                     model: request.model.take(),
@@ -1174,66 +1201,12 @@ impl Daemon {
         }
         let done = ClientResponse::Done;
         let record = asked.record(&done)?;
-        let debts = self.holds(&thread.borrow().state);
+        let debts = self.holds(&thread.borrow().state)?;
         thread
             .borrow_mut()
             .record_request(vec![Fact::AssignmentWaived { debts }], record)?;
         self.follow_up();
         Ok(done)
-    }
-
-    async fn wait(
-        self: &Rc<Self>,
-        handle: &str,
-        assignment: &str,
-        timeout_ms: Option<u64>,
-        through_permissions: bool,
-    ) -> io::Result<(WaitEnd, Box<ThreadState>)> {
-        let thread = self.thread(handle)?;
-        let changed = thread.borrow().changed.clone();
-        let timeout = async {
-            match timeout_ms {
-                Some(limit) => sleep(Duration::from_millis(limit)).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::pin!(timeout);
-        let mut timed_out = false;
-        let is_told = |it: &Thread| it.state.process.remote().is_some_and(|it| it.is_told);
-        let was_told = is_told(&thread.borrow());
-        // What was said last may be of before a connection was lost.
-        tokio::select! {
-            looked = self.look_there(handle) => looked?,
-            () = &mut timeout => timed_out = true,
-        }
-        let mut look = interval_at(Moment::now() + LOOK_AGAIN, LOOK_AGAIN);
-        loop {
-            // Whoever waits is to learn that nothing comes any more, and nobody but that machine can tell.
-            let is_elsewhere = self.runs_there(handle).is_some();
-            let change = changed.notified();
-            let reason = {
-                let thread = thread.borrow();
-                let state = &thread.state;
-                match state.status(thread.assignment(assignment)?) {
-                    it if it.is_over() => Some(WaitEnd::Finished),
-                    _ if !thread.permissions().is_empty() && !through_permissions => {
-                        Some(WaitEnd::Permission)
-                    }
-                    // Whoever waits again knows it.
-                    _ if is_told(&thread) && !was_told => Some(WaitEnd::Unreachable),
-                    _ if timed_out => Some(WaitEnd::Timeout),
-                    _ => None,
-                }
-            };
-            if let Some(reason) = reason {
-                return Ok((reason, self.describe(&thread, Some(assignment))?));
-            }
-            tokio::select! {
-                () = change => {}
-                () = &mut timeout => timed_out = true,
-                _ = look.tick(), if is_elsewhere => self.look_there(handle).await?,
-            }
-        }
     }
 
     async fn attach<S: AsyncRead + AsyncWrite + Unpin>(

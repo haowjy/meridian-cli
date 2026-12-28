@@ -234,7 +234,9 @@ fn an_agent_talks_to_its_own_spawn_there_and_sends_notes_to_all_others() {
     assert_eq!(desk.show(&others).status, Status::Running);
     // It has said all that it was answered once it no longer waits for its spawn.
     desk.output(&["spawn", "cancel", "p3"]);
-    let said = laptop.end("p2").report;
+    laptop.end("p2");
+    let first = laptop.shared("p2").with_file_name("answers");
+    let said = std::fs::read_to_string(first.join("1-1.md")).unwrap();
     let answers: Vec<Value> = said
         .lines()
         .filter_map(|it| serde_json::from_str(&it[it.find('{')?..]).ok())
@@ -337,7 +339,7 @@ fn an_agent_stays_in_the_project_that_it_was_started_in_there_and_back() {
     let report = laptop.run(&["spawn", "--continue", "p3", "--prompt", "again"]);
     assert_eq!(desk.places_of(&["p5"]), [&*there], "{report}");
     let (_, unknown) = report
-        .split_once("p6 never started: laptop answers: ")
+        .split_once("## p6: failed, laptop answers: ")
         .expect(&report);
     assert!(
         unknown.starts_with("Meridian doesn't know where this project is"),

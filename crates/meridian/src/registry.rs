@@ -144,6 +144,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Read)
         .repeatable()
         .by_the_log(),
+    asked_for_by("spawn wait", "spawn.owed", "spawn.owed", &["owed"]).repeatable(),
     asked_for_by("spawn list", "spawn.list", "spawn.list", &["threads"])
         .remotely(RemoteScope::Read)
         .repeatable(),
@@ -469,6 +470,7 @@ mod tests {
             {"op": "report_conversation", "native_id": "x", "shown": true},
             {"op": "show", "handle": "p1"},
             {"op": "wait", "handle": "p1", "assignment": "x"},
+            {"op": "spawn.owed"},
             {"op": "attach", "handle": "p1"},
             {"op": "message", "handle": "p1", "text": "x", "may_join": true, "env": []},
             {"op": "answer", "handle": "p1", "request_id": "x", "allow": true},

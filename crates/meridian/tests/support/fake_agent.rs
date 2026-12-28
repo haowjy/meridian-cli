@@ -9,7 +9,8 @@
 //!
 //! What it does in each execution needs no shell, so that it is the same on every system.
 //! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
-//! that prints; several run one after the other. `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
+//! that prints; several run one after the other. Not when it is given reports, or it would start spawns for ever.
+//! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
 //! them to the `meridian` tool instead, and adds what that answers. `--show-env` adds the
 //! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
@@ -122,6 +123,9 @@ impl Agent {
             Some(message) => format!("echo: {}", message.text),
             None => "the background work is done".to_owned(),
         };
+        let is_report = message
+            .as_ref()
+            .is_some_and(|it| it.text.starts_with("[Meridian] Report"));
         let ids = message.into_iter().map(|message| message.id).collect();
         carry(&self.options, ids, false);
         say(&text);
@@ -133,12 +137,13 @@ impl Agent {
                 detail: serde_json::json!({"path": "/etc/hosts"}),
             });
         }
-        for args in self.options.values("--run-meridian") {
+        let commands = |name| self.options.values(name).filter(|_| !is_report);
+        for args in commands("--run-meridian") {
             let part = format!("\n{}", self.run_meridian(args));
             say(&part);
             text += &part;
         }
-        for args in self.options.values("--meridian-tool") {
+        for args in commands("--meridian-tool") {
             let part = format!("\n{}", call_meridian_tool(args));
             say(&part);
             text += &part;

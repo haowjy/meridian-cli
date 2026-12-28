@@ -5,7 +5,8 @@
 //! **`tool_calls` is the one thing only the index has.** A call is asked for once, right after its hook, or when the
 //! person has answered its permission prompt. Losing the table refuses that call and nothing else.
 
-use super::state::RequestRecord;
+use super::deliver::Owed;
+use super::state::{Debt, RequestRecord};
 use crate::platform;
 use crate::wire::SpawnView;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params, params_from_iter};
@@ -16,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 8;
+const VERSION: u32 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -101,6 +102,14 @@ CREATE TABLE requests (
     answer TEXT NOT NULL,
     PRIMARY KEY (caller, key)
 ) WITHOUT ROWID;
+-- The reports that are ready, by who is owed them. What became of each is in that one's journal.
+CREATE TABLE debts (
+    recipient TEXT NOT NULL,
+    spawn TEXT NOT NULL,
+    assignment TEXT NOT NULL,
+    ready_ms INTEGER NOT NULL,
+    PRIMARY KEY (recipient, spawn, assignment)
+) WITHOUT ROWID;
 CREATE TABLE tool_calls (
     handle TEXT NOT NULL,
     proc_num INTEGER NOT NULL,
@@ -179,6 +188,8 @@ pub struct Summary<'a> {
     /// The key of the start in either case.
     pub start: Option<&'a str>,
     pub old_ids: &'a [String],
+    /// Its reports that the index may not have yet, each with whom it is owed to.
+    pub debts: Vec<(String, Owed)>,
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
 }
@@ -384,6 +395,23 @@ impl Index {
         found.optional().map_err(failed)
     }
 
+    /// The reports that were ever ready for a thread.
+    pub fn owed_to(&self, recipient: &str) -> io::Result<Vec<Owed>> {
+        let query = "SELECT spawn, assignment, ready_ms FROM debts WHERE recipient = ?";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let rows = query.query_map([recipient], |row| {
+            Ok(Owed {
+                debt: Debt {
+                    spawn: row.get(0)?,
+                    assignment: row.get(1)?,
+                },
+                ready_ms: Some(row.get(2)?),
+            })
+        });
+        let rows = rows.map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
     pub fn open_threads(&self) -> io::Result<Vec<Found>> {
         let query = "SELECT handle, project, journal_offset, open FROM threads WHERE open";
         let mut query = self.database.prepare(query).map_err(failed)?;
@@ -530,6 +558,12 @@ impl Index {
         for old_id in thread.old_ids {
             let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?)";
             let done = self.database.execute(statement, [old_id, thread.handle]);
+            done.map_err(failed)?;
+        }
+        for (recipient, Owed { debt, ready_ms }) in &thread.debts {
+            let statement = "INSERT OR IGNORE INTO debts VALUES (?, ?, ?, ?)";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            let done = statement.execute(params![recipient, debt.spawn, debt.assignment, ready_ms]);
             done.map_err(failed)?;
         }
         if let Some(shows) = &thread.shows {
@@ -738,6 +772,7 @@ mod tests {
             started_for: None,
             start: None,
             old_ids: &[],
+            debts: Vec::new(),
             shows: None,
         }
     }
