@@ -6,7 +6,7 @@
 
 use crate::limits::{Claim, Origin};
 use crate::platform;
-use crate::transport::{Home, error, replace_private};
+use crate::transport::{DaemonLog, Home, error, replace_private};
 use crate::wire::{ClientRequest, ClientResponse, Opening, refusal};
 use serde::Serialize;
 use std::fs;
@@ -57,10 +57,13 @@ pub async fn install(home: &Home, program: &Path) -> io::Result<Description> {
         let starting = home.clone();
         blocking(move || starting.start_service()).await?;
         let begun = Instant::now();
+        let log = DaemonLog::from_here(home);
         while !is_running(home).await.unwrap_or(false) {
             if begun.elapsed() > LIMIT {
-                let log = home.run("daemon.log");
-                let problem = format!("its daemon doesn't answer; see {}", log.display());
+                let problem = match log.last_words() {
+                    Some(words) => format!("its daemon can't run: {words}"),
+                    None => format!("its daemon doesn't answer; see {}", log.path.display()),
+                };
                 return Err(error(io::ErrorKind::TimedOut, problem));
             }
             sleep(Duration::from_millis(50)).await;

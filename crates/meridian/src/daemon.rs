@@ -141,7 +141,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         daemon_log!("can't raise the limit on open files: {error}");
     }
     let state = home.root.join("state");
-    private_directory(&state)?;
+    private_directory(&state, &home.root)?;
     check_version(&state)?;
     let image = Image::own(&home)?;
     fs::create_dir_all(home.launchers())?;

@@ -32,7 +32,7 @@ impl Registry {
     /// Only for the holder of the hub's lock.
     pub fn open(root: &Path) -> io::Result<Self> {
         for name in ["machines", "tokens"] {
-            platform::private_directory(&root.join(name))?;
+            platform::private_directory(&root.join(name), root)?;
         }
         let root = root.to_owned();
         Ok(Self { root })

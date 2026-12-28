@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -83,7 +83,7 @@ impl Home {
     }
 
     pub fn open(root: &Path) -> io::Result<Self> {
-        platform::private_directory(&root.join("run"))?;
+        platform::private_directory(&root.join("run"), root)?;
         Self::find(root)
     }
 
@@ -222,6 +222,7 @@ impl Home {
         let mut next_start = begun;
         // As far as is known, no daemon has been starting since then.
         let mut nobody_since = begun;
+        let log = DaemonLog::from_here(self);
         loop {
             let refused = match self.connect().await {
                 Ok(connection) => return Ok(connection),
@@ -234,8 +235,10 @@ impl Home {
                     nobody_since = Instant::now();
                     continue;
                 }
-                let log = self.run("daemon.log");
-                let why = format!("no daemon answers ({refused}); see {}", log.display());
+                let why = match log.last_words() {
+                    Some(words) => format!("the daemon can't run: {words}"),
+                    None => format!("no daemon answers ({refused}); see {}", log.path.display()),
+                };
                 return Err(error(refused.kind(), why));
             }
             if Instant::now() >= next_start {
@@ -246,6 +249,39 @@ impl Home {
         }
     }
 }
+
+/// What daemons write from now on. One that can't start says why there, as nobody is connected to it.
+pub struct DaemonLog {
+    pub path: PathBuf,
+    from: u64,
+}
+
+impl DaemonLog {
+    pub fn from_here(home: &Home) -> Self {
+        let path = home.run("daemon.log");
+        let from = fs::metadata(&path).map_or(0, |it| it.len());
+        Self { path, from }
+    }
+
+    /// Why the last one ended, if one did.
+    pub fn last_words(&self) -> Option<String> {
+        const MOST: u64 = 16 << 10;
+        let mut log = fs::File::open(&self.path).ok()?;
+        let length = log.metadata().ok()?.len();
+        // It may have been set aside since.
+        let from = if self.from > length { 0 } else { self.from };
+        log.seek(io::SeekFrom::Start(from.max(length.saturating_sub(MOST))))
+            .ok()?;
+        let mut text = Vec::new();
+        log.read_to_end(&mut text).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        let (_, words) = text.rsplit_once(FAILED)?;
+        Some(words.trim_end().to_owned())
+    }
+}
+
+/// How this program begins to say what it failed of.
+pub const FAILED: &str = "meridian-next: ";
 
 /// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise.
 fn python_home() -> Option<PathBuf> {

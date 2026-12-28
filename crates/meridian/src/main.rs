@@ -14,7 +14,7 @@ use command::{
     Args, Command, JSON_USAGE, absolute, asks_for_help, asks_for_json, environment, error_json,
     parse_harness, parse_program,
 };
-use meridian::transport::Home;
+use meridian::transport::{FAILED, Home};
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
         .map(|arg| arg.into_string())
         .collect();
     let Ok(args) = args else {
-        return misuse("an argument isn't UTF-8", false, &usage());
+        return misuse("an argument isn't UTF-8", false, "");
     };
     if asks_for_help(&args) {
         match args[0].as_str() {
@@ -90,33 +90,35 @@ fn main() -> ExitCode {
                 json |= command.json();
                 command.run()
             }
-            Err(problem) => return misuse(&problem, json, &hub_usage()),
+            Err(problem) => return misuse(&problem, json, "hub "),
         },
         _ => {
             let preferences = match Preferences::here() {
                 Ok(preferences) => preferences,
-                Err(problem) => return misuse(&problem, json, &usage()),
+                Err(problem) => return misuse(&problem, json, ""),
             };
             json |= preferences.json;
             match parse(args, &preferences) {
                 Ok(program) => in_runtime(program.run()),
-                Err(problem) => return misuse(&problem, json, &usage()),
+                Err(problem) => return misuse(&problem, json, ""),
             }
         }
     };
     result.unwrap_or_else(|error| {
         match json {
             true => println!("{}", error_json(code_of(&error), &error.to_string())),
-            false => eprintln!("meridian-next: {error}"),
+            false => eprintln!("{FAILED}{error}"),
         }
         ExitCode::FAILURE
     })
 }
 
-fn misuse(problem: &str, json: bool, usage: &str) -> ExitCode {
+/// `of` is empty, or a command and a space.
+fn misuse(problem: &str, json: bool, of: &str) -> ExitCode {
     match json {
         true => println!("{}", error_json("usage", problem)),
-        false => eprintln!("meridian-next: {problem}\n{usage}"),
+        // Not all of the usage, which would push this off the screen.
+        false => eprintln!("{FAILED}{problem}\n`meridian-next {of}-h` shows how it is used."),
     }
     ExitCode::from(2)
 }

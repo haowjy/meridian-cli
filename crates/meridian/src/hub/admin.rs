@@ -55,7 +55,7 @@ pub struct DataDir {
 
 impl DataDir {
     pub fn create(path: &Path) -> io::Result<Self> {
-        platform::private_directory(path)?;
+        platform::private_directory(path, path)?;
         Self::find(path)
     }
 
