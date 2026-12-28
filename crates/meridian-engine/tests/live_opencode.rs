@@ -71,7 +71,7 @@ fn live_opencode_converses_resumes_and_forks() {
     let opencode = LiveCli::new("opencode");
     let mut request = request(&opencode, SessionMode::Fresh);
     request.system_prompt = Some(
-        "The first code word is MARMOT and the second one is HERON. Keep them until you are asked."
+        "The first code word is LANTERN and the second one is COPPER. Keep them until you are asked."
             .into(),
     );
     let mut cli = opencode.start(&request);
@@ -81,7 +81,7 @@ fn live_opencode_converses_resumes_and_forks() {
     ));
     let answer = answer.unwrap();
     assert!(
-        answer.contains("tool-42") && answer.contains("MARMOT"),
+        answer.contains("tool-42") && answer.contains("LANTERN"),
         "{answer}"
     );
     assert_told_once(&cli.events);
@@ -140,7 +140,7 @@ fn live_opencode_converses_resumes_and_forks() {
         .ask("Which animal did I first ask you to remember, and what is the second code word?")
         .unwrap();
     assert!(
-        answer.contains("ZEBRA") && answer.contains("HERON"),
+        answer.contains("ZEBRA") && answer.contains("COPPER"),
         "{answer}"
     );
     assert_eq!(resumed.native_id(), id);

@@ -30,6 +30,8 @@ pub struct DrivenCli {
     stderr: Option<JoinHandle<String>>,
     started: Instant,
     pub events: Vec<Event>,
+    /// All that went to it and came from it, with the milliseconds since its start. Shown when a test fails.
+    lines: Vec<String>,
     /// What every request for permission is answered with. None leaves it open.
     pub grants: Option<bool>,
 }
@@ -104,14 +106,22 @@ impl DrivenCli {
             stderr: Some(drain(stderr)),
             started: Instant::now(),
             events: Vec::new(),
+            lines: Vec::new(),
             grants: Some(true),
         };
         driven.input(Input::Opened);
         driven
     }
 
+    fn note(&mut self, way: char, line: &str) {
+        let line: String = line.chars().take(600).collect();
+        let at = self.started.elapsed().as_millis();
+        self.lines.push(format!("{at} {way} {line}"));
+    }
+
     fn take(&mut self, step: EngineStep) {
         for line in step.lines_to_write {
+            self.note('>', &line);
             // Its end says why it takes no more.
             if let Some((_, lines)) = &self.input {
                 let _ = lines.send(line);
@@ -158,6 +168,7 @@ impl DrivenCli {
             let left = until.saturating_duration_since(Instant::now());
             match self.stdout.recv_timeout(left) {
                 Ok(Some(line)) => {
+                    self.note('<', &line);
                     let step = self.engine.stdout_line(&line);
                     self.take(step);
                 }
@@ -203,7 +214,8 @@ impl DrivenCli {
             if !goes_on || Instant::now() > limit {
                 self.end_cli(Duration::from_secs(2));
                 let stderr = self.stderr.take().unwrap().join().unwrap();
-                panic!("ended or silent: {:#?}\nstderr: {stderr}", self.events);
+                let (events, lines) = (&self.events, self.lines.join("\n"));
+                panic!("ended or silent: {events:#?}\nlines:\n{lines}\nstderr: {stderr}");
             }
             goes_on = self.listen(Duration::from_millis(100));
         }
