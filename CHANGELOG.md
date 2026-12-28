@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.11] - 2026-12-28
+
+### Fixed
+- An OpenCode primary started with `-p` or `--prompt-file` answers that prompt as your agent, on your model, with Meridian's system prompt, and stays on that agent for later turns. On OpenCode 2.x it ran as OpenCode's Build agent.
+- An OpenCode 1.x primary started without a prompt no longer sends a blank message and spends a model turn on it.
+- `meridian opencode --dry-run` shows when the first prompt is sent, and no longer says there is no fallback when the managed attach fails.
+
 ## [0.44.10] - 2026-12-28
 
 ### Changed
