@@ -406,6 +406,14 @@ fn references(schema: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Another machine may never decide, or even see, whom this one trusts.
+    #[test]
+    fn no_other_machine_asks_about_hubs() {
+        let mut rows = OPERATIONS.iter().filter(|it| it.name.starts_with("hub."));
+        assert!(rows.clone().count() > 0);
+        assert!(rows.all(|it| it.remote_scope == RemoteScope::None));
+    }
+
     /// Every variant of the request has its row and every row its variant, and each is read by both names
     /// and says the same again.
     #[test]
