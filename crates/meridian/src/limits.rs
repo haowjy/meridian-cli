@@ -262,8 +262,6 @@ impl PythonCaller {
     }
 }
 
-const PYTHON_NAME: &str = "python/";
-
 /// The real path of a working directory. Looked up for every process, since a link in it may lead
 /// elsewhere by then.
 fn real_directory(path: &Path) -> io::Result<PathBuf> {
@@ -271,60 +269,117 @@ fn real_directory(path: &Path) -> io::Result<PathBuf> {
     real.map_err(|problem| error(problem.kind(), format!("{}: {problem}", path.display())))
 }
 
+/// Who asks, whatever it may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Who {
+    /// A person.
+    Owner,
+    /// By its handle.
+    Thread(String),
+    /// A session of Python Meridian's, by its ID there.
+    Python(String),
+}
+
+impl Who {
+    /// `owner`, a thread's handle, or `python/<id>`. Request keys and parents go by it.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Owner => "owner".to_owned(),
+            Self::Thread(handle) => handle.clone(),
+            Self::Python(id) => format!("python/{id}"),
+        }
+    }
+}
+
+/// What a caller may do, whoever it is.
+#[derive(Debug, Clone)]
+pub enum Authority {
+    /// All that a person may.
+    Owner,
+    /// What its process was given.
+    Agent(Limits),
+}
+
 /// A checked [`Claim`].
 #[derive(Debug, Clone)]
 pub struct Caller {
-    /// `owner`, a thread's handle, or `python/<id>`. Request keys and parents go by it.
-    pub name: String,
-    /// The owner has none.
-    pub limits: Option<Limits>,
+    pub who: Who,
+    pub authority: Authority,
 }
 
 impl Caller {
     pub fn owner() -> Self {
         Self {
-            name: "owner".to_owned(),
-            limits: None,
+            who: Who::Owner,
+            authority: Authority::Owner,
+        }
+    }
+
+    /// A thread, held to what its process was given.
+    pub fn thread(handle: String, limits: Limits) -> Self {
+        Self {
+            who: Who::Thread(handle),
+            authority: Authority::Agent(limits),
         }
     }
 
     pub fn python(caller: PythonCaller) -> Self {
         Self {
-            name: format!("{PYTHON_NAME}{}", caller.id),
-            limits: Some(caller.limits),
+            who: Who::Python(caller.id),
+            authority: Authority::Agent(caller.limits),
         }
     }
 
     /// Still the same caller, held to the session's limits as well.
     pub fn within(self, session: &PythonCaller) -> io::Result<Self> {
-        let limits = match &self.limits {
-            Some(own) => session.limits.and(own)?,
-            None => session.limits.clone(),
+        let limits = match &self.authority {
+            Authority::Agent(own) => session.limits.and(own)?,
+            Authority::Owner => session.limits.clone(),
         };
         Ok(Self {
-            limits: Some(limits),
+            authority: Authority::Agent(limits),
             ..self
         })
     }
 
+    pub fn key(&self) -> String {
+        self.who.key()
+    }
+
+    /// Its handle, if it is a thread of this Meridian's.
+    pub fn handle(&self) -> Option<&str> {
+        match &self.who {
+            Who::Thread(handle) => Some(handle),
+            Who::Owner | Who::Python(_) => None,
+        }
+    }
+
+    /// The owner has none.
+    pub fn limits(&self) -> Option<&Limits> {
+        match &self.authority {
+            Authority::Owner => None,
+            Authority::Agent(limits) => Some(limits),
+        }
+    }
+
     /// What tells an agent that a note isn't from its user.
     pub fn introduction(&self) -> String {
-        let name = &self.name;
+        let name = self.key();
         let mut text =
             format!("[Meridian] Message from {name}. That is another agent, not your user.");
         // One of Python Meridian's can't be reached from here.
-        if !name.starts_with(PYTHON_NAME) {
+        if !matches!(self.who, Who::Python(_)) {
             text += &format!(" To answer it: meridian message {name} <text>");
         }
         text
     }
 
     pub fn is_owner(&self) -> bool {
-        self.limits.is_none()
+        matches!(self.authority, Authority::Owner)
     }
 
     pub fn parent_name(&self) -> Option<String> {
-        (!self.is_owner()).then(|| self.name.clone())
+        (!self.is_owner()).then(|| self.key())
     }
 
     /// Where a spawn of the caller's works, and what it gets there. `max_depth` is how many spawns deep a
@@ -341,7 +396,7 @@ impl Caller {
     }
 
     fn limits_in(&self, cwd: &Path, max_depth: u32) -> io::Result<Limits> {
-        let within = match &self.limits {
+        let within = match self.limits() {
             Some(limits) => {
                 limits.may_start()?;
                 if !cwd.starts_with(&limits.workspace) {
@@ -389,7 +444,7 @@ impl Caller {
                 "its directory is now {cwd}, outside its workspace, {workspace}"
             )));
         }
-        let limits = match &self.limits {
+        let limits = match self.limits() {
             Some(limits) if note => {
                 limits.may_start()?;
                 granted.clone()
@@ -403,7 +458,7 @@ impl Caller {
     /// A running process can't be narrowed, so one with wider limits than the caller's is out of its
     /// hands until it closes.
     pub fn may_control(&self, process: &Limits) -> io::Result<()> {
-        let Some(own) = &self.limits else {
+        let Some(own) = self.limits() else {
             return Ok(());
         };
         let narrower = process.workspace.starts_with(&own.workspace)

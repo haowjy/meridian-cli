@@ -276,7 +276,7 @@ impl Daemon {
     /// A sandboxed agent could name any repository in its project's own files, so for one only the user's
     /// count.
     fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
-        let limits = asked.caller.limits.as_ref();
+        let limits = asked.caller.limits();
         let is_sandboxed = limits.is_some_and(|it| it.sandbox <= Sandbox::WorkspaceWrite);
         let config = &project.config;
         let (config, provenance) = match is_sandboxed {
@@ -314,7 +314,7 @@ impl Daemon {
         if let Some(work) = &work {
             check_work(work)?;
         }
-        let caller = self.threads.borrow().get(&asked.caller.name).cloned();
+        let caller = self.calling_thread(asked);
         let is_thread = caller.is_some();
         // An agent's orders are its project's, wherever it works.
         let project = match (&caller, directory) {
@@ -328,8 +328,8 @@ impl Daemon {
             (state.agent.clone(), state.work.clone(), state.is_chat())
         };
         let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
-        let name = Some(asked.caller.name.clone());
-        let limits = asked.caller.limits.as_ref();
+        let name = asked.caller.handle().map(str::to_owned);
+        let limits = asked.caller.limits();
         let root = project.root.as_ref();
         let mut orders = StandingOrders {
             project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),

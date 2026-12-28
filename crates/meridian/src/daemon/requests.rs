@@ -62,7 +62,7 @@ impl Asked {
             return Ok(None);
         };
         Ok(Some(RequestRecord {
-            caller: self.caller.name.clone(),
+            caller: self.caller.key(),
             key: key.clone(),
             input_hash: self.input_hash.clone(),
             answer: serde_json::to_value(response)?,
@@ -180,16 +180,20 @@ impl Daemon {
     /// Whether the caller may ask for this at all, by the registry. Nothing may `await` between this and what
     /// it allows.
     fn permit(&self, asked: &Asked) -> io::Result<()> {
-        let is_own = |handle: &str| self.is_below(handle, &asked.caller.name);
+        let is_own = |handle: &str| self.is_below(handle, &asked.caller.key());
         let policy = asked.operation.caller_policy;
         let target = asked.target.as_deref();
         policy.check(&asked.caller, target, asked.forced, is_own)
     }
 
+    /// The thread that asks, if one does.
+    pub fn calling_thread(&self, asked: &Asked) -> Option<Shared> {
+        self.threads.borrow().get(asked.caller.handle()?).cloned()
+    }
+
     /// In the journal of the thread that asked, for its person to see.
     fn note_refusal(&self, asked: &Asked, why: &io::Error) {
-        let caller = self.threads.borrow().get(&asked.caller.name).cloned();
-        let Some(caller) = caller else {
+        let Some(caller) = self.calling_thread(asked) else {
             return;
         };
         let target = asked.target.as_deref();
@@ -263,10 +267,7 @@ impl Daemon {
         if process.cancelling {
             return Err(refused("this session was cancelled"));
         }
-        let caller = |name| Caller {
-            name,
-            limits: Some(recipe.limits.clone()),
-        };
+        let caller = |handle| Caller::thread(handle, recipe.limits.clone());
         let Some(origin) = origin else {
             return Ok(caller(thread.handle.clone()));
         };
@@ -499,7 +500,7 @@ impl Daemon {
         let Some(key) = &asked.key else {
             return Ok(None);
         };
-        match self.index.request(&asked.caller.name, key)? {
+        match self.index.request(&asked.caller.key(), key)? {
             Some((hash, _)) if hash != asked.input_hash => {
                 Err(invalid("this request key was used for something else"))
             }
@@ -780,7 +781,7 @@ impl Daemon {
                 let follow = recipe
                     .is_some_and(|it| capabilities(it.harness).late_results_follow_the_screen);
                 let shown = process.shown.as_ref();
-                follow && shown.is_some_and(|it| it.thread != asked.caller.name)
+                follow && shown.is_some_and(|it| it.thread != asked.caller.key())
             })
         })
     }
@@ -806,7 +807,7 @@ impl Daemon {
     }
 
     fn is_own(&self, caller: &Caller, handle: &str) -> io::Result<bool> {
-        Ok(caller.is_owner() || self.is_below(handle, &caller.name)?)
+        Ok(caller.is_owner() || self.is_below(handle, &caller.key())?)
     }
 
     /// A running thread, within the caller's limits.
@@ -913,7 +914,7 @@ impl Daemon {
             recipe,
             message: Message::new(
                 attempt.2.clone(),
-                asked.caller.name.clone(),
+                asked.caller.key(),
                 !asked.caller.is_owner(),
                 request.prompt,
                 None,
@@ -1287,7 +1288,7 @@ impl Daemon {
                     });
                     let message = Message::new(
                         id,
-                        caller.name.clone(),
+                        caller.key(),
                         !note && !caller.is_owner(),
                         delivery.text,
                         note.then(|| caller.introduction()),
@@ -1343,7 +1344,7 @@ impl Daemon {
         let mut recipe = {
             let thread = thread.borrow();
             let state = &thread.state;
-            if takeover && caller.name != "owner" && self.is_below(&caller.name, handle)? {
+            if takeover && !caller.is_owner() && self.is_below(&caller.key(), handle)? {
                 return Err(refused(format!("{handle} is above this session")));
             }
             let was_cancelled = state
@@ -1410,7 +1411,7 @@ impl Daemon {
             recipe,
             message: Message::new(
                 attempt.2.clone(),
-                caller.name.clone(),
+                caller.key(),
                 !note && !caller.is_owner(),
                 delivery.text,
                 (!notice.is_empty()).then(|| notice.join("\n\n")),

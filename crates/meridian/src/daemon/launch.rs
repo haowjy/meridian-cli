@@ -285,7 +285,7 @@ impl Daemon {
         };
         match token.and_then(|it| self.token_process(it).ok()) {
             Some((_, proc_num)) => CallerRecord::Thread {
-                handle: asked.caller.name.clone(),
+                handle: asked.caller.key(),
                 proc_num,
             },
             None => CallerRecord::Local {
@@ -300,8 +300,7 @@ impl Daemon {
             check_work(work)?;
             return Ok(wanted);
         }
-        let threads = self.threads.borrow();
-        let caller = threads.get(&asked.caller.name);
+        let caller = self.calling_thread(asked);
         Ok(caller.and_then(|it| it.borrow().state.work.clone()))
     }
 }

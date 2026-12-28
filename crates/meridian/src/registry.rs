@@ -57,8 +57,8 @@ impl CallerPolicy {
             Self::OwnerToForce(why) if forced => Err(refused(why)),
             Self::OwnerToForce(_) => Ok(()),
             Self::Owner(why) => Err(refused(why)),
-            Self::MaySpawn => caller.limits.as_ref().map_or(Ok(()), Limits::may_start),
-            Self::OwnSpawnsOrSelf if caller.name == target => Ok(()),
+            Self::MaySpawn => caller.limits().map_or(Ok(()), Limits::may_start),
+            Self::OwnSpawnsOrSelf if caller.handle() == Some(target) => Ok(()),
             Self::OwnSpawns | Self::OwnSpawnsOrSelf => match is_own(target)? {
                 true => Ok(()),
                 false => Err(refused(format!("{target} isn't one of your spawns"))),
