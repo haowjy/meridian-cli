@@ -230,6 +230,55 @@ fn an_agent_starts_one_by_its_shell_and_by_its_tool_and_waits_for_it() {
 }
 
 #[test]
+fn an_agent_talks_to_its_own_spawn_there_and_sends_notes_to_all_others() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    install_agent(&desk);
+    // A person's, on desk: not the agent's either.
+    let [_, others] = laptop.start_long(&desk);
+    let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
+    let own = [
+        &child[..],
+        &DESK,
+        &["--arg", "--hold-ms", "--arg", "600000"],
+    ]
+    .concat();
+    let commands = [
+        json!(own),
+        json!(["message", "p3", "more", "--json"]),
+        json!(["message", format!("desk/{others}"), "hello", "--json"]),
+        json!(["spawn", "cancel", format!("desk/{others}"), "--json"]),
+    ]
+    .map(|it| it.to_string());
+    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    args.extend(["--prompt", "one"]);
+    for it in &commands {
+        args.extend(["--arg", "--run-meridian", "--arg", it]);
+    }
+    assert_eq!(laptop.run(&args), "p2");
+    laptop.wait_until("p2", |it| it.status == Status::Waiting);
+    desk.wait_until("p3", |it| it.unfinished_text.contains("more"));
+    assert_eq!(desk.show(&others).status, Status::Running);
+    // It has said all that it was answered once it no longer waits for its spawn.
+    desk.output(&["spawn", "cancel", "p3"]);
+    let said = laptop.end("p2").report;
+    let answers: Vec<Value> = said
+        .lines()
+        .filter_map(|it| serde_json::from_str(&it[it.find('{')?..]).ok())
+        .collect();
+    let [own, others_note, cancelled] = &answers[..] else {
+        panic!("{said}");
+    };
+    assert_eq!(
+        (&own["note"], &own["joined"]),
+        (&json!(false), &json!(true)),
+        "{own}"
+    );
+    assert_eq!(others_note["note"], true, "{others_note}");
+    assert_eq!(cancelled["error"]["code"], "refused", "{cancelled}");
+}
+
+#[test]
 fn what_an_agent_started_there_ends_with_it() {
     let mut hub = Hub::start();
     let [laptop, desk] = two(&hub);

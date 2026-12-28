@@ -621,7 +621,7 @@ impl Daemon {
     /// A running thread, within the caller's limits.
     fn controlled(&self, asked: &Asked, handle: &str) -> io::Result<Shared> {
         let thread = self.thread(handle)?;
-        may_control(&asked.caller, &thread)?;
+        may_control(&asked.caller, &thread.borrow())?;
         if thread.borrow().state.process.ended.is_some() {
             return Err(invalid(format!("{handle} isn't running")));
         }
@@ -1097,7 +1097,7 @@ impl Daemon {
                         return Err(invalid(format!("{handle} is running; send it a message")));
                     }
                     if !note {
-                        check_control(caller, &state.process)?;
+                        may_control(caller, &thread)?;
                     }
                     if let Some(other) = conflicts.first() {
                         return Err(invalid(format!(
@@ -1308,7 +1308,7 @@ impl Daemon {
     /// `spawn done`: a thread may say it of itself.
     fn waive(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
-        may_control(&asked.caller, &thread)?;
+        may_control(&asked.caller, &thread.borrow())?;
         if thread.borrow().state.open_assignment().is_none() {
             return Err(invalid(format!("{handle} has no open assignment")));
         }
@@ -1382,7 +1382,7 @@ impl Daemon {
         self.permit(asked)?;
         // Which sandboxes other machines may control says nothing of an owner who only watches.
         if !asked.caller.is_owner() {
-            may_control(&asked.caller, &thread)?;
+            may_control(&asked.caller, &thread.borrow())?;
         }
         self.follow(asked, &thread, after, connection).await
     }
@@ -1523,20 +1523,20 @@ fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
     refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
 }
 
-fn may_control(caller: &Caller, thread: &Shared) -> io::Result<()> {
-    let thread = thread.borrow();
+/// A running process can be told what to do only by whoever could have started it as it runs.
+pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
     let process = &thread.state.process;
-    if process.ended.is_some() {
+    let Some(limits) = process.limits().filter(|_| process.ended.is_none()) else {
         return Ok(());
-    }
+    };
     // The machine that it was started for knows the limits of its agents, and has looked at them.
-    if let (Authority::AgentElsewhere, Some(machine)) = (&caller.authority, &caller.machine)
+    if let (Authority::Stranger { .. }, Some(machine)) = (&caller.authority, &caller.machine)
         && let Some(started_for) = thread.state.runs_for(process.proc_num)
         && started_for.machine == machine.machine_id
     {
         return Ok(());
     }
-    check_control(caller, process)
+    caller.may_control(limits)
 }
 
 /// What only the machine that runs a spawn can do or say of it while it runs.
@@ -1553,9 +1553,4 @@ pub fn goes_to_runner(request: &ClientRequest) -> bool {
 
 fn is_for_another_machine(request: &ClientRequest) -> bool {
     matches!(request, ClientRequest::Spawn(request) if request.machine.is_some())
-}
-
-pub fn check_control(caller: &Caller, process: &ProcessState) -> io::Result<()> {
-    let limits = process.limits();
-    limits.map_or(Ok(()), |limits| caller.may_control(limits))
 }

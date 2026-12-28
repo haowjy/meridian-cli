@@ -336,9 +336,9 @@ pub enum Authority {
     Owner { ceiling: Option<Sandbox> },
     /// What its process was given.
     Agent(Limits),
-    /// Nothing that depends on an agent's limits. Those of one at another machine name a directory there, and this
-    /// build has no way to hold it to them here.
-    AgentElsewhere,
+    /// Somebody on another machine: to look and to send notes, and what that machine itself sees to. An agent there has
+    /// limits, which only its own machine knows. `ceiling` is as for an owner there.
+    Stranger { ceiling: Option<Sandbox> },
 }
 
 /// A checked [`Claim`].
@@ -411,7 +411,7 @@ impl Caller {
         match &self.authority {
             Authority::Owner { .. } => Ok(None),
             Authority::Agent(limits) => Ok(Some(limits)),
-            Authority::AgentElsewhere => Err(refused(
+            Authority::Stranger { .. } => Err(refused(
                 "an agent on another machine can only look and send notes here so far",
             )),
         }
@@ -419,8 +419,8 @@ impl Caller {
 
     fn ceiling(&self) -> Option<Sandbox> {
         match self.authority {
-            Authority::Owner { ceiling } => ceiling,
-            _ => None,
+            Authority::Owner { ceiling } | Authority::Stranger { ceiling } => ceiling,
+            Authority::Agent(_) => None,
         }
     }
 
@@ -434,7 +434,7 @@ impl Caller {
         match &self.authority {
             Authority::Owner { .. } => false,
             Authority::Agent(limits) => limits.sandbox <= Sandbox::WorkspaceWrite,
-            Authority::AgentElsewhere => true,
+            Authority::Stranger { .. } => true,
         }
     }
 

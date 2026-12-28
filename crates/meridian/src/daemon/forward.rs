@@ -5,7 +5,7 @@ use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::remote::{Via, finish};
-use super::requests::{Asked, check_control, goes_to_runner};
+use super::requests::{Asked, goes_to_runner, may_control};
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
 use crate::hub::peer::{self, Failed, Peer};
@@ -278,7 +278,7 @@ impl Daemon {
             return Err(invalid(format!("{} is being cancelled", spawn.handle)));
         }
         if is_own && !caller.is_owner() {
-            check_control(caller, process)?;
+            may_control(caller, &spawn)?;
         }
         Ok(match process.remote() {
             Some(remote) if is_own && !caller.is_owner() => remote.asked.who.clone(),

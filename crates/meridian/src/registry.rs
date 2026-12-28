@@ -272,11 +272,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
-    // What two machines settle about a spawn that one of them runs for the other. Each looks for the record of it
-    // first: one that has been started counts as that, whatever may be started by now.
+    // What two machines settle about a spawn that one of them runs for the other.
     internal("remote.start", "remote.start", &["accepted"])
         .by(CallerPolicy::Machine)
-        .remotely(RemoteScope::Agreed)
+        .remotely(RemoteScope::Spawn)
         .repeatable(),
     internal("remote.cancel", "remote.cancel", &["done"])
         .by(CallerPolicy::Machine)

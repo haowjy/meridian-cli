@@ -7,12 +7,11 @@
 
 use super::courier::{Turns, until};
 use super::place::directory_at;
-use super::remote::{Via, authority};
+use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::state::{Fact, ReportTo};
 use super::{Daemon, Shared};
-use crate::config::schema::RemoteAccess;
-use crate::limits::{Authority, Caller, Limits, Sandbox, Who, refused};
+use crate::limits::{Authority, Caller, Limits, Who, refused};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
@@ -78,12 +77,10 @@ impl Daemon {
         id: &(String, String),
     ) -> io::Result<ClientResponse> {
         // Before anything runs for it.
-        self.starter(asked, &start)?;
+        let caller = self.starter(asked, &start)?;
         self.takes_new_work()?;
         let shell = LoginShell::of_user()?;
         let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
-        self.identify_again(asked)?;
-        let caller = self.starter(asked, &start)?;
         let mut request = start.spawn.clone();
         request.env = env;
         request.cwd = match &start.project {
@@ -127,29 +124,17 @@ impl Daemon {
         Ok(answer)
     }
 
-    /// What this machine's owner lets others start, as it is now, and in which sandbox at most.
-    fn policy_for_starts(&self) -> io::Result<(RemoteAccess, Option<Sandbox>)> {
-        let hub = self.remote_policy()?;
-        // What a harness does by default counts as the widest, too.
-        let ceiling = hub.remote_sandbox_ceiling;
-        Ok((
-            hub.remote_access,
-            ceiling.filter(|it| *it < Sandbox::DangerFullAccess),
-        ))
-    }
-
     /// Who starts it, held to what they may give it: an agent to its limits there as this machine can hold it to them,
     /// and to what this one's owner allows.
     fn starter(&self, asked: &Asked, start: &RemoteStart) -> io::Result<Caller> {
         let Via::Machine { kind, .. } = &asked.via else {
             return Err(refused("only another machine asks for this"));
         };
-        let (access, ceiling) = self.policy_for_starts()?;
-        let who = &asked.caller.who;
-        let allowed = authority(RemoteScope::Spawn, *kind, who, access, ceiling)?;
+        let policy = self.remote_policy()?;
+        let allowed = policy.authority(RemoteScope::Spawn, *kind, &asked.caller.who)?;
         let authority = match (allowed, &start.limits) {
             (Authority::Owner { ceiling }, None) => Authority::Owner { ceiling },
-            (Authority::AgentElsewhere, Some(limits)) => {
+            (Authority::Stranger { ceiling }, Some(limits)) => {
                 if start.spawn.program.is_some() {
                     return Err(refused("only a person names a program on another machine"));
                 }
@@ -184,19 +169,7 @@ impl Daemon {
                 "this machine doesn't trust the one that asked for it any more",
             ));
         }
-        let (access, ceiling) = self.policy_for_starts()?;
-        if access != RemoteAccess::Full {
-            return Err(refused_as(
-                "remote_policy_denied",
-                "this machine lets no other one start anything any more",
-            ));
-        }
-        if ceiling.is_some_and(|it| it < limits.sandbox) {
-            return Err(refused_as(
-                "remote_policy_denied",
-                "this machine holds what others start to a narrower sandbox by now (`hub.remote_sandbox_ceiling`)",
-            ));
-        }
+        self.remote_policy()?.may_begin(limits)?;
         self.takes_new_work()
     }
 

@@ -4,11 +4,11 @@
 
 use super::peers::TrustedPeer;
 use super::{Daemon, refusal};
-use crate::config::schema::{HubConfig, RemoteAccess};
+use crate::config::schema::RemoteAccess;
 use crate::hub::keys::{Device, Kind};
 use crate::hub::peer::{self, Trusted};
 use crate::hub::stream::{Circuits, Incoming};
-use crate::limits::{Authority, Caller, Claim, Elsewhere, Origin, Sandbox, Who, refused};
+use crate::limits::{Authority, Caller, Claim, Elsewhere, Limits, Origin, Sandbox, Who, refused};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::Connection;
 use crate::wire::{ClientHello, Opening, RemoteScope, refused_as};
@@ -136,13 +136,10 @@ impl Daemon {
         };
         Ok(Caller {
             authority: match operation.remote_scope {
-                // Whatever this machine's settings say, or neither could ever be done with the other.
-                RemoteScope::Agreed => Authority::AgentElsewhere,
-                scope => {
-                    let hub = self.remote_policy()?;
-                    let ceiling = hub.remote_sandbox_ceiling;
-                    authority(scope, kind, &who, hub.remote_access, ceiling)?
-                }
+                // Whatever the settings say, or neither machine could ever be done with the other. A start may be one that
+                // was asked for before, and goes by them once it is known to be new.
+                RemoteScope::Agreed | RemoteScope::Spawn => Authority::Stranger { ceiling: None },
+                scope => self.remote_policy()?.authority(scope, kind, &who)?,
             },
             who,
             machine: Some(Elsewhere {
@@ -153,45 +150,77 @@ impl Daemon {
     }
 
     /// Not by what was read before: that could allow what the owner has just forbidden.
-    pub fn remote_policy(&self) -> io::Result<HubConfig> {
+    pub fn remote_policy(&self) -> io::Result<Policy> {
         let config = self.configuration(None).map_err(|_| {
             refused_as(
                 "remote_policy_unknown",
                 "this machine's configuration can't be read, so it doesn't know what others may do here",
             )
         })?;
-        Ok(config.user_config.hub.clone())
+        let hub = &config.user_config.hub;
+        Ok(Policy::new(hub.remote_access, hub.remote_sandbox_ceiling))
     }
 }
 
-/// What a caller on another machine may do, if they may ask for something of this kind at all.
-pub fn authority(
-    scope: RemoteScope,
-    kind: Kind,
-    who: &Who,
+/// What this machine's owner lets others do here. **Everything that goes by those settings asks here**: a request to
+/// look or to change something, a start, and what was accepted, right before its CLI begins.
+pub struct Policy {
     access: RemoteAccess,
     ceiling: Option<Sandbox>,
-) -> io::Result<Authority> {
-    let denied = |why: &str| Err(refused_as("remote_policy_denied", why));
-    match (scope, access) {
-        (_, RemoteAccess::Off) => denied("this machine lets no other one ask for anything"),
-        (RemoteScope::None | RemoteScope::Agreed, _) => {
-            denied("no other machine may ask for this here")
+}
+
+fn denied(why: &str) -> io::Error {
+    refused_as("remote_policy_denied", why)
+}
+
+impl Policy {
+    fn new(access: RemoteAccess, ceiling: Option<Sandbox>) -> Self {
+        Self {
+            access,
+            // What a harness does by default counts as the widest, too.
+            ceiling: ceiling.filter(|it| *it < Sandbox::DangerFullAccess),
         }
-        (RemoteScope::Read, _) | (_, RemoteAccess::Full) => match (who, kind) {
-            // Whatever runs in it can say that it is the owner.
-            (Who::Owner, Kind::Sandbox) => {
-                denied("your machine is trusted as a sandbox, and only an agent asks from one")
+    }
+
+    /// Whether anybody on another machine may ask for something of this kind.
+    fn lets(&self, scope: RemoteScope) -> io::Result<()> {
+        match (scope, self.access) {
+            (_, RemoteAccess::Off) => {
+                Err(denied("this machine lets no other one ask for anything"))
             }
-            (Who::Owner, Kind::Machine) => Ok(Authority::Owner {
-                // What a harness does by default counts as the widest, too.
-                ceiling: ceiling.filter(|it| *it < Sandbox::DangerFullAccess),
-            }),
-            (Who::Thread(_) | Who::Python(_), _) => Ok(Authority::AgentElsewhere),
-        },
-        (_, RemoteAccess::ReadOnly) => {
-            denied("this machine lets other ones only look (`hub.remote_access` is read-only)")
+            (RemoteScope::None | RemoteScope::Agreed, _) => {
+                Err(denied("no other machine may ask for this here"))
+            }
+            (RemoteScope::Read, _) | (_, RemoteAccess::Full) => Ok(()),
+            (_, RemoteAccess::ReadOnly) => Err(denied(
+                "this machine lets other ones only look (`hub.remote_access` is read-only)",
+            )),
         }
+    }
+
+    /// What this caller may do, if they may ask for something of this kind at all.
+    pub fn authority(&self, scope: RemoteScope, kind: Kind, who: &Who) -> io::Result<Authority> {
+        self.lets(scope)?;
+        let ceiling = self.ceiling;
+        match (who, kind) {
+            // Whatever runs in it can say that it is the owner.
+            (Who::Owner, Kind::Sandbox) => Err(denied(
+                "your machine is trusted as a sandbox, and only an agent asks from one",
+            )),
+            (Who::Owner, Kind::Machine) => Ok(Authority::Owner { ceiling }),
+            (Who::Thread(_) | Who::Python(_), _) => Ok(Authority::Stranger { ceiling }),
+        }
+    }
+
+    /// Whether what was accepted with these limits may still begin.
+    pub fn may_begin(&self, limits: &Limits) -> io::Result<()> {
+        self.lets(RemoteScope::Spawn)?;
+        if self.ceiling.is_some_and(|it| it < limits.sandbox) {
+            return Err(denied(
+                "this machine holds what others start to a narrower sandbox by now (`hub.remote_sandbox_ceiling`)",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -217,7 +246,7 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
 
 #[cfg(test)]
 mod tests {
-    use super::authority;
+    use super::Policy;
     use crate::config::schema::RemoteAccess;
     use crate::hub::keys::Kind;
     use crate::limits::{Authority, Sandbox, Who};
@@ -233,16 +262,12 @@ mod tests {
             (Kind::Sandbox, agent),
         ];
         callers.map(|(kind, who)| {
-            match authority(
-                lookup(op).unwrap().remote_scope,
-                kind,
-                &who,
-                access,
-                ceiling,
-            ) {
+            let policy = Policy::new(access, ceiling);
+            match policy.authority(lookup(op).unwrap().remote_scope, kind, &who) {
                 Ok(Authority::Owner { ceiling: None }) => "owner".to_owned(),
                 Ok(Authority::Owner { ceiling: Some(it) }) => format!("owner to {it:?}"),
-                Ok(Authority::AgentElsewhere) => "agent".to_owned(),
+                Ok(Authority::Stranger { ceiling: None }) => "agent".to_owned(),
+                Ok(Authority::Stranger { ceiling: Some(it) }) => format!("agent to {it:?}"),
                 Ok(Authority::Agent(_)) => "agent of here".to_owned(),
                 Err(_) => "-".to_owned(),
             }
@@ -274,7 +299,12 @@ mod tests {
                 "spawn.cancel",
                 Full,
                 writes,
-                ["owner to WorkspaceWrite", "agent", "-", "agent"],
+                [
+                    "owner to WorkspaceWrite",
+                    "agent to WorkspaceWrite",
+                    "-",
+                    "agent to WorkspaceWrite",
+                ],
             ),
             (
                 "spawn.cancel",
@@ -290,6 +320,9 @@ mod tests {
             ),
             ("spawn.cancel", ReadOnly, None, ["-"; 4]),
             ("spawn.create", Full, None, ["-"; 4]),
+            ("remote.start", Full, None, ["owner", "agent", "-", "agent"]),
+            ("remote.start", ReadOnly, None, ["-"; 4]),
+            ("remote.start", Off, None, ["-"; 4]),
             ("daemon.stop", Full, None, ["-"; 4]),
             ("config.show", Full, None, ["-"; 4]),
             ("hub.trust", Full, None, ["-"; 4]),
