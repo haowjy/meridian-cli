@@ -21,9 +21,11 @@ when to open it.
 ## How a Skill Reaches an Agent
 
 - **`skills.load`** in a profile (or a flat `skills:` list) inlines the full text for
-  that agent under `# Skill: /NAME`, whatever its `model-invocable` (except interactive
-  `agy` and built plugins, which receive an end-of-body `"Load these skills before
-  starting..."` line — see `resources/agents.md` § Per-Harness Differences). Under
+  that agent under `# Skill: /NAME`, whatever its `model-invocable`. Two
+  cases get an end-of-body `"Load these skills before starting..."` line instead: built
+  plugins other than `agy`'s, and, in an interactive `agy` session, a personal or
+  Meridian-supplied skill that a project's agent loads (`resources/agents.md` § Per-Harness
+  Differences). Under
   `experimental.skill_delivery = "named"`, Meridian instead gives one line per loaded
   skill naming `/NAME` and the path to its `SKILL.md`.
 - **`--skills NAME`** on a launch does the same for that run. A caller learns what it can

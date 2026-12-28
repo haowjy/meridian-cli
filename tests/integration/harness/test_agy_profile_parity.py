@@ -1,8 +1,9 @@
 """The profile the agy hook injects repeats what Mars writes into ``.agy/agents/<name>.md``.
 
-Mars owns the skills line (``compiler/agents/lower.rs``): a flat list is all ``load``,
-duplicates are dropped and a skill in both lists is loaded. The hook rebuilds it in Python
-from the profile Mars resolves, so the pinned Mars's own agy output is the oracle.
+Mars owns how skills appear there (``compiler/agents/lower.rs``): a flat list is all ``load``,
+duplicates are dropped, a skill in both lists is loaded, and a loaded skill's text is in the file.
+The hook rebuilds it in Python from the profile Mars resolves, so the pinned Mars's own agy
+output is the oracle.
 """
 
 from __future__ import annotations

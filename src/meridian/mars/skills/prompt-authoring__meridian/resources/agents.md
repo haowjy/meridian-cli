@@ -89,7 +89,7 @@ directory, and past sessions. Nothing else from the caller's conversation reache
 the body can't assume the caller's context.
 
 A skill the profile loads reaches the agent in full under `# Skill: /NAME` on every
-Meridian-launched harness except interactive `agy` (`resources/skills.md`), even when
+Meridian-launched harness (one exception on interactive `agy`: `resources/skills.md`), even when
 the harness's skill list omits it (`model-invocable: false`), so the body can tell the
 agent to follow `/NAME`.
 
@@ -101,9 +101,9 @@ agent to follow `/NAME`.
 | `codex` | `.mars/agents/` | System prompt (inlined) | Yes (same shared-list caveat) | Enforced (local services reachable; no online `read-only`) | Printed in the requests under the command (`harness_requests` in JSON) |
 | `opencode` | `.mars/agents/` | System prompt (inlined) | No (dropped) | Neither enforced | Written to config file (not printed) |
 | `pi` | `.mars/agents/` | System prompt (inlined) | No | Neither enforced | Written to file (not printed) |
-| `agy` (spawn) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | First user message (inlined) | No (dropped) | Shell commands only; Meridian counts as unsandboxed + online | Not printed (user-turn projection) |
-| `agy` (interactive) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | End-of-body `"Load these skills..."` line | No (dropped) | Shell commands only | Not printed |
-| Built plugins (`mars build plugin`) | Native plugin tree (`claude`, `opencode`, `agy`; Codex drops agents) | End-of-body `"Load these skills..."` line (+ Claude subagent `skills:` preload) | Claude only (shared-list caveat) | Target-native; check `build plugin --verbose` for dropped rules | N/A (`publishing.md`) |
+| `agy` (spawn) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | Agent file (inlined by sync); first user message for skills it doesn't hold | No (dropped) | Shell commands only; Meridian counts as unsandboxed + online | Not printed (user-turn projection) |
+| `agy` (interactive) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | Agent file (inlined by sync); `"Load these skills..."` line for skills it doesn't hold | No (dropped) | Shell commands only | Not printed |
+| Built plugins (`mars build plugin`) | Native plugin tree (`claude`, `opencode`, `agy`; Codex drops agents) | Inlined in the `agy` agent; elsewhere an end-of-body `"Load these skills..."` line (+ Claude subagent `skills:` preload) | Claude only (shared-list caveat) | Target-native; check `build plugin --verbose` for dropped rules | N/A (`publishing.md`) |
 
 On `claude`, `codex`, `opencode`, and `pi`, and on `agy` launched with `--agent`, the body
 takes the place of the harness's own coding prompt, so its habits (when to run tests, how

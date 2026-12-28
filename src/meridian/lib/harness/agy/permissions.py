@@ -65,6 +65,9 @@ class AgyLaunchSpec(ResolvedLaunchSpec):
     # Bound decision: the native agent carries the profile, rather than the first
     # message (spawns) or the hook (interactive launches).
     custom_agent: bool = True
+    # Bound for spawns: the native agent file as the conversation's system prompt has it,
+    # empty when it has none (or may have another version).
+    agent_instructions: str = ""
 
 
 # agy parses flags Go-style, so one dash works as well as two.
@@ -291,7 +294,7 @@ def _merge_settings(
 
 
 def compile_agy_permissions(
-    spec: ResolvedLaunchSpec, cwd: Path, *, agent_file: Path | None = None
+    spec: ResolvedLaunchSpec, cwd: Path, *, agent_file_text: str | None = None
 ) -> AgyPermissions:
     """Resolve ``agy``'s sandbox, approval, network, and tool-rule projection in one pass.
 
@@ -371,8 +374,8 @@ def compile_agy_permissions(
                 ),
             )
         )
-    if agent_file is not None and agent_file.is_file():
-        raw_tools: object = frontmatter.loads(agent_file.read_text()).get("tools")
+    if agent_file_text is not None:
+        raw_tools: object = frontmatter.loads(agent_file_text).get("tools")
         tools = (
             {tool for tool in cast("list[object]", raw_tools) if isinstance(tool, str)}
             if isinstance(raw_tools, list)

@@ -195,9 +195,15 @@ for its scratch watch directory into the person's real agy settings, where it ou
 directory. Give a live agy test its own `HOME` too.
 
 The first stdin message carries guidance and task context. A native agent file carries
-the profile when available and enabled; otherwise the profile joins that first message.
+the profile and its loaded skills' text when available and enabled; otherwise they join that
+first message. A skill leaves the message only when the file holds its exact text
+(`without_held_skills` in `agy/content.py`), so anything that makes Mars's block differ costs a
+repeat, never a missing skill. `agy` reads the file once, when the conversation starts: judge a
+resumed conversation by the file it started with, not today's.
 Content projection receives the bound launch spec, never raw environment or mutable
-adapter state. After compaction, first-message guidance has no re-injection guarantee.
+adapter state. The spawn hook is off, so nothing re-injects the first message after a
+compaction. agy 1.6.4 then keeps the checkpoint's first 49,000 characters or so, the first
+message leading; what must survive goes near the top, as the report instruction does.
 Ask rules become denies headless; an empty result with `denied_actions` fails rather
 than silently succeeding. Native conversations remain in agy's own store and use the
 same transcript reader as interactive sessions.
