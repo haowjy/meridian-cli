@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.7] - 2026-12-28
+
+### Added
+- Agent profiles take a top-level `standing-context` key (boolean, default `true`). With
+  `standing-context: false`, a launch no longer tells the agent to run `meridian standing`, so a
+  blind agent such as a reader simulator never sees the project's standing orders or the work
+  item's goal. Paths, chat lines and a `--goal` you pass still reach it.
+
 ## [0.44.6] - 2026-12-27
 
 ### Added
