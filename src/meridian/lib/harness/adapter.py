@@ -164,6 +164,8 @@ class RunPromptPolicy(BaseModel):
     meridian_tool_note: str | None = None
     primary_waiting_line: str | None = None
     child_waiting_line: str | None = None
+    # Added to an agent's working rules on this harness (see AGENTS.md, "Working rules").
+    working_rules: str | None = None
 
 
 class SpawnParams(BaseModel):
