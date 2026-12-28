@@ -157,9 +157,14 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Control)
         .by_the_log(),
     // To one of the caller's own spawns it is more than a note, which needs `Control`.
-    asked_for_by("message", "thread.message", "message", &["accepted"])
-        .remotely(RemoteScope::Note)
-        .by_the_log(),
+    asked_for_by(
+        "message",
+        "thread.message",
+        "message",
+        &["accepted", "held"],
+    )
+    .remotely(RemoteScope::Note)
+    .by_the_log(),
     // It only looks, like `spawn show`. What is typed there are requests of their own.
     asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)

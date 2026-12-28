@@ -327,6 +327,12 @@ pub enum ClientRequest {
         handle: String,
         text: String,
         may_join: bool,
+        /// Send it also where it would be held, or to a spawn that was cancelled.
+        #[serde(default)]
+        wake: bool,
+        /// Send the message that was held under this ID, and not `text`.
+        #[serde(default)]
+        held: Option<String>,
         /// In case it starts the CLI.
         env: Vec<(String, String)>,
     },
@@ -723,6 +729,7 @@ pub enum ClientResponse {
         supervised: bool,
     },
     Accepted(Accepted),
+    Held(HeldBack),
     ChatLaunch(ChatLaunch),
     ChatExited {
         /// The chat that was on the screen last.
@@ -794,6 +801,7 @@ impl ClientResponse {
     pub fn names_mut(&mut self) -> Vec<&mut String> {
         match self {
             Self::Accepted(accepted) => vec![&mut accepted.handle],
+            Self::Held(held) => vec![&mut held.handle],
             Self::Thread(thread) => thread.names_mut().collect(),
             Self::Waited { thread, also, .. } => {
                 let threads = std::iter::once(&mut **thread).chain(also);
@@ -821,6 +829,29 @@ pub struct Accepted {
     /// What Mars said, and what of the agent's profile this build doesn't hold it to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+}
+
+/// A message that was kept and not given to the CLI, which it would have woken.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldBack {
+    pub handle: String,
+    /// With `held`, it sends the message after all.
+    pub held: String,
+    /// The spawn has ended, so nothing may ever begin another turn of it: the message goes only when it is asked for by
+    /// its ID.
+    pub refused: bool,
+    pub because: HeldBecause,
+    /// How long its conversation is, if that is known.
+    pub context_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldBecause {
+    /// Its prompt cache is gone, and its conversation isn't short.
+    Cold,
+    /// `idle.wake` is `never` for it.
+    NeverWoken,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.
@@ -882,6 +913,9 @@ pub struct ThreadState {
     pub last_message: Option<LastMessage>,
     /// Messages the CLI never got, or may not have.
     pub undelivered: Vec<Undelivered>,
+    /// Messages that didn't wake it, whatever its assignment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Held>,
     /// Reports that it was sent twice, and nobody can tell whether it has them. They aren't sent again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertain_reports: Vec<Awaited>,
@@ -933,11 +967,13 @@ impl ThreadState {
         let last = self.last_message.as_mut().map(|it| &mut it.from);
         let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
         let uncertain = self.uncertain_reports.iter_mut();
+        let held = self.held.iter_mut();
         std::iter::once(&mut self.handle)
             .chain(one.into_iter().flatten())
             .chain(last)
             .chain(there)
             .chain(uncertain.map(|it| &mut it.handle))
+            .chain(held.map(|it| &mut it.from))
             .chain(&mut self.waiting_for)
             .chain(&mut self.conflicted_with)
     }
@@ -984,6 +1020,19 @@ pub struct Undelivered {
     pub text: String,
     /// It may have been read. When false it certainly wasn't, and can be sent again.
     pub unknown: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Held {
+    pub id: String,
+    /// As in [`LastMessage`].
+    pub from: String,
+    pub at: String,
+    pub text: String,
+    /// With the next turn that something else begins. Otherwise only when it is asked for by its ID.
+    pub goes_along: bool,
+    /// Nobody can tell whether it was read. It isn't sent again by itself.
+    pub may_have_arrived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

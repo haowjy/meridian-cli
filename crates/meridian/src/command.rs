@@ -7,8 +7,8 @@ use crate::plain::plain;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ClientRequest, ClientResponse, LastMessage, Printed, RunsOn, SpawnRequest,
-    SpawnView, Status, ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ClientRequest, ClientResponse, HeldBack, HeldBecause, LastMessage, Printed,
+    RunsOn, SpawnRequest, SpawnView, Status, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -73,10 +73,16 @@ pub const USAGE: &str = "\
       Answer a permission request, as `spawn show` names it. Unanswered it is declined after 4 minutes. A spawn's
       request comes to the agent that started it only if that one could do the same itself with nobody asked.
       All others are for the person.
-  meridian-next message <handle> <text> [--may-join=false]
+  meridian-next message <handle> <text> [--wake] [--may-join=false]
+  meridian-next message <handle> --wake --held <id>
       Tell it something. A working spawn reads it in its running execution, or after that with
       --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
       command there. While it runs there, a message from here reaches it, by either of its names.
+      One with nothing to do whose prompt cache has expired would read its whole conversation again at full
+      price. Unless that is short (`idle.min_warm_tokens`) the message is held, and goes along with its next turn,
+      whatever begins that. For an ended spawn it is only kept, with exit code 1. --wake sends it all the
+      same, and wakes a cancelled spawn too. --held sends one that is held, by the ID that the answer and
+      `spawn show` give. `idle.wake` says when a message wakes a spawn by itself.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -127,6 +133,7 @@ const WITH_VALUE: &[&str] = &[
     "--desc",
     "--fingerprint",
     "--harness",
+    "--held",
     "--kind",
     "--limit",
     "--listen",
@@ -269,6 +276,8 @@ pub enum Action {
         handle: String,
         text: String,
         may_join: bool,
+        wake: bool,
+        held: Option<String>,
     },
     Answer {
         handle: String,
@@ -372,11 +381,21 @@ impl Command {
                     Some("false") => false,
                     Some(_) => return Err("--may-join is true or false".to_owned()),
                 };
-                let [handle, text] = args.positional("a handle and one text")?;
+                let held = args.value("--held")?;
+                let wake = args.flag("--wake") || held.is_some();
+                let (handle, text) = match held {
+                    Some(_) => {
+                        let [handle] = args.positional("a handle, and no text with --held")?;
+                        (handle, String::new())
+                    }
+                    None => args.positional("a handle and one text")?.into(),
+                };
                 Action::Message {
                     handle,
                     text,
                     may_join,
+                    wake,
+                    held,
                 }
             }
             "schema" if machine.is_some() => {
@@ -480,15 +499,26 @@ impl Command {
                 handle,
                 text,
                 may_join,
+                wake,
+                held,
             } => {
                 let env = environment();
                 let request = ClientRequest::Message {
                     handle,
                     text,
                     may_join,
+                    wake,
+                    held,
                     env,
                 };
-                let accepted = accepted(client, request).await?;
+                let accepted = match client.ask(request).await? {
+                    ClientResponse::Accepted(accepted) => accepted,
+                    ClientResponse::Held(held) => {
+                        let text = held_text(&held, json);
+                        return Ok(Reply::new(text, json, u8::from(held.refused)));
+                    }
+                    other => return Err(unexpected(&other)),
+                };
                 let warnings = say_warnings(client, &accepted.warnings, json);
                 warnings + &accepted_text(&accepted, may_join, json)
             }
@@ -982,6 +1012,45 @@ fn accepted_text(accepted: &Accepted, may_join: bool, json: bool) -> String {
     lines.join("\n")
 }
 
+fn held_text(held: &HeldBack, json: bool) -> String {
+    if json {
+        return json!(held).to_string();
+    }
+    let HeldBack {
+        handle,
+        held: id,
+        refused,
+        because,
+        context_tokens,
+    } = held;
+    let how = match refused {
+        true => format!("Not sent: {handle} has ended"),
+        false => format!("Held for {handle}, not sent: it has nothing to do now"),
+    };
+    let why = match (because, context_tokens) {
+        (HeldBecause::NeverWoken, _) => {
+            "`idle.wake` says that no message wakes it by itself".to_owned()
+        }
+        (HeldBecause::Cold, tokens) => {
+            let length = tokens
+                .map(|it| format!(" ({it} tokens)"))
+                .unwrap_or_default();
+            format!(
+                "its prompt cache has expired, so a turn reads its whole conversation{length} again at full price"
+            )
+        }
+    };
+    let when = match refused {
+        true => "The text is kept",
+        false => {
+            "It gets the message with its next turn, whatever begins that. No report comes for it"
+        }
+    };
+    format!(
+        "{how}, and {why}. {when}.\nTo wake it with the message now: meridian-next message {handle} --wake --held {id}"
+    )
+}
+
 struct Waited {
     reason: WaitEnd,
     thread: ThreadState,
@@ -1203,6 +1272,19 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             true => format!("It may or may not have read: {}", message.text),
             false => format!("Not sent: {}", message.text),
         });
+    }
+    for it in &state.held {
+        let (id, from, at, text) = (&it.id, &it.from, &it.at, &it.text);
+        lines.push(match (it.may_have_arrived, it.goes_along) {
+            (true, _) => format!("It may or may not have read, from {from} at {at}: {text}"),
+            (false, true) => format!("Held for its next turn ({id}, from {from} at {at}): {text}"),
+            (false, false) => format!("Kept, not sent ({id}, from {from} at {at}): {text}"),
+        });
+        if !it.may_have_arrived {
+            lines.push(format!(
+                "  To wake it with that: meridian-next message {handle} --wake --held {id}"
+            ));
+        }
     }
     for it in &state.uncertain_reports {
         let Awaited { handle, assignment } = it;

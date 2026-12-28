@@ -21,7 +21,7 @@ use tokio::sync::watch;
 use tokio::task::yield_now;
 
 /// Of a prompt cache, where neither the user nor the harness says how long it lasts.
-const CACHE_TTL_SECONDS: u64 = 3600;
+const CACHE_TTL_SECONDS: u64 = 300;
 
 /// What a directory belongs to.
 #[derive(Clone)]

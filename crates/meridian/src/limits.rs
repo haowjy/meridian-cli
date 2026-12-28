@@ -454,7 +454,7 @@ impl Caller {
         }
         // One of Python Meridian's can't be reached from here.
         if !matches!(self.who, Who::Python(_)) {
-            text += &format!(" To answer it: meridian message {name} <text>");
+            text += &format!(" To answer it: meridian-next message {name} <text>");
         }
         text
     }

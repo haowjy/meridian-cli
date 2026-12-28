@@ -89,14 +89,13 @@ impl Harness for Claude {
             Some(CONFIG_VARIABLE),
         )?;
         plan.env.push((EAGER_VARIABLE.into(), "1".into()));
-        let mut asked = plan.env.iter().rev();
-        if asked
-            .find(|(name, _)| name == CACHE_VARIABLE)
-            .is_some_and(|(_, lifetime)| lifetime == "1h")
-        {
-            plan.cache_lifetime_secs = Some(3600);
-        }
+        plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);
         Ok(plan)
+    }
+
+    fn cache_lifetime(&self, env: &[(OsString, OsString)]) -> Option<u64> {
+        let mut asked = env.iter().rev().filter(|(name, _)| name == CACHE_VARIABLE);
+        (asked.next()?.1 == "1h").then_some(3600)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

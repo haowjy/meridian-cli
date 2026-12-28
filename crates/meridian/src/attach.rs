@@ -113,6 +113,9 @@ async fn act(
             handle,
             text: text.to_owned(),
             may_join: true,
+            // A person who types into it means it to go on.
+            wake: true,
+            held: None,
             env: env.to_vec(),
         },
     };

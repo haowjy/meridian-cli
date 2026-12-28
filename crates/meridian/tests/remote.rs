@@ -377,7 +377,7 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
     let journal = std::fs::read_to_string(desk.journal("p1")).unwrap();
     for words in [
         "Message from laptop/p1. That is another agent, not your user. It is on another machine",
-        "meridian message laptop/p1 <text>",
+        "meridian-next message laptop/p1 <text>",
     ] {
         assert!(journal.contains(words), "{words}: {journal}");
     }
@@ -392,6 +392,8 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
         handle: "p1".to_owned(),
         text: text.to_owned(),
         may_join: true,
+        wake: false,
+        held: None,
         env: Vec::new(),
     };
     let sent = |answer| match answer {

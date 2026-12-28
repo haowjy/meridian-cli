@@ -1,5 +1,5 @@
-//! What follows from how things stand: which assignments end, which threads are given the reports that they are owed,
-//! and which cancels are complete.
+//! What follows from how things stand: which assignments end, which threads are given the reports that they are owed
+//! and the messages held for them, and which cancels are complete.
 //!
 //! **A report is owed from the message that asked for the work**, to whoever sent that, also when another thread goes on
 //! with the spawn. The index finds the reports that are ready; what became of each is in the journal of the one who is
@@ -20,7 +20,7 @@ use std::io;
 /// In one message.
 const MOST_REPORTS: usize = 32;
 /// Of the whole message.
-const LONGEST: usize = 64 << 10;
+pub const LONGEST: usize = 64 << 10;
 /// Of why one failed.
 const LONGEST_REASON: usize = 1 << 10;
 
@@ -313,6 +313,12 @@ impl Daemon {
         {
             for thread in self.in_memory() {
                 let given = self.give_permissions(&thread);
+                note(&thread.borrow().handle, given);
+            }
+        }
+        for thread in self.in_memory() {
+            if thread.borrow().state.held.is_any_waiting() {
+                let given = self.give_held(&thread);
                 note(&thread.borrow().handle, given);
             }
         }

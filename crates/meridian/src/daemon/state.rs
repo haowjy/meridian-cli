@@ -4,6 +4,7 @@
 //! **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
 //! CLI died, and the lines just before it look like an ordinary failure.
 
+use super::held::{HeldMessage, HeldMessages};
 use super::receipts::{Fate, Receipts};
 use crate::limits::{Limits, Who, is_handle};
 use crate::wire::{
@@ -266,8 +267,12 @@ pub struct Refusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Idle {
     pub idle_since_ms: u64,
+    /// Absent where nothing but the configuration or an estimate says how long that is.
     pub cache_deadline_ms: Option<u64>,
     pub provider_ttl_seconds: Option<u64>,
+    /// How long the conversation was then, if that is known: all that is read again once the cache is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -313,6 +318,9 @@ pub enum Fact {
     /// The next command. It joins the open assignment or opens one.
     #[serde(rename = "message.accepted")]
     Message(Message),
+    /// A message that didn't wake the thread. Another one brings it.
+    #[serde(rename = "message.held")]
+    MessageHeld(HeldMessage),
     /// The next command, when it isn't a message.
     #[serde(rename = "command")]
     Command { command: CommandKind },
@@ -479,6 +487,9 @@ pub struct Message {
     /// The permission requests that it tells of.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Ask>,
+    /// The held messages whose text it brings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carries: Vec<String>,
     /// The start on another machine that it came with, which gets the assignment's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to: Option<ReportTo>,
@@ -514,6 +525,8 @@ pub enum Purpose {
     Reports,
     /// What its spawns ask permission for. Nobody owes it these.
     Permissions,
+    /// Messages that were held for it.
+    Held,
 }
 
 /// A start as the machine that asked for it knows it.
@@ -546,6 +559,7 @@ impl Message {
             may_join,
             reports: Vec::new(),
             asks: Vec::new(),
+            carries: Vec::new(),
             report_to: None,
             taken_ms: 0,
             state: MessageState::Waiting,
@@ -572,12 +586,20 @@ impl Message {
         }
     }
 
+    pub fn of_held(id: String, carries: Vec<String>, text: String) -> Self {
+        let from = "meridian".to_owned();
+        Self {
+            carries,
+            ..Self::new(id, from, Purpose::Held, false, text, None, true)
+        }
+    }
+
     /// Whether somebody wrote it, and not Meridian.
     pub fn is_from_someone(&self) -> bool {
         matches!(self.purpose, Purpose::Request | Purpose::Note)
     }
 
-    /// Of the reports in it, once that is settled.
+    /// Of what it brings, once that is settled.
     fn fate(&self) -> Option<Fate> {
         match &self.state {
             _ if self.is_saved => Some(Fate::Arrived),
@@ -692,6 +714,7 @@ pub struct State {
     pub assignments: Vec<Assignment>,
     /// What became of the reports that it is owed.
     pub receipts: Receipts,
+    pub held: HeldMessages,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -712,6 +735,8 @@ pub struct State {
     pub last_refusal: Option<Refusal>,
     /// Absent while it works.
     pub idle: Option<Idle>,
+    /// How long its conversation is, by its last model call that said so.
+    context_tokens: Option<u64>,
 
     pub process: ProcessState,
     /// Those before it that still run: a chat can be opened again once its TUI has gone on in another
@@ -869,17 +894,22 @@ impl State {
             }
         });
         self.moved_on.retain(|it| it.ended.is_none());
-        self.settle_reports();
+        self.settle_brought();
     }
 
-    /// What has become of the messages with reports in them.
-    fn settle_reports(&mut self) {
+    /// What has become of the reports and the held messages that other messages bring.
+    fn settle_brought(&mut self) {
         let messages = self.assignments.last().map(|it| &it.messages);
         for message in messages.into_iter().flatten() {
             if self.receipts.is_open(&message.id)
                 && let Some(fate) = message.fate()
             {
                 self.receipts.settle(&message.id, fate);
+            }
+            if !message.carries.is_empty()
+                && let Some(fate) = message.fate()
+            {
+                self.held.settle(&message.id, fate);
             }
         }
     }
@@ -971,6 +1001,7 @@ impl State {
                 if message.purpose == Purpose::Reports {
                     self.receipts.intend(&message.id, &message.reports);
                 }
+                self.held.carry(&message.carries, &message.id);
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),
@@ -1000,6 +1031,10 @@ impl State {
                         is_taken: false,
                     }),
                 }
+            }
+            Fact::MessageHeld(mut message) => {
+                message.at_ms = ts_ms;
+                self.held.hold(message);
             }
             Fact::Command { command } => {
                 self.process.last_seq += 1;
@@ -1088,7 +1123,10 @@ impl State {
             Fact::RequestRefused(refusal) => self.last_refusal = Some(refusal),
             Fact::WorkChanged { work } => self.work = work,
             Fact::ModelChanged { model } => self.model = Some(model),
-            Fact::IdleMarked(idle) => self.idle = Some(idle),
+            Fact::IdleMarked(idle) => {
+                self.context_tokens = idle.context_tokens;
+                self.idle = Some(idle);
+            }
         }
     }
 
@@ -1134,12 +1172,36 @@ impl State {
         is_due.then_some(Fact::RequestRefused(refusal))
     }
 
-    /// Whether a process of it runs or its prompt cache may still be warm. The fallback counts from its
-    /// last journal line, where nothing says when its provider lets go of the cache.
+    /// Whether a process of it runs or its prompt cache may still be warm.
     pub fn is_warm_or_live(&self, now_ms: u64, fallback_ttl_ms: u64) -> bool {
+        self.running().next().is_some() || self.cold_at(fallback_ttl_ms) > now_ms
+    }
+
+    /// Until when its prompt cache is kept, if nothing is asked of its model before. The fallback is for where nothing
+    /// says how long its provider keeps it.
+    pub fn cold_at(&self, fallback_ttl_ms: u64) -> u64 {
+        let since = self.idle.as_ref().map(|it| it.idle_since_ms);
+        let since = since.unwrap_or(self.updated_ms);
         let deadline = self.idle.as_ref().and_then(|it| it.cache_deadline_ms);
-        let deadline = deadline.unwrap_or(self.updated_ms.saturating_add(fallback_ttl_ms));
-        self.running().next().is_some() || deadline > now_ms
+        deadline.unwrap_or(since.saturating_add(fallback_ttl_ms))
+    }
+
+    /// How it stands from this moment on, when nothing is left to do. A chat's person has it open in other
+    /// conversations too.
+    pub fn idle_from(&self, now_ms: u64) -> Option<Fact> {
+        let ttl = self.process.recipe()?.cache_ttl_seconds;
+        (!self.is_chat()).then(|| {
+            Fact::IdleMarked(Idle {
+                idle_since_ms: now_ms,
+                cache_deadline_ms: ttl.map(|it| now_ms + it * 1000),
+                provider_ttl_seconds: ttl,
+                context_tokens: self.context_tokens,
+            })
+        })
+    }
+
+    pub fn context_tokens(&self) -> Option<u64> {
+        self.context_tokens
     }
 
     /// Its conversation in its harness, unless it ended before there was one to go on with. Of a chat only the harness
@@ -1227,6 +1289,15 @@ impl State {
                 }
                 self.end_execution(&MessageState::Failed(reason));
             }
+            HarnessEvent::ResponseCompleted {
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+            } => {
+                let read = input_tokens + cache_read_tokens + cache_write_tokens;
+                self.context_tokens = Some(read + output_tokens);
+            }
             HarnessEvent::HarnessExited {
                 code,
                 signal,
@@ -1251,7 +1322,6 @@ impl State {
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
             | HarnessEvent::ToolEnd { .. }
-            | HarnessEvent::ResponseCompleted { .. }
             | HarnessEvent::UnknownMessage { .. } => {}
         }
     }
@@ -1472,6 +1542,15 @@ impl State {
         process.rested_ms.filter(|_| is_idle)
     }
 
+    /// Whether an execution runs that has all it was begun with for good, and nothing else is on its way.
+    pub fn is_under_way(&self) -> bool {
+        let Some(assignment) = self.open_assignment() else {
+            return false;
+        };
+        let has_all = |it: &Message| it.is_saved || it.state.is_settled();
+        self.process.execution.is_some() && assignment.messages.iter().all(has_all)
+    }
+
     /// How the open assignment ends now, if it does. `holds` are the reports that it waits for.
     pub fn ending(&self, holds: &[Debt]) -> Option<(Outcome, Option<String>)> {
         let assignment = self.open_assignment()?;
@@ -1496,7 +1575,7 @@ impl State {
                 || it.is_saved
                 || match it.purpose {
                     Purpose::Request => true,
-                    Purpose::Note | Purpose::Permissions => false,
+                    Purpose::Note | Purpose::Permissions | Purpose::Held => false,
                     Purpose::Reports => is_refused,
                 }
         };

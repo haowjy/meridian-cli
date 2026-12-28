@@ -10,8 +10,8 @@ use super::state::{
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
-    Awaited, Cursor, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo, ThreadState,
-    now_ms, utc,
+    Awaited, Cursor, Held, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo,
+    ThreadState, now_ms, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -520,7 +520,7 @@ impl Thread {
                         kept = visit(self, proc_num, &native_id, true)?;
                     }
                     LogEvent::Harness(event) if is_kept(&event) => {
-                        kept = self.kept_facts(event)?;
+                        kept = self.kept_facts(event, line.ts_ms)?;
                     }
                     LogEvent::Harness(event) => seen = Some((event, line.ts_ms)),
                     LogEvent::ProxyReady { url } => kept = vec![Fact::ServerReady { url }],
@@ -546,7 +546,7 @@ impl Thread {
     }
 
     /// What the journal keeps of an event, whose text goes to its own file first and is only named there.
-    fn kept_facts(&mut self, mut event: HarnessEvent) -> io::Result<Vec<Fact>> {
+    fn kept_facts(&mut self, mut event: HarnessEvent, ts_ms: u64) -> io::Result<Vec<Fact>> {
         let ended = match &mut event {
             HarnessEvent::ExecutionCompleted { text } => Some((text, false)),
             HarnessEvent::ExecutionCancelled { text, .. }
@@ -554,11 +554,13 @@ impl Thread {
             _ => None,
         };
         let mut facts = Vec::new();
+        let is_over = ended.is_some();
         if let Some((text, unfinished)) = ended {
             let answer = self.save_answer(std::mem::take(text), unfinished)?;
             facts.extend(answer.map(Fact::Answer));
         }
         facts.push(Fact::Log { event });
+        facts.extend(self.state.idle_from(ts_ms).filter(|_| is_over));
         Ok(facts)
     }
 
@@ -594,6 +596,9 @@ impl Thread {
     pub fn end_process(&mut self, proc_num: u32, end: ProcessEnd) -> io::Result<()> {
         let mut facts = Vec::new();
         facts.extend(self.save_answer(String::new(), true)?.map(Fact::Answer));
+        if self.state.process.execution.is_some() {
+            facts.extend(self.state.idle_from(now_ms()));
+        }
         facts.push(Fact::ProcessEnded(end));
         self.record_of(proc_num, facts)
     }
@@ -872,6 +877,13 @@ impl Thread {
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
+        let mut held = match &self.said {
+            Some(said) => said.state.held.clone(),
+            None => state.held.listed().map(Held::from).collect(),
+        };
+        for message in &mut held {
+            message.text = room.fit(&message.text, &self.journal_path());
+        }
         Ok(ThreadState {
             handle: self.handle.clone(),
             machine: None,
@@ -904,6 +916,7 @@ impl Thread {
                     at: utc(it.taken_ms),
                 }),
             undelivered,
+            held,
             uncertain_reports: state.receipts.uncertain().map(Awaited::from).collect(),
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),

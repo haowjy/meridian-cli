@@ -51,7 +51,7 @@
         "State::next_command",
         "State::ending",
         "State::idle_since",
-        "State::settle_reports",
+        "State::settle_brought",
         "Message::fate",
         "MessageState",
         "MessageState::is_settled"

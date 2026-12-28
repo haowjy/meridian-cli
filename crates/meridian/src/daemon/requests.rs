@@ -427,6 +427,8 @@ impl Daemon {
                     let delivery = Delivery {
                         text: request.prompt,
                         may_join: true,
+                        wake: true,
+                        held: None,
                         env: request.env,
                         takeover: Some(Takeover {
                             program: request.program,
@@ -442,11 +444,15 @@ impl Daemon {
                 handle,
                 text,
                 may_join,
+                wake,
+                held,
                 env,
             } => {
                 let delivery = Delivery {
                     text,
                     may_join,
+                    wake,
+                    held,
                     env,
                     takeover: None,
                 };

@@ -736,6 +736,8 @@ fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
             handle: handle.clone(),
             text: "more".to_owned(),
             may_join: true,
+            wake: false,
+            held: None,
             env: Vec::new(),
         };
         laptop.ask_as(agent(), None, request)

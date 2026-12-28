@@ -76,6 +76,12 @@ pub fn may_hold_back(kind: HarnessKind, args: &[String]) -> bool {
     kind.harness().may_hold_back(args)
 }
 
+/// How many seconds this CLI's provider keeps the prompt cache, where what it is started with says so.
+pub fn cache_lifetime(kind: HarnessKind, env: &[(String, String)]) -> Option<u64> {
+    let env = env.iter().map(|(name, value)| (name.into(), value.into()));
+    kind.harness().cache_lifetime(&env.collect::<Vec<_>>())
+}
+
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.
 pub fn refuses_message(kind: HarnessKind, text: &str) -> Option<&'static str> {
     kind.harness().refuses_message(text)

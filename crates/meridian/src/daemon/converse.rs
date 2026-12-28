@@ -1,18 +1,21 @@
 //! A message to a thread: into the open assignment of a running one, else as a new assignment that starts its CLI
-//! again. Every prompt after a spawn's first is put together here.
+//! again, or kept (`held.rs`). Every prompt after a spawn's first is put together here.
 //!
 //! **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced meanwhile,
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
+use super::deliver::LONGEST;
+use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
 use super::process::Start;
 use super::requests::{Asked, change_model, follow_model, invalid, may_control, must_be_takeable};
-use super::settings::Project;
-use super::state::{Fact, Message, ProcessEnd, Purpose};
+use super::settings::{Project, cache_ttl_ms};
+use super::state::{Fact, Message, ProcessEnd, Purpose, State};
 use super::{Daemon, Shared};
-use crate::limits::{refused, with_configured};
-use crate::wire::{Accepted, ClientResponse};
+use crate::config::schema::WakePolicy;
+use crate::limits::{Caller, refused, with_configured};
+use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, now_ms};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -21,9 +24,12 @@ use std::rc::Rc;
 pub struct Delivery {
     pub text: String,
     pub may_join: bool,
+    /// Never hold it, and wake a cancelled thread too.
+    pub wake: bool,
+    /// The held message that `text` is taken from.
+    pub held: Option<String>,
     pub env: Vec<(String, String)>,
-    /// `spawn --continue`: it makes the caller the thread's parent, and wakes a cancelled one. Absent for a
-    /// message.
+    /// `spawn --continue`: it makes the caller the thread's parent. Absent for a message.
     pub takeover: Option<Takeover>,
 }
 
@@ -46,18 +52,34 @@ struct Readied {
 }
 
 impl Delivery {
-    /// `notice` is what the agent is told before it.
+    /// `notice` is what the agent is told before it. If it begins a turn, it brings the held messages too.
     fn into_message(
         self,
+        state: &State,
         id: String,
         asked: &Asked,
         is_note: bool,
         notice: Option<String>,
     ) -> Message {
         let caller = &asked.caller;
-        let notices = [notice, is_note.then(|| caller.introduction())];
-        let notices: Vec<_> = notices.into_iter().flatten().collect();
-        Message::new(
+        let begins_turn = state.process.ended.is_some() || state.idle_since().is_some();
+        let (mut carries, texts) = match begins_turn {
+            true => {
+                let room = LONGEST.saturating_sub(self.text.len());
+                state.held.fitting(room, self.held.as_deref())
+            }
+            false => Default::default(),
+        };
+        let is_first = texts.is_empty();
+        carries.extend(self.held);
+        let mut notices: Vec<_> = notice.into_iter().chain(texts).collect();
+        match is_note {
+            true => notices.push(caller.introduction()),
+            // Or it would read as part of the last one.
+            false if !is_first => notices.push("[Meridian] And now, to you:".to_owned()),
+            false => {}
+        }
+        let mut message = Message::new(
             id,
             caller.key(),
             match is_note {
@@ -68,7 +90,9 @@ impl Delivery {
             self.text,
             (!notices.is_empty()).then(|| notices.join("\n\n")),
             self.may_join,
-        )
+        );
+        message.carries = carries;
+        message
     }
 }
 
@@ -78,7 +102,7 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &mut Asked,
         handle: &str,
-        delivery: Delivery,
+        mut delivery: Delivery,
     ) -> io::Result<ClientResponse> {
         let thread = self.thread(handle)?;
         if thread.borrow().state.is_chat() {
@@ -87,14 +111,17 @@ impl Daemon {
                  `meridian-next --continue {handle}`"
             )));
         }
-        if let Some(recipe) = thread.borrow().state.process.recipe() {
-            must_be_takeable(recipe.harness, &delivery.text)?;
-        }
         self.stays_there(&thread.borrow())?;
         let changed = thread.borrow().changed.clone();
         let mut readied: Option<Readied> = None;
         loop {
             let change = changed.notified();
+            if let Some(id) = &delivery.held {
+                delivery.text = held_for(&asked.caller, &thread.borrow().state, id)?;
+            }
+            if let Some(recipe) = thread.borrow().state.process.recipe() {
+                must_be_takeable(recipe.harness, &delivery.text)?;
+            }
             let (last, is_over, is_closing) = {
                 let state = &thread.borrow().state;
                 let process = &state.process;
@@ -104,6 +131,15 @@ impl Daemon {
                 let is_over = process.ended.is_some();
                 (process.proc_num, is_over, state.is_closing(process))
             };
+            if is_over {
+                may_wake(asked, &thread.borrow().state, &delivery)?;
+            }
+            if !delivery.wake
+                && (is_over || !is_closing)
+                && let Some(because) = self.is_held_back(&thread)?
+            {
+                return self.hold(asked, &thread, delivery, because);
+            }
             if !is_over && !is_closing {
                 return self.join_open(asked, &thread, delivery);
             }
@@ -121,6 +157,71 @@ impl Daemon {
         }
     }
 
+    /// Whether what this caller sends to a running thread is only a note, for which no report is owed.
+    fn is_note(&self, asked: &Asked, thread: &Shared) -> io::Result<bool> {
+        let thread = thread.borrow();
+        let is_note = !self.is_own(&asked.caller, &thread.handle)?;
+        if !is_note {
+            may_control(&asked.caller, &thread)?;
+        }
+        Ok(is_note)
+    }
+
+    /// Why a message to it is held now: only where the thread has nothing to do, so that the message would wake it.
+    fn is_held_back(&self, thread: &Shared) -> io::Result<Option<HeldBecause>> {
+        let config = self.project_of(thread)?.config;
+        let thread = thread.borrow();
+        let state = &thread.state;
+        let is_over = state.process.ended.is_some();
+        let Some(recipe) = state.process.recipe() else {
+            return Ok(None);
+        };
+        if thread.behind || !is_over && state.idle_since().is_none() {
+            return Ok(None);
+        }
+        let harness = recipe.harness.name();
+        let idle = config.effective_config.idle_for(harness);
+        let ttl_ms = cache_ttl_ms(Some(&config.effective_config), harness);
+        let is_cold = state.cold_at(ttl_ms) <= now_ms();
+        let is_small = |tokens: u64| tokens < idle.min_warm_tokens;
+        let is_small = state.context_tokens().is_some_and(is_small);
+        Ok(match idle.wake {
+            WakePolicy::Always => None,
+            WakePolicy::Never => (is_over || is_cold).then_some(HeldBecause::NeverWoken),
+            WakePolicy::Warm => (is_cold && !is_small).then_some(HeldBecause::Cold),
+        })
+    }
+
+    fn hold(
+        &self,
+        asked: &Asked,
+        thread: &Shared,
+        delivery: Delivery,
+        because: HeldBecause,
+    ) -> io::Result<ClientResponse> {
+        let is_note = self.is_note(asked, thread)?;
+        let mut thread = thread.borrow_mut();
+        let caller = &asked.caller;
+        let introduction = match caller.key() {
+            _ if caller.is_owner() => "[Meridian] Message from your user.".to_owned(),
+            _ if is_note => caller.introduction(),
+            key => format!("[Meridian] Message from {key}, whose spawn you are."),
+        };
+        let state = &thread.state;
+        let refused = state.process.ended.is_some();
+        let held = state.held.next_id();
+        let response = ClientResponse::Held(HeldBack {
+            handle: thread.handle.clone(),
+            held: held.clone(),
+            refused,
+            because,
+            context_tokens: state.context_tokens(),
+        });
+        let message = HeldMessage::new(held, caller.key(), introduction, delivery.text, !refused);
+        thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;
+        Ok(response)
+    }
+
     fn join_open(
         &self,
         asked: &Asked,
@@ -131,12 +232,9 @@ impl Daemon {
         if delivery.takeover.is_some() {
             return Err(invalid(format!("{handle} is running; send it a message")));
         }
-        let note = !self.is_own(&asked.caller, handle)?;
+        let note = self.is_note(asked, thread)?;
         let conflicts = self.conflicts(handle);
         let mut thread = thread.borrow_mut();
-        if !note {
-            may_control(&asked.caller, &thread)?;
-        }
         if let Some(other) = conflicts.first() {
             return Err(invalid(format!(
                 "{handle} is open in two programs at once, its own and the chat that began as {other}, so it takes no \
@@ -153,7 +251,7 @@ impl Daemon {
             note,
             warnings: Vec::new(),
         });
-        let message = delivery.into_message(id, asked, note, None);
+        let message = delivery.into_message(&thread.state, id, asked, note, None);
         thread.record_request(vec![Fact::Message(message)], asked.record(&response)?)?;
         Ok(response)
     }
@@ -164,17 +262,7 @@ impl Daemon {
         thread: &Shared,
         delivery: &Delivery,
     ) -> io::Result<Readied> {
-        let (handle, after) = {
-            let thread = thread.borrow();
-            (thread.handle.clone(), thread.state.process.proc_num)
-        };
-        if asked.caller.machine.is_some() {
-            return Err(invalid(format!(
-                "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
-                 machine's: meridian-next spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one \
-                 there from here"
-            )));
-        }
+        let after = thread.borrow().state.process.proc_num;
         let leftovers = self.leftovers(thread).await?;
         let model = delivery.takeover.as_ref();
         let model = model.and_then(|it| it.model.as_deref());
@@ -217,16 +305,12 @@ impl Daemon {
                 return Err(refused(format!("{handle} is above this session")));
             }
             let end = state.process.ended.as_ref();
-            if end.is_some_and(|end| end.cancelled) && !is_takeover {
-                return Err(invalid(format!(
-                    "{handle} was cancelled; `spawn --continue {handle}` wakes it"
+            if note && end.is_some_and(|end| end.cancelled) {
+                return Err(refused(format!(
+                    "{handle} was cancelled, and only the person or a session above it wakes it again"
                 )));
             }
-            let native_id = state.conversation().cloned().ok_or_else(|| {
-                invalid(format!(
-                    "{handle} never got as far as a conversation, so there is nothing to continue"
-                ))
-            })?;
+            let native_id = conversation(state)?.clone();
             let recipe = state.process.recipe().cloned();
             let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
@@ -268,7 +352,13 @@ impl Daemon {
         let start = Start {
             facts,
             recipe,
-            message: delivery.into_message(attempt.2.clone(), asked, note, notice),
+            message: delivery.into_message(
+                &thread.borrow().state,
+                attempt.2.clone(),
+                asked,
+                note,
+                notice,
+            ),
             request: asked.record(&response)?,
             env: with_configured(env, project.env_for(caller)),
         };
@@ -285,4 +375,49 @@ impl Daemon {
         self.start_process(thread, attempt, start)?;
         Ok(response)
     }
+}
+
+/// Whether an ended thread may be started again by this at all. Whether it is, is another question.
+fn may_wake(asked: &Asked, state: &State, delivery: &Delivery) -> io::Result<()> {
+    let handle = &state.handle;
+    if asked.caller.machine.is_some() {
+        return Err(invalid(format!(
+            "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
+             machine's: meridian-next spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one \
+             there from here"
+        )));
+    }
+    let end = state.process.ended.as_ref();
+    if end.is_some_and(|end| end.cancelled) && !delivery.wake {
+        return Err(invalid(format!(
+            "{handle} was cancelled, so a message wakes it only with --wake"
+        )));
+    }
+    conversation(state).map(drop)
+}
+
+fn conversation(state: &State) -> io::Result<&String> {
+    state.conversation().ok_or_else(|| {
+        let handle = &state.handle;
+        invalid(format!(
+            "{handle} never got as far as a conversation, so there is nothing to continue"
+        ))
+    })
+}
+
+/// The text of a held message, for whoever sent it. The person may send another's too, which says whose it is.
+fn held_for(caller: &Caller, state: &State, id: &str) -> io::Result<String> {
+    let held = state.held.named(id);
+    let held = held.filter(|it| caller.is_owner() || it.from == caller.key());
+    let held = held.ok_or_else(|| {
+        let handle = &state.handle;
+        invalid(format!(
+            "no message of yours is held for {handle} as {id}. It may have gone with another one meanwhile: \
+             `meridian-next spawn show {handle}` lists those that are held"
+        ))
+    })?;
+    Ok(match held.from == caller.key() {
+        true => held.text.clone(),
+        false => held.shown(),
+    })
 }

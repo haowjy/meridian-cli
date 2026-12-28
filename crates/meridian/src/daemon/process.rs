@@ -24,6 +24,7 @@ use crate::wire::{
     BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
     ShimLaunch, now_ms,
 };
+use meridian_engine::adapter::cache_lifetime;
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptFile, AttemptRecord, CleanupOutcome, LaunchMode, cleanup_attempt, cleanup_record,
@@ -119,7 +120,8 @@ impl Daemon {
         (proc_num, attempt_id, _): (u32, String, String),
         start: Start,
     ) -> io::Result<()> {
-        let recipe = start.recipe;
+        let mut recipe = start.recipe;
+        recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &start.env);
         let launch =
             self.shim_launch(&thread.borrow(), proc_num, &attempt_id, &recipe, start.env)?;
         let mut facts = start.facts;

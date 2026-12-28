@@ -85,7 +85,7 @@ impl Harness for Codex {
             late_results_follow_the_screen: false,
             tui_has_server: true,
             closing_check: true,
-            default_cache_lifetime_secs: None,
+            default_cache_lifetime_secs: Some(1800),
             min_version: "0.179.0",
         }
     }

@@ -68,6 +68,7 @@ fn keep_its_own(response: &mut ClientResponse) {
             return list.threads.retain(is_its_own);
         }
         ClientResponse::Accepted(accepted) => &accepted.handle,
+        ClientResponse::Held(held) => &held.handle,
         ClientResponse::Thread(thread) | ClientResponse::Waited { thread, .. } => &thread.handle,
         _ => return,
     };
@@ -405,6 +406,7 @@ impl Daemon {
                 spawn.borrow_mut().hear(state.clone());
                 *state = self.describe(spawn, None)?;
             }
+            ClientResponse::Held(held) => held.handle.clone_from(&spawn.borrow().handle),
             ClientResponse::Accepted(accepted) => {
                 let (handle, joined, owed_to) = {
                     let spawn = spawn.borrow();
