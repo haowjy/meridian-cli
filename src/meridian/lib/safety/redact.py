@@ -9,8 +9,11 @@ REDACTED = "<redacted>"
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # URL userinfo credentials: http://user:pass@host
     (re.compile(r"(https?|wss?)://([^/\s:@]+):([^/\s@]+)@"), rf"\1://\2:{REDACTED}@"),
-    # Authorization headers and Bearer/Basic tokens
-    (re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}"), rf"\1 {REDACTED}"),
+    # Bearer/Basic tokens. A lowercase word isn't one: "Basic functionality is unavailable".
+    (
+        re.compile(r"\b((?i:Bearer|Basic))\s+(?=\S*[0-9A-Z=])[A-Za-z0-9._~+/=-]{8,}"),
+        rf"\1 {REDACTED}",
+    ),
     # OpenCode V2 server password line
     (re.compile(r"(?i)\b(server\s+password\s+)\S+"), rf"\1{REDACTED}"),
     # JSON fields holding secrets
@@ -33,7 +36,7 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Well-known provider token prefixes
     (
         re.compile(
-            r"\b(?:"
+            r"\b(?=\S*[0-9])(?:"
             r"sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}|"
             r"AIza[0-9A-Za-z_-]{20,}|"
             r"gh[pousr]_[A-Za-z0-9_]{20,}|"
