@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Preamble, SessionMode, Timer, Usage, failed, text,
+    Phase, Preamble, Readiness, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -103,7 +103,8 @@ struct AgyAdapter {
     link: Link,
     native_id: Option<String>,
     is_bound: bool,
-    sending: Option<Sending>,
+    /// Written, and no execution carries it yet.
+    sending: Option<String>,
     execution: Option<Execution>,
     /// How many of its `denied_actions` are known: each result repeats those of the whole process.
     denied: usize,
@@ -120,12 +121,6 @@ enum Link {
     Ending,
     /// Why this process can't be used any more.
     Broken(String),
-}
-
-/// The one message no execution carries yet.
-enum Sending {
-    Held { id: String, text: String },
-    Written(String),
 }
 
 #[derive(Default)]
@@ -191,17 +186,6 @@ impl AgyAdapter {
         self.native_id = Some(id.into());
         self.link = Link::Ready;
         self.timer = Timer::Off;
-        if let Some(Sending::Held { id, text }) = self.sending.take() {
-            self.write(id, &text, out);
-        }
-    }
-
-    fn write(&mut self, id: String, text: &str, out: &mut AdapterStep) {
-        let content = self.preamble.before(text);
-        let message = json!({ "role": "user", "content": content });
-        out.write(json!({ "event": "user", "message": message }));
-        self.sending = Some(Sending::Written(id));
-        self.timer = Timer::Armed(START_LIMIT_MS);
     }
 
     fn on_step(&mut self, step: &Value, line: &Value, out: &mut AdapterStep) {
@@ -251,10 +235,7 @@ impl AgyAdapter {
 
     /// An execution starts. The step doesn't say with which message, but only one was written.
     fn on_user_input(&mut self, line: &Value, out: &mut AdapterStep) {
-        let Some(Sending::Written(id)) = self
-            .sending
-            .take_if(|sending| matches!(sending, Sending::Written(_)))
-        else {
+        let Some(id) = self.sending.take() else {
             return out.report("step_update/user_input", line);
         };
         self.link = Link::Ready;
@@ -302,13 +283,8 @@ impl AgyAdapter {
             out.events
                 .push(failed(reason, Some(format!("Antigravity: {detail}"))));
         }
-        match self.sending.take() {
-            Some(Sending::Held { id, .. }) => {
-                let reason = broken.clone();
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
-            }
-            Some(Sending::Written(id)) => out.events.push(HarnessEvent::MessageUnknown { id }),
-            None => {}
+        if let Some(id) = self.sending.take() {
+            out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.link = Link::Broken(broken);
         self.timer = Timer::Off;
@@ -326,6 +302,21 @@ impl CliAdapter for AgyAdapter {
         Agy.capabilities()
     }
 
+    fn readiness(&self) -> Readiness {
+        match &self.link {
+            Link::Ready => Readiness::Ready,
+            Link::Starting | Link::Ending => Readiness::NotYet,
+            Link::Broken(reason) => Readiness::Never(reason.clone()),
+        }
+    }
+
+    fn on_message_waiting(&mut self, _: &str) -> AdapterStep {
+        if matches!((&self.link, &self.timer), (Link::Starting, Timer::Off)) {
+            self.timer = Timer::Armed(START_LIMIT_MS);
+        }
+        AdapterStep::default()
+    }
+
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
         if !matches!(self.link, Link::Broken(_))
@@ -338,19 +329,11 @@ impl CliAdapter for AgyAdapter {
 
     fn on_send_message(&mut self, id: &str, text: &str, _join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let (id, text) = (id.to_owned(), text.to_owned());
-        match &self.link {
-            Link::Broken(reason) => {
-                let reason = reason.clone();
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
-            }
-            Link::Ready => self.write(id, &text, &mut out),
-            Link::Starting => {
-                self.sending = Some(Sending::Held { id, text });
-                self.timer = Timer::Armed(START_LIMIT_MS);
-            }
-            Link::Ending => self.sending = Some(Sending::Held { id, text }),
-        }
+        let content = self.preamble.before(text);
+        let message = json!({ "role": "user", "content": content });
+        out.write(json!({ "event": "user", "message": message }));
+        self.sending = Some(id.into());
+        self.timer = Timer::Armed(START_LIMIT_MS);
         out
     }
 
@@ -387,9 +370,6 @@ impl CliAdapter for AgyAdapter {
         // On Windows an interrupt ends it at once, without a result.
         if self.execution.take_if(|it| it.interrupted).is_some() {
             out.events.push(cancelled());
-        }
-        if let Some(Sending::Held { id, .. }) = self.sending.take() {
-            out.events.push(HarnessEvent::MessageRefused { id });
         }
         out
     }

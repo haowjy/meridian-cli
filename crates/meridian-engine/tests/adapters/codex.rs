@@ -20,8 +20,8 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     run.input(message(a, true));
     run.until("requestApproval");
     run.expect(&[
-        &format!("sending {a}"),
         "bound",
+        &format!("sending {a}"),
         &format!("started {a}"),
         "asks commandExecution",
     ]);
@@ -121,7 +121,7 @@ fn codex_execution() -> Run {
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
     run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": "th" } } }));
     run.feed(json!({ "id": "a", "result": { "turn": { "id": "t" } } }));
-    run.expect(&["sending a", "bound", "started a"]);
+    run.expect(&["bound", "sending a", "started a"]);
     run.written();
     run
 }
@@ -209,13 +209,13 @@ fn codex_dead_or_silent_before_a_message_was_written_never_sent_it() {
     let mut run = Run::codex("");
     run.input(message("a", true));
     run.exit();
-    run.expect(&["sending a", "refused a", "withdrawn a", "exited"]);
+    run.expect(&["withdrawn a", "exited"]);
 
     let mut run = Run::codex("");
     run.input(message("a", true));
     run.tick(0);
     run.tick(120_000);
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
 }
 
 #[test]

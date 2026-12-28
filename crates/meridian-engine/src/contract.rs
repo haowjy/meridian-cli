@@ -381,8 +381,28 @@ pub struct AdapterStep {
     pub request_signal_interrupt: bool,
 }
 
+/// Whether an adapter can write a message to its CLI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    /// Its conversation isn't open, or it would lose the message now.
+    NotYet,
+    /// The process can't be used any more, and why.
+    Never(String),
+}
+
+/// After each of these but `capabilities`, the core asks for the `readiness` again.
 pub trait CliAdapter: Send {
     fn capabilities(&self) -> HarnessCapabilities;
+    /// `on_send_message` comes only when it is ready, so an adapter never holds a message back.
+    fn readiness(&self) -> Readiness {
+        Readiness::Ready
+    }
+    /// This message waits for the adapter to be ready. One that opens its conversation only for a first message
+    /// begins to. It is called again after every step, for as long as one waits.
+    fn on_message_waiting(&mut self, _id: &str) -> AdapterStep {
+        AdapterStep::default()
+    }
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep;
     /// `join_active` puts it into the execution that is running.
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep;
@@ -393,7 +413,7 @@ pub trait CliAdapter: Send {
     fn on_interrupt(&mut self) -> AdapterStep;
     /// Called every second or so, with a clock that only goes forward.
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep;
-    /// Only what the CLI's end tells about messages: the core settles the rest.
+    /// Only what the CLI's end tells: the core settles the rest.
     fn on_process_exit(&mut self, _code: Option<i32>, _signal: Option<i32>) -> AdapterStep {
         AdapterStep::default()
     }

@@ -455,7 +455,7 @@ fn attached_message_given_without_a_connection_waits_for_one() {
     let mut run = idle();
     run.feed(lost());
     run.input(message("a", false));
-    run.expect(&["sending a"]);
+    run.expect(&[]);
     assert_eq!(methods(&mut run), [""; 0]);
     open(&mut run);
     // The person has begun meanwhile, and it may not join.
@@ -464,7 +464,7 @@ fn attached_message_given_without_a_connection_waits_for_one() {
         "inProgress",
         json!([user("x")])
     )])));
-    run.expect(&["refused a", "started "]);
+    run.expect(&["started "]);
     assert!(!methods(&mut run).contains(&"turn/start".to_owned()));
     run.feed(ended("theirs", "completed"));
     run.expect(&["completed ", "sending a"]);
@@ -507,7 +507,7 @@ fn attached_to_a_thread_without_a_turn_subscribes_once_there_is_one() {
     open(&mut run);
     run.written();
     run.feed(unsaved());
-    assert_eq!(methods(&mut run), ["turn/start", "thread/read"]);
+    assert_eq!(methods(&mut run), ["thread/read", "turn/start"]);
     run.feed(settled());
     run.feed(accepted("a", "t"));
     assert_eq!(methods(&mut run), ["thread/resume"]);

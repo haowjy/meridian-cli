@@ -21,6 +21,8 @@ const MOST_TURNS: u32 = 100;
 /// Codex's error for a thread without its first turn, which isn't saved yet.
 const NOT_SAVED: &str = "no rollout found";
 
+const LOST: Link = Link::Lost { awaited: false };
+
 /// Requests to the TUI, which every client gets.
 const FOR_THE_TUI: &str =
     "item/tool/call account/chatgptAuthTokens/refresh attestation/generate currentTime/read";
@@ -44,7 +46,7 @@ pub(crate) fn attach(thread_id: &str) -> Box<dyn CliAdapter> {
         stirred: false,
         lost: None,
     };
-    Box::new(CodexAdapter::new(Session::Shared(shared), Link::Lost, None))
+    Box::new(CodexAdapter::new(Session::Shared(shared), LOST, None))
 }
 
 /// The first answer to a request wins, so one that isn't ours is left alone.
@@ -71,9 +73,9 @@ impl CodexAdapter {
             Ok(StreamState::Lost) => {
                 shared.lost = Some(text(line, "/detail").unwrap_or_default().into());
                 shared.stirred = false;
-                self.link = Link::Lost;
-                if let Some(Sending::Sent { lost, .. }) = &mut self.sending {
-                    *lost = true;
+                self.link = LOST;
+                if let Some(sending) = &mut self.sending {
+                    sending.lost = true;
                 }
                 for permission in self.permissions.values_mut() {
                     permission.repeated = false;
@@ -127,7 +129,6 @@ impl CodexAdapter {
             if stirred {
                 return self.subscribe(out);
             }
-            self.send_held(out);
             return self.ask_what_is_settled(out);
         }
         if text(result, "/thread/id") != Some(&thread_id) {
@@ -157,14 +158,6 @@ impl CodexAdapter {
             out.events.push(HarnessEvent::NativeBound { native_id });
         }
         self.link = Link::Ready(thread_id);
-        // Whether it may join what runs now is the core's to decide.
-        if let Some(Sending::Held { id, .. }) = self
-            .sending
-            .take_if(|it| matches!(it, Sending::Held { .. }))
-        {
-            out.events.push(HarnessEvent::MessageRefused { id });
-        }
-
         let current = self.execution.as_ref().map(|it| it.turn_id.clone());
         // Of what was there before us, or a history that the person took back, only what runs is told.
         let told = told.unwrap_or_else(|| {
@@ -215,7 +208,7 @@ impl CodexAdapter {
             return false;
         }
         self.withdraw(|_, permission| !permission.repeated, out);
-        if let Some(Sending::Sent {
+        if let Some(Sending {
             id,
             turn,
             lost: true,

@@ -53,7 +53,13 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
                 "{failure:?}"
             );
             run.exit();
-            run.expect(&[&format!("sending {id}"), &format!("failed {id}"), "exited"]);
+            let failed = format!("failed {id}");
+            // Claude has no handshake: it says so only after it got the message.
+            if kind == HarnessKind::Claude {
+                run.expect(&[&format!("sending {id}"), &failed, "exited"]);
+            } else {
+                run.expect(&[&failed, "exited"]);
+            }
         }
     }
 
@@ -78,13 +84,71 @@ fn a_fork_that_is_its_parent_is_never_bound() {
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
     run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": "parent" } } }));
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
 
     let mut run = Run::new(HarnessKind::OpenCode, mode, false, "");
     run.input(message("a", true));
     run.feed(json!({ "event": { "type": "server.connected" } }));
     run.feed(json!({ "reply": "open", "status": 200, "body": { "data": { "id": "parent" } } }));
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
+}
+
+/// The CLIs that a message waits for, each with a recording that begins with its handshake.
+const HANDSHAKES: [(HarnessKind, &str); 5] = [
+    (HarnessKind::Codex, "codex/join-and-interrupt.txt"),
+    (HarnessKind::Agy, "agy/reply-tool.txt"),
+    (HarnessKind::Acp, "acp/grok-tools.txt"),
+    (HarnessKind::OpenCode, "opencode/lost-text.txt"),
+    (HarnessKind::Pi, "pi/conversation.txt"),
+];
+
+fn wrote(run: &Run, text: &str) -> bool {
+    run.written
+        .iter()
+        .any(|line| line.to_string().contains(text))
+}
+
+/// How many lines the CLI says before `a` is written. Checks that until then the log has it unsent, so a host
+/// that dies meanwhile leaves no doubt about it.
+fn handshake(kind: HarnessKind, recording: &str) -> usize {
+    let mut run = Run::new(kind, SessionMode::Fresh, true, recording);
+    run.input(message("a", true));
+    for lines in 0.. {
+        let sending = briefs(&run.events).contains(&"sending a".to_owned());
+        assert_eq!(sending, wrote(&run, "text of a"), "{kind:?}, line {lines}");
+        if sending {
+            return lines;
+        }
+        run.until("");
+    }
+    unreachable!()
+}
+
+#[test]
+fn a_message_is_sending_only_once_it_is_written() {
+    for (kind, recording) in HANDSHAKES {
+        assert!(handshake(kind, recording) > 0, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_message_withdrawn_during_a_handshake_is_never_written() {
+    for (kind, recording) in HANDSHAKES {
+        let lines = handshake(kind, recording);
+        for before in 0..lines {
+            let mut run = Run::new(kind, SessionMode::Fresh, true, recording);
+            run.input(message("a", true));
+            (0..before).for_each(|_| run.until(""));
+            run.input(interrupt(Some("a")));
+            run.input(message("b", true));
+            (before..lines).for_each(|_| run.until(""));
+            assert!(!wrote(&run, "text of a"), "{kind:?}, line {before}");
+            assert!(wrote(&run, "text of b"), "{kind:?}, line {before}");
+            let events = briefs(&run.events);
+            let of_a: Vec<_> = events.iter().filter(|it| it.ends_with(" a")).collect();
+            assert_eq!(of_a, ["withdrawn a"], "{kind:?}, line {before}");
+        }
+    }
 }
 
 #[test]

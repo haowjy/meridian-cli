@@ -3,7 +3,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Preamble, SessionMode, Timer, Usage, failed, text,
+    Phase, Preamble, Readiness, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -97,8 +97,6 @@ struct AcpAdapter {
     /// Still to be set, in this order.
     settings: VecDeque<Setting>,
     preamble: Preamble,
-    /// A message that isn't written, because the session isn't open.
-    held: Option<(String, String)>,
     /// Never more than one is open.
     prompt: Option<Prompt>,
     permissions: BTreeMap<String, Permission>,
@@ -173,7 +171,6 @@ impl AcpAdapter {
             .flatten()
             .collect(),
             preamble: Preamble::new(request),
-            held: None,
             prompt: None,
             permissions: BTreeMap::new(),
             phase: Phase::default(),
@@ -294,9 +291,6 @@ impl AcpAdapter {
         // Only now: a conversation that never opened has no message, nor the system prompt.
         let native_id = self.session_id.clone();
         out.events.push(HarnessEvent::NativeBound { native_id });
-        if let Some((id, text)) = self.held.take() {
-            self.send(id, &text, out);
-        }
     }
 
     fn on_setting(&mut self, result: &Value, error: Option<String>, out: &mut AdapterStep) {
@@ -323,19 +317,6 @@ impl AcpAdapter {
                 self.give_up("protocol_changed", &detail, out);
             }
         }
-    }
-
-    fn send(&mut self, id: String, text: &str, out: &mut AdapterStep) {
-        let params = json!({
-            "sessionId": self.session_id,
-            "prompt": [{ "type": "text", "text": self.preamble.before(text) }],
-        });
-        self.call(&id, "session/prompt", params, out);
-        self.reply_timer = Timer::Armed(FIRST_SIGN_LIMIT_MS);
-        self.prompt = Some(Prompt {
-            id,
-            ..Prompt::default()
-        });
     }
 
     /// The agent works on the open prompt.
@@ -513,10 +494,6 @@ impl AcpAdapter {
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
         let detail = format!("{}: {detail}", self.agent);
         let broken = format!("{reason}: {detail}");
-        if let Some((id, _)) = self.held.take() {
-            let reason = broken.clone();
-            out.events.push(HarnessEvent::MessageFailed { id, reason });
-        }
         if let Some(prompt) = self.prompt.take() {
             out.events.push(match prompt.started {
                 true => failed(reason, Some(detail)),
@@ -591,6 +568,32 @@ impl CliAdapter for AcpAdapter {
         Acp.capabilities()
     }
 
+    fn readiness(&self) -> Readiness {
+        match &self.link {
+            Link::Ready => Readiness::Ready,
+            Link::New | Link::Opening => Readiness::NotYet,
+            Link::Broken(reason) => Readiness::Never(reason.clone()),
+        }
+    }
+
+    fn on_message_waiting(&mut self, _: &str) -> AdapterStep {
+        let mut out = AdapterStep::default();
+        if let Link::New = self.link {
+            self.link = Link::Opening;
+            // No files and no terminal: an agent given ours may leave a cancelled command running.
+            let params = json!({
+                "protocolVersion": VERSION,
+                "clientCapabilities": {},
+                "clientInfo": {
+                    "name": "meridian-engine",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            });
+            self.call(INITIALIZE, "initialize", params, &mut out);
+        }
+        out
+    }
+
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
         if matches!(self.link, Link::Broken(_)) {
@@ -609,29 +612,16 @@ impl CliAdapter for AcpAdapter {
     /// The core never asks to join: `can_join_mid_execution` is false.
     fn on_send_message(&mut self, id: &str, text: &str, _join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let id = id.to_owned();
-        match &self.link {
-            Link::Broken(reason) => {
-                let reason = reason.clone();
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
-            }
-            Link::Ready => self.send(id, text, &mut out),
-            Link::New => {
-                self.held = Some((id, text.into()));
-                self.link = Link::Opening;
-                // No files and no terminal: an agent given ours may leave a cancelled command running.
-                let params = json!({
-                    "protocolVersion": VERSION,
-                    "clientCapabilities": {},
-                    "clientInfo": {
-                        "name": "meridian-engine",
-                        "version": env!("CARGO_PKG_VERSION"),
-                    },
-                });
-                self.call(INITIALIZE, "initialize", params, &mut out);
-            }
-            Link::Opening => self.held = Some((id, text.into())),
-        }
+        let params = json!({
+            "sessionId": self.session_id,
+            "prompt": [{ "type": "text", "text": self.preamble.before(text) }],
+        });
+        self.call(id, "session/prompt", params, &mut out);
+        self.reply_timer = Timer::Armed(FIRST_SIGN_LIMIT_MS);
+        self.prompt = Some(Prompt {
+            id: id.into(),
+            ..Prompt::default()
+        });
         out
     }
 
@@ -683,14 +673,6 @@ impl CliAdapter for AcpAdapter {
             self.give_up("protocol_changed", "no answer to a request", &mut out);
         }
         self.finish(out)
-    }
-
-    fn on_process_exit(&mut self, _: Option<i32>, _: Option<i32>) -> AdapterStep {
-        let mut out = AdapterStep::default();
-        if let Some((id, _)) = self.held.take() {
-            out.events.push(HarnessEvent::MessageRefused { id });
-        }
-        out
     }
 }
 

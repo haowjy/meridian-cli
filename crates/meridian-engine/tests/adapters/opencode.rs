@@ -26,7 +26,7 @@ fn ready() -> Run {
     run.feed(json!({ "stream": "open" }));
     connect(&mut run);
     reply(&mut run, "open", 200, json!({ "data": { "id": "s" } }));
-    run.expect(&["sending a", "bound"]);
+    run.expect(&["bound", "sending a"]);
     run
 }
 
@@ -159,7 +159,7 @@ fn opencode_joins_and_takes_a_message_back_from_an_interrupted_execution() {
     // The reply says only that it is in the inbox.
     run.input(message("b", true));
     run.until("\"prompt:b\"");
-    run.expect(&["sending a", "bound", "started a", "sending b"]);
+    run.expect(&["bound", "sending a", "started a", "sending b"]);
     // A joining message doesn't touch the model.
     assert_eq!(run.written().len(), 1);
     run.until("session.execution.succeeded");
@@ -195,7 +195,7 @@ fn opencode_resumes_without_what_an_earlier_process_left() {
     run.input(message("b", true));
     run.rest();
     // Its message is withdrawn, and its job, which reads as running for good, isn't background work.
-    run.expect(&["sending b", "bound", "started b", "completed FRESH"]);
+    run.expect(&["bound", "sending b", "started b", "completed FRESH"]);
     let paths = paths(&mut run);
     assert!(paths[2].starts_with("DELETE") && paths[2].ends_with("/inbox/msg_meridian_a"));
     assert!(!paths.contains(&"POST /api/session".to_owned()));
@@ -206,7 +206,7 @@ fn opencode_leaves_the_notice_of_a_fork_and_fails_with_a_message_that_stays() {
     let mut run = recorded(SessionMode::Fork("parent".into()), "fork");
     run.input(message("a", true));
     run.rest();
-    run.expect(&["sending a", "bound", "started a", "completed FORKED"]);
+    run.expect(&["bound", "sending a", "started a", "completed FORKED"]);
     assert!(
         !paths(&mut run)
             .iter()
@@ -221,7 +221,7 @@ fn opencode_leaves_the_notice_of_a_fork_and_fails_with_a_message_that_stays() {
     let left = json!({ "data": [{ "id": "msg_meridian_a" }] });
     reply(&mut run, "open:leftovers", 200, left.clone());
     reply(&mut run, "open:leftovers-again", 200, left);
-    run.expect(&["sending b", "failed b"]);
+    run.expect(&["failed b"]);
 }
 
 #[test]
@@ -283,8 +283,8 @@ fn opencode_tells_text_once_when_its_events_are_cut() {
     run.rest();
     let text = streamed(&run.events);
     run.expect(&[
-        "sending a",
         "bound",
+        "sending a",
         "started a",
         &format!("completed {text}"),
     ]);
@@ -300,8 +300,8 @@ fn opencode_finds_an_ending_that_no_event_told() {
     assert_eq!(run.usage().len(), 2);
     let text = streamed(&run.events);
     run.expect(&[
-        "sending a",
         "bound",
+        "sending a",
         "started a",
         &format!("completed {text}"),
     ]);
@@ -316,8 +316,8 @@ fn opencode_finds_a_request_that_no_event_told() {
     run.answer(true);
     run.until("\"look:1:transcript\"");
     run.expect(&[
-        "sending a",
         "bound",
+        "sending a",
         "started a",
         "asks shell",
         "closed allow",
@@ -651,7 +651,7 @@ fn opencode_never_waits_for_good() {
                 connect(&mut run);
             }
             wait(&mut run);
-            run.expect(&["sending a", "failed a"]);
+            run.expect(&["failed a"]);
         }
     }
     let mut run = ready();

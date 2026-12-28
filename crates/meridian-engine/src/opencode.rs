@@ -6,7 +6,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
-    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Phase, SessionMode,
+    HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Phase, Readiness, SessionMode,
     StreamState, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
@@ -162,6 +162,7 @@ struct OpenCodeAdapter {
     lost: Option<String>,
     session_id: String,
     directory: String,
+    model: Model,
     sending: Option<Sending>,
     execution: Option<Execution>,
     /// The end of what is told of the transcript: the last execution's own marker in it, or at first what was
@@ -187,27 +188,28 @@ struct OpenCodeAdapter {
 enum Link {
     /// The first message opens the session, once the stream is open.
     New,
+    /// The message waits, and the stream isn't open.
+    Awaited,
     Opening,
     Ready,
     /// Why this process can't be used any more.
     Broken(String),
 }
 
-/// The one message no execution carries yet.
-enum Sending {
-    /// Not sent: the session or the stream isn't open, or the model isn't set.
-    Held {
-        id: String,
-        text: String,
-        join: bool,
-    },
-    /// The same, and the model is being set for it.
-    SettingModel { id: String, text: String },
-    Sent {
-        id: String,
-        stage: Stage,
-        withdrawal: Option<Withdrawal>,
-    },
+/// The model of the next execution, where the launch names one. Set ahead of each message that starts one.
+enum Model {
+    Unset,
+    Setting,
+    Set,
+    /// Why OpenCode won't have it.
+    Refused(String),
+}
+
+/// The one message that is written and no execution carries yet.
+struct Sending {
+    id: String,
+    stage: Stage,
+    withdrawal: Option<Withdrawal>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -335,6 +337,7 @@ impl OpenCodeAdapter {
             lost: None,
             session_id: String::new(),
             directory: String::new(),
+            model: Model::Unset,
             sending: None,
             execution: None,
             told_up_to: None,
@@ -397,7 +400,8 @@ impl OpenCodeAdapter {
                 self.lost = None;
                 match self.link {
                     Link::Ready => self.look(out),
-                    _ => self.go_on(out),
+                    Link::Awaited => self.open(out),
+                    _ => {}
                 }
             }
             HttpLine::Event { event } => match &mut self.look {
@@ -419,34 +423,23 @@ impl OpenCodeAdapter {
         }
     }
 
-    /// Do what waited for the stream, the session or a look.
-    fn go_on(&mut self, out: &mut AdapterStep) {
-        if !self.connected || self.look.is_some() {
+    /// The stream is open, and nothing of it is held for a look.
+    fn hears_all(&self) -> bool {
+        self.connected && self.look.is_none()
+    }
+
+    fn set_model(&mut self, message: &str, out: &mut AdapterStep) {
+        let named = self.request.model.as_deref();
+        let Some((provider, model)) = named.and_then(provider_and_model) else {
             return;
+        };
+        let mut model = json!({ "providerID": provider, "id": model });
+        if let Some(effort) = &self.request.effort {
+            model["variant"] = json!(effort);
         }
-        match (&self.link, &self.sending) {
-            (Link::New, Some(_)) => self.open(out),
-            (Link::Ready, Some(Sending::Held { id, text, join })) => {
-                let (id, text) = (id.clone(), text.clone());
-                // A model set now would be the running execution's next.
-                if *join && self.execution.is_some() {
-                    return self.post(id, text, out);
-                }
-                let Some((provider, model)) =
-                    self.request.model.as_deref().and_then(provider_and_model)
-                else {
-                    return self.post(id, text, out);
-                };
-                let mut model = json!({ "providerID": provider, "id": model });
-                if let Some(effort) = &self.request.effort {
-                    model["variant"] = json!(effort);
-                }
-                let (request, path) = (format!("{MODEL}{id}"), self.path("/model"));
-                self.sending = Some(Sending::SettingModel { id, text });
-                self.call(request, "POST", path, Some(json!({ "model": model })), out);
-            }
-            _ => {}
-        }
+        self.model = Model::Setting;
+        let (request, path) = (format!("{MODEL}{message}"), self.path("/model"));
+        self.call(request, "POST", path, Some(json!({ "model": model })), out);
     }
 
     fn open(&mut self, out: &mut AdapterStep) {
@@ -467,23 +460,12 @@ impl OpenCodeAdapter {
         self.call(OPEN, method, path, body, out);
     }
 
-    fn post(&mut self, id: String, text: String, out: &mut AdapterStep) {
-        let body = json!({ "id": native_message(&id), "text": text });
-        let request = format!("{PROMPT}{id}");
-        self.sending = Some(Sending::Sent {
-            id,
-            stage: Stage::Posted,
-            withdrawal: None,
-        });
-        self.call(request, "POST", self.path("/prompt"), Some(body), out);
-    }
-
     fn on_reply(&mut self, id: &str, reply: &Reply, out: &mut AdapterStep) {
         if id.starts_with(OPEN) {
             return self.on_opening(id, reply, out);
         }
-        if let Some(message) = id.strip_prefix(MODEL) {
-            return self.on_model_set(message, reply, out);
+        if id.starts_with(MODEL) {
+            return self.on_model_set(reply, out);
         }
         if let Some(message) = id.strip_prefix(PROMPT) {
             return self.on_posted(message, reply, out);
@@ -596,34 +578,23 @@ impl OpenCodeAdapter {
         self.link = Link::Ready;
         let native_id = self.session_id.clone();
         out.events.push(HarnessEvent::NativeBound { native_id });
-        self.go_on(out);
     }
 
-    fn on_model_set(&mut self, message: &str, reply: &Reply, out: &mut AdapterStep) {
-        let Some(Sending::SettingModel { id, text }) = self
-            .sending
-            .take_if(|it| matches!(it, Sending::SettingModel { id, .. } if id == message))
-        else {
+    fn on_model_set(&mut self, reply: &Reply, out: &mut AdapterStep) {
+        if let Reply::Status(204, _) = reply {
+            self.model = Model::Set;
             return;
-        };
-        match reply {
-            Reply::Status(204, _) => self.post(id, text, out),
-            _ if reply.is_refusal() => {
-                let reason = format!("the model can't be set: {}", reply.describe());
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
-            }
-            _ => {
-                let join = false;
-                self.sending = Some(Sending::Held { id, text, join });
-                let why = format!("the model can't be set: {}", reply.describe());
-                self.give_up("protocol_changed", &why, out);
-            }
+        }
+        let why = format!("the model can't be set: {}", reply.describe());
+        match reply.is_refusal() {
+            true => self.model = Model::Refused(why),
+            false => self.give_up("protocol_changed", &why, out),
         }
     }
 
     fn on_posted(&mut self, message: &str, reply: &Reply, out: &mut AdapterStep) {
         // An event may have told before that it was delivered.
-        let Some(Sending::Sent {
+        let Some(Sending {
             id,
             stage: stage @ Stage::Posted,
             withdrawal,
@@ -672,7 +643,7 @@ impl OpenCodeAdapter {
 
     /// The execution that could have taken the message being sent is over without it.
     fn withdraw_sent(&mut self, why: Withdrawal, out: &mut AdapterStep) {
-        if let Some(Sending::Sent {
+        if let Some(Sending {
             id,
             stage,
             withdrawal,
@@ -688,7 +659,7 @@ impl OpenCodeAdapter {
 
     /// The message is out of the inbox, and no execution carries it.
     fn withdrawn(&mut self, out: &mut AdapterStep) {
-        let Some(Sending::Sent { id, withdrawal, .. }) = self.sending.take() else {
+        let Some(Sending { id, withdrawal, .. }) = self.sending.take() else {
             return;
         };
         out.events.push(match withdrawal {
@@ -702,7 +673,8 @@ impl OpenCodeAdapter {
     }
 
     fn is_sent_message(&self, native_id: &str) -> bool {
-        matches!(&self.sending, Some(Sending::Sent { id, .. }) if native_message(id) == native_id)
+        let sending = self.sending.as_ref();
+        sending.is_some_and(|it| native_message(&it.id) == native_id)
     }
 
     fn is_family(&self, session_id: &str) -> bool {
@@ -853,7 +825,7 @@ impl OpenCodeAdapter {
     fn enter(&mut self, out: &mut AdapterStep) {
         if self.execution.is_none() {
             self.execution = Some(Execution::default());
-            if !matches!(self.sending, Some(Sending::Sent { .. })) {
+            if self.sending.is_none() {
                 self.announce(out);
             }
         }
@@ -878,7 +850,7 @@ impl OpenCodeAdapter {
         if !self.is_sent_message(native_id) {
             return;
         }
-        if let (Some(Sending::Sent { id, .. }), Some(execution)) =
+        if let (Some(Sending { id, .. }), Some(execution)) =
             (self.sending.take(), &mut self.execution)
         {
             let message_ids = vec![id];
@@ -1090,19 +1062,13 @@ impl OpenCodeAdapter {
 
     /// Find out how things stand. Without the stream it would be out of date at once, so it waits for that.
     fn look(&mut self, out: &mut AdapterStep) {
-        if !self.connected || self.look.is_some() {
+        if !self.hears_all() {
             return;
         }
         self.looks += 1;
-        let under_way = matches!(
-            self.sending,
-            Some(Sending::Sent {
-                stage: Stage::Posted,
-                ..
-            })
-        );
+        let sending = self.sending.as_ref();
         self.look = Some(Look {
-            settles: !under_way,
+            settles: sending.is_none_or(|it| it.stage != Stage::Posted),
             read: BTreeMap::new(),
             transcript: Vec::new(),
             held: Vec::new(),
@@ -1246,7 +1212,7 @@ impl OpenCodeAdapter {
             let why = "an execution ended without a sign of it";
             return self.give_up("protocol_changed", why, out);
         }
-        if let Some(Sending::Sent {
+        if let Some(Sending {
             id,
             stage,
             withdrawal,
@@ -1270,14 +1236,13 @@ impl OpenCodeAdapter {
                 self.sending = None;
                 out.events.push(HarnessEvent::MessageUnknown { id });
             }
-        } else if let Some(Sending::Sent {
+        } else if let Some(Sending {
             stage: Stage::Doubtful,
             ..
         }) = self.sending
         {
-            return self.look(out);
+            self.look(out);
         }
-        self.go_on(out);
     }
 
     fn on_transcript(&mut self, message: &Value, out: &mut AdapterStep) {
@@ -1326,15 +1291,8 @@ impl OpenCodeAdapter {
     /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
         let broken = format!("{reason}: {detail}");
-        match self.sending.take() {
-            Some(Sending::Held { id, .. } | Sending::SettingModel { id, .. }) => {
-                let reason = broken.clone();
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
-            }
-            Some(Sending::Sent { id, .. }) => {
-                out.events.push(HarnessEvent::MessageUnknown { id });
-            }
-            None => {}
+        if let Some(Sending { id, .. }) = self.sending.take() {
+            out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.withdraw_asks(|_| true, out);
         if self.execution.take().is_some_and(|it| it.announced) {
@@ -1342,6 +1300,7 @@ impl OpenCodeAdapter {
             out.events.push(ending);
         }
         self.look = None;
+        self.model = Model::Unset;
         self.jobs.clear();
         self.job_results.clear();
         self.link = Link::Broken(broken);
@@ -1362,7 +1321,7 @@ impl OpenCodeAdapter {
     fn is_owed(&self) -> bool {
         let message = match &self.sending {
             // The execution that runs takes it in its own time.
-            Some(Sending::Sent {
+            Some(Sending {
                 stage: Stage::Waiting,
                 withdrawal: None,
                 ..
@@ -1370,9 +1329,11 @@ impl OpenCodeAdapter {
             Some(_) => true,
             None => false,
         };
+        let opening = matches!(self.link, Link::Awaited | Link::Opening);
+        let setting = matches!(self.model, Model::Setting);
         let stream = matches!(self.link, Link::Ready) && !self.connected;
         let interrupting = self.execution.as_ref().is_some_and(|it| it.interrupting);
-        message || stream || interrupting || self.look.is_some()
+        message || opening || setting || stream || interrupting || self.look.is_some()
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
@@ -1397,6 +1358,31 @@ impl CliAdapter for OpenCodeAdapter {
         OpenCode.capabilities()
     }
 
+    fn readiness(&self) -> Readiness {
+        // The running execution has its model.
+        let has_model = self.request.model.is_none()
+            || self.execution.is_some()
+            || matches!(self.model, Model::Set | Model::Refused(_));
+        match &self.link {
+            Link::Broken(reason) => Readiness::Never(reason.clone()),
+            Link::Ready if self.hears_all() && has_model => Readiness::Ready,
+            _ => Readiness::NotYet,
+        }
+    }
+
+    fn on_message_waiting(&mut self, id: &str) -> AdapterStep {
+        let mut out = AdapterStep::default();
+        match self.link {
+            Link::New if self.connected => self.open(&mut out),
+            Link::New => self.link = Link::Awaited,
+            Link::Ready if self.hears_all() && matches!(self.model, Model::Unset) => {
+                self.set_model(id, &mut out);
+            }
+            _ => {}
+        }
+        self.finish(out)
+    }
+
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
         if !matches!(self.link, Link::Broken(_))
@@ -1412,17 +1398,21 @@ impl CliAdapter for OpenCodeAdapter {
 
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let Link::Broken(reason) = &self.link {
-            let (id, reason) = (id.into(), reason.clone());
+        if !join_active
+            && let Model::Refused(reason) = std::mem::replace(&mut self.model, Model::Unset)
+        {
+            let id = id.into();
             out.events.push(HarnessEvent::MessageFailed { id, reason });
-        } else {
-            self.sending = Some(Sending::Held {
-                id: id.into(),
-                text: text.into(),
-                join: join_active,
-            });
-            self.go_on(&mut out);
+            return self.finish(out);
         }
+        let body = json!({ "id": native_message(id), "text": text });
+        self.sending = Some(Sending {
+            id: id.into(),
+            stage: Stage::Posted,
+            withdrawal: None,
+        });
+        let request = format!("{PROMPT}{id}");
+        self.call(request, "POST", self.path("/prompt"), Some(body), &mut out);
         self.finish(out)
     }
 
@@ -1492,16 +1482,6 @@ impl CliAdapter for OpenCodeAdapter {
             self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)
-    }
-
-    fn on_process_exit(&mut self, _: Option<i32>, _: Option<i32>) -> AdapterStep {
-        let mut out = AdapterStep::default();
-        if let Some(Sending::Held { id, .. } | Sending::SettingModel { id, .. }) =
-            self.sending.take()
-        {
-            out.events.push(HarnessEvent::MessageRefused { id });
-        }
-        out
     }
 }
 

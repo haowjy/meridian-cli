@@ -39,9 +39,12 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
   write is a message that may be sent twice.
 - **Record the step's events, not the adapter's.** The core adds the interrupt's ID and the text so far.
-- **Only the adapter says a message can no longer start.** The core can't settle it at an execution's end:
-  Claude starts it as its next one, and Codex may refuse it only after `turn/completed`, which means it
-  can be sent again.
+- **An adapter that can't write a message now says so in `readiness`** and never holds one. While a message waits,
+  the core calls `on_message_waiting` after every step, which begins a handshake that only a message is worth, and can
+  still withdraw it. A process that can't be used any more is `Never`: the core fails what waits, with the reason.
+- **Only the adapter says that a message it was given can no longer start.** The core can't settle it at an
+  execution's end: Claude starts it as its next one, and Codex may refuse it only after `turn/completed`, which means
+  it can be sent again.
 - **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
   exception is a conversation shared with a person's TUI (`tui::attach_to_tui`): there the first answer wins, so one
   that isn't ours is left to the TUI.

@@ -2,7 +2,7 @@
 
 pub use crate::contract::{
     AcpProgram, AdapterStep, CliAdapter, Connection, HarnessCapabilities, HarnessKind, HttpServer,
-    LaunchError, LaunchPlan, LaunchRequest, SessionMode, StreamState,
+    LaunchError, LaunchPlan, LaunchRequest, Readiness, SessionMode, StreamState,
 };
 pub use crate::fake::FakeLine;
 pub use crate::tui::{

@@ -49,8 +49,8 @@ crate's `AGENTS.md`.
 - **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and
   `follow_up` commands, an idle Pi keeps the message and runs nothing.
 - **An interrupt of Pi has an order**: the last message's reply, `clear_queue`, a no to each open question, `abort`.
-  Otherwise it does nothing, leaves a message for the next execution, or waits for a person. The next message is
-  held until `abort` is answered.
+  Otherwise it does nothing, leaves a message for the next execution, or waits for a person. The next message
+  waits until `abort` is answered.
 - **Pi goes back to a session only by its full ID and from the directory it was saved in.** By path it begins a new
   one where the file is missing, and from another directory it asks on its stdin and exits with 0.
 - **Pi says nothing of a system prompt file or a skill that it can't read.** The host reads the file before it plans the
@@ -63,8 +63,8 @@ crate's `AGENTS.md`.
 
 - **`agy` names no message back**, so order alone ties a `user_input` step and a `result` to ours. That holds
   because one message is written at a time, and none while an execution runs.
-- **`agy` exits after an interrupt and after every result but `SUCCESS`.** Until then its adapter holds what it
-  is given and hands it back as refused, because `agy` would lose it.
+- **`agy` exits after an interrupt and after every result but `SUCCESS`.** Its adapter isn't
+  ready for another message from then on, because `agy` would lose it.
 - **`agy`'s conversation is bound at its first execution, not when it opens.** It can be resumed without a message in
   it, and a resume gets no system prompt.
 - **`agy` lists a denied action in every later `result` of the process**, once for each kind. So only a new entry, or

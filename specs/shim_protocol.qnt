@@ -204,6 +204,7 @@ module shim_protocol {
     s' = updateAttempt(i, { ...at(i), cli: true, ran: true })
   }
 
+  // Any delay before it stands for a CLI that isn't ready, such as one that still opens its conversation.
   action offer(i: int, m: int): bool = all {
     val a = at(i)
     all {
@@ -239,6 +240,14 @@ module shim_protocol {
       alive(a), a.written, a.offered >= 0,
       s' = updateAttempt(i, recordEvent({ ...a, offered: -1, written: false, steer: false },
         if (ambiguous) MessageUnknown(a.offered) else MessageFailed(a.offered)))
+    }
+  }
+  // The CLI can't take a message any more, or never could, so one that waits fails without being offered.
+  action neverOffered(i: int, m: int): bool = all {
+    val a = at(i)
+    all {
+      alive(a), a.cli, a.engine.mail.keys().contains(m), a.engine.mail.get(m).status == Waiting,
+      s' = updateAttempt(i, recordEvent(a, MessageFailed(m)))
     }
   }
   action member(i: int): bool = all {
@@ -569,6 +578,7 @@ module shim_protocol {
   }
   action engineStep(i: int): bool = any {
     { nondet m = at(i).engine.mail.keys().oneOf(); offer(i, m) },
+    { nondet m = at(i).engine.mail.keys().oneOf(); neverOffered(i, m) },
     writeCli(i), refuse(i), failedWrite(i, false), failedWrite(i, true), member(i), autonomous(i),
     { nondet o = Set(Completed, Cancelled, ProcessExited).oneOf(); executionEnd(i, o) },
     { nondet e = Set(Stream, PermissionOpened, CheckWork).oneOf(); output(i, e) },

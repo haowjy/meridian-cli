@@ -305,7 +305,7 @@ fn an_interrupt_claude_never_answers_fails_the_execution() {
     assert!(step.request_signal_interrupt);
     assert_eq!(briefs(&step.events), ["error protocol_changed"]);
     run.input(message("b", true));
-    run.expect(&["sending b", "failed b"]);
+    run.expect(&["failed b"]);
 }
 
 #[test]

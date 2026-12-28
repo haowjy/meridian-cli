@@ -56,7 +56,7 @@ fn prompted() -> Run {
     run.input(message("a", true));
     run.feed(initialized(json!({})));
     run.feed(json!({ "id": "engine:session", "result": { "sessionId": "s" } }));
-    run.expect(&["sending a", "bound"]);
+    run.expect(&["bound", "sending a"]);
     run.written();
     run
 }
@@ -101,7 +101,7 @@ fn acp_drives_agents_that_differ_by_what_they_say_of_themselves() {
         run.until(r#""id": "engine:session""#);
         run.until(r#""id": "engine:setting""#);
         run.until(r#""id": "engine:setting""#);
-        run.expect(&["sending a", "bound"]);
+        run.expect(&["bound", "sending a"]);
         let written = run.written();
         let methods: Vec<_> = written.iter().map(|line| &line["method"]).collect();
         let set = "session/set_config_option";
@@ -166,8 +166,8 @@ fn acp_execution_that_ends_with_a_refused_permission_is_no_success() {
     );
     run.rest();
     run.expect(&[
-        "sending a",
         "bound",
+        "sending a",
         "started a",
         "asks write",
         "closed deny",
@@ -198,8 +198,8 @@ fn acp_answers_and_logs_what_comes_after_the_reply() {
     run.until("session/request_permission");
     run.written();
     run.expect(&[
-        "sending a",
         "bound",
+        "sending a",
         "started a",
         "completed STARTED",
         "asks shell",
@@ -229,7 +229,7 @@ fn acp_load_throws_away_what_it_repeats() {
     run.input(message("a", true));
     run.rest();
     assert_eq!(run.written()[1]["method"], "session/resume");
-    run.expect(&["sending a", "bound"]);
+    run.expect(&["bound", "sending a"]);
     let streamed = |it: &Event| matches!(it, Event::Stream { .. });
     assert!(!run.events.iter().any(streamed));
 }
@@ -276,10 +276,10 @@ fn acp_of_another_version_is_refused_with_both() {
         failure(&run),
         "protocol_changed: the agent: it speaks ACP version 2, and Meridian only version 1"
     );
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
     // And it takes no other message.
     run.input(message("b", true));
-    run.expect(&["sending b", "failed b"]);
+    run.expect(&["failed b"]);
     let methods = run.written();
     assert_eq!(methods.len(), 1, "{methods:?}");
 }
@@ -302,7 +302,7 @@ fn acp_names_the_model_or_effort_that_an_agent_does_not_have() {
         let sent = |line: &Value| line["method"] == "session/prompt";
         assert!(!run.written().iter().any(sent));
         let failure = failure(&run).to_owned();
-        run.expect(&["sending a", "failed a"]);
+        run.expect(&["failed a"]);
         failure
     };
     let error = json!({ "code": -32602, "message": "Invalid params", "data": "unknown model id" });
@@ -502,7 +502,7 @@ fn acp_silence_ends_after_a_limit() {
     run.input(message("a", true));
     run.tick(0);
     run.tick(120_000);
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
 
     let mut run = start(&request(resume("wanted")), "");
     run.input(message("a", true));
@@ -532,7 +532,7 @@ fn acp_silence_ends_after_a_limit() {
     let mut run = start(&request(SessionMode::Fresh), "");
     run.input(message("a", true));
     run.exit();
-    run.expect(&["sending a", "refused a", "withdrawn a", "exited"]);
+    run.expect(&["withdrawn a", "exited"]);
 }
 
 #[test]

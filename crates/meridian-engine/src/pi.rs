@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, SessionMode, Timer, Usage, failed, text,
+    Phase, Readiness, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -189,8 +189,6 @@ struct Sending {
 
 #[derive(Clone, Copy, PartialEq)]
 enum SendingState {
-    /// Not written: the conversation isn't open, or an interrupt isn't over.
-    Held,
     Written,
     /// Pi begins an execution with it.
     Accepted,
@@ -306,10 +304,7 @@ impl PiAdapter {
             (STATE, None) => self.on_state(&line["data"], out),
             (COMMANDS, None) => self.on_commands(&line["data"], out),
             (CLEAR, None) => self.on_cleared(&line["data"], out),
-            (ABORT, None) => {
-                self.stop = Stop::No;
-                self.release(out);
-            }
+            (ABORT, None) => self.stop = Stop::No,
             _ => self.on_message_response(id, error, line, out),
         }
     }
@@ -325,7 +320,6 @@ impl PiAdapter {
         out.events.push(HarnessEvent::NativeBound { native_id });
         if self.skills.is_empty() {
             self.link = Link::Ready;
-            self.release(out);
         } else {
             self.call(COMMANDS, "get_commands", out);
         }
@@ -347,27 +341,6 @@ impl PiAdapter {
             return self.give_up("handshake_failed", &why, out);
         }
         self.link = Link::Ready;
-        self.release(out);
-    }
-
-    /// Write the message that was held back.
-    fn release(&mut self, out: &mut AdapterStep) {
-        let ready = matches!(self.link, Link::Ready) && self.stop == Stop::No;
-        if let Some(sending) = &mut self.sending
-            && sending.state == SendingState::Held
-            && ready
-        {
-            sending.state = SendingState::Written;
-            // Right for an idle Pi too, which then begins an execution with it. The commands `steer` and
-            // `follow_up` would leave it lying there.
-            out.write(json!({
-                "id": sending.id,
-                "type": "prompt",
-                "message": sending.text,
-                "streamingBehavior": "steer",
-            }));
-            self.timer = Timer::Off;
-        }
     }
 
     fn on_message_response(
@@ -440,7 +413,6 @@ impl PiAdapter {
         let carried = self.sending.take_if(|sending| {
             role == "user"
                 && match sending.state {
-                    SendingState::Held => false,
                     SendingState::Written => blocks(message) == Some(sending.text.clone()),
                     SendingState::Accepted | SendingState::Queued => true,
                 }
@@ -553,14 +525,8 @@ impl PiAdapter {
     /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
         let broken = format!("{reason}: {}", without_names(detail));
-        if let Some(Sending { id, state, .. }) = self.sending.take() {
-            out.events.push(match state {
-                SendingState::Held => {
-                    let reason = broken.clone();
-                    HarnessEvent::MessageFailed { id, reason }
-                }
-                _ => HarnessEvent::MessageUnknown { id },
-            });
+        if let Some(Sending { id, .. }) = self.sending.take() {
+            out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.withdraw(|_| true, out);
         if self.execution.take().is_some() {
@@ -576,7 +542,7 @@ impl PiAdapter {
         let owes = match self.sending.as_ref().map(|it| it.state) {
             Some(SendingState::Written | SendingState::Accepted) => true,
             Some(SendingState::Queued) => self.execution.is_none(),
-            Some(SendingState::Held) | None => false,
+            None => false,
         };
         match self.link {
             Link::New | Link::Broken(_) => None,
@@ -606,6 +572,26 @@ impl CliAdapter for PiAdapter {
         Pi.capabilities()
     }
 
+    fn readiness(&self) -> Readiness {
+        match &self.link {
+            // Pi would lose one that comes before it has answered to `abort`.
+            Link::Ready if self.stop == Stop::No => Readiness::Ready,
+            Link::Broken(reason) => Readiness::Never(reason.clone()),
+            _ => Readiness::NotYet,
+        }
+    }
+
+    fn on_message_waiting(&mut self, _: &str) -> AdapterStep {
+        let mut out = AdapterStep::default();
+        if let Link::New = self.link {
+            self.link = Link::Opening;
+            // Only its reply names the session. It is also the line that Pi takes for a no when it asks
+            // whether to fork a session of another directory.
+            self.call(STATE, "get_state", &mut out);
+        }
+        self.finish(out)
+    }
+
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
         if !matches!(self.link, Link::Broken(_))
@@ -619,23 +605,20 @@ impl CliAdapter for PiAdapter {
     /// Pi itself decides whether a message joins: one that may not is only given to it while no execution runs.
     fn on_send_message(&mut self, id: &str, text: &str, _join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let Link::Broken(reason) = &self.link {
-            let (id, reason) = (id.into(), reason.clone());
-            out.events.push(HarnessEvent::MessageFailed { id, reason });
-            return out;
-        }
         self.sending = Some(Sending {
             id: id.into(),
             text: text.into(),
-            state: SendingState::Held,
+            state: SendingState::Written,
         });
-        if matches!(self.link, Link::New) {
-            self.link = Link::Opening;
-            // Only its reply names the session. It is also the line that Pi takes for a no when it asks
-            // whether to fork a session of another directory.
-            self.call(STATE, "get_state", &mut out);
-        }
-        self.release(&mut out);
+        // Right for an idle Pi too, which then begins an execution with it. The commands `steer` and
+        // `follow_up` would leave it lying there.
+        out.write(json!({
+            "id": id,
+            "type": "prompt",
+            "message": text,
+            "streamingBehavior": "steer",
+        }));
+        self.timer = Timer::Off;
         self.finish(out)
     }
 
@@ -695,24 +678,16 @@ impl CliAdapter for PiAdapter {
     }
 
     fn on_process_exit(&mut self, code: Option<i32>, _: Option<i32>) -> AdapterStep {
-        let mut out = AdapterStep::default();
-        let held = |it: &mut Sending| it.state == SendingState::Held;
-        let Some(Sending { id, .. }) = self.sending.take_if(held) else {
-            return out;
-        };
         // Pi writes no reason to its output, and its exit code is 0 for a session of another directory.
         let opening = matches!(self.link, Link::Opening) && self.mode != SessionMode::Fresh;
-        out.events.push(if opening && code.is_some() {
+        if opening && code.is_some() {
             let failure = self.mode.failure();
-            let reason = format!(
+            self.link = Link::Broken(format!(
                 "{failure}: Pi ended without opening the session: it has none with this ID, or one of \
                  another directory"
-            );
-            HarnessEvent::MessageFailed { id, reason }
-        } else {
-            HarnessEvent::MessageRefused { id }
-        });
-        out
+            ));
+        }
+        AdapterStep::default()
     }
 }
 

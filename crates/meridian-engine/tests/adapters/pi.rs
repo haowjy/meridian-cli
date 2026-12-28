@@ -64,7 +64,7 @@ fn execution() -> Run {
     run.feed(disposition("m", "started"));
     run.feed(json!({ "type": "agent_start" }));
     run.feed(starts("user", "text"));
-    run.expect(&["sending m", "bound", "started m"]);
+    run.expect(&["bound", "sending m", "started m"]);
     run.written();
     run
 }
@@ -87,8 +87,8 @@ fn pi_is_told_what_was_recorded_and_says_what_happened() {
     run.answer(true);
     run.until("agent_settled");
     run.expect(&[
-        "sending allowed",
         "bound",
+        "sending allowed",
         "started allowed",
         "asks confirm",
         "closed allow",
@@ -142,10 +142,9 @@ fn pi_is_told_what_was_recorded_and_says_what_happened() {
         "sending late",
         "refused late",
         "cancelled the-interrupt",
-        "sending late",
     ]);
     run.until("agent_settled");
-    run.expect(&["started late", "completed AFTERWARDS"]);
+    run.expect(&["sending late", "started late", "completed AFTERWARDS"]);
 
     run.input(says("asks", "Run `echo never-run` with bash."));
     run.until("extension_ui_request");
@@ -206,7 +205,7 @@ fn pi_resumes_and_forks_only_what_was_asked_for() {
         run.input(message("a", true));
         run.feed(state(opened));
         failed_as(&run, expected);
-        run.expect(&["sending a", "failed a"]);
+        run.expect(&["failed a"]);
         assert_eq!(types(&run.written()), ["get_state"]);
 
         // Where there is no such session, or one of another directory, Pi just ends, also with 0.
@@ -214,13 +213,13 @@ fn pi_resumes_and_forks_only_what_was_asked_for() {
         run.input(message("a", true));
         run.exit();
         failed_as(&run, expected);
-        run.expect(&["sending a", "failed a", "exited"]);
+        run.expect(&["failed a", "exited"]);
     }
 
     let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, false, "");
     run.input(message("a", true));
     run.exit();
-    run.expect(&["sending a", "refused a", "withdrawn a", "exited"]);
+    run.expect(&["withdrawn a", "exited"]);
 }
 
 #[track_caller]
@@ -242,12 +241,12 @@ fn pi_that_does_not_open_never_got_the_message() {
     run.rest();
     run.tick(0);
     run.tick(119_999);
-    run.expect(&["sending a", "asks confirm"]);
+    run.expect(&["asks confirm"]);
     run.tick(120_000);
     failed_as(&run, "protocol_changed: ");
-    run.expect(&["failed a", "closed withdrawn"]);
+    run.expect(&["closed withdrawn", "failed a"]);
     run.input(message("b", true));
-    run.expect(&["sending b", "failed b"]);
+    run.expect(&["failed b"]);
 
     let elsewhere =
         json!({ "source": "skill", "sourceInfo": { "path": "/skills/probe-skill-2/SKILL.md" } });
@@ -256,7 +255,7 @@ fn pi_that_does_not_open_never_got_the_message() {
     run.feed(state("s"));
     run.feed(reply("engine:commands", json!({ "commands": [elsewhere] })));
     failed_as(&run, "handshake_failed: ");
-    run.expect(&["sending a", "bound", "failed a"]);
+    run.expect(&["bound", "failed a"]);
 
     let mut run = Run::new(HarnessKind::Pi, SessionMode::Fresh, false, "");
     run.input(message("a", true));
@@ -270,13 +269,13 @@ fn pi_is_done_only_after_its_retries_and_what_it_starts_by_itself_is_its_own() {
     run.input(says("m1", "hello"));
     run.feed(state("s"));
     run.rest();
-    run.expect(&["sending m1", "bound", "started m1", "error api_error"]);
+    run.expect(&["bound", "sending m1", "started m1", "error api_error"]);
 
     let mut run = open("pi/wakes.txt");
     run.rest();
     run.expect(&[
-        "sending m",
         "bound",
+        "sending m",
         "started m",
         "completed OK",
         "started ",
@@ -323,7 +322,7 @@ fn pi_message_is_settled_whatever_becomes_of_it() {
         } else {
             run.feed(settled(true));
         }
-        run.expect(&["sending m", "bound", "unknown m"]);
+        run.expect(&["bound", "sending m", "unknown m"]);
     }
 
     let refusal = json!({ "type": "response", "id": "m", "success": false, "error": "No API key.\n/home/me" });
@@ -337,12 +336,12 @@ fn pi_message_is_settled_whatever_becomes_of_it() {
         let mut run = open("");
         run.feed(answer);
         failed_as(&run, expected);
-        run.expect(&["sending m", "bound", "failed m"]);
+        run.expect(&["bound", "sending m", "failed m"]);
     }
 
     let mut run = open("");
     run.feed(disposition("m", "brand_new"));
-    run.expect(&["sending m", "bound", "unknown m"]);
+    run.expect(&["bound", "sending m", "unknown m"]);
 
     // A message of an extension's isn't ours.
     let mut run = execution();
@@ -372,7 +371,7 @@ fn pi_interrupt_waits_for_the_message_before_it_and_never_hangs() {
     ));
     run.feed(settled(true));
     // Pi would lose it before `abort` is answered.
-    run.expect(&["refused b", "cancelled the-interrupt", "sending b"]);
+    run.expect(&["refused b", "cancelled the-interrupt"]);
     assert_eq!(run.written(), Vec::<Value>::new());
     run.feed(reply("engine:abort", Value::Null));
     assert_eq!(run.written()[0]["id"], "b");
@@ -532,7 +531,7 @@ fn pi_gets_an_answer_to_every_question() {
     run.until("extension_ui_request");
     run.tick(0);
     run.tick(2_999);
-    run.expect(&["sending m", "bound", "started m", "asks confirm"]);
+    run.expect(&["bound", "sending m", "started m", "asks confirm"]);
     run.tick(3_000);
     run.expect(&["closed withdrawn"]);
 
@@ -541,7 +540,7 @@ fn pi_gets_an_answer_to_every_question() {
     run.feed(asks("q", "confirm"));
     run.tick(0);
     run.tick(1_000_000);
-    run.expect(&["sending m", "bound", "asks confirm"]);
+    run.expect(&["bound", "sending m", "asks confirm"]);
     run.answer(true);
     run.tick(1_000_001);
     run.tick(1_120_001);

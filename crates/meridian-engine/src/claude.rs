@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, SessionMode, Timer, Usage, failed, text,
+    Phase, Readiness, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -522,6 +522,13 @@ impl CliAdapter for ClaudeAdapter {
         Claude.capabilities()
     }
 
+    fn readiness(&self) -> Readiness {
+        match &self.broken {
+            Some(reason) => Readiness::Never(reason.clone()),
+            None => Readiness::Ready,
+        }
+    }
+
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
         if self.broken.is_none()
@@ -535,10 +542,6 @@ impl CliAdapter for ClaudeAdapter {
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
         let id = id.to_owned();
-        if let Some(reason) = self.broken.clone() {
-            out.events.push(HarnessEvent::MessageFailed { id, reason });
-            return out;
-        }
         if let Some(reason) = Claude.refuses_message(text) {
             let reason = reason.to_owned();
             out.events.push(HarnessEvent::MessageFailed { id, reason });

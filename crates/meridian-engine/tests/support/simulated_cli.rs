@@ -90,7 +90,7 @@ impl Cli {
                 let id = id.clone();
                 Some(Event::PermissionClosed { id, decision })
             }
-            Action::Interrupt | Action::CloseStdin => None,
+            Action::Prepare { .. } | Action::Interrupt | Action::CloseStdin => None,
         }
     }
 

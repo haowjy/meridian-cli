@@ -126,7 +126,7 @@ fn agy_resumes_and_counts_only_its_own_calls() {
     run.input(message("a", true));
     run.rest();
     assert_eq!(run.written(), [] as [Value; 0]);
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
 }
 
 #[test]
@@ -181,8 +181,6 @@ fn agy_interrupt_is_a_signal_and_what_comes_after_it_is_never_written() {
         "started a",
         "bound",
         "cancelled the-interrupt",
-        "sending b",
-        "refused b",
         "withdrawn b",
         "exited",
     ]);
@@ -207,7 +205,7 @@ fn agy_interrupt_is_a_signal_and_what_comes_after_it_is_never_written() {
 }
 
 #[test]
-fn agy_exits_after_a_failure_and_hands_back_what_came_since() {
+fn agy_exits_after_a_failure_and_never_gets_what_came_since() {
     let mut run = agy("agy/model-failure.txt");
     run.input(message("a", true));
     run.input(message("b", true));
@@ -224,8 +222,6 @@ fn agy_exits_after_a_failure_and_hands_back_what_came_since() {
         "sending b",
         "started b",
         "error error",
-        "sending c",
-        "refused c",
         "withdrawn c",
         "exited",
     ]);
@@ -326,7 +322,7 @@ fn agy_lines_that_are_not_known_are_reported_and_those_that_changed_end_it() {
     let mut run = agy("");
     run.input(message("a", true));
     run.feed(json!({ "event": "init", "init": {} }));
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
 }
 
 #[test]
@@ -340,14 +336,14 @@ fn agy_silent_at_any_point_is_given_up() {
     let mut run = agy("");
     run.input(message("a", true));
     give_up(&mut run);
-    run.expect(&["sending a", "failed a"]);
+    run.expect(&["failed a"]);
 
     let mut run = agy("");
     run.feed(init());
     run.input(message("a", true));
     give_up(&mut run);
     run.input(message("b", true));
-    run.expect(&["sending a", "unknown a", "sending b", "failed b"]);
+    run.expect(&["sending a", "unknown a", "failed b"]);
 
     let mut run = agy_execution();
     run.input(interrupt(Some("a")));
@@ -358,7 +354,7 @@ fn agy_silent_at_any_point_is_given_up() {
     run.feed(result(json!({ "status": "ERROR" })));
     run.input(message("b", true));
     give_up(&mut run);
-    run.expect(&["error error", "sending b", "failed b"]);
+    run.expect(&["error error", "failed b"]);
 
     // An execution may be silent for as long as its tool runs.
     let mut run = agy_execution();

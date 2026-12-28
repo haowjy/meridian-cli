@@ -4,6 +4,7 @@
 #[path = "support/simulated_cli.rs"]
 mod simulated_cli;
 
+use meridian_engine::adapter::Readiness;
 use meridian_engine::core::{
     Action, CoreStep, EngineCore, Input, MessageState as Status, ProcessState,
 };
@@ -28,6 +29,7 @@ enum Op {
     Answer { allow: bool },
     AnswerNothing,
     Close,
+    Adapter(Readiness),
     Cli(Vec<Move>),
 }
 
@@ -38,18 +40,28 @@ fn conversation() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::InterruptLatest),
         1 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::AnswerNothing),
+        2 => Just(Op::Adapter(Readiness::NotYet)),
+        4 => Just(Op::Adapter(Readiness::Ready)),
         20 => moment().prop_map(Op::Cli),
     ];
     let ops = prop::collection::vec(op, 1..60);
-    // It opens early. Most are never told to close.
-    let ends = (0..4_usize, prop::option::weighted(0.3, 5..60_usize));
-    (ops, ends).prop_map(|(mut ops, (open, close))| {
-        ops.insert(open.min(ops.len()), Op::Open);
-        if let Some(close) = close.filter(|at| *at < ops.len()) {
-            ops.insert(close, Op::Close);
-        }
-        ops
-    })
+    // It opens early, and its adapter is ready soon after. Most are never told to close, nor break.
+    let end = || prop::option::weighted(0.3, 5..60_usize);
+    (ops, 0..10_usize, 0..4_usize, end(), end()).prop_map(
+        |(mut ops, ready, open, close, breaks)| {
+            ops.insert(ready.min(ops.len()), Op::Adapter(Readiness::Ready));
+            ops.insert(open.min(ops.len()), Op::Open);
+            for (at, op) in [
+                (close, Op::Close),
+                (breaks, Op::Adapter(Readiness::Never("broken".into()))),
+            ] {
+                if let Some(at) = at.filter(|at| *at < ops.len()) {
+                    ops.insert(at, op);
+                }
+            }
+            ops
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -66,6 +78,7 @@ struct Mail {
 /// `Engine` in `shim_engine.qnt`, with the text and the IDs that it leaves out.
 struct Model {
     can_join: bool,
+    adapter: Readiness,
     process: ProcessState,
     mail: Vec<Mail>,
     active: bool,
@@ -82,6 +95,7 @@ impl Model {
     fn new(can_join: bool) -> Self {
         Self {
             can_join,
+            adapter: Readiness::NotYet,
             process: ProcessState::Starting,
             mail: Vec::new(),
             active: false,
@@ -165,10 +179,21 @@ impl Model {
                 }
             }
         }
-        let offered = self.mail.iter().position(|it| self.can_offer(it));
-        if let Some(at) = offered {
-            self.mail[at].status = Status::Sending;
+        while let Some(at) = self.mail.iter().position(|it| self.can_offer(it)) {
             let id = self.mail[at].id.clone();
+            match self.adapter.clone() {
+                Readiness::Ready => {}
+                Readiness::NotYet => {
+                    out.actions.push(Action::Prepare { id });
+                    break;
+                }
+                Readiness::Never(reason) => {
+                    self.mail[at].status = Status::Failed;
+                    out.events.push(Event::MessageFailed { id, reason });
+                    continue;
+                }
+            }
+            self.mail[at].status = Status::Sending;
             out.events.push(Event::MessageSending { id: id.clone() });
             out.actions.push(Action::Send {
                 text: text_of(&id),
@@ -296,10 +321,16 @@ impl Model {
                     mail.status = Status::Unknown;
                     out.events.push(Event::MessageUnknown { id });
                 }
-                Status::Waiting => {
-                    mail.status = Status::Withdrawn;
-                    out.events.push(Event::MessageWithdrawn { id });
-                }
+                Status::Waiting => match self.adapter.clone() {
+                    Readiness::Never(reason) => {
+                        mail.status = Status::Failed;
+                        out.events.push(Event::MessageFailed { id, reason });
+                    }
+                    _ => {
+                        mail.status = Status::Withdrawn;
+                        out.events.push(Event::MessageWithdrawn { id });
+                    }
+                },
                 _ => {}
             }
         }
@@ -389,6 +420,13 @@ impl Conversation {
                 message: None,
             },
             Op::Close => Input::Close,
+            Op::Adapter(readiness) => {
+                // One that broke stays so.
+                if !matches!(self.model.adapter, Readiness::Never(_)) {
+                    self.model.adapter = readiness;
+                }
+                Input::Events(Vec::new())
+            }
             Op::Cli(moves) => Input::Events(self.cli.act(&moves)),
         });
         while let Some(input) = next.take() {
@@ -409,9 +447,12 @@ impl Conversation {
         let expected = self.model.step(&input);
         if let Input::Message { .. } = input {
             // It never opens, so it sends nothing.
-            prop_assert_eq!(self.reader.step(input.clone()), CoreStep::default());
+            prop_assert_eq!(
+                self.reader.step(input.clone(), &Readiness::Ready),
+                CoreStep::default()
+            );
         }
-        let step = self.core.step(input);
+        let step = self.core.step(input, &self.model.adapter);
         prop_assert_eq!(&step, &expected);
         for event in &step.events {
             self.reader.apply(event);
@@ -480,6 +521,7 @@ impl Conversation {
                     let message = self.core.message(id).unwrap();
                     let execution = self.core.execution.as_ref();
                     prop_assert_eq!(self.core.process, ProcessState::Open);
+                    prop_assert_eq!(&self.model.adapter, &Readiness::Ready);
                     prop_assert_eq!(message.state, Status::Sending);
                     prop_assert!(execution.is_none_or(|it| !it.interrupting));
                     prop_assert_eq!(*join_active, execution.is_some());
@@ -496,7 +538,7 @@ impl Conversation {
                     });
                     prop_assert!(!interrupting || ended, "an execution was interrupted twice");
                 }
-                Action::Answer { .. } | Action::CloseStdin => {}
+                Action::Prepare { .. } | Action::Answer { .. } | Action::CloseStdin => {}
             }
         }
         Ok(())
@@ -562,7 +604,7 @@ const QUESTION: &str = "the one open question";
 
 impl Replay {
     fn step(&mut self, input: Input) {
-        let step = self.core.step(input);
+        let step = self.core.step(input, &Readiness::Ready);
         for event in &step.events {
             self.reader.apply(event);
         }
@@ -652,7 +694,7 @@ impl Replay {
                     text: "text".into(),
                     may_join: value["mayJoin"].as_bool().unwrap(),
                 };
-                self.reader.step(input.clone());
+                self.reader.step(input.clone(), &Readiness::Ready);
                 input
             }
             // Its effect is an event of its own in the log.

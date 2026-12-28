@@ -8,7 +8,7 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, SessionMode, Timer, Usage, failed, text,
+    Phase, Readiness, SessionMode, Timer, Usage, failed, text,
 };
 use crate::events::HarnessEvent;
 use attached::Shared;
@@ -214,8 +214,10 @@ struct CodexAdapter {
 enum Link {
     /// The first message opens it.
     New,
-    /// Of a shared thread: until the host has a connection.
-    Lost,
+    /// Of a shared thread: until the host has a connection. A message may wait for that.
+    Lost {
+        awaited: bool,
+    },
     Opening,
     /// Shared, and without its first turn: it takes a message, and can't be subscribed to.
     Unsaved(String),
@@ -232,19 +234,15 @@ enum Told {
     UpTo(String),
 }
 
-/// The one message no execution carries yet.
-enum Sending {
-    /// Not written: the thread isn't open.
-    Held { id: String, text: String },
-    Sent {
-        id: String,
-        /// As `turn/steer`, and otherwise as `turn/start`.
-        steers: bool,
-        /// Codex accepted it, and this turn is to take it.
-        turn: Option<String>,
-        /// The connection it was written to is gone, and with it the reply.
-        lost: bool,
-    },
+/// The one message that is written and no execution carries yet.
+struct Sending {
+    id: String,
+    /// As `turn/steer`, and otherwise as `turn/start`.
+    steers: bool,
+    /// Codex accepted it, and this turn is to take it.
+    turn: Option<String>,
+    /// The connection it was written to is gone, and with it the reply.
+    lost: bool,
 }
 
 /// Codex calls an execution a turn.
@@ -447,46 +445,6 @@ impl CodexAdapter {
         self.link = Link::Ready(id.into());
         let native_id = id.into();
         out.events.push(HarnessEvent::NativeBound { native_id });
-        self.send_held(out);
-    }
-
-    fn send_held(&mut self, out: &mut AdapterStep) {
-        if let Some(Sending::Held { id, text }) = &self.sending {
-            let (id, text) = (id.clone(), text.clone());
-            self.send(id, &text, false, out);
-        }
-    }
-
-    fn send(&mut self, id: String, text: &str, join: bool, out: &mut AdapterStep) {
-        let (Link::Ready(thread_id) | Link::Unsaved(thread_id)) = &self.link else {
-            return;
-        };
-        let mut params = json!({
-            "threadId": thread_id,
-            "clientUserMessageId": id,
-            "input": [{ "type": "text", "text": text }],
-        });
-        let joined = self.execution.as_ref().filter(|_| join);
-        let method = match (joined, &self.session) {
-            (Some(execution), _) => {
-                params["expectedTurnId"] = json!(execution.turn_id);
-                "turn/steer"
-            }
-            (None, Session::Own(request)) => {
-                if let Some(effort) = &request.effort {
-                    params["effort"] = json!(effort);
-                }
-                "turn/start"
-            }
-            (None, Session::Shared(_)) => "turn/start",
-        };
-        self.sending = Some(Sending::Sent {
-            id: id.clone(),
-            steers: joined.is_some(),
-            turn: None,
-            lost: false,
-        });
-        self.call(&id, method, params, out);
     }
 
     fn on_message_reply(
@@ -496,19 +454,10 @@ impl CodexAdapter {
         error: Option<&str>,
         out: &mut AdapterStep,
     ) {
-        let Some(Sending::Sent {
-            id: sent,
-            steers,
-            turn,
-            ..
-        }) = &mut self.sending
-        else {
+        let Some(sending) = self.sending.as_mut().filter(|it| it.id == id) else {
             return;
         };
-        if sent != id {
-            return;
-        }
-        let (id, steers) = (id.to_owned(), *steers);
+        let (id, steers) = (id.to_owned(), sending.steers);
         if let Some(error) = error {
             if self.execution.is_some() {
                 self.announce(None, out);
@@ -525,7 +474,7 @@ impl CodexAdapter {
             return;
         }
         let named = text(result, if steers { "/turnId" } else { "/turn/id" });
-        *turn = Some(named.unwrap_or_default().into());
+        sending.turn = Some(named.unwrap_or_default().into());
         if !steers && self.session.reply_is_proof() {
             self.enter(named.unwrap_or_default(), out);
             self.announce(Some(id), out);
@@ -544,8 +493,7 @@ impl CodexAdapter {
     /// A message accepted into an execution that ended without reading it. One still unanswered may
     /// yet be refused, and then it can be sent again.
     fn settle_sent(&mut self, out: &mut AdapterStep) {
-        if let (Some(Sending::Sent { id, turn, .. }), Told::UpTo(ended)) =
-            (&self.sending, &self.told)
+        if let (Some(Sending { id, turn, .. }), Told::UpTo(ended)) = (&self.sending, &self.told)
             && turn.as_ref() == Some(ended)
         {
             let id = id.clone();
@@ -570,7 +518,7 @@ impl CodexAdapter {
         if matches!(&self.told, Told::UpTo(last) if last == turn_id) {
             self.told = Told::Unknown;
         }
-        if !matches!(self.sending, Some(Sending::Sent { steers: false, .. })) {
+        if !matches!(self.sending, Some(Sending { steers: false, .. })) {
             self.announce(None, out);
         }
     }
@@ -655,7 +603,7 @@ impl CodexAdapter {
     fn on_item(&mut self, item: &Value, turn_id: &str, ended: bool, out: &mut AdapterStep) {
         let kind = text(item, "/type").unwrap_or("untyped");
         if kind == "userMessage" {
-            let is_sent = |id: &str| matches!(&self.sending, Some(Sending::Sent { id: sent, .. }) if sent == id);
+            let is_sent = |id: &str| self.sending.as_ref().is_some_and(|it| it.id == id);
             let ours = text(item, "/clientId").filter(|id| is_sent(id));
             if let Some(id) = ours
                 && !turn_id.is_empty()
@@ -821,15 +769,8 @@ impl CodexAdapter {
     /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
         let broken = format!("{reason}: {detail}");
-        match self.sending.take() {
-            Some(Sending::Held { id, .. }) => {
-                let reason = broken.clone();
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
-            }
-            Some(Sending::Sent { id, .. }) => {
-                out.events.push(HarnessEvent::MessageUnknown { id });
-            }
-            None => {}
+        if let Some(Sending { id, .. }) = self.sending.take() {
+            out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.announce(None, out);
         if let Some(execution) = self.execution.take() {
@@ -842,14 +783,14 @@ impl CodexAdapter {
     fn is_owed(&self) -> bool {
         let message = match &self.sending {
             // The execution that runs takes it in its own time.
-            Some(Sending::Sent { turn: Some(_), .. }) => self.execution.is_none(),
+            Some(Sending { turn: Some(_), .. }) => self.execution.is_none(),
             Some(_) => true,
             None => false,
         };
         let execution = self.execution.as_ref();
         message
-            || matches!(self.link, Link::Opening)
-            || matches!(self.link, Link::Lost) && execution.is_some()
+            || matches!(self.link, Link::Opening | Link::Lost { awaited: true })
+            || matches!(self.link, Link::Lost { .. }) && execution.is_some()
             || execution.is_some_and(|execution| execution.interrupting)
     }
 
@@ -871,6 +812,24 @@ impl CliAdapter for CodexAdapter {
         Codex.capabilities()
     }
 
+    fn readiness(&self) -> Readiness {
+        match &self.link {
+            Link::Ready(_) | Link::Unsaved(_) => Readiness::Ready,
+            Link::New | Link::Lost { .. } | Link::Opening => Readiness::NotYet,
+            Link::Broken(reason) => Readiness::Never(reason.clone()),
+        }
+    }
+
+    fn on_message_waiting(&mut self, _: &str) -> AdapterStep {
+        let mut out = AdapterStep::default();
+        match &mut self.link {
+            Link::New => self.initialize(&mut out),
+            Link::Lost { awaited } => *awaited = true,
+            _ => {}
+        }
+        self.finish(out)
+    }
+
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
         let mut out = AdapterStep::default();
         if !matches!(self.link, Link::Broken(_))
@@ -883,19 +842,35 @@ impl CliAdapter for CodexAdapter {
 
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let (id, text) = (id.to_owned(), text.to_owned());
-        match &self.link {
-            Link::Broken(reason) => {
-                let reason = reason.clone();
-                out.events.push(HarnessEvent::MessageFailed { id, reason });
+        let (Link::Ready(thread_id) | Link::Unsaved(thread_id)) = &self.link else {
+            return out;
+        };
+        let mut params = json!({
+            "threadId": thread_id,
+            "clientUserMessageId": id,
+            "input": [{ "type": "text", "text": text }],
+        });
+        let joined = self.execution.as_ref().filter(|_| join_active);
+        let method = match (joined, &self.session) {
+            (Some(execution), _) => {
+                params["expectedTurnId"] = json!(execution.turn_id);
+                "turn/steer"
             }
-            Link::Ready(_) | Link::Unsaved(_) => self.send(id, &text, join_active, &mut out),
-            Link::New => {
-                self.sending = Some(Sending::Held { id, text });
-                self.initialize(&mut out);
+            (None, Session::Own(request)) => {
+                if let Some(effort) = &request.effort {
+                    params["effort"] = json!(effort);
+                }
+                "turn/start"
             }
-            Link::Opening | Link::Lost => self.sending = Some(Sending::Held { id, text }),
-        }
+            (None, Session::Shared(_)) => "turn/start",
+        };
+        self.sending = Some(Sending {
+            id: id.into(),
+            steers: joined.is_some(),
+            turn: None,
+            lost: false,
+        });
+        self.call(id, method, params, &mut out);
         out
     }
 
@@ -909,7 +884,7 @@ impl CliAdapter for CodexAdapter {
         let Some(asked) = self.permissions.remove(id) else {
             return out;
         };
-        if matches!(self.link, Link::Lost) {
+        if matches!(self.link, Link::Lost { .. }) {
             // It opens again with the next connection.
             out.events.push(withdrawn(id));
             return self.finish(out);
@@ -972,14 +947,6 @@ impl CliAdapter for CodexAdapter {
             self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)
-    }
-
-    fn on_process_exit(&mut self, _: Option<i32>, _: Option<i32>) -> AdapterStep {
-        let mut out = AdapterStep::default();
-        if let Some(Sending::Held { id, .. }) = self.sending.take() {
-            out.events.push(HarnessEvent::MessageRefused { id });
-        }
-        out
     }
 }
 

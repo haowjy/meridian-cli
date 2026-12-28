@@ -13,6 +13,7 @@ use meridian::limits::{Limits, Sandbox};
 use meridian::wire::{CommandKind, Status};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::HarnessKind;
+use meridian_engine::adapter::Readiness;
 use meridian_engine::core::{EngineCore, Input, MessageState as Told, ProcessState};
 use meridian_engine::events::HarnessEvent as Event;
 use proptest::prelude::*;
@@ -297,7 +298,7 @@ impl World {
     fn shim_steps(&mut self, input: Input) {
         let mut next = Some(input);
         while let Some(input) = next.take() {
-            let step = self.core.step(input);
+            let step = self.core.step(input, &Readiness::Ready);
             self.log
                 .extend(step.events.into_iter().map(Logged::Harness));
             let replies = step.actions.iter().filter_map(|it| self.cli.receive(it));
