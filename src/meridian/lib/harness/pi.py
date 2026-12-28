@@ -68,10 +68,7 @@ from meridian.lib.harness.projections.pi_extension_projection import (
     resolve_extra_pi_extension_entrypoints,
     resolve_pi_extension_entrypoints,
 )
-from meridian.lib.harness.projections.project_pi_native_tui import (
-    project_pi_native_tui_spec_to_cli_args,
-)
-from meridian.lib.harness.projections.project_pi_rpc import (
+from meridian.lib.harness.projections.project_pi import (
     project_pi_spec_to_cli_args,
 )
 from meridian.lib.harness.projections.tool_extension_policy import (
@@ -188,16 +185,6 @@ def _write_pi_runtime_metadata_sidecar(
             permissions=PRIVATE_FILE_MODE,
         ),
     )
-
-
-def _project_pi_subprocess_cli_args(
-    spec: ResolvedLaunchSpec,
-    *,
-    base_command: tuple[str, ...],
-) -> list[str]:
-    if spec.interactive:
-        return project_pi_native_tui_spec_to_cli_args(spec, base_command=base_command)
-    return project_pi_spec_to_cli_args(spec, base_command=base_command)
 
 
 class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
@@ -614,7 +601,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 TOOL_EVALUATOR_ENV: json.dumps(evaluator_argv()),
             }
         if spec.interactive and spec.prompt:
-            # Same condition as the prompt argument in project_pi_native_tui: the
+            # Same condition as the prompt argument in project_pi: the
             # meridian-message extension binds only after that prompt has started.
             overrides[PI_LAUNCH_PROMPT_ENV] = "1"
         return overrides
@@ -778,7 +765,7 @@ register_harness(
         adapter=PiAdapter(),
         spec_cls=ResolvedLaunchSpec,
         projections=HarnessProjectionPorts(
-            subprocess_cli_args=_project_pi_subprocess_cli_args,
+            subprocess_cli_args=project_pi_spec_to_cli_args,
             permission_report=lambda spec: compile_pi_permissions(spec)[1],
         ),
         semantics=PI_SEMANTICS,

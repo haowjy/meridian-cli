@@ -1,4 +1,4 @@
-"""The arguments Pi's interactive and RPC launches share."""
+"""Project a resolved launch spec into Pi CLI arguments (interactive TUI and RPC)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,10 @@ import logging
 from collections.abc import Sequence
 
 from meridian.lib.harness.pi_identity import project_identity
+from meridian.lib.harness.projections._guards import (
+    check_projection_drift as _check_projection_drift,
+)
+from meridian.lib.harness.projections._prompt_arg import check_prompt_argument
 from meridian.lib.harness.projections.effort import project_pi_thinking_level
 from meridian.lib.harness.projections.permissions_pi import (
     compile_pi_permissions,
@@ -18,6 +22,46 @@ from meridian.lib.harness.projections.pi_extension_projection import (
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 
 logger = logging.getLogger(__name__)
+
+_PROJECTED_FIELDS: frozenset[str] = frozenset(
+    {
+        "native_identity",
+        "model",
+        "native_config",
+        "autocompact",
+        "autocompact_pct",
+        "effort",
+        "permission_policy",
+        "extra_args",
+        "interactive",
+        "prompt",
+        "agent_name",
+        "appended_system_prompt",
+        "prompt_file_path",
+        "pi_extension_entrypoints",
+        "load_all_pi_extensions",
+    }
+)
+
+_DELEGATED_FIELDS: frozenset[str] = frozenset(
+    {
+        "continue_session_id",
+        "continue_fork",
+        "harness",
+        "agents_payload",
+        "claude_runtime",
+        "codex_runtime",
+        "settings_file_path",
+        "user_turn_content",
+        "base_instructions",
+        "developer_instructions",
+        "skills",
+        "reference_items",
+        "projected_roots",
+        "task_cwd",
+        "opencode_version",
+    }
+)
 
 _MODEL_FLAGS = ("--model", "-m")
 _THINKING_FLAGS = ("--thinking",)
@@ -48,11 +92,10 @@ def _system_prompt_args(spec: ResolvedLaunchSpec) -> tuple[str, ...]:
     return (flag, spec.prompt_file_path)
 
 
-def project_pi_args(
+def project_pi_spec_to_cli_args(
     spec: ResolvedLaunchSpec,
     *,
     base_command: tuple[str, ...],
-    ambient_extensions: bool,
 ) -> list[str]:
     command: list[str] = list(base_command)
     passthrough_tail = spec.extra_args
@@ -90,7 +133,7 @@ def project_pi_args(
     permissions, _ = compile_pi_permissions(spec)
     command.extend(project_pi_permission_args(permissions))
 
-    if not ambient_extensions:
+    if not (spec.interactive or spec.load_all_pi_extensions):
         command.append("--no-extensions")
     permission_entrypoints = (
         resolve_pi_permissions_entrypoint() if permissions.extension_policy is not None else ()
@@ -101,7 +144,28 @@ def project_pi_args(
         command.extend(("-e", extension_entrypoint))
 
     command.extend(passthrough_tail)
+
+    if spec.interactive and spec.prompt:
+        # Pi treats a leading @ as a file reference even after --; a leading
+        # space keeps the initial user message literal without changing content.
+        prompt = check_prompt_argument(spec.prompt)
+        if prompt.startswith("@"):
+            prompt = f" {prompt}"
+        command.extend(("--", prompt))
+
     return command
 
 
-__all__ = ["project_pi_args"]
+_check_projection_drift(
+    ResolvedLaunchSpec,
+    projected=_PROJECTED_FIELDS,
+    delegated=_DELEGATED_FIELDS,
+)
+
+
+__all__ = [
+    "_DELEGATED_FIELDS",
+    "_PROJECTED_FIELDS",
+    "_check_projection_drift",
+    "project_pi_spec_to_cli_args",
+]
