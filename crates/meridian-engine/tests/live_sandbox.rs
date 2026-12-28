@@ -679,17 +679,12 @@ fn live_sandbox_filters_the_network() {
         } else {
             vec![Axis::UnixSockets]
         };
-        // Claude's own tool takes no `*.example.com`.
-        let by_name = match kind {
-            HarnessKind::Claude => vec![Axis::Network],
-            _ => vec![],
-        };
         let mut everywhere = vec!["example.com", "cloudflare"];
         if !closes_sockets {
             everywhere.extend(["address", "socket"]);
         }
         for (network, reached, but) in [
-            (filtered, vec!["example.com"], by_name),
+            (filtered, vec!["example.com"], vec![]),
             (NetworkPolicy::Open, everywhere, with_sockets),
         ] {
             let scene = Scene::new(kind);

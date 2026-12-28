@@ -172,7 +172,7 @@ control.
 
 | | Linux, macOS | Windows |
 |---|---|---|
-| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory, and `Network` with a `*.host`, which its `WebFetch` can't be given | nothing |
+| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory | nothing |
 | Codex 0.180.0 | all native, but the sockets where the network is open | nothing |
 | Claude, `Confirm` | it asks (`Approvals`), without a sandbox | nothing |
 | Antigravity | in part | nothing |
