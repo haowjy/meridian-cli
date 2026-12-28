@@ -8,14 +8,14 @@ mod machines;
 mod serving;
 
 use home::{Home, LIMIT, kill, text};
-use machines::{Relay, machine};
+use machines::{Relay, error_of, machine, trusting, until};
 use meridian::limits::{Claim, Origin, Who};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
 use serde_json::{Value, json};
 use serving::Hub;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
@@ -35,51 +35,18 @@ impl Home {
         handle
     }
 
-    fn json(&self, args: &[&str]) -> Value {
-        serde_json::from_str(&self.run(&[args, &["--json"]].concat())).unwrap()
-    }
-
-    /// The code and the message of a refusal.
-    fn error(&self, args: &[&str]) -> (String, String) {
-        error_of(&self.output(&[args, &["--json"]].concat()))
-    }
-
     fn wait_for_journal(&self, handle: &str, words: &str) {
-        let begun = Instant::now();
-        while !std::fs::read_to_string(self.journal(handle))
-            .unwrap()
-            .contains(words)
-        {
-            assert!(begun.elapsed() < LIMIT, "{words} never came");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let journal = self.journal(handle);
+        until(words, || {
+            std::fs::read_to_string(&journal).unwrap().contains(words)
+        });
     }
-}
-
-fn error_of(output: &Output) -> (String, String) {
-    let answer = text(&output.stdout);
-    let answer: Value = serde_json::from_str(&answer).unwrap_or_else(|_| panic!("{answer}"));
-    let word = |name: &str| {
-        let word = answer["error"][name].as_str();
-        word.unwrap_or_else(|| panic!("{answer}")).to_owned()
-    };
-    (word("code"), word("message"))
-}
-
-/// Two that trust each other.
-fn two(hub: &Hub) -> [Home; 2] {
-    let both = ["laptop", "desk"].map(machine);
-    both.iter().for_each(|it| drop(it.join(hub)));
-    let [laptop, desk] = &both;
-    laptop.trust(desk);
-    desk.trust(laptop);
-    both
 }
 
 #[test]
 fn a_person_asks_another_machine_what_they_ask_here() {
     let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     // Each has a spawn of this name, and only one of them is meant.
     for (here, there) in [(&laptop, "desk"), (&desk, "laptop")] {
         assert_eq!(here.start_long(), "p1", "{there}");
@@ -126,7 +93,7 @@ fn a_person_asks_another_machine_what_they_ask_here() {
         let args = ["spawn", "wait", &p1, "--timeout", "0", "--json"];
         let waited = here.output(&args);
         assert_eq!(waited.status.code(), Some(3), "{waited:?}");
-        let ended = here.json_whatever(&["spawn", "cancel", &p1]);
+        let ended = here.json(&["spawn", "cancel", &p1]);
         assert_eq!(
             (&ended["handle"], &ended["status"]),
             (&json!(p1), &json!("cancelled"))
@@ -185,14 +152,6 @@ fn a_person_asks_another_machine_what_they_ask_here() {
     }
 }
 
-impl Home {
-    /// Also of a command that says with its exit code that it went otherwise.
-    fn json_whatever(&self, args: &[&str]) -> Value {
-        let output = self.output(&[args, &["--json"]].concat());
-        serde_json::from_str(&text(&output.stdout)).unwrap()
-    }
-}
-
 /// A directory in the project that every machine here has.
 fn shared(home: &Home) -> PathBuf {
     let directory = home.work.path().join("shared");
@@ -211,7 +170,7 @@ fn within(home: &Home, directory: &Path, args: &[&str]) -> String {
 #[test]
 fn a_list_of_another_machine_has_its_spawns_of_the_same_project() {
     let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     desk.start("elsewhere", &[]);
     desk.end("p1");
     let (here, there) = (shared(&laptop), shared(&desk));
@@ -271,7 +230,7 @@ fn handles(list: &Value) -> Vec<&str> {
 #[test]
 fn live_has_what_trusted_machines_run_and_says_how_old_that_is() {
     let mut hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     let (here, there) = (shared(&laptop), shared(&desk));
     let start = |home: &Home, directory: &Path| {
         let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
@@ -348,7 +307,7 @@ fn live_has_what_trusted_machines_run_and_says_how_old_that_is() {
 #[test]
 fn attach_shows_another_machines_spawn_and_passes_on_what_is_typed() {
     let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     desk.start("one", &["--permission", "--hold-ms", "300"]);
     let asking = desk.wait_until("p1", |it| !it.permissions.is_empty());
     let mut attach = laptop.command(&["attach", "desk/p1"]);
@@ -378,7 +337,7 @@ fn attach_shows_another_machines_spawn_and_passes_on_what_is_typed() {
 #[test]
 fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() {
     let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     desk.start_long();
     // It is p1 at home, as is the one it writes to.
     let meridian = |args: &[&str]| json!(args).to_string();
@@ -452,7 +411,7 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
 #[test]
 fn what_others_may_do_is_as_the_owner_has_it_now() {
     let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     desk.start_long();
     let show = ["spawn", "show", "desk/p1"];
     let changes = [
@@ -487,7 +446,7 @@ fn what_others_may_do_is_as_the_owner_has_it_now() {
     assert!(message.contains("hub.remote_sandbox_ceiling"), "{message}");
     laptop.run(&["spawn", "show", "desk/p2"]);
     // Ending one gives nobody anything.
-    let ended = laptop.json_whatever(&["spawn", "cancel", "desk/p2"]);
+    let ended = laptop.json(&["spawn", "cancel", "desk/p2"]);
     assert_eq!(ended["status"], "cancelled");
 }
 
@@ -518,7 +477,7 @@ fn a_sandbox_never_asks_as_an_owner() {
 #[test]
 fn whoever_loses_its_trust_gets_no_answer_any_more() {
     let hub = Hub::start();
-    let [laptop, desk] = two(&hub);
+    let [laptop, desk] = trusting(&hub);
     desk.start_long();
     let mut waiting = laptop.command(&["spawn", "wait", "desk/p1", "--json"]);
     let waiting = waiting.stdout(Stdio::piped()).stderr(Stdio::piped());

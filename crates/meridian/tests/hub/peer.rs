@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::join;
 use tokio::task::spawn_local;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 const MIB: usize = 1 << 20;
 
@@ -174,27 +174,18 @@ fn nobody_is_reached_who_isnt_there_or_isnt_who_was_meant() {
 impl Here {
     /// It and a real daemon, which trusts it.
     async fn with_daemon(hub: &Hub, home: &Home) -> (Self, Trusted) {
-        let ask = |args: &[&str]| hub_command(home, args);
-        let token = hub.token(&[]).text();
-        let status = ask(&["join", &hub.url(), "--token", &token, "--no-service"]);
-        let text = |key: &str| status[key].as_str().unwrap();
+        home.join(hub);
         let daemon = Trusted {
-            machine_id: text("machine_id").to_owned(),
-            fingerprint: Fingerprint::parse(text("fingerprint")).unwrap(),
+            machine_id: home.id(),
+            fingerprint: Fingerprint::parse(&home.fingerprint()).unwrap(),
         };
         let here = Self::new(hub, "here").await;
         let own = here.mine.trusted();
-        while !ask(&["list"]).to_string().contains(&own.machine_id) {
-            sleep(Duration::from_millis(20)).await;
-        }
-        let trust = ["trust", &own.machine_id, "--fingerprint"];
-        ask(&[&trust[..], &[&own.fingerprint.to_string()]].concat());
+        home.sees(&own.machine_id, |_| true);
+        let fingerprint = own.fingerprint.to_string();
+        home.hub(&["trust", &own.machine_id, "--fingerprint", &fingerprint]);
         (here, daemon)
     }
-}
-
-fn hub_command(home: &Home, args: &[&str]) -> Value {
-    serde_json::from_str(&home.run(&[&["hub"], args, &["--json"]].concat())).unwrap()
 }
 
 /// A real daemon, which holds the connection open until the request comes.
@@ -207,7 +198,7 @@ fn a_connection_ends_the_moment_that_its_machine_isnt_trusted_any_more() {
         let own = here.mine.trusted();
         let mut peer = here.call_trusted(&daemon).await.unwrap();
         let begun = Instant::now();
-        hub_command(&home, &["trust", "--remove", &own.machine_id]);
+        home.hub(&["trust", "--remove", &own.machine_id]);
         is_cut(&mut peer).await;
         // By itself it ends after ten seconds.
         assert!(begun.elapsed() < Duration::from_secs(5), "{begun:?}");

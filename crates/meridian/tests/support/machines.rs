@@ -2,7 +2,7 @@
 
 #![allow(dead_code, reason = "not every test needs all of it")]
 
-use super::home::{Home, LIMIT};
+use super::home::{Home, LIMIT, text};
 use super::serving::Hub;
 use meridian::hub::keys::Token;
 use meridian::limits::Origin;
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
+use std::process::Output;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -34,7 +35,48 @@ pub fn call_it(home: &Home, name: &str) {
     std::fs::write(&path, machine.to_string()).unwrap();
 }
 
+/// Two that trust each other.
+pub fn trusting(hub: &Hub) -> [Home; 2] {
+    let both = ["laptop", "desk"].map(machine);
+    both.iter().for_each(|it| drop(it.join(hub)));
+    let [laptop, desk] = &both;
+    laptop.trust(desk);
+    desk.trust(laptop);
+    both
+}
+
+pub fn until(what: &str, mut check: impl FnMut() -> bool) {
+    let begun = Instant::now();
+    while !check() {
+        assert!(begun.elapsed() < LIMIT, "{what} never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The code and the message of a refusal.
+pub fn error_of(output: &Output) -> (String, String) {
+    let answer = json_of(output);
+    let word = |name: &str| {
+        let word = answer["error"][name].as_str();
+        word.unwrap_or_else(|| panic!("{answer}")).to_owned()
+    };
+    (word("code"), word("message"))
+}
+
+fn json_of(output: &Output) -> Value {
+    serde_json::from_str(&text(&output.stdout)).unwrap_or_else(|_| panic!("{output:?}"))
+}
+
 impl Home {
+    /// Whatever its exit code says of how that went.
+    pub fn json(&self, args: &[&str]) -> Value {
+        json_of(&self.output(&[args, &["--json"]].concat()))
+    }
+
+    pub fn error(&self, args: &[&str]) -> (String, String) {
+        error_of(&self.output(&[args, &["--json"]].concat()))
+    }
+
     pub fn hub(&self, args: &[&str]) -> Value {
         let args = [&["hub"], args, &["--json"]].concat();
         serde_json::from_str(&self.run(&args)).unwrap()

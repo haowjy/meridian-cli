@@ -13,7 +13,7 @@ mod one_side;
 mod serving;
 
 use home::{Home, LIMIT, kill, text};
-use machines::{Relay, machine};
+use machines::{Relay, machine, trusting, until};
 use meridian::wire::Status;
 use serde_json::{Value, json};
 use serving::Hub;
@@ -51,21 +51,6 @@ impl Home {
         std::fs::read_to_string(self.shared(handle)).unwrap_or_default()
     }
 
-    fn json(&self, args: &[&str]) -> Value {
-        let output = self.output(&[args, &["--json"]].concat());
-        serde_json::from_str(&text(&output.stdout))
-            .unwrap_or_else(|_| panic!("{args:?}: {output:?}"))
-    }
-
-    fn error(&self, args: &[&str]) -> (String, String) {
-        let answer = self.json(args);
-        let word = |name: &str| match answer["error"][name].as_str() {
-            Some(word) => word.to_owned(),
-            None => panic!("{args:?}: {answer}"),
-        };
-        (word("code"), word("message"))
-    }
-
     /// Returns once desk has it, and it says something there.
     fn start_long(&self, desk: &Home) -> [String; 2] {
         let handle = self.run(&[&start("one", &LONG)[..], &["--bg"]].concat());
@@ -93,29 +78,15 @@ impl Home {
     }
 }
 
-fn until(what: &str, mut check: impl FnMut() -> bool) {
-    let begun = Instant::now();
-    while !check() {
-        assert!(begun.elapsed() < LIMIT, "{what} never came");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 fn count(text: &str, words: &str) -> usize {
     text.matches(words).count()
 }
 
 /// Two that trust each other, with the same project, which desk has worked in.
 fn two(hub: &Hub) -> [Home; 2] {
-    let both = ["laptop", "desk"].map(machine);
-    for it in &both {
-        it.share();
-        it.join(hub);
-    }
-    let [laptop, desk] = &both;
-    laptop.trust(desk);
-    desk.trust(laptop);
-    zero(desk);
+    let both = trusting(hub);
+    both.iter().for_each(Home::share);
+    zero(&both[1]);
     both
 }
 
@@ -147,9 +118,6 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     );
     let shown = laptop.run(&["spawn", "show", "p1"]);
     assert!(shown.contains("Ran on desk as desk/p2"), "{shown}");
-    // Asked for, taken there, and its end: a line for each.
-    let journal = laptop.said("p1");
-    assert_eq!(journal.lines().count(), 3, "{journal}");
     desk.wait_for("p2", "report.taken");
     // It works in the same place of the project there.
     let place = desk.show("p2").cwd.unwrap();

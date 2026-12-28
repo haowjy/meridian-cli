@@ -5,6 +5,8 @@ mod by_hand;
 #[allow(dead_code, reason = "one test needs a home")]
 #[path = "support/home.rs"]
 mod home;
+#[path = "support/machines.rs"]
+mod machines;
 #[path = "hub/peer.rs"]
 mod peer;
 #[path = "support/hub.rs"]
