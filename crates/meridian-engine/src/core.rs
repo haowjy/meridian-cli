@@ -1,9 +1,9 @@
 //! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
 //! one CLI.
 
-use crate::adapter::{AdapterStep, StdioAdapter};
+use crate::contract::{AdapterStep, CliAdapter, Readiness, withdrawn};
 use crate::events::HarnessEvent;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
@@ -16,6 +16,7 @@ pub enum ProcessState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageState {
+    /// It isn't written, so it can be withdrawn.
     Waiting,
     /// Given to the CLI, and no execution carries it yet. At most one message is.
     Sending,
@@ -71,11 +72,15 @@ impl ExecutionText {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Execution {
     pub message_ids: Vec<String>,
-    /// The CLI started it itself, though a message may have joined it since.
+    /// The CLI started it itself, or a person did where the conversation is shared. A message may have joined it
+    /// since.
     pub began_alone: bool,
     pub said: ExecutionText,
+    /// It is to be interrupted, or was.
     pub interrupting: bool,
     pub interrupt_id: Option<String>,
+    /// The CLI was told of the interrupt, and nothing was missed since.
+    interrupt_sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,6 +110,10 @@ pub enum Input {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// This message would be sent, if the adapter were ready.
+    Prepare {
+        id: String,
+    },
     Send {
         id: String,
         text: String,
@@ -134,8 +143,12 @@ pub struct EngineCore {
     pub background_running: bool,
     /// The open ones.
     pub permissions: BTreeSet<String>,
+    /// By the ID of an open one, whether it is allowed and what is said to it. They wait until the adapter is level.
+    answers: BTreeMap<String, (bool, Option<String>)>,
     pub cache_lifetime_secs: Option<u64>,
     can_join_mid_execution: bool,
+    /// A person works in this conversation too. Set by `Engine`, and unknown to the Quint model so far.
+    pub is_shared: bool,
 }
 
 impl EngineCore {
@@ -146,8 +159,10 @@ impl EngineCore {
             execution: None,
             background_running: false,
             permissions: BTreeSet::new(),
+            answers: BTreeMap::new(),
             cache_lifetime_secs,
             can_join_mid_execution,
+            is_shared: false,
         }
     }
 
@@ -163,7 +178,8 @@ impl EngineCore {
             && !self.messages.iter().any(|it| pending.contains(&it.state))
     }
 
-    pub fn step(&mut self, input: Input) -> CoreStep {
+    /// `adapter` is how it stands with this input behind it.
+    pub fn step(&mut self, input: Input, adapter: &Readiness) -> CoreStep {
         let mut out = CoreStep::default();
         match input {
             Input::Opened => self.process = ProcessState::Open,
@@ -183,7 +199,7 @@ impl EngineCore {
                 target_message_id,
             } => self.interrupt(interrupt_id, target_message_id, &mut out),
             Input::Answer { id, allow, message } if self.permissions.contains(&id) => {
-                out.actions.push(Action::Answer { id, allow, message });
+                self.answers.entry(id).or_insert((allow, message));
             }
             Input::Answer { .. } => {}
             Input::Close => {
@@ -192,19 +208,43 @@ impl EngineCore {
             }
             Input::Events(events) => {
                 for event in events {
-                    self.take(event, &mut out);
+                    self.take(event, adapter, &mut out);
                 }
             }
         }
-        self.send_next(&mut out);
+        self.address_what_runs(adapter, &mut out);
+        self.send_next(adapter, &mut out);
         out
+    }
+
+    /// Interrupt the execution, and answer its requests. While the adapter is behind, the execution may be over and
+    /// another run in its place, so both wait, and what they were meant for may be gone by then. An interrupt sent before
+    /// may have been lost, so the adapter is asked for it again.
+    fn address_what_runs(&mut self, adapter: &Readiness, out: &mut CoreStep) {
+        self.answers.retain(|id, _| self.permissions.contains(id));
+        let is_behind = *adapter == Readiness::Behind;
+        if !is_behind {
+            let answers = std::mem::take(&mut self.answers).into_iter();
+            out.actions
+                .extend(answers.map(|(id, (allow, message))| Action::Answer {
+                    id,
+                    allow,
+                    message,
+                }));
+        }
+        if let Some(execution) = self.execution.as_mut().filter(|it| it.interrupting)
+            && !std::mem::replace(&mut execution.interrupt_sent, !is_behind)
+            && !is_behind
+        {
+            out.actions.push(Action::Interrupt);
+        }
     }
 
     fn interrupt(&mut self, interrupt_id: String, target: Option<String>, out: &mut CoreStep) {
         let Some(id) = target else {
             // Whoever asked may not have known yet of a message that joined it.
             if self.execution.as_ref().is_some_and(|it| it.began_alone) {
-                self.interrupt_execution(interrupt_id, out);
+                self.interrupt_execution(interrupt_id);
             }
             return;
         };
@@ -216,26 +256,33 @@ impl EngineCore {
             MessageState::Sending => {
                 message.interrupted_by.get_or_insert(interrupt_id);
             }
-            MessageState::Started => self.interrupt_execution(interrupt_id, out),
+            MessageState::Started => self.interrupt_execution(interrupt_id),
             _ => {}
         }
     }
 
-    fn interrupt_execution(&mut self, interrupt_id: String, out: &mut CoreStep) {
-        if let Some(execution) = self
-            .execution
-            .as_mut()
-            .filter(|execution| !execution.interrupting)
-        {
+    /// What runs is the person's, even once a message of ours joined it: an interrupt would stop their work and
+    /// drop what they typed since, and they answer its requests in their TUI.
+    fn is_the_persons(&self) -> bool {
+        self.is_shared && self.execution.as_ref().is_none_or(|it| it.began_alone)
+    }
+
+    /// Only intends it. More of the same moment may follow, and the execution be over by then.
+    fn interrupt_execution(&mut self, interrupt_id: String) {
+        if self.is_the_persons() {
+            return;
+        }
+        if let Some(execution) = self.execution.as_mut().filter(|it| !it.interrupting) {
             execution.interrupting = true;
             execution.interrupt_id = Some(interrupt_id);
-            out.actions.push(Action::Interrupt);
         }
     }
 
     /// Take in an adapter's event, with what follows from it.
-    fn take(&mut self, mut event: HarnessEvent, out: &mut CoreStep) {
+    fn take(&mut self, mut event: HarnessEvent, adapter: &Readiness, out: &mut CoreStep) {
         match &mut event {
+            HarnessEvent::PermissionOpened { .. } if self.is_the_persons() => return,
+            HarnessEvent::PermissionClosed { id, .. } if !self.permissions.contains(id) => return,
             HarnessEvent::ExecutionCancelled { interrupt_id, text } => {
                 if let Some(execution) = &mut self.execution {
                     *interrupt_id = execution.interrupt_id.take();
@@ -250,7 +297,7 @@ impl EngineCore {
                     *text = std::mem::take(&mut execution.said.text);
                 }
             }
-            HarnessEvent::HarnessExited { .. } => self.settle_all(out),
+            HarnessEvent::HarnessExited { .. } => self.settle_all(adapter, out),
             _ => {}
         }
         self.emit(event.clone(), out);
@@ -261,7 +308,7 @@ impl EngineCore {
                     .iter()
                     .find_map(|id| self.message(id)?.interrupted_by.clone());
                 if let Some(interrupt_id) = interrupted {
-                    self.interrupt_execution(interrupt_id, out);
+                    self.interrupt_execution(interrupt_id);
                 }
             }
             HarnessEvent::MessageRefused { id }
@@ -276,23 +323,25 @@ impl EngineCore {
     }
 
     /// The CLI is gone, so nothing may stay open.
-    fn settle_all(&mut self, out: &mut CoreStep) {
+    fn settle_all(&mut self, adapter: &Readiness, out: &mut CoreStep) {
         self.process = ProcessState::None;
         for id in self.permissions.clone() {
-            let decision = "withdrawn".into();
-            self.emit(HarnessEvent::PermissionClosed { id, decision }, out);
+            self.emit(withdrawn(&id), out);
         }
         let unsettled: Vec<_> = self
             .messages
             .iter()
-            .filter_map(|message| match message.state {
-                MessageState::Sending => Some(HarnessEvent::MessageUnknown {
-                    id: message.id.clone(),
-                }),
-                MessageState::Waiting => Some(HarnessEvent::MessageWithdrawn {
-                    id: message.id.clone(),
-                }),
-                _ => None,
+            .filter_map(|message| {
+                let id = message.id.clone();
+                match (message.state, adapter) {
+                    (MessageState::Sending, _) => Some(HarnessEvent::MessageUnknown { id }),
+                    (MessageState::Waiting, Readiness::Never(reason)) => {
+                        let reason = reason.clone();
+                        Some(HarnessEvent::MessageFailed { id, reason })
+                    }
+                    (MessageState::Waiting, _) => Some(HarnessEvent::MessageWithdrawn { id }),
+                    _ => None,
+                }
             })
             .collect();
         for event in unsettled {
@@ -304,7 +353,7 @@ impl EngineCore {
                 detail: None,
                 text: String::new(),
             };
-            self.take(exited, out);
+            self.take(exited, adapter, out);
         }
     }
 
@@ -382,7 +431,7 @@ impl EngineCore {
     }
 
     /// The CLI holds at most one message no execution carries, so the rest can still be withdrawn.
-    fn send_next(&mut self, out: &mut CoreStep) {
+    fn send_next(&mut self, adapter: &Readiness, out: &mut CoreStep) {
         let interrupting = self
             .execution
             .as_ref()
@@ -397,6 +446,17 @@ impl EngineCore {
                 && (!join_active || (self.can_join_mid_execution && it.may_join && !it.turned_away))
         });
         if let Some((id, text)) = next.map(|it| (it.id.clone(), it.text.clone())) {
+            match adapter {
+                Readiness::Ready => {}
+                Readiness::NotYet | Readiness::Behind => {
+                    return out.actions.push(Action::Prepare { id });
+                }
+                Readiness::Never(reason) => {
+                    let reason = reason.clone();
+                    self.emit(HarnessEvent::MessageFailed { id, reason }, out);
+                    return self.send_next(adapter, out);
+                }
+            }
             self.emit(HarnessEvent::MessageSending { id: id.clone() }, out);
             out.actions.push(Action::Send {
                 id,
@@ -419,26 +479,32 @@ pub struct EngineStep {
 /// The core and one CLI's adapter, each fed what the other decides.
 pub struct Engine {
     pub core: EngineCore,
-    adapter: Box<dyn StdioAdapter>,
+    adapter: Box<dyn CliAdapter>,
 }
 
 impl Engine {
-    pub fn new(adapter: Box<dyn StdioAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
+    pub fn new(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
         let can_join = adapter.capabilities().can_join_mid_execution;
-        Self {
-            core: EngineCore::new(can_join, cache_lifetime_secs),
-            adapter,
-        }
+        let mut core = EngineCore::new(can_join, cache_lifetime_secs);
+        core.is_shared = adapter.is_shared();
+        Self { core, adapter }
     }
 
     pub fn input(&mut self, input: Input) -> EngineStep {
         let mut out = EngineStep::default();
-        let mut inputs = VecDeque::from([input]);
+        self.decide([input].into(), &mut out);
+        out
+    }
+
+    fn decide(&mut self, mut inputs: VecDeque<Input>, out: &mut EngineStep) {
         while let Some(input) = inputs.pop_front() {
-            let decided = self.core.step(input);
-            out.events.extend(decided.events);
+            let decided = self.core.step(input, &self.adapter.readiness());
+            let events = decided.events.into_iter();
+            out.events.extend(events.map(HarnessEvent::scrubbed));
+            let mut follows = VecDeque::new();
             for action in decided.actions {
                 let done = match action {
+                    Action::Prepare { id } => self.adapter.on_message_waiting(&id),
                     Action::Send {
                         id,
                         text,
@@ -454,10 +520,13 @@ impl Engine {
                         continue;
                     }
                 };
-                inputs.extend(out.absorb(done));
+                // Each step of the adapter's is a moment of its own, and a silent one tells the core nothing.
+                let silent = Input::Events(Vec::new());
+                follows.extend(out.absorb(done).filter(|it| *it != silent));
             }
+            follows.append(&mut inputs);
+            inputs = follows;
         }
-        out
     }
 
     pub fn stdout_line(&mut self, line: &str) -> EngineStep {
@@ -488,23 +557,25 @@ impl Engine {
         self.adapted(step)
     }
 
+    /// The core looks again even when nothing happened that it could tell of: the adapter may be ready now.
     fn adapted(&mut self, step: AdapterStep) -> EngineStep {
         let mut out = EngineStep::default();
-        if let Some(input) = out.absorb(step) {
-            let next = self.input(input);
-            out.events = next.events;
-            out.lines_to_write.extend(next.lines_to_write);
-            out.request_signal_interrupt |= next.request_signal_interrupt;
-            out.close_stdin = next.close_stdin;
-        }
+        let inputs = out.absorb(step).collect();
+        self.decide(inputs, &mut out);
         out
     }
 }
 
 impl EngineStep {
-    fn absorb(&mut self, step: AdapterStep) -> Option<Input> {
+    /// What is left of it for the core. A refused answer is followed by a denial, as if the host had given it.
+    fn absorb(&mut self, step: AdapterStep) -> impl Iterator<Item = Input> {
         self.lines_to_write.extend(step.lines_to_write);
         self.request_signal_interrupt |= step.request_signal_interrupt;
-        (!step.events.is_empty()).then_some(Input::Events(step.events))
+        let denials = step.refused_answers.into_iter().map(|id| Input::Answer {
+            id,
+            allow: false,
+            message: None,
+        });
+        std::iter::once(Input::Events(step.events)).chain(denials)
     }
 }

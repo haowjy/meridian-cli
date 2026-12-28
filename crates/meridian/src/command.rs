@@ -16,10 +16,11 @@ use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
 pub const USAGE: &str = "\
-  meridian-next spawn --agent <name> | --harness <claude|codex|fake> --prompt <text> [options]
+  meridian-next spawn --agent <name> | --harness <name> --prompt <text> [options]
       Run an agent and print its report.
       --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
                                    harness. --harness and --model overrule the last two
+      --harness <name>             claude, codex, agy, pi or opencode
       --prompt-file <path>         read the prompt from a file, or from stdin with -
       --system-prompt-file <path>  give the agent these instructions
       --model <name>               which of the harness's models
@@ -384,7 +385,10 @@ impl Command {
 pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
     let harness = args.value("--harness")?.map(|name| {
         let known = HarnessKind::ALL.into_iter().find(|it| it.name() == name);
-        known.ok_or_else(|| format!("--harness is claude, codex or fake, not {name}"))
+        known.ok_or_else(|| {
+            let names = HarnessKind::ALL.map(|it| it.name()).join(", ");
+            format!("--harness is one of {names}, not {name}")
+        })
     });
     harness.transpose()
 }

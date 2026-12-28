@@ -1,0 +1,41 @@
+> {"id":"m1","type":"prompt","message":"hello"}
+< {"id":"m1","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"system","content":"","timestamp":1798408605419}}
+< {"type":"message_end","message":{"role":"system","content":"","timestamp":1798408605419}}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"hello"}],"timestamp":1798408605418}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hello"}],"timestamp":1798408605418}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408605433,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":24,"thinkingLevel":"off"}}
+< {"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408605433,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":24,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":true}
+< {"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}"}
+< {"type":"entry_appended","entry":{"type":"context_edit","id":"39deed11","parentId":"b176b824","timestamp":"2026-12-27T21:56:45.460Z","targetId":"b176b824","replacement":null}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408607463,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":4,"thinkingLevel":"off"}}
+< {"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408607463,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":4,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":true}
+< {"type":"auto_retry_start","attempt":2,"maxAttempts":3,"delayMs":4000,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}"}
+< {"type":"entry_appended","entry":{"type":"context_edit","id":"3f4f3568","parentId":"9127876f","timestamp":"2026-12-27T21:56:47.468Z","targetId":"9127876f","replacement":null}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408611469,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":5,"thinkingLevel":"off"}}
+< {"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408611469,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":5,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":true}
+< {"type":"auto_retry_start","attempt":3,"maxAttempts":3,"delayMs":8000,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}"}
+< {"type":"entry_appended","entry":{"type":"context_edit","id":"197bda7b","parentId":"a8c29928","timestamp":"2026-12-27T21:56:51.475Z","targetId":"a8c29928","replacement":null}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408619484,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":3,"thinkingLevel":"off"}}
+< {"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"fake","model":"f-429","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","timestamp":1798408619484,"errorMessage":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}","durationMs":3,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"auto_retry_end","success":false,"attempt":3,"finalError":"429: {\"message\":\"Rate limit reached, please retry later\",\"type\":\"rate_limit_exceeded\",\"code\":\"rate_limit_exceeded\"}"}
+< {"type":"agent_settled","aborted":false}
+> {"id":"s","type":"get_state"}
+< {"id":"s","type":"response","command":"get_state","success":true,"data":{"model":{"id":"f-429","provider":"fake"},"thinkingLevel":"off","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"01a2b981-8e8d-73f1-9216-3a879a987a99","autoCompactionEnabled":true,"messageCount":3,"pendingMessageCount":0}}
+!exit 0

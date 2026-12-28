@@ -23,7 +23,7 @@ pub use platform::ignore_interrupts;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// An exclusive lock on a file, held as long as this program lives. No child ever holds it.
@@ -77,67 +77,4 @@ pub fn detach_daemon(
     let image = std::path::absolute(image)?;
     let log = stderr_log.map(std::path::absolute).transpose()?;
     platform::detach(&image, args, env, log.as_deref())
-}
-
-/// Strip Windows' `\\?\` verbatim prefix from a path when the result fits in `MAX_PATH`.
-///
-/// `cmd.exe` rejects verbatim paths as its working directory and falls back to `C:\Windows`.
-/// Long paths (`>= MAX_PATH` UTF-16 code units) and non-verbatim paths are returned unchanged.
-pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        path.to_str()
-            .and_then(strip_verbatim_str)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| path.to_path_buf())
-    }
-    #[cfg(not(windows))]
-    {
-        path.to_path_buf()
-    }
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn strip_verbatim_str(s: &str) -> Option<String> {
-    const MAX_PATH: usize = 260;
-    let rest = s.strip_prefix(r"\\?\")?;
-    let stripped = if let Some(unc) = rest.strip_prefix(r"UNC\") {
-        format!(r"\\{unc}")
-    } else {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-        {
-            rest.to_owned()
-        } else {
-            return None;
-        }
-    };
-    (stripped.encode_utf16().count() < MAX_PATH).then_some(stripped)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::strip_verbatim_str;
-
-    #[test]
-    fn strip_verbatim_str_handles_drive_unc_plain_and_long() {
-        assert_eq!(
-            strip_verbatim_str(r"\\?\C:\foo\bar").as_deref(),
-            Some(r"C:\foo\bar")
-        );
-        assert_eq!(
-            strip_verbatim_str(r"\\?\UNC\srv\share\foo").as_deref(),
-            Some(r"\\srv\share\foo")
-        );
-        assert_eq!(strip_verbatim_str(r"C:\foo\bar"), None);
-        assert_eq!(strip_verbatim_str(r"\\srv\share\foo"), None);
-        assert_eq!(strip_verbatim_str("/tmp/foo"), None);
-        assert_eq!(strip_verbatim_str(r"\\?\GLOBALROOT\Device\Harddisk0"), None);
-
-        let long = format!(r"\\?\C:\{}", "a".repeat(260));
-        assert_eq!(strip_verbatim_str(&long), None);
-    }
 }

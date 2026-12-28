@@ -1,7 +1,7 @@
 //! The server behind a person's TUI, and what goes between the two. Everything passes unchanged; what it
 //! tells of the TUI's conversations is in the log before the TUI hears of it.
 
-use super::{Complaint, Event, Log, connect, environment, read_lines};
+use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::transport::{error, hash};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch};
 use futures_util::{SinkExt, StreamExt};
@@ -191,9 +191,7 @@ impl Server {
         self.listen_by = Some(Instant::now() + LISTEN_LIMIT);
         let stderr = stdio.stderr.expect("it is piped");
         let sender = self.sender.clone();
-        thread::spawn(move || {
-            read_lines(stderr, &sender, Event::Complaint, Event::ComplaintsEnded);
-        });
+        thread::spawn(move || read_complaints(stderr, &sender));
         Ok(())
     }
 

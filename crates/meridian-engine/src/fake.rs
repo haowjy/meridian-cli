@@ -1,0 +1,110 @@
+//! The fake CLI that tests drive: it takes [`FakeLine`]s and prints the engine's own events.
+
+use crate::contract::{
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    SessionMode,
+};
+use crate::events::HarnessEvent;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub(crate) struct Fake;
+
+impl Harness for Fake {
+    fn name(&self) -> &'static str {
+        "fake"
+    }
+
+    fn session_variable(&self) -> Option<&'static str> {
+        None
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            can_fork: false,
+            can_join_mid_execution: true,
+            supports_permissions: true,
+            reports_background: true,
+            takes_skills: false,
+            takes_extensions: false,
+            needs_program: false,
+            needs_whole_session_id: false,
+            late_results_follow_the_screen: false,
+            tui_has_server: false,
+            closing_check: false,
+            default_cache_lifetime_secs: None,
+            min_version: "0",
+        }
+    }
+
+    fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+        let args = match &request.mode {
+            SessionMode::Resume(id) => vec!["--resume".into(), id.into()],
+            // A fork is refused below.
+            SessionMode::Fresh | SessionMode::Fork(_) => Vec::new(),
+        };
+        LaunchPlan::new(self, request, "fake_agent", args, Some("FAKE_HOME"))
+    }
+
+    fn adapter(&self, _: &LaunchRequest) -> Box<dyn CliAdapter> {
+        Box::new(FakeAdapter)
+    }
+}
+
+/// What the fake CLI is told.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FakeLine {
+    Message {
+        id: String,
+        text: String,
+        join: bool,
+    },
+    Answer {
+        id: String,
+        allow: bool,
+    },
+    Interrupt,
+}
+
+struct FakeAdapter;
+
+fn tell_fake(line: &FakeLine) -> AdapterStep {
+    AdapterStep {
+        lines_to_write: vec![json!(line).to_string()],
+        ..Default::default()
+    }
+}
+
+impl CliAdapter for FakeAdapter {
+    fn capabilities(&self) -> HarnessCapabilities {
+        Fake.capabilities()
+    }
+
+    fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
+        let event = serde_json::from_str(line)
+            .unwrap_or_else(|_| HarnessEvent::unknown("unreadable", &json!(line)));
+        AdapterStep {
+            events: vec![event],
+            ..Default::default()
+        }
+    }
+
+    fn on_send_message(&mut self, id: &str, text: &str, join: bool) -> AdapterStep {
+        let (id, text) = (id.to_owned(), text.to_owned());
+        tell_fake(&FakeLine::Message { id, text, join })
+    }
+
+    fn on_answer_permission(&mut self, id: &str, allow: bool, _: Option<&str>) -> AdapterStep {
+        let id = id.to_owned();
+        tell_fake(&FakeLine::Answer { id, allow })
+    }
+
+    fn on_interrupt(&mut self) -> AdapterStep {
+        tell_fake(&FakeLine::Interrupt)
+    }
+
+    fn on_tick(&mut self, _: u64) -> AdapterStep {
+        AdapterStep::default()
+    }
+}

@@ -761,7 +761,7 @@ fn gate_native_tui_survives_launcher_death_and_cleanup_waits_without_killing() {
             attempt_id: scene.id("a1b"),
             record_path: scene.record("a1b"),
             program: FAKE_CLI.into(),
-            args: vec!["ignore-stdin".into()],
+            args: scene.cli_args(&["ignore-stdin"]),
             cwd: None,
             env: scene.cli_env(),
             mode: LaunchMode::NativeTui,

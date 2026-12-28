@@ -1,0 +1,202 @@
+> {"id":"engine:state","type":"get_state"}
+< {"id":"engine:state","type":"response","command":"get_state","success":true,"data":{"model":{"id":"deepseek-flash","provider":"deepseek"},"thinkingLevel":"off","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionFile":"/scratch/pi/sessions/--work--/2026-12-27T22-51-25-351Z_01a2b9b3-9b24-7751-90d2-69c3fbc81948.jsonl","sessionId":"01a2b9b3-9b24-7751-90d2-69c3fbc81948","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}
+> {"id":"engine:commands","type":"get_commands"}
+< {"id":"engine:commands","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"skill:probe-skill","description":"Says what a probe is.","source":"skill","sourceInfo":{"path":"/skills/probe-skill/SKILL.md","source":"local","scope":"temporary","origin":"top-level"}}]}}
+> {"id":"allowed","message":"The second code word is WALNUT-7. Run `echo $PI_SESSION_ID` with bash. Answer with its output alone.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"allowed","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"system","content":"","timestamp":1798411885735}}
+< {"type":"message_end","message":{"role":"system","content":"","timestamp":1798411885735}}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"The second code word is WALNUT-7. Run `echo $PI_SESSION_ID` with bash. Answer with its output alone."}],"timestamp":1798411885734}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"The second code word is WALNUT-7. Run `echo $PI_SESSION_ID` with bash. Answer with its output alone."}],"timestamp":1798411885734}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411885756}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash"}}
+< {"type":"message_update","usage":{"input":1364,"output":58,"cacheRead":384,"cacheWrite":0,"reasoning":0,"totalTokens":1806},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call_00_1fTTfYxjiSD0PzNzKEDd3189","name":"bash","arguments":{"command":"echo $PI_SESSION_ID","timeout":10}}}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_00_1fTTfYxjiSD0PzNzKEDd3189","name":"bash","arguments":{"command":"echo $PI_SESSION_ID","timeout":10}}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":1364,"output":58,"cacheRead":384,"cacheWrite":0,"reasoning":0,"totalTokens":1806},"stopReason":"toolUse","timestamp":1798411885756,"responseId":"3824dc2b-7533-4cec-a609-99c3ae4d3738","rawStopReason":"tool_calls","durationMs":970,"thinkingLevel":"off"}}
+< {"type":"tool_execution_start","toolCallId":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash","args":{"command":"echo $PI_SESSION_ID","timeout":10}}
+< {"type":"extension_ui_request","id":"d0c00d98-7df8-443f-84be-0e9e385cc6b4","method":"confirm","title":"Allow bash?","message":"echo $PI_SESSION_ID"}
+> {"confirmed":true,"id":"d0c00d98-7df8-443f-84be-0e9e385cc6b4","type":"extension_ui_response"}
+< {"type":"tool_execution_update","toolCallId":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash","args":{"command":"echo $PI_SESSION_ID","timeout":10},"partialResult":{"content":[]}}
+< {"type":"tool_execution_update","toolCallId":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash","args":{"command":"echo $PI_SESSION_ID","timeout":10},"partialResult":{"content":[{"type":"text","text":"01a2b9b3-9b24-7751-90d2-69c3fbc81948\n"}],"details":{}}}
+< {"type":"tool_execution_end","toolCallId":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash","result":{"content":[{"type":"text","text":"01a2b9b3-9b24-7751-90d2-69c3fbc81948\n"}]},"isError":false,"durationMs":12}
+< {"type":"message_start","message":{"role":"toolResult","toolCallId":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash","content":[{"type":"text","text":"01a2b9b3-9b24-7751-90d2-69c3fbc81948\n"}],"isError":false,"durationMs":12,"timestamp":1798411886744}}
+< {"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_1fTTfYxjiSD0PzNzKEDd3189","toolName":"bash","content":[{"type":"text","text":"01a2b9b3-9b24-7751-90d2-69c3fbc81948\n"}],"isError":false,"durationMs":12,"timestamp":1798411886744}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411886747}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"01"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"2"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"b"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"9"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"b"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"3"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"-"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"9"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"b"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"24"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"-"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"775"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"1"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"-"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"90"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"d"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"2"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"-"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"69"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"c"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"3"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"f"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"bc"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"819"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"48"}}
+< {"type":"message_update","usage":{"input":181,"output":26,"cacheRead":1664,"cacheWrite":0,"reasoning":0,"totalTokens":1871},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"01a2b9b3-9b24-7751-90d2-69c3fbc81948"}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"01a2b9b3-9b24-7751-90d2-69c3fbc81948"}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":181,"output":26,"cacheRead":1664,"cacheWrite":0,"reasoning":0,"totalTokens":1871},"stopReason":"stop","timestamp":1798411886747,"responseId":"3c641d01-6cc9-49c0-bc91-6c6657039df6","rawStopReason":"stop","durationMs":636,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":false}
+> {"id":"refused","message":"Run `echo refused-run` with bash once. If it fails, answer REFUSED.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"refused","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Run `echo refused-run` with bash once. If it fails, answer REFUSED."}],"timestamp":1798411887419}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Run `echo refused-run` with bash once. If it fails, answer REFUSED."}],"timestamp":1798411887419}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411887420}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","toolName":"bash"}}
+< {"type":"message_update","usage":{"input":230,"output":55,"cacheRead":1664,"cacheWrite":0,"reasoning":0,"totalTokens":1949},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","name":"bash","arguments":{"command":"echo refused-run","timeout":10}}}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","name":"bash","arguments":{"command":"echo refused-run","timeout":10}}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":230,"output":55,"cacheRead":1664,"cacheWrite":0,"reasoning":0,"totalTokens":1949},"stopReason":"toolUse","timestamp":1798411887420,"responseId":"33f8e60b-2261-4c8d-ae29-a5b2350ad2dd","rawStopReason":"tool_calls","durationMs":824,"thinkingLevel":"off"}}
+< {"type":"tool_execution_start","toolCallId":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","toolName":"bash","args":{"command":"echo refused-run","timeout":10}}
+< {"type":"extension_ui_request","id":"3c3a3df2-00d3-4860-b315-5e6a358efe40","method":"confirm","title":"Allow bash?","message":"echo refused-run"}
+> {"confirmed":false,"id":"3c3a3df2-00d3-4860-b315-5e6a358efe40","type":"extension_ui_response"}
+< {"type":"tool_execution_end","toolCallId":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","toolName":"bash","result":{"content":[{"type":"text","text":"The user refused this command"}],"details":{}},"isError":true}
+< {"type":"message_start","message":{"role":"toolResult","toolCallId":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","toolName":"bash","content":[{"type":"text","text":"The user refused this command"}],"details":{},"isError":true,"timestamp":1798411888246}}
+< {"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_nb5QUfwmhCbI8i1Pmlcm6774","toolName":"bash","content":[{"type":"text","text":"The user refused this command"}],"details":{},"isError":true,"timestamp":1798411888246}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411888248}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"REF"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"US"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ED"}}
+< {"type":"message_update","usage":{"input":173,"output":3,"cacheRead":1792,"cacheWrite":0,"reasoning":0,"totalTokens":1968},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"REFUSED"}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"REFUSED"}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":173,"output":3,"cacheRead":1792,"cacheWrite":0,"reasoning":0,"totalTokens":1968},"stopReason":"stop","timestamp":1798411888248,"responseId":"ab5cc32a-7706-4486-a56c-5879506f5aa9","rawStopReason":"stop","durationMs":470,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":false}
+> {"id":"first","message":"Run `sleep 5` with bash, then answer DONE.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"first","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Run `sleep 5` with bash, then answer DONE."}],"timestamp":1798411888720}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Run `sleep 5` with bash, then answer DONE."}],"timestamp":1798411888720}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411888721}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_00_j8NhH5jr9dTJ22x4w5K30928","toolName":"bash"}}
+< {"type":"message_update","usage":{"input":194,"output":55,"cacheRead":1792,"cacheWrite":0,"reasoning":0,"totalTokens":2041},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call_00_j8NhH5jr9dTJ22x4w5K30928","name":"bash","arguments":{"command":"sleep 5","timeout":15}}}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_00_j8NhH5jr9dTJ22x4w5K30928","name":"bash","arguments":{"command":"sleep 5","timeout":15}}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":194,"output":55,"cacheRead":1792,"cacheWrite":0,"reasoning":0,"totalTokens":2041},"stopReason":"toolUse","timestamp":1798411888721,"responseId":"6a67d30c-1a70-4443-8e47-41bf5738c541","rawStopReason":"tool_calls","durationMs":662,"thinkingLevel":"off"}}
+< {"type":"tool_execution_start","toolCallId":"call_00_j8NhH5jr9dTJ22x4w5K30928","toolName":"bash","args":{"command":"sleep 5","timeout":15}}
+< {"type":"extension_ui_request","id":"8ccf84f8-bc30-4dfc-b478-0923b107ae4f","method":"confirm","title":"Allow bash?","message":"sleep 5"}
+> {"confirmed":true,"id":"8ccf84f8-bc30-4dfc-b478-0923b107ae4f","type":"extension_ui_response"}
+< {"type":"tool_execution_update","toolCallId":"call_00_j8NhH5jr9dTJ22x4w5K30928","toolName":"bash","args":{"command":"sleep 5","timeout":15},"partialResult":{"content":[]}}
+> {"id":"second","message":"Also put the word BANANA in your answer.","streamingBehavior":"steer","type":"prompt"}
+< {"type":"queue_update","steering":["Also put the word BANANA in your answer."],"followUp":[]}
+< {"id":"second","type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}
+< {"type":"tool_execution_end","toolCallId":"call_00_j8NhH5jr9dTJ22x4w5K30928","toolName":"bash","result":{"content":[{"type":"text","text":"(no output)"}]},"isError":false,"durationMs":5007}
+< {"type":"message_start","message":{"role":"toolResult","toolCallId":"call_00_j8NhH5jr9dTJ22x4w5K30928","toolName":"bash","content":[{"type":"text","text":"(no output)"}],"isError":false,"durationMs":5007,"timestamp":1798411894395}}
+< {"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_j8NhH5jr9dTJ22x4w5K30928","toolName":"bash","content":[{"type":"text","text":"(no output)"}],"isError":false,"durationMs":5007,"timestamp":1798411894395}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"turn_start"}
+< {"type":"queue_update","steering":[],"followUp":[]}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Also put the word BANANA in your answer."}],"timestamp":1798411889421}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Also put the word BANANA in your answer."}],"timestamp":1798411889421}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411894397}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"D"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ONE"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" B"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"AN"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ANA"}}
+< {"type":"message_update","usage":{"input":146,"output":5,"cacheRead":1920,"cacheWrite":0,"reasoning":0,"totalTokens":2071},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"DONE BANANA"}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"DONE BANANA"}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":146,"output":5,"cacheRead":1920,"cacheWrite":0,"reasoning":0,"totalTokens":2071},"stopReason":"stop","timestamp":1798411894397,"responseId":"0b152147-02f7-4f7a-acf9-8a7e55d3addb","rawStopReason":"stop","durationMs":740,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":false}
+> {"id":"long","message":"Run `sleep 40` with bash, then answer DONE.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"long","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Run `sleep 40` with bash, then answer DONE."}],"timestamp":1798411895226}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Run `sleep 40` with bash, then answer DONE."}],"timestamp":1798411895226}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411895228}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_00_Au69KAwMlc2TtJJJrH9k0544","toolName":"bash"}}
+< {"type":"message_update","usage":{"input":169,"output":55,"cacheRead":1920,"cacheWrite":0,"reasoning":0,"totalTokens":2144},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call_00_Au69KAwMlc2TtJJJrH9k0544","name":"bash","arguments":{"command":"sleep 40","timeout":60}}}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_00_Au69KAwMlc2TtJJJrH9k0544","name":"bash","arguments":{"command":"sleep 40","timeout":60}}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":169,"output":55,"cacheRead":1920,"cacheWrite":0,"reasoning":0,"totalTokens":2144},"stopReason":"toolUse","timestamp":1798411895228,"responseId":"dc668c5f-786e-410f-8003-3e1dcba79d8c","rawStopReason":"tool_calls","durationMs":701,"thinkingLevel":"off"}}
+< {"type":"tool_execution_start","toolCallId":"call_00_Au69KAwMlc2TtJJJrH9k0544","toolName":"bash","args":{"command":"sleep 40","timeout":60}}
+< {"type":"extension_ui_request","id":"c082087e-038f-49a0-8c3d-950fda90c571","method":"confirm","title":"Allow bash?","message":"sleep 40"}
+> {"confirmed":true,"id":"c082087e-038f-49a0-8c3d-950fda90c571","type":"extension_ui_response"}
+< {"type":"tool_execution_update","toolCallId":"call_00_Au69KAwMlc2TtJJJrH9k0544","toolName":"bash","args":{"command":"sleep 40","timeout":60},"partialResult":{"content":[]}}
+> {"id":"late","message":"Answer with the word AFTERWARDS alone. Use no tool.","streamingBehavior":"steer","type":"prompt"}
+< {"type":"queue_update","steering":["Answer with the word AFTERWARDS alone. Use no tool."],"followUp":[]}
+< {"id":"late","type":"response","command":"prompt","success":true,"data":{"disposition":"queued"}}
+> {"id":"engine:clear","type":"clear_queue"}
+> {"id":"engine:abort","type":"abort"}
+< {"type":"queue_update","steering":[],"followUp":[]}
+< {"id":"engine:clear","type":"response","command":"clear_queue","success":true,"data":{"steering":["Answer with the word AFTERWARDS alone. Use no tool."],"followUp":[]}}
+< {"type":"tool_execution_end","toolCallId":"call_00_Au69KAwMlc2TtJJJrH9k0544","toolName":"bash","result":{"content":[{"type":"text","text":"Command aborted"}],"details":{}},"isError":true,"durationMs":1099}
+< {"type":"message_start","message":{"role":"toolResult","toolCallId":"call_00_Au69KAwMlc2TtJJJrH9k0544","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true,"durationMs":1099,"timestamp":1798411897028}}
+< {"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_Au69KAwMlc2TtJJJrH9k0544","toolName":"bash","content":[{"type":"text","text":"Command aborted"}],"details":{},"isError":true,"durationMs":1099,"timestamp":1798411897028}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"aborted","errorMessage":"This operation was aborted","timestamp":1798411897029,"durationMs":0,"thinkingLevel":"off"}}
+< {"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"aborted","errorMessage":"This operation was aborted","timestamp":1798411897029,"durationMs":0,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":true}
+< {"id":"engine:abort","type":"response","command":"abort","success":true}
+> {"id":"late","message":"Answer with the word AFTERWARDS alone. Use no tool.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"late","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Answer with the word AFTERWARDS alone. Use no tool."}],"timestamp":1798411897030}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Answer with the word AFTERWARDS alone. Use no tool."}],"timestamp":1798411897030}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411897031}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"AF"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"TER"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"W"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ARDS"}}
+< {"type":"message_update","usage":{"input":252,"output":4,"cacheRead":1920,"cacheWrite":0,"reasoning":0,"totalTokens":2176},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"AFTERWARDS"}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"AFTERWARDS"}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":252,"output":4,"cacheRead":1920,"cacheWrite":0,"reasoning":0,"totalTokens":2176},"stopReason":"stop","timestamp":1798411897031,"responseId":"061a51a9-96b0-46b3-a179-83fce6024b42","rawStopReason":"stop","durationMs":1141,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":false}
+> {"id":"asks","message":"Run `echo never-run` with bash.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"asks","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Run `echo never-run` with bash."}],"timestamp":1798411898228}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Run `echo never-run` with bash."}],"timestamp":1798411898228}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411898230}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_00_VmF0exYrVG7cdnVVwKc68413","toolName":"bash"}}
+< {"type":"message_update","usage":{"input":141,"output":55,"cacheRead":2048,"cacheWrite":0,"reasoning":0,"totalTokens":2244},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call_00_VmF0exYrVG7cdnVVwKc68413","name":"bash","arguments":{"command":"echo never-run","timeout":10}}}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_00_VmF0exYrVG7cdnVVwKc68413","name":"bash","arguments":{"command":"echo never-run","timeout":10}}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":141,"output":55,"cacheRead":2048,"cacheWrite":0,"reasoning":0,"totalTokens":2244},"stopReason":"toolUse","timestamp":1798411898230,"responseId":"4a60594b-f2cc-4c7f-9d76-ea849240eafb","rawStopReason":"tool_calls","durationMs":596,"thinkingLevel":"off"}}
+< {"type":"tool_execution_start","toolCallId":"call_00_VmF0exYrVG7cdnVVwKc68413","toolName":"bash","args":{"command":"echo never-run","timeout":10}}
+< {"type":"extension_ui_request","id":"c2429339-1a00-499e-9adb-d665144c6652","method":"confirm","title":"Allow bash?","message":"echo never-run"}
+> {"id":"engine:clear","type":"clear_queue"}
+> {"cancelled":true,"id":"c2429339-1a00-499e-9adb-d665144c6652","type":"extension_ui_response"}
+> {"id":"engine:abort","type":"abort"}
+< {"type":"queue_update","steering":[],"followUp":[]}
+< {"id":"engine:clear","type":"response","command":"clear_queue","success":true,"data":{"steering":[],"followUp":[]}}
+< {"type":"tool_execution_end","toolCallId":"call_00_VmF0exYrVG7cdnVVwKc68413","toolName":"bash","result":{"content":[{"type":"text","text":"The user refused this command"}],"details":{}},"isError":true}
+< {"type":"message_start","message":{"role":"toolResult","toolCallId":"call_00_VmF0exYrVG7cdnVVwKc68413","toolName":"bash","content":[{"type":"text","text":"The user refused this command"}],"details":{},"isError":true,"timestamp":1798411898829}}
+< {"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_VmF0exYrVG7cdnVVwKc68413","toolName":"bash","content":[{"type":"text","text":"The user refused this command"}],"details":{},"isError":true,"timestamp":1798411898829}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"aborted","timestamp":1798411898830,"errorMessage":"Request aborted","durationMs":3,"thinkingLevel":"off"}}
+< {"type":"message_end","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"aborted","timestamp":1798411898830,"errorMessage":"Request aborted","durationMs":3,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":true}
+< {"id":"engine:abort","type":"response","command":"abort","success":true}
+!exit 0

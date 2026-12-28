@@ -59,7 +59,8 @@ pub enum HarnessEvent {
         tool: String,
         detail: Value,
     },
-    /// `allow`, `deny` or `withdrawn`.
+    /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
+    /// counted.
     #[serde(rename = "permission.closed")]
     PermissionClosed { id: String, decision: String },
     #[serde(rename = "background.changed")]
@@ -102,7 +103,7 @@ pub enum HarnessEvent {
 }
 
 impl HarnessEvent {
-    /// The preview is cut short and holds nothing that names the account.
+    /// The preview is cut short.
     pub fn unknown(kind: impl Into<String>, raw: &Value) -> Self {
         let mut raw = raw.clone();
         scrub(&mut raw);
@@ -111,20 +112,112 @@ impl HarnessEvent {
             raw_preview: raw.to_string().chars().take(PREVIEW_CHARS).collect(),
         }
     }
+
+    /// Without private fields and `scrubbed`, in all that isn't the person's or the model's own words. Every event passes
+    /// here.
+    pub(crate) fn scrubbed(mut self) -> Self {
+        match &mut self {
+            Self::MessageFailed { reason, .. } => *reason = scrubbed(reason),
+            Self::ExecutionError { reason, detail, .. } => {
+                *reason = scrubbed(reason);
+                *detail = detail.as_deref().map(scrubbed);
+            }
+            Self::HarnessExited { error, .. } => *error = error.as_deref().map(scrubbed),
+            // Below the CLI's own fields is what the tool is to be called with, which a person must see to allow it.
+            Self::PermissionOpened {
+                detail: Value::Object(fields),
+                ..
+            } => fields.retain(|name, _| !is_private(name)),
+            // `unknown` did it before it cut the preview.
+            _ => {}
+        }
+        self
+    }
+}
+
+const LEFT_OUT: &str = "[left out]";
+
+/// Parts of the names of fields that name the account.
+const NAMES: [&str; 6] = [
+    "account",
+    "credential",
+    "email",
+    "organization",
+    "org_",
+    "orgid",
+];
+
+/// What the names of fields that open it end in.
+const OPENERS: [&str; 8] = [
+    "token",
+    "secret",
+    "password",
+    "api_key",
+    "api-key",
+    "apikey",
+    "authorization",
+    "cookie",
+];
+
+/// How keys and tokens begin.
+const PREFIXES: [&str; 13] = [
+    "sk-",
+    "sk_",
+    "pk_",
+    "rk_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "xox",
+    "AIza",
+    "AKIA",
+    "ya29.",
+    "eyJ",
+];
+
+fn is_private(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    OPENERS.iter().any(|opener| name.ends_with(opener))
+        || NAMES.iter().any(|private| name.contains(private))
 }
 
 fn scrub(value: &mut Value) {
     match value {
         Value::Object(fields) => {
-            fields.retain(|name, _| {
-                let name = name.to_ascii_lowercase();
-                !["account", "email", "organization", "org_", "orgid"]
-                    .iter()
-                    .any(|private| name.contains(private))
-            });
+            fields.retain(|name, _| !is_private(name));
             fields.values_mut().for_each(scrub);
         }
         Value::Array(items) => items.iter_mut().for_each(scrub),
+        Value::String(text) => *text = scrubbed(text),
         _ => {}
     }
+}
+
+fn is_address(word: &str) -> bool {
+    let domain = word.split_once('@').filter(|(name, _)| !name.is_empty());
+    let end = domain.and_then(|(_, domain)| domain.trim_end_matches('.').rsplit_once('.'));
+    end.is_some_and(|(_, end)| end.chars().all(|it| it.is_ascii_alphabetic()))
+}
+
+/// Free text without the words that are an e-mail address or begin like a key or a token. An account's name or number, or
+/// a key of another kind, stays: free text doesn't say what they are, and a guess would damage the message that tells
+/// the person what to do. It is their own account, and the log is in their own home.
+fn scrubbed(text: &str) -> String {
+    let in_word = |it: char| it.is_ascii_alphanumeric() || "-_@.*+".contains(it);
+    let mut shown = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (word, after) = rest.split_at(rest.find(|it| !in_word(it)).unwrap_or(rest.len()));
+        let is_key = PREFIXES.iter().any(|it| word.starts_with(it));
+        shown += if is_key || is_address(word) {
+            LEFT_OUT
+        } else {
+            word
+        };
+        let (between, next) = after.split_at(after.find(in_word).unwrap_or(after.len()));
+        shown += between;
+        rest = next;
+    }
+    shown
 }
