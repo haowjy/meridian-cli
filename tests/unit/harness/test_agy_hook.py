@@ -514,8 +514,8 @@ def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> Non
 
     claimed = turn_queue.claim("c1", None, proc_dir=agy_home / "proc", clock=clock)
     assert [e.text for e in claimed] == ["live", "near expiry", "old", "from a peer"]
-    assert "received it" not in live.render_steps()[0]
-    assert "say in your reply that you received it" in peer.render_steps()[0]
+    assert "Message the sender back" not in live.render_steps()[0]
+    assert "Message the sender back" in peer.render_steps()[0]
 
     # Shown nowhere, so ``confirm`` re-queues them; one that expired since the claim is dropped.
     clock.advance(1)

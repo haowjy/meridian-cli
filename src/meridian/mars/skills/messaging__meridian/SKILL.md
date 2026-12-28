@@ -32,7 +32,8 @@ A session on another machine is `<machine>/<id>`, such as `jimyao-minibox/c2041`
 list` shows the saved machines.
 
 **When.** Two sessions on connected changes need to agree on an interface, hand over a
-finding, or unblock each other. Keep it short; put long content in a file and send the
+finding, or unblock each other. Each message can wake the other session for a paid turn, so
+send several small updates as one message, once you have them all. Keep it short; put long content in a file and send the
 path (another machine can't read your paths: send the content). The human doesn't
 read messages: a lead reaches them with `notify__meridian`, a subagent through its
 report. Don't message your own subagents to hurry them; `spawn wait` returns their
@@ -40,7 +41,8 @@ results.
 
 **Reading one.** It opens with `[Meridian] Message from spawn pNN (chat cNN)` and, when
 the sender can take a reply, the exact command to answer with: use that command as
-given. Without one, nothing you send reaches the sender from here: answer through the
+given, and only when the sender needs an answer: "Received!" on its own costs it a turn and
+tells it nothing. Without one, nothing you send reaches the sender from here: answer through the
 human or the session that launched you.
 
 **When it wakes a spawn.** A message to a spawn that finished minutes ago, or to one with a
