@@ -92,6 +92,12 @@ pub struct Addressee {
     spawn: Option<Shared>,
 }
 
+enum Sent {
+    There(Box<(Asked, Connection<Peer>)>),
+    /// No connection with a machine that is trusted, and why.
+    Nowhere(io::Error),
+}
+
 impl Daemon {
     /// A trusted machine by its name or ID here, or `None` for this one. **Only what this machine holds itself says which
     /// one is meant**, never what the hub calls any of them.
@@ -210,6 +216,7 @@ impl Daemon {
             ClientRequest::Answer { request_id, .. } => Some(request_id.clone()),
             _ => None,
         };
+        let goes_on = matches!(&hello.request, ClientRequest::Attach { after: Some(_), .. });
         // As the client can name it.
         let target = hello.request.target_mut().map(|it| match spawn {
             Some(_) => it.clone(),
@@ -221,8 +228,14 @@ impl Daemon {
             _ = connection.receive::<IgnoredAny>() => return Ok(()),
         };
         let (asked, mut asking) = match sent {
-            Ok(sent) => sent,
-            Err(error) => return connection.send(&refusal(&error)).await,
+            Ok(Sent::There(both)) => *both,
+            Ok(Sent::Nowhere(error)) if goes_on => {
+                let why = error.to_string();
+                return connection.send(&ClientResponse::Away { why }).await;
+            }
+            Ok(Sent::Nowhere(error)) | Err(error) => {
+                return connection.send(&refusal(&error)).await;
+            }
         };
         // That machine says that it is over on this connection, and brings the report on another, perhaps later. Until
         // then it runs on here.
@@ -299,7 +312,7 @@ impl Daemon {
         &self,
         mut hello: ClientHello,
         Addressee { machine, spawn }: &Addressee,
-    ) -> io::Result<(Asked, Connection<Peer>)> {
+    ) -> io::Result<Sent> {
         let name = &machine.name;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         if operation.remote_scope == RemoteScope::None {
@@ -340,7 +353,13 @@ impl Daemon {
             target.clone_from(&remote.asked.key);
         }
         self.make_portable(&asked, &mut hello.request, name)?;
-        let peer = self.reach(&machine.machine_id).await?;
+        let peer = match self.reach(&machine.machine_id).await {
+            Ok(peer) => peer,
+            Err(error) if self.trusts(&machine.machine_id).is_some() => {
+                return Ok(Sent::Nowhere(error));
+            }
+            Err(error) => return Err(error),
+        };
         self.identify_again(&mut asked)?;
         let who = permit(&asked)?;
         let opening = Opening::client(Origin::elsewhere(who), hello.key, hello.request);
@@ -348,7 +367,7 @@ impl Daemon {
         match asking.send(&opening).await {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
             // What it got of that, reading its answer shows.
-            _ => Ok((asked, asking)),
+            _ => Ok(Sent::There(Box::new((asked, asking)))),
         }
     }
 

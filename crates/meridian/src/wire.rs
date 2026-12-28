@@ -735,6 +735,10 @@ pub enum ClientResponse {
         proc_num: u32,
         line: Value,
     },
+    /// To an `attach` that goes on: only the connection with that machine is missing, so it asks again.
+    Away {
+        why: String,
+    },
     Stopping,
     Threads(ThreadList),
     Work(WorkList),

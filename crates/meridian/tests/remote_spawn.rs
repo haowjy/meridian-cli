@@ -451,6 +451,46 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     assert_eq!(desk.end("p5").status, Status::Cancelled);
 }
 
+/// Of a spawn of ours, and of one that is desk's own.
+#[test]
+fn attach_stays_while_the_hub_is_away_and_goes_on_where_it_was() {
+    let mut hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let asks = start("ours", &["--permission"]);
+    let ours = laptop.run(&[&asks[..], &["--bg"]].concat());
+    let own = ["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    let own = desk.run(&[&own[..], &["--prompt", "its own", "--arg", "--permission"]].concat());
+    let own = format!("desk/{own}");
+    let attached = [(&*ours, "ours"), (&*own, "its own")].map(|(handle, prompt)| {
+        let asking = laptop.wait_until(handle, |it| !it.permissions.is_empty());
+        let log = laptop.work.path().join(format!("{prompt}.log"));
+        let mut command = laptop.command(&["attach", handle]);
+        let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let command = command.stderr(std::fs::File::create(&log).unwrap());
+        let child = command.spawn().unwrap();
+        let said = move || std::fs::read_to_string(&log).unwrap();
+        until("it is shown", || said().contains("it asks to use"));
+        (child, said, asking.permissions[0].id.clone(), prompt)
+    });
+    hub.kill();
+    for (_, said, ..) in &attached {
+        until("it says so", || said().contains("goes on by itself"));
+    }
+    // Longer than anything waits for a machine that was there a moment ago.
+    std::thread::sleep(Duration::from_secs(8));
+    hub.restart();
+    for (mut child, said, id, prompt) in attached {
+        until("it goes on", || said().contains("connected again"));
+        writeln!(child.stdin.take().unwrap(), "/allow {id}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", said());
+        let shown = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(count(&shown, &format!("echo: {prompt}")), 1, "{shown}");
+        assert_eq!(count(&said(), "goes on by itself"), 1, "{}", said());
+        assert_eq!(count(&said(), "it asks to use"), 1, "{}", said());
+    }
+}
+
 /// Nobody here looks at it, until it has said by itself how it stands.
 #[test]
 fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
