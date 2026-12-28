@@ -212,16 +212,14 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
         // and it is refused again. `/T` would go through links and change what they lead to, also with `/L`, so
         // PowerShell looks for the directories. No `$`, which PowerShell would replace where this is pasted, and
         // quoted, as it takes a `(` for its own. Without `*` a SID would be a name.
-        let owner = format!("/setowner '*{own}'");
-        let changes: &[&str] = if is_owner {
-            &["/reset"]
-        } else {
-            &[&owner, "/reset"]
-        };
-        let change_in = |directory: &str| {
-            let change = |it: &&str| format!("icacls ({directory} + '\\*') {it} /L /C /Q");
-            changes.iter().map(change).collect::<Vec<_>>().join("; ")
-        };
+        let mut changes = vec!["icacls {} /reset /L /C /Q".to_owned()];
+        if !is_owner {
+            // Without the first, icacls may do nothing to it. The administrator may be another account than this one.
+            changes.insert(0, "takeown /F {}".to_owned());
+            changes.push(format!("icacls {{}} /setowner '*{own}' /L /C /Q"));
+        }
+        let changes = changes.join("; ");
+        let change_in = |directory: &str| changes.replace("{}", &format!("({directory} + '\\*')"));
         let quoted = format!("'{}'", whole.replace('\'', "''"));
         let repair = format!(
             "icacls \"{whole}\" /reset /Q\n\
@@ -242,7 +240,7 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
                 "it belongs to another account, as after it was copied or restored. To repair it, run this in a \
                  terminal opened as administrator:"
                     .to_owned(),
-                format!("icacls \"{whole}\" /setowner \"*{own}\" /Q\n{repair}"),
+                format!("takeown /F \"{whole}\"\n{repair}"),
             ),
         }
     };
