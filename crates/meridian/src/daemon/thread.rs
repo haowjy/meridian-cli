@@ -63,6 +63,8 @@ pub struct Thread {
     rereading: Option<u64>,
     /// Of one that another machine runs, while it does.
     pub said: Option<Said>,
+    /// The permission requests of that spawn that were answered from here. No harness gives an ID twice in one process.
+    answered_there: Vec<String>,
     /// As the index has it.
     indexed: Option<Unjournaled>,
 
@@ -90,6 +92,7 @@ impl Thread {
             stuck: false,
             rereading: None,
             said: None,
+            answered_there: Vec::new(),
             indexed: None,
             given_up: BTreeMap::new(),
             connections: BTreeMap::new(),
@@ -256,22 +259,26 @@ impl Thread {
     }
 
     /// Whatever that machine said before, and comes later, counts for nothing.
-    pub fn hear(&mut self, state: Box<ThreadState>) {
+    pub fn hear(&mut self, mut state: Box<ThreadState>) {
         let is_old = |it: &Said| it.state.sequence > state.sequence;
         if self.state.process.ended.is_some() || self.said.as_ref().is_some_and(is_old) {
             return;
         }
+        // That machine may have said it before it took the answer.
+        let is_open = |it: &Permission| !self.answered_there.contains(&it.id);
+        state.permissions.retain(is_open);
         let at = Instant::now();
         self.said = Some(Said { at, state });
         self.show_anew();
     }
 
-    /// That machine has taken an answer to it. So nobody here is asked again, unless a later state says otherwise.
-    pub fn close_permission(&mut self, id: &str) {
+    /// That machine has taken an answer to it. So nobody here is asked again, whatever of before that is still to come.
+    pub fn close_permission(&mut self, id: String) {
         if let Some(said) = &mut self.said {
             said.state.permissions.retain(|it| it.id != id);
             self.show_anew();
         }
+        self.answered_there.push(id);
     }
 
     /// What lists show of it that its journal may not have.
@@ -574,6 +581,7 @@ impl Thread {
             running: Vec::new(),
         });
         self.said = None;
+        self.answered_there.clear();
         self.record_request(facts, request)
     }
 

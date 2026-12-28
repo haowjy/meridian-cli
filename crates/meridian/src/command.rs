@@ -395,8 +395,8 @@ impl Command {
             }
             Action::Show(handle) => thread_text(&client.show(&handle, None).await?, json, None)?,
             Action::Wait { handle, timeout } => {
-                let assignment = client.show(&handle, None).await?.assignment;
-                let waited = wait(client, &handle, &assignment, Some(timeout), false).await?;
+                let it = client.settle_on(&handle).await?;
+                let waited = wait(client, &it.handle, &it.assignment, Some(timeout), false).await?;
                 return waited.reply(json);
             }
             Action::Message {
@@ -416,7 +416,9 @@ impl Command {
                 warnings + &accepted_text(&accepted, may_join, json)
             }
             Action::Cancel { handle, give_up } => {
-                let assignment = client.show(&handle, None).await?.assignment;
+                let ThreadState {
+                    handle, assignment, ..
+                } = client.settle_on(&handle).await?;
                 let request = ClientRequest::Cancel {
                     handle: handle.clone(),
                     give_up,
@@ -429,6 +431,7 @@ impl Command {
                 thread_text(&waited.thread, json, Some(waited.reason))?
             }
             Action::Done(handle) => {
+                let handle = client.settle_on(&handle).await?.handle;
                 let request = ClientRequest::Done {
                     handle: handle.clone(),
                 };

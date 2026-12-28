@@ -101,7 +101,10 @@ impl Home {
 
     /// Only while no daemon runs. Returns where it was.
     fn delete_index(&self) -> PathBuf {
-        let index = self.state().join("index-v7.sqlite3");
+        let files = std::fs::read_dir(self.state()).unwrap();
+        let mut files = files.map(|it| it.unwrap().path());
+        let index = files.find(|it| it.extension().is_some_and(|it| it == "sqlite3"));
+        let index = index.expect("a daemon has run");
         for suffix in ["-wal", "-shm"] {
             let mut file = index.clone().into_os_string();
             file.push(suffix);
