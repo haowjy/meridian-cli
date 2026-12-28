@@ -84,6 +84,7 @@ from meridian.lib.observability.trace_helpers import (
     trace_wire_send,
 )
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot, ScopedProcessHandle
+from meridian.lib.safety.redact import redact_secrets
 from meridian.lib.telemetry.lifecycle import StartupPhase, StartupPhaseEmitter
 
 _DEFAULT_CONNECT_TIMEOUT_SECONDS = 30.0
@@ -859,7 +860,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         return self._backend_exit_payload(return_code)
 
     def _backend_exit_payload(self, return_code: int) -> dict[str, object]:
-        stderr_excerpt = self._read_stderr_excerpt()
+        stderr_excerpt = redact_secrets(self._read_stderr_excerpt())
         detail = f"Codex app-server exited with code {return_code}."
         if stderr_excerpt:
             detail = f"{detail}\n\nCodex app-server stderr:\n{stderr_excerpt}"
@@ -1250,7 +1251,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
     def _startup_exit_exception(self) -> Exception:
         process = self._process
         exit_code = process.returncode if process is not None else None
-        stderr_excerpt = self._read_stderr_excerpt()
+        stderr_excerpt = redact_secrets(self._read_stderr_excerpt())
         if _looks_like_address_in_use(stderr_excerpt):
             return PortBindError(
                 "Codex app-server failed to bind websocket port "

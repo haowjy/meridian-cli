@@ -6,7 +6,6 @@ import json
 import os
 import re
 import subprocess
-from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -222,26 +221,41 @@ def process_watch_dir(proc_dir: Path) -> Path:
 
 def busy_path(proc_dir: Path, conversation_id: str) -> Path:
     """Empty file: a turn of this conversation is running. ``guard.sh`` creates it on every
-    ``PreInvocation``; the ``Stop`` hook removes it when the turn ends."""
+    ``PreInvocation``; the ``Stop`` hook removes it when the turn ends, and the idle sensor
+    when an Esc left it behind (``release_busy``)."""
 
     return process_watch_dir(proc_dir) / "busy" / conversation_id
-
-
-def legacy_busy_path(proc_dir: Path, conversation_id: str) -> Path:
-    """Where a ``guard.sh`` from before the watch subtree marks busy: a project whose ``.agy/``
-    was not synced since. Read, and removed at ``Stop``, until 0.31.0."""
-
-    return proc_dir / "busy" / conversation_id
 
 
 def busy_since(proc_dir: Path, conversation_id: str) -> int | None:
     """When the busy mark was last touched (ns), None when there is none."""
 
-    touched: list[int] = []
-    for path in (busy_path(proc_dir, conversation_id), legacy_busy_path(proc_dir, conversation_id)):
-        with suppress(OSError):
-            touched.append(path.stat().st_mtime_ns)
-    return max(touched, default=None)
+    try:
+        return busy_path(proc_dir, conversation_id).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def release_busy(proc_dir: Path, conversation_id: str, touched: int) -> bool:
+    """Remove the mark last touched at ``touched``; False when a new turn has touched it since.
+
+    ``guard.sh`` can touch it at any moment and takes no lock, so the mark is moved aside, then
+    checked, and put back if it is a new turn's.
+    """
+
+    path = busy_path(proc_dir, conversation_id)
+    aside = path.with_name(f".{path.name}")
+    try:
+        if path.stat().st_mtime_ns != touched:
+            return False
+        path.replace(aside)
+        if aside.stat().st_mtime_ns != touched:
+            aside.replace(path)
+            return False
+        aside.unlink()
+    except OSError:
+        return False
+    return True
 
 
 def ask_backoff_path(proc_dir: Path, conversation_id: str) -> Path:
@@ -255,12 +269,6 @@ def watch_lock_path(proc_dir: Path, conversation_id: str) -> Path:
     """Empty file a running watcher holds an ``flock`` on; the lock is the fact, not the file."""
 
     return process_watch_dir(proc_dir) / f"{conversation_id}.lock"
-
-
-def legacy_watch_lock_path(proc_dir: Path, conversation_id: str) -> Path:
-    """The lock a watcher started before the watch subtree holds. Read until 0.31.0."""
-
-    return proc_dir / "watch" / f"{conversation_id}.lock"
 
 
 def inbox_path(conversation_id: str) -> Path:
@@ -350,7 +358,11 @@ def read_json(path: Path) -> dict[str, Any] | None:
 def _is_safe_id(value: str) -> bool:
     """Conversation IDs become file names; reject anything that could leave the directory."""
 
-    return bool(value) and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None and value != ".."
+    return (
+        bool(value)
+        and re.fullmatch(r"[A-Za-z0-9._-]+", value) is not None
+        and value not in {".", ".."}
+    )
 
 
 def is_safe_id(value: object) -> bool:
@@ -423,8 +435,6 @@ __all__ = [
     "inflight_path",
     "injections_path",
     "is_safe_id",
-    "legacy_busy_path",
-    "legacy_watch_lock_path",
     "native_store",
     "open_conversations",
     "process_birth",
@@ -435,6 +445,7 @@ __all__ = [
     "read_json",
     "read_seen_offset",
     "read_sensor_state",
+    "release_busy",
     "request_path",
     "resolve_adopt_spawn_id",
     "row_path",

@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
@@ -182,6 +183,19 @@ _TRANSCRIPT_NAME = "transcript_full.jsonl"
 
 def transcript_path(native_store: Path, session_id: str) -> Path:
     return native_store / session_id / Path(*_TRANSCRIPT_DIR) / _TRANSCRIPT_NAME
+
+
+def conversation_started_at(native_store: Path, session_id: str) -> float | None:
+    """When the conversation's first step was written, or None when that can't be read."""
+
+    if not is_safe_id(session_id):
+        return None
+    try:
+        with transcript_path(native_store, session_id).open("rb") as handle:
+            step = json.loads(handle.readline())
+        return datetime.fromisoformat(step["created_at"]).timestamp()
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def context_tokens(transcript: Path) -> int | None:

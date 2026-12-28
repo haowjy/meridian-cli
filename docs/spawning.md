@@ -145,6 +145,9 @@ agent will get them:
 meridian --json spawn -a NAME -p "x" --dry-run | jq -r '.harness_requests[0].params.baseInstructions'
 ```
 
+OpenCode takes its prompt the same way. Its preview shows the `opencode serve` command, without
+the requests.
+
 Values known only at launch show as placeholders, such as `<port>`, `<thread>` and the spawn
 ID `dry-run`.
 

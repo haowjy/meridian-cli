@@ -1,5 +1,5 @@
 # qa-validated: test-suite-redesign
-"""Process capture, wait cancellation, and attach fallback."""
+"""Process capture, wait cancellation, and native identity publication."""
 
 from __future__ import annotations
 
@@ -7,28 +7,20 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from meridian.lib.core.types import HarnessId, SpawnId
-from meridian.lib.harness.adapter import BootstrapMode
-from meridian.lib.harness.registry import get_default_harness_registry
-from meridian.lib.launch.launch_types import ResolvedLaunchSpec
+from meridian.lib.core.types import SpawnId
 from meridian.lib.launch.native_run import NativeRun
-from meridian.lib.launch.process import runner as process_runner
 from meridian.lib.launch.process.ports import (
     PRIMARY_STDERR_LOG_PATH_ENV,
     LaunchedProcess,
     TerminalFds,
 )
-from meridian.lib.launch.process.primary_attach import PrimaryAttachError
 from meridian.lib.launch.process.subprocess_launcher import SubprocessProcessLauncher
 from meridian.lib.launch.session_scope import SessionAttempt
-from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.state import session_store, spawn_store
 from meridian.lib.state.native_identity import NativeKey, NativeKeyFields, NativeObservation
-from tests.support.launch_paths import launch_paths
 
 
 def test_subprocess_launcher_mirrors_logged_stderr_to_terminal_fd(tmp_path: Path) -> None:
@@ -118,80 +110,6 @@ def test_subprocess_launcher_cancel_wait_releases_pipe_relays(
             running.process.wait(timeout=30.0)
         finally:
             os.close(block_write)
-
-
-def test_contract_attach_fallback_does_not_reuse_stale_launcher_diagnostics(
-    tmp_path: Path,
-) -> None:
-    from meridian.lib.state.spawn_store import start_spawn
-
-    start_spawn(
-        tmp_path,
-        spawn_id=SpawnId("p-contract-fallback"),
-        chat_id="c1",
-        model="test",
-        agent="test",
-        harness="codex",
-        prompt="test",
-        status="running",
-    )
-    launch = launch_paths(tmp_path, "p-contract-fallback")
-    harness_registry = get_default_harness_registry()
-    harness_contract = harness_registry.get_contract(HarnessId.CLAUDE).model_copy(
-        update={
-            "bootstrap_mode": BootstrapMode.MANAGED_PRIMARY_ATTACH,
-            "primary_attach_failure_policy": "fallback_to_blackbox",
-        }
-    )
-    black_box_calls = 0
-    launcher_diagnostics_path = launch.launcher_log
-    launcher_diagnostics_path.write_text("stale relay failure\n", encoding="utf-8")
-
-    def _black_box(
-        command: tuple[str, ...],
-        cwd: Path,
-        env: dict[str, str],
-        output_log_path: Path | None,
-        process_launcher: Any,
-        on_child_started: Any,
-        launcher_diagnostics_path: Path,
-    ) -> process_runner.PrimaryProcessResult:
-        nonlocal black_box_calls
-        _ = (command, cwd, env, output_log_path)
-        assert launcher_diagnostics_path == launch.launcher_log
-        black_box_calls += 1
-        if callable(on_child_started):
-            on_child_started(ProcessIdentity(222, 100.0, 222))
-        return process_runner.PrimaryProcessResult(0, 222, None)
-
-    result = process_runner._execute_primary_process(
-        harness_id=HarnessId.CLAUDE,
-        launch=launch,
-        control_root=tmp_path,
-        launch_cwd=tmp_path,
-        task_cwd=None,
-        child_env={},
-        launch_spec=ResolvedLaunchSpec(
-            prompt="hello",
-            interactive=True,
-        ),
-        command=("claude",),
-        harness_contract=harness_contract,
-        native_run=_native_run(tmp_path),
-        run_primary_process_with_capture_fn=_black_box,
-        usage_seed=None,
-        route_payload=None,
-        run_primary_attach_fn=lambda *args, **kwargs: (_ for _ in ()).throw(
-            PrimaryAttachError("fallback please")
-        ),
-        on_running=lambda _pid: None,
-    )
-
-    assert black_box_calls == 1
-    assert result.exit_code == 0
-    assert result.managed_session_id is None
-    assert result.cancelled is False
-    assert result.launcher_diagnostics_path is None
 
 
 def _native_run(root: Path) -> NativeRun:

@@ -3,8 +3,8 @@
 ## Launch and identity
 
 Managed attach observes the TUI's owned IDs live; black-box execution observes
-artifacts after exit. An attach failure follows the harness's fallback policy;
-the black-box fallback does not run the managed idle sensor. Identity assignment
+artifacts after exit. A managed attach that fails stops the launch; nothing starts the
+harness a second way. Identity assignment
 binds before exec, and the first owned observation may expose a conflict. Later
 observations are diagnostic and do not replace the key. Claude fullscreen
 correlation is diagnostic, not evidence of a verified exit identity; Pi's
@@ -35,8 +35,7 @@ repeat escalation would prevent finalization. The black-box receiver latches and
 the main thread terminates and cancels the wait outside the signal handler. Managed
 attach can call native `cancel_wait()` in its handler because it sets a plain
 attribute; an Event or gate operation would take a lock. A signal during backend
-startup is honored when the TUI starts, or returned as cancellation if startup fails,
-so fallback cannot launch another TUI after termination was requested.
+startup is honored when the TUI starts, or returned as cancellation if startup fails.
 
 Finalization masks termination signals while deciding and writing the outcome;
 a deferred signal observed before finalization counts as cancellation. A signal

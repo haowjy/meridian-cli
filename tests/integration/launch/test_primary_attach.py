@@ -254,6 +254,9 @@ class FakeManagedConnection:
     def health(self) -> bool:
         return self.state == "connected"
 
+    def backend_dead(self) -> bool:
+        return False
+
     async def send_user_message(self, text: str) -> DeliveryKind:
         _ = text
         return DeliveryKind.ACKNOWLEDGED

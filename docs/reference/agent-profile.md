@@ -275,7 +275,7 @@ that does not reason gets no effort.
 | **Claude** | Claude Code cannot turn thinking off, so Mars moves `none` to `low` | `--effort <level>` |
 | **Codex** | `-c model_reasoning_effort="none"` on a model that takes it | `-c model_reasoning_effort="<level>"` |
 | **Pi** | `--thinking off` | `--thinking <level>` |
-| **OpenCode** | Not applied | Not applied, except the legacy V1 `run` fallback, which gets `--variant <level>` |
+| **OpenCode** | Not applied | Not applied |
 
 ## Skills
 
@@ -290,7 +290,7 @@ skills:
 
 | How the agent gets the skill | What reaches the agent |
 |---|---|
-| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts (on `agy`, a headless spawn receives loaded skills in full in its first user turn, while an interactive session gets end-of-body `/name` instructions) |
+| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts (on `agy`, Mars writes the text into the agent file; [a skill the file doesn't hold](../harnesses.md#the-profile-without---agent) comes in a spawn's first message, and an interactive session is told to load it) |
 | `--skills NAME` on `meridian spawn` or `meridian` | Same as `load`, for that launch |
 | `available` | The skill's name under `# Available Skills`, grouped by `metadata.type`. The agent loads it through the harness's own skill mechanism, such as Claude Code's Skill tool |
 

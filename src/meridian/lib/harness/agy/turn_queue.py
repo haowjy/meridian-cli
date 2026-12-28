@@ -4,9 +4,9 @@
 the next model call (an idle session's watcher, ``watch.py``, makes agy start one). ``claim``
 moves the queue to ``inflight/<conversation>.jsonl``, noting how long the transcript was,
 and the model call shows it. The turn's ``Stop`` hook runs ``confirm``: it looks for each
-entry's marker in what the transcript gained since, and an entry it lacks goes back to the
-queue, which wakes an idle session. A turn with no ``Stop`` (Esc) leaves its batch in
-flight for a later ``Stop``. Delivery is at least once.
+entry's marker in what the transcript gained since. An entry it lacks, or one compacted away
+before a model call, goes back to the queue, which wakes an idle session. A turn with no
+``Stop`` (Esc) leaves its batch in flight for a later ``Stop``. Delivery is at least once.
 
 Writers take the conversation's lock blocking. The hook never waits long: ``claim`` takes it
 without blocking and gives up for this model call when someone holds it, and the hook's
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 from meridian.lib.core.delivery import MessageSender
+from meridian.lib.harness.agy.context import CHECKPOINT
 from meridian.lib.harness.agy.state import (
     agy_root,
     inbox_path,
@@ -38,6 +39,8 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
 if TYPE_CHECKING:
     from meridian.lib.core.clock import Clock
+
+_RESPONSE = b'"type":"PLANNER_RESPONSE"'
 
 # A message the transcript never shows is sent this many times, so a transcript Meridian
 # cannot read does not fill the model's context forever.
@@ -462,7 +465,10 @@ def transcript_size(transcript_path: str | None) -> int | None:
 
 
 def _read_transcript(transcript_path: str | None, start: int) -> bytes:
-    """The transcript from byte ``start``, all of it when it is shorter; empty when unreadable."""
+    """The steps a model call could read, from byte ``start``, all of them when the transcript is
+    shorter; empty when unreadable. A compaction hides the steps since the response before it,
+    such as a message injected by the ``/compact``'s own hook. Its summary may quote the
+    message, but no call follows to act on it."""
 
     if not transcript_path:
         return b""
@@ -471,9 +477,17 @@ def _read_transcript(transcript_path: str | None, start: int) -> bytes:
             if start > handle.seek(0, os.SEEK_END):
                 start = 0
             handle.seek(start)
-            return handle.read()
+            lines = handle.readlines()
     except OSError:
         return b""
+    readable: list[bytes] = []
+    for line in lines:
+        if CHECKPOINT not in line:
+            readable.append(line)
+            continue
+        while readable and _RESPONSE not in readable[-1]:
+            readable.pop()
+    return b"".join(readable)
 
 
 __all__ = [

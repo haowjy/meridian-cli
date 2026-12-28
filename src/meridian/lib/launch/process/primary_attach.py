@@ -54,6 +54,7 @@ from meridian.lib.platform.signals import (
     signal_coordinator,
     signal_to_exit_code,
 )
+from meridian.lib.safety.redact import redact_secrets
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.primary_meta import ActivityState, PrimaryMetadata, write_primary_metadata
 from meridian.lib.state.process_scope_projection import record_scope
@@ -105,8 +106,20 @@ def _start_process_wait(
     return result_future
 
 
-class PrimaryAttachError(Exception):
-    """Managed backend startup failed; caller should fall back to black-box path."""
+class PrimaryAttachError(RuntimeError):
+    """The managed backend or its TUI could not start; the launch stops."""
+
+
+def _log_tail(path: Path, *, max_chars: int = 600) -> str:
+    """The end of *path* on one line, or ``""`` when there is nothing to read."""
+
+    try:
+        with path.open("rb") as handle:
+            handle.seek(max(0, path.stat().st_size - max_chars * 4))
+            text = handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return redact_secrets(" ".join(text.split()))[-max_chars:]
 
 
 def _process_birth_epoch(pid: int) -> float | None:
@@ -430,6 +443,8 @@ class PrimaryAttachLauncher:
                             launch_task,
                             reason="signal_cancelled",
                         )
+                    elif self._connection.backend_dead():
+                        self._facts.warnings.append(self._backend_died_warning())
                     tui_lifecycle_finished = True
                 finally:
                     try:
@@ -462,7 +477,7 @@ class PrimaryAttachLauncher:
             if self._received_signal is not None:
                 # A signal arrived before the TUI was interruptible (e.g. during
                 # backend startup) and startup failed. Honor the cancellation
-                # instead of surfacing a failure the fallback path would relaunch.
+                # instead of surfacing a failure.
                 logger.info(
                     "primary_attach.signal_cancel_during_startup",
                     spawn_id=str(self._spawn_id),
@@ -501,6 +516,15 @@ class PrimaryAttachLauncher:
                     await self._connection.stop()
             finally:
                 signal_coordinator().unregister_receiver(cancel_receiver)
+
+    def _backend_died_warning(self) -> str:
+        """The TUI reports only a refused connection; this names what went away."""
+
+        log = self._launch.stderr_log
+        tail = _log_tail(log)
+        return f"The {self._connection.harness_id.value} server stopped before its TUI closed. " + (
+            f"Its last output: {tail} (log: {log})" if tail else "It printed no error."
+        )
 
     async def _bind_route(self, stack: AsyncExitStack) -> None:
         """Serve the control socket over the observer connection. A failure costs only

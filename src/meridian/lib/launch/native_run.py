@@ -51,6 +51,7 @@ class NativeRun:
     on_accepted: Callable[[str], None] | None = None
     policy: LaunchPolicySnapshot | None = None
     _first_seen: bool = False
+    _connected: bool = False
     _noted: dict[str, Conflict | None] = field(
         default_factory=lambda: dict[str, Conflict | None](),
     )
@@ -68,8 +69,13 @@ class NativeRun:
     def current_key(self) -> NativeKey | None:
         return self._current_key
 
+    @property
+    def has_connected(self) -> bool:
+        return self._connected
+
     def connected(self, connection: HarnessConnection[Any]) -> None:
         """The harness accepted the session: record its ID and the per-model text it now holds."""
+        self._connected = True
         if connection.session_id:
             self.observe(connection.session_id)
         if self.policy is None or connection.append_instructions_refused is not None:

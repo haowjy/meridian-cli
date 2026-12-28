@@ -132,7 +132,6 @@ class HarnessContract(BaseModel):
     launch_spec_cls: str
     bootstrap_mode: BootstrapMode
     workspace_roots: WorkspaceRoots = WorkspaceRoots.NONE
-    primary_attach_failure_policy: Literal["raise", "fallback_to_blackbox"] = "raise"
     #: Whether the black-box primary child needs the stderr log path env var
     #: injected so its runtime writes stderr to the spawn dir.
     primary_stderr_log: bool = False
