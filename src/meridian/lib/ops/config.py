@@ -417,6 +417,9 @@ def _scaffold_template() -> str:
             f"# state_reminder = {_toml_literal(defaults['idle.state_reminder'])}",
             "# Minimum context size that makes the reminder offer compaction (Claude and agy).",
             f"# compact_min_tokens = {defaults['idle.compact_min_tokens']}",
+            "# Below this context size a cold session gets messages without --wake, and no "
+            "keepwarm or state reminder (0 = off).",
+            f"# min_warm_tokens = {defaults['idle.min_warm_tokens']}",
             "# Per-harness overrides live under [harness.<harness>.idle].",
             "",
             "# -- State retention --------------------------------------------------------",

@@ -427,6 +427,7 @@ def claim(
     compact_min_tokens: int,
     now_ms: int,
     context_tokens: int | None = None,
+    small_reason: str | None = None,
     can_compact: bool = True,
     compact_unavailable_reason: str | None = None,
     format_prompt: FormatIdlePrompt | None = None,
@@ -440,6 +441,13 @@ def claim(
     kind = next_kind(current)
     if kind is None:
         return None, ClaimResult(action="skip", reason="no-prompt-due")
+    if small_reason is not None:
+        # Before the cold check: a small session may go cold, so being late ends nothing. The
+        # prompt stays owed with no time set, and the next turn's arm schedules it.
+        return (
+            current.model_copy(update={"next_prompt_at_ms": None}),
+            ClaimResult(action="skip", reason=small_reason),
+        )
 
     if warn_minutes * 60_000 <= EXPIRY_MARGIN_MS or (
         current.cold_at_ms is not None and now_ms >= current.cold_at_ms
@@ -503,7 +511,7 @@ def end(
     stretch: int,
     reason: str,
 ) -> tuple[KeepwarmState | None, EndPromptsResult]:
-    """End prompts for ``stretch`` (auto-compaction or cold deadline)."""
+    """End prompts for ``stretch`` (auto-compaction)."""
 
     if (
         idle_state is None

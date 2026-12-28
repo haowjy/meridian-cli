@@ -29,20 +29,41 @@ impl Room {
             if size > self.0 {
                 self.0 = 0;
                 let (kept, length) = (&text[..at], text.len());
-                let whole = whole.display();
-                return format!("{kept}\n\n[Cut here. All {length} bytes are in {whole}]");
+                return format!("{kept}\n\n{}", note(length, whole));
             }
             self.0 -= size;
         }
         text.to_owned()
     }
 
+    /// A structured value is kept or replaced as a whole: cut in its middle it would be a different one, and
+    /// a note for each of its texts could be more than there is room for.
     pub fn fit_value(&mut self, value: &mut Value, whole: &Path) {
         match value {
             Value::String(text) => *text = self.fit(text, whole),
-            Value::Array(items) => items.iter_mut().for_each(|it| self.fit_value(it, whole)),
-            Value::Object(fields) => fields.values_mut().for_each(|it| self.fit_value(it, whole)),
+            Value::Array(_) | Value::Object(_) => {
+                let length = value.to_string().len();
+                if length > self.0 {
+                    *value = note(length, whole).into();
+                } else {
+                    self.0 -= length;
+                }
+            }
             _ => {}
         }
     }
+
+    /// A line of a log. The short fields come first: once a text is cut nothing more fits, and without the
+    /// event's type nobody could read the line.
+    pub fn fit_line(&mut self, line: &mut Value, whole: &Path) {
+        let fields = line.get_mut("event").and_then(Value::as_object_mut);
+        let mut fields: Vec<_> = fields.into_iter().flat_map(|it| it.values_mut()).collect();
+        fields.sort_by_cached_key(|field| field.to_string().len());
+        fields.into_iter().for_each(|it| self.fit_value(it, whole));
+    }
+}
+
+fn note(length: usize, whole: &Path) -> String {
+    let whole = whole.display();
+    format!("[Cut here. All {length} bytes are in {whole}]")
 }

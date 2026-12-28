@@ -5,10 +5,14 @@ mod chat;
 mod client;
 mod command;
 mod hook;
+mod listing;
 mod mcp;
 
-use client::{Client, unexpected};
-use command::{Args, Command, absolute, asks_for_help, environment, parse_harness, parse_program};
+use client::{Client, Preferences, code_of, refusal, unexpected};
+use command::{
+    Args, Command, absolute, asks_for_help, asks_for_json, environment, error_json, parse_harness,
+    parse_program,
+};
 use meridian::transport::Home;
 use meridian::wire::{ChatStartRequest, ClientRequest, ClientResponse};
 use meridian::{daemon, shim};
@@ -21,6 +25,7 @@ const CHAT_USAGE: &str = "\
 usage:
   meridian-next [chat] [--harness <claude|codex|fake>] [options]
       Chat with an agent in this terminal; by default with Claude.
+      --agent <name>               one of the project's agents, as Mars knows it; in Claude only
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
@@ -49,12 +54,13 @@ fn main() -> ExitCode {
         .map(|arg| arg.into_string())
         .collect();
     let Ok(args) = args else {
-        return misuse("an argument isn't UTF-8");
+        return misuse("an argument isn't UTF-8", false);
     };
     if asks_for_help(&args) {
         println!("{}", usage());
         return ExitCode::SUCCESS;
     }
+    let mut json = asks_for_json(&args);
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["shim"] => shim::run().map(|()| ExitCode::SUCCESS),
         ["daemon"] => Home::from_environment()
@@ -62,19 +68,32 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         ["hook", "claude", event] => in_runtime(hook::claude(event)),
         ["mcp"] => in_runtime(mcp::serve()),
-        _ => match parse(args) {
-            Ok(program) => in_runtime(program.run()),
-            Err(problem) => return misuse(&problem),
-        },
+        _ => {
+            let preferences = match Preferences::here() {
+                Ok(preferences) => preferences,
+                Err(problem) => return misuse(&problem, json),
+            };
+            json |= preferences.json;
+            match parse(args, &preferences) {
+                Ok(program) => in_runtime(program.run()),
+                Err(problem) => return misuse(&problem, json),
+            }
+        }
     };
     result.unwrap_or_else(|error| {
-        eprintln!("meridian-next: {error}");
+        match json {
+            true => println!("{}", error_json(code_of(&error), &error.to_string())),
+            false => eprintln!("meridian-next: {error}"),
+        }
         ExitCode::FAILURE
     })
 }
 
-fn misuse(problem: &str) -> ExitCode {
-    eprintln!("meridian-next: {problem}\n{}", usage());
+fn misuse(problem: &str, json: bool) -> ExitCode {
+    match json {
+        true => println!("{}", error_json("usage", problem)),
+        false => eprintln!("meridian-next: {problem}\n{}", usage()),
+    }
     ExitCode::from(2)
 }
 
@@ -92,23 +111,23 @@ enum Program {
     Command(Command),
 }
 
-fn parse(mut args: Vec<String>) -> Result<Program, String> {
+fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
     match words[..] {
-        [] => Ok(Program::Chat(parse_chat(Args(args))?)),
-        [option, ..] if option.starts_with("--") => Ok(Program::Chat(parse_chat(Args(args))?)),
-        ["chat", ..] => Ok(Program::Chat(parse_chat(Args(args.split_off(1)))?)),
+        [] => Ok(Program::Chat(parse_chat(Args::new(args))?)),
+        [option, ..] if option.starts_with("--") => Ok(Program::Chat(parse_chat(Args::new(args))?)),
+        ["chat", ..] => Ok(Program::Chat(parse_chat(Args::new(args.split_off(1)))?)),
         ["attach", ..] => {
-            let [handle] = Args(args.split_off(1)).positional("one handle")?;
+            let [handle] = Args::new(args.split_off(1)).positional("one handle")?;
             Ok(Program::Attach(handle))
         }
         ["daemon", "stop"] => {
-            let mut args = Args(args.split_off(2));
-            let json = args.flag("--json");
+            let mut args = Args::new(args.split_off(2));
+            let json = args.flag("--json") || preferences.json;
             let [] = args.positional("nothing more")?;
             Ok(Program::StopDaemon { json })
         }
-        _ => Ok(Program::Command(Command::parse(args, true)?)),
+        _ => Ok(Program::Command(Command::parse(args, true, preferences)?)),
     }
 }
 
@@ -131,12 +150,13 @@ impl Program {
 }
 
 fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
-    let passed = args.passed()?;
+    let passed = args.values("--arg")?;
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;
+    let agent = args.value("--agent")?;
     let cwd = args.value("--cwd")?;
-    if resume.is_some() && (harness.is_some() || cwd.is_some()) {
-        return Err("a continued chat keeps its harness and directory".to_owned());
+    if resume.is_some() && (harness.is_some() || agent.is_some() || cwd.is_some()) {
+        return Err("a continued chat keeps its agent, harness and directory".to_owned());
     }
     let program = parse_program(&mut args)?;
     let model = args.value("--model")?;
@@ -145,9 +165,9 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
         return Err("--harness fake needs a --program".to_owned());
     }
     Ok(ChatStartRequest {
-        harness: match resume {
-            Some(_) => None,
-            None => harness.or(Some(HarnessKind::Claude)),
+        harness: match resume.is_some() || agent.is_some() {
+            true => harness,
+            false => harness.or(Some(HarnessKind::Claude)),
         },
         resume,
         program,
@@ -157,6 +177,7 @@ fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
         terminal: chat::terminal(),
         begin_again: false,
         env: Vec::new(),
+        agent,
     })
 }
 
@@ -169,7 +190,9 @@ async fn stop_daemon(client: &Client, json: bool) -> io::Result<ExitCode> {
             .send(&client.opening(ClientRequest::DaemonStop, None))
             .await?;
         match daemon.receive().await {
-            Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
+            Ok(Some(ClientResponse::Error { message, code })) => {
+                return Err(refusal(message, code));
+            }
             Ok(Some(ClientResponse::Stopping)) => {}
             Ok(Some(other)) => return Err(unexpected(&other)),
             // It was just leaving by itself, its program having been replaced.

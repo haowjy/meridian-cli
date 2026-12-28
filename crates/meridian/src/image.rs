@@ -27,12 +27,18 @@ impl Image {
             found.find(runs)
         };
         let mut path = named.map_or_else(std::env::current_exe, Ok)?;
-        // An agent's `meridian` is a link that the daemon makes to what is wanted here.
+        // An agent's `meridian` is a link that the daemon makes to what is wanted here. Windows's is a hard
+        // link, which leads nowhere, so a file beside it says it.
         let directory = path.parent().map(Path::canonicalize);
-        if matches!(directory, Some(Ok(directory)) if directory == home.launchers())
-            && let Ok(target) = fs::read_link(&path)
-        {
-            path = target;
+        if matches!(directory, Some(Ok(directory)) if directory == home.launchers()) {
+            let written = || {
+                let target = fs::read_to_string(path.with_extension("target")).ok()?;
+                let target = target.trim();
+                (!target.is_empty()).then(|| PathBuf::from(target))
+            };
+            if let Some(target) = fs::read_link(&path).ok().or_else(written) {
+                path = target;
+            }
         }
         Ok(Self { path, identity })
     }

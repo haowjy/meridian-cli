@@ -47,6 +47,42 @@ pub const SERVER_ENDED: &str = "the server behind the TUI ended";
 /// How long an ended process has to be gone.
 const CLEANUP_WAIT: Duration = Duration::from_secs(5);
 
+/// Says a problem that is met again and again only when it is another than before.
+#[derive(Default)]
+struct Complaint(Option<String>);
+
+impl Complaint {
+    fn say(&mut self, problem: String) {
+        if self.0.as_ref() != Some(&problem) {
+            super::daemon_log!("{problem}");
+            self.0 = Some(problem);
+        }
+    }
+}
+
+/// Between tries at what may never work: less and less often.
+struct Retry {
+    pause: Duration,
+    complaint: Complaint,
+}
+
+impl Retry {
+    const LONGEST: Duration = Duration::from_secs(30);
+
+    fn new() -> Self {
+        Self {
+            pause: Duration::from_secs(1),
+            complaint: Complaint::default(),
+        }
+    }
+
+    async fn after(&mut self, problem: String) {
+        self.complaint.say(problem);
+        sleep(self.pause).await;
+        self.pause = (self.pause * 2).min(Self::LONGEST);
+    }
+}
+
 /// What a process is started with.
 pub struct Start {
     /// Journaled in the same entry, before the start.
@@ -81,7 +117,7 @@ impl Daemon {
         facts.push(Fact::ProcessStarted {
             proc_num,
             attempt_id,
-            recipe,
+            recipe: Box::new(recipe),
         });
         facts.push(Fact::Message(start.message));
         thread.borrow_mut().record_request(facts, start.request)?;
@@ -101,6 +137,7 @@ impl Daemon {
     ) -> io::Result<ShimLaunch> {
         let token = self.key.token(&thread.handle, proc_num);
         let tui_server = recipe.mode == LaunchMode::NativeTui;
+        let prompt = recipe.system_prompt_hash.as_ref();
         Ok(ShimLaunch {
             attempt_id: attempt_id.to_owned(),
             thread_handle: thread.handle.clone(),
@@ -114,10 +151,10 @@ impl Daemon {
                 true => Vec::new(),
                 false => recipe.args.clone(),
             },
-            model: recipe.model.clone(),
+            model: recipe.model_there().map(str::to_owned),
             cwd: recipe.cwd.clone(),
             resume: recipe.resume.clone(),
-            system_prompt_file: recipe.system_prompt.as_ref().map(|it| self.input(it)),
+            system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
             home: self.home.root.clone(),
@@ -264,6 +301,7 @@ impl Daemon {
         if let Some(process) = process {
             process.end();
         }
+        let mut retry = Retry::new();
         loop {
             let (attempt_id, record, log) =
                 (attempt_id.clone(), record_path.clone(), log_path.clone());
@@ -279,9 +317,13 @@ impl Daemon {
                         ..end
                     };
                 }
-                Err(error) => eprintln!("can't clean up after {}: {error}", log_path.display()),
+                Err(error) => {
+                    let log = log_path.display();
+                    retry
+                        .after(format!("can't clean up after {log}: {error}"))
+                        .await;
+                }
             }
-            sleep(Duration::from_secs(1)).await;
         }
     }
 
@@ -298,6 +340,7 @@ impl Daemon {
         let mut pause = SHORTEST;
         let mut urgent: Option<(u64, Instant)> = None;
         let mut close_by = None;
+        let mut complaint = Complaint::default();
         let changed = thread.borrow().changed.clone();
         loop {
             // Made before looking, so that no change in between is missed.
@@ -310,8 +353,12 @@ impl Daemon {
                 pause = SHORTEST;
             } else {
                 taken_in = self.take_in(thread).await;
-                if let Err(error) = &taken_in {
-                    eprintln!("can't take in {}: {error}", thread.borrow().handle);
+                match &taken_in {
+                    Ok(()) => complaint = Complaint::default(),
+                    Err(error) => {
+                        let handle = &thread.borrow().handle;
+                        complaint.say(format!("can't take in {handle}: {error}"));
+                    }
                 }
                 if process.as_mut().is_some_and(|it| it.exited()) {
                     return None;
@@ -347,7 +394,7 @@ impl Daemon {
             }
             for limit in urgent.map(|(_, limit)| limit).into_iter().chain(close_by) {
                 if now >= limit {
-                    eprintln!("{}'s shim doesn't react", thread.borrow().handle);
+                    super::daemon_log!("{}'s shim doesn't react", thread.borrow().handle);
                     return None;
                 }
                 next = Some(next.map_or(limit, |next| next.min(limit)));
@@ -386,12 +433,15 @@ impl Daemon {
             end
         };
         let tui = async {
+            let mut retry = Retry::new();
             loop {
                 match self.follow_tui(&thread, proc_num).await {
                     Ok(error) => return error,
-                    Err(error) => eprintln!("can't follow {}: {error}", thread.borrow().handle),
+                    Err(error) => {
+                        let handle = thread.borrow().handle.clone();
+                        retry.after(format!("can't follow {handle}: {error}")).await;
+                    }
                 }
-                sleep(Duration::from_secs(1)).await;
             }
         };
         let (end, error) = tokio::join!(server, tui);
@@ -440,8 +490,9 @@ impl Daemon {
 
     /// Its shim is gone. That may have died without a word, and whoever waits for the server is told so.
     async fn end_server(&self, thread: &Shared, proc_num: u32, end: &ProcessEnd) {
+        let mut retry = Retry::new();
         loop {
-            let ended = async {
+            let ended: io::Result<()> = async {
                 self.read_out(thread).await?;
                 let mut thread = thread.borrow_mut();
                 let process = thread.state.running_process(proc_num);
@@ -453,15 +504,13 @@ impl Daemon {
                 let error = error.unwrap_or_else(|| "its shim died".to_owned());
                 let error = Some(error);
                 thread.record_of(proc_num, vec![Fact::ServerEnded { error }])
-            };
-            match ended.await {
-                Ok(()) => return,
-                Err(error) => {
-                    let _: &io::Error = &error;
-                    eprintln!("can't follow {}: {error}", thread.borrow().handle);
-                }
             }
-            sleep(Duration::from_secs(1)).await;
+            .await;
+            let Err(error) = ended else {
+                return;
+            };
+            let handle = thread.borrow().handle.clone();
+            retry.after(format!("can't follow {handle}: {error}")).await;
         }
     }
 
@@ -475,8 +524,9 @@ impl Daemon {
 
     /// The process is gone, so what its log says by now is all there is.
     async fn end(&self, thread: Shared, proc_num: u32, end: ProcessEnd) {
+        let mut retry = Retry::new();
         loop {
-            let ended = async {
+            let ended: io::Result<()> = async {
                 self.read_out(&thread).await?;
                 let mut thread = thread.borrow_mut();
                 let process = thread.state.running_process(proc_num);
@@ -485,14 +535,14 @@ impl Daemon {
                     ..end.clone()
                 };
                 thread.end_process(proc_num, end)
-            };
-            match ended.await {
-                Ok(()) => break,
-                Err(error) => {
-                    eprintln!("can't write that {} ended: {error}", thread.borrow().handle);
-                }
             }
-            sleep(Duration::from_secs(1)).await;
+            .await;
+            let Err(error) = ended else {
+                break;
+            };
+            let handle = thread.borrow().handle.clone();
+            let problem = format!("can't write that {handle} ended: {error}");
+            retry.after(problem).await;
         }
         self.follow_up();
         drop(thread);

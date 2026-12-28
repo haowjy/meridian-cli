@@ -1,0 +1,366 @@
+//! What a project keeps for its agents outside of Meridian: its work items and its standing orders. Only
+//! read here, and git is never run: a repository that was never cloned is said to be missing.
+
+use super::launch::check_work;
+use super::requests::{Asked, invalid};
+use super::room::Room;
+use super::settings::Project;
+use super::{Daemon, Shared};
+use crate::config::schema::{
+    ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig, PathWords,
+    place_context,
+};
+use crate::limits::Sandbox;
+use crate::transport::error;
+use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use tokio::task::spawn_blocking;
+
+/// Where Meridian keeps the repositories that it cloned, this build's and then Python's.
+fn clones(home: &Path) -> Vec<PathBuf> {
+    let python = std::env::home_dir().map(|it| it.join(".meridian"));
+    let homes = std::iter::once(home.to_owned()).chain(python);
+    homes.map(|it| it.join("git")).collect()
+}
+
+/// `git@host:owner/name.git` and `https://host/owner/name` are both kept in `owner-name`.
+fn clone_name(remote: &str) -> String {
+    const LONGEST: usize = 100;
+    let remote = plain_remote(remote);
+    let path = match remote.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map(|(_, path)| path),
+        None => remote.split_once(':').map(|(_, path)| path),
+    };
+    let mut parts = path.unwrap_or(remote).rsplit('/');
+    let name = match (parts.next(), parts.next(), path) {
+        (Some(name), Some(owner), Some(_)) => format!("{owner}-{name}"),
+        _ => remote.to_owned(),
+    };
+    let plain = |it: char| match it.is_ascii_alphanumeric() || matches!(it, '-' | '_' | '.') {
+        true => it.to_ascii_lowercase(),
+        false => '-',
+    };
+    let name: String = name.chars().map(plain).take(LONGEST).collect();
+    name.trim_start_matches('.').to_owned()
+}
+
+fn plain_remote(remote: &str) -> &str {
+    let remote = remote.trim().trim_end_matches('/');
+    remote.strip_suffix(".git").unwrap_or(remote)
+}
+
+/// The contexts that count for whoever asks, and what finding them takes.
+struct Contexts {
+    config: MeridianConfig,
+    /// The layer of each setting. Absent where all of them are the user's.
+    provenance: Option<BTreeMap<String, Vec<FileSource>>>,
+    /// Meridian's home.
+    home: PathBuf,
+    /// The project's.
+    root: Option<PathBuf>,
+    project_id: String,
+}
+
+impl Contexts {
+    /// The real directory that a context's path leads to. `field` is the setting that says so. `Err` says why
+    /// there is none.
+    fn find(&self, context: &ContextConfig, field: &str, written: &str) -> Result<PathBuf, String> {
+        let remote = context.clone_remote();
+        if remote.is_none() && context.source == ContextSource::Git {
+            return Err("it has no `remote`".to_owned());
+        }
+        let is_users = self.provenance.as_ref().is_none_or(|it| {
+            let sources = it.get(field).into_iter().flatten();
+            sources.last().is_some_and(|it| it.layer == Layer::User)
+        });
+        let os_home = std::env::home_dir();
+        let words = PathWords {
+            project_id: Some(&self.project_id),
+            meridian_home: Some(&self.home),
+            os_home: os_home.as_deref(),
+        };
+        let root = self.root.as_deref();
+        let place = place_context(written, remote.is_some(), is_users, root, &words)?;
+        let (base, full) = match (place, remote) {
+            (ContextPlace::InClone(below), Some(remote)) => {
+                let clone = self.clone_of(remote)?;
+                let full = clone.join(below);
+                (Some(clone), full)
+            }
+            (ContextPlace::InClone(path) | ContextPlace::InProject(path), _) => {
+                (self.root.clone(), path)
+            }
+            (ContextPlace::Anywhere(path), _) => (None, path),
+        };
+        let real = |it: &Path| {
+            let real = it.canonicalize();
+            real.map_err(|problem| format!("{}: {problem}", it.display()))
+        };
+        let found = real(&full)?;
+        match base {
+            Some(base) if !found.starts_with(real(&base)?) => {
+                Err(format!("{written} leads out of {}", base.display()))
+            }
+            _ => Ok(found),
+        }
+    }
+
+    fn clone_of(&self, remote: &str) -> Result<PathBuf, String> {
+        let mut own = self.config.git.iter();
+        let is_it = |url: &str| plain_remote(url).eq_ignore_ascii_case(plain_remote(remote));
+        if let Some((_, path)) = own.find(|(url, _)| is_it(url)) {
+            return Ok(path.clone());
+        }
+        let name = clone_name(remote);
+        // It would be the directory of all clones.
+        if name.is_empty() {
+            return Err(format!("{remote:?} is no repository"));
+        }
+        let mut places = clones(&self.home).into_iter().map(|it| it.join(&name));
+        let found = places.find(|it| it.is_dir());
+        found.ok_or_else(|| format!("{name} isn't cloned on this machine"))
+    }
+}
+
+/// The parts of `__status.json` that matter here. Everything else in it is skipped.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct StatusFile {
+    status: Option<String>,
+    goal: Option<String>,
+    description: Option<String>,
+    created_at: Option<String>,
+    archived_at: Option<String>,
+}
+
+/// `None` for a directory that is no work item.
+fn read_work(directory: &Path) -> io::Result<Option<WorkItem>> {
+    let path = directory.join("__status.json");
+    let text = match fs::read(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        text => text?,
+    };
+    let status: StatusFile = serde_json::from_slice(&text)?;
+    let filled = |text: Option<String>| text.filter(|it| !it.trim().is_empty());
+    let name = directory.file_name().unwrap_or_default();
+    Ok(Some(WorkItem {
+        name: name.to_string_lossy().into_owned(),
+        status: filled(status.status),
+        goal: filled(status.goal),
+        description: filled(status.description),
+        created_at: filled(status.created_at),
+        archived_at: filled(status.archived_at),
+        work_dir: directory.to_owned(),
+    }))
+}
+
+fn list_work(contexts: &Contexts, done: bool) -> WorkList {
+    let mut list = WorkList::default();
+    let Some(context) = contexts.config.context.get("work") else {
+        return list;
+    };
+    let (field, path) = match done {
+        true => ("context.work.archive", &context.archive),
+        false => ("context.work.path", &context.path),
+    };
+    let Some(path) = path else {
+        return list;
+    };
+    let entries = contexts.find(context, field, path).and_then(|directory| {
+        let entries = fs::read_dir(&directory);
+        entries.map_err(|problem| format!("{}: {problem}", directory.display()))
+    });
+    let entries = match entries {
+        Ok(entries) => entries,
+        Err(problem) => {
+            list.warnings.push(format!("[context.work]: {problem}"));
+            return list;
+        }
+    };
+    for entry in entries.flatten() {
+        // A link could lead anywhere.
+        if !entry.file_type().is_ok_and(|it| it.is_dir()) {
+            continue;
+        }
+        match read_work(&entry.path()) {
+            Ok(None) => {}
+            Ok(Some(work)) => list.items.push(work),
+            Err(problem) => {
+                let path = entry.path();
+                list.warnings.push(format!("{}: {problem}", path.display()));
+            }
+        }
+    }
+    // The latest first, as in every list.
+    list.items
+        .sort_by(|a, b| (&b.created_at, &a.name).cmp(&(&a.created_at, &b.name)));
+    list
+}
+
+fn find_work(contexts: &Contexts, name: &str) -> Result<WorkItem, String> {
+    let context = contexts.config.context.get("work");
+    let context = context.ok_or("this project has no [context.work]")?;
+    let places = [
+        ("context.work.path", &context.path),
+        ("context.work.archive", &context.archive),
+    ];
+    for (field, path) in places {
+        let Some(path) = path else {
+            continue;
+        };
+        let Ok(directory) = contexts.find(context, field, path) else {
+            continue;
+        };
+        let directory = directory.join(name);
+        let is_link = fs::symlink_metadata(&directory).is_ok_and(|it| it.is_symlink());
+        let found = match is_link {
+            true => Ok(None),
+            false => read_work(&directory),
+        };
+        match found {
+            Ok(None) => {}
+            Ok(Some(work)) => return Ok(work),
+            Err(problem) => return Err(format!("{}: {problem}", directory.display())),
+        }
+    }
+    Err("nothing is known of it".to_owned())
+}
+
+fn read_standing(contexts: &Contexts, agent: Option<&str>, orders: &mut StandingOrders) {
+    let Some(context) = contexts.config.context.get("standing") else {
+        return;
+    };
+    let path = context.path.as_deref().unwrap_or(".");
+    let root = match contexts.find(context, "context.standing.path", path) {
+        Ok(root) => root,
+        Err(problem) => {
+            let problem = format!("[context.standing]: {problem}");
+            return orders.warnings.push(problem);
+        }
+    };
+    let agents = agent.map(|agent| ("agent", root.join("agents").join(format!("{agent}.md"))));
+    let mut room = Room::new(Room::REPLY);
+    for (scope, path) in [("project", root.join("project.md"))]
+        .into_iter()
+        .chain(agents)
+    {
+        let read = path.canonicalize().and_then(|real| {
+            if !real.starts_with(&root) {
+                let problem = "it leads out of the standing orders";
+                return Err(error(io::ErrorKind::InvalidInput, problem));
+            }
+            fs::read_to_string(real)
+        });
+        match read {
+            Ok(text) if text.trim().is_empty() => {}
+            Ok(text) => orders.standing.push(StandingFile {
+                scope: scope.to_owned(),
+                store: "standing".to_owned(),
+                text: room.fit(&text, &path),
+                path,
+            }),
+            Err(problem) if problem.kind() == io::ErrorKind::NotFound => {}
+            Err(problem) => {
+                let problem = format!("{}: {problem}", path.display());
+                orders.warnings.push(problem);
+            }
+        }
+    }
+}
+
+impl Daemon {
+    /// A sandboxed agent could name any repository in its project's own files, so for one only the user's
+    /// count.
+    fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
+        let limits = asked.caller.limits.as_ref();
+        let is_sandboxed = limits.is_some_and(|it| it.sandbox <= Sandbox::WorkspaceWrite);
+        let config = &project.config;
+        let (config, provenance) = match is_sandboxed {
+            true => (&config.user_config, None),
+            false => (&config.effective_config, Some(config.provenance.clone())),
+        };
+        Contexts {
+            config: config.clone(),
+            provenance,
+            home: self.home.root.clone(),
+            root: project.root,
+            project_id: project.id,
+        }
+    }
+
+    pub async fn list_work(
+        &self,
+        asked: &Asked,
+        directory: Option<PathBuf>,
+        done: bool,
+    ) -> io::Result<WorkList> {
+        let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
+        let project = self.project_at(&directory)?;
+        let contexts = self.contexts(asked, project);
+        let list = move || list_work(&contexts, done);
+        Ok(spawn_blocking(list).await?)
+    }
+
+    pub async fn standing(
+        &self,
+        asked: &Asked,
+        directory: Option<PathBuf>,
+        work: Option<String>,
+    ) -> io::Result<StandingOrders> {
+        if let Some(work) = &work {
+            check_work(work)?;
+        }
+        let caller = self.threads.borrow().get(&asked.caller.name).cloned();
+        let is_thread = caller.is_some();
+        // An agent's orders are its project's, wherever it works.
+        let project = match (&caller, directory) {
+            (Some(thread), _) => self.project_of(thread)?,
+            (None, Some(directory)) => self.project_at(&directory)?,
+            (None, None) => return Err(invalid("no directory says which project")),
+        };
+        let own = |thread: Shared| {
+            let thread = thread.borrow();
+            let state = &thread.state;
+            (state.agent.clone(), state.work.clone(), state.is_chat())
+        };
+        let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
+        let name = Some(asked.caller.name.clone());
+        let limits = asked.caller.limits.as_ref();
+        let root = project.root.as_ref();
+        let mut orders = StandingOrders {
+            project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
+            project_id: root.map(|_| project.id.clone()),
+            may_spawn: limits.map(|it| it.may_start().is_ok()),
+            spawn_id: name.clone().filter(|_| is_thread && !is_chat),
+            chat_id: name.filter(|_| is_thread && is_chat),
+            agent,
+            ..StandingOrders::default()
+        };
+        let contexts = self.contexts(asked, project);
+        let is_asked_for = work.is_some();
+        let work = work.or(own_work);
+        let read = move || {
+            let agent = orders.agent.clone();
+            read_standing(&contexts, agent.as_deref(), &mut orders);
+            if let Some(name) = work {
+                match find_work(&contexts, &name) {
+                    Ok(work) => orders.work = Some(work),
+                    Err(problem) if is_asked_for => {
+                        let problem = format!("work item {name}: {problem}");
+                        return Err(error(io::ErrorKind::NotFound, problem));
+                    }
+                    Err(problem) => {
+                        let problem = format!("work item {name}: {problem}");
+                        orders.warnings.push(problem);
+                    }
+                }
+            }
+            Ok(orders)
+        };
+        spawn_blocking(read).await?
+    }
+}

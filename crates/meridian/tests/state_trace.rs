@@ -162,7 +162,7 @@ impl World {
                 let started = Fact::ProcessStarted {
                     proc_num,
                     attempt_id,
-                    recipe: recipe(),
+                    recipe: Box::new(recipe()),
                 };
                 self.record(vec![started, message]);
                 self.sent = 0;
@@ -486,23 +486,14 @@ impl World {
 }
 
 fn recipe() -> Recipe {
-    Recipe {
-        harness: HarnessKind::Fake,
-        program: None,
-        args: Vec::new(),
-        model: None,
-        cwd: "/work".into(),
-        limits: Limits {
-            may_spawn: true,
-            remaining_depth: 1,
-            workspace: "/work".into(),
-            sandbox: Sandbox::Default,
-        },
-        system_prompt: None,
-        resume: None,
-        mode: LaunchMode::Contained,
-        terminal: None,
-    }
+    let limits = Limits {
+        may_spawn: true,
+        remaining_depth: 1,
+        workspace: "/work".into(),
+        sandbox: Sandbox::Default,
+    };
+    let mode = LaunchMode::Contained;
+    Recipe::new(HarnessKind::Fake, mode, "/work".into(), limits)
 }
 
 /// As `Daemon::mark_cancelled`. It isn't in the journal by itself.

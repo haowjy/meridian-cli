@@ -126,9 +126,15 @@ impl Home {
 
     /// One daemon too many leaves by itself.
     pub async fn start_daemon(&self, image: &Path) -> io::Result<()> {
+        const LONGEST_LOG: u64 = 5 << 20;
         let (home, image) = (self.clone(), image.to_owned());
         let start = move || {
             let log = home.run("daemon.log");
+            // Before the daemon has it open. Shims that still do go on writing to the one set aside.
+            if fs::metadata(&log).is_ok_and(|it| it.len() > LONGEST_LOG) {
+                // It may be held, or another client was faster. Then it is moved some other time.
+                let _ = platform::rename(&log, &home.run("daemon.log.1"));
+            }
             crate::detach_daemon(&image, &["daemon".into()], &home.environment(), Some(&log))
         };
         tokio::task::spawn_blocking(start).await?
@@ -193,11 +199,21 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
 pub struct DaemonKey(Vec<u8>);
 
 impl DaemonKey {
-    /// Only for the holder of the daemon's lock.
-    pub fn load(home: &Home) -> io::Result<Self> {
+    /// Only for the holder of the daemon's lock. A missing one is made, but not while threads are open: their
+    /// shims and tokens go by the old one, and a new one would lock them all out.
+    pub fn load(home: &Home, open_threads: &[String]) -> io::Result<Self> {
         const LENGTH: usize = 32;
         let path = home.run("key");
-        if !path.exists() {
+        if !path.try_exists()? {
+            if !open_threads.is_empty() {
+                let problem = format!(
+                    "{} is missing, and without it Meridian can't tell what still runs in {} from other \
+                     programs. Put the file back",
+                    path.display(),
+                    open_threads.join(", ")
+                );
+                return Err(error(io::ErrorKind::NotFound, problem));
+            }
             let temporary = home.run("key.tmp");
             // One may be left from a daemon killed right here.
             let _ = fs::remove_file(&temporary);

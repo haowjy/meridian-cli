@@ -1,14 +1,80 @@
 //! Asking the daemon, for the command line, the hooks and the MCP server.
 
+use meridian::config::load::{CompiledConfig, load, resolve_project_root};
+use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::Origin;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use std::fmt;
 use std::io;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Whoever asks, for as long as that stays the same.
 pub struct Client {
     pub origin: Origin,
+}
+
+/// What the daemon said no to, with its word for why that a program can go by.
+#[derive(Debug)]
+struct Refusal {
+    code: String,
+    message: String,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
+pub fn refusal(message: String, code: Option<String>) -> io::Error {
+    let code = code.unwrap_or_else(|| "failed".to_owned());
+    io::Error::other(Refusal { code, message })
+}
+
+/// The daemon's word for it, where the daemon said it.
+pub fn code_of(error: &io::Error) -> &str {
+    let refusal = error.get_ref().and_then(|it| it.downcast_ref::<Refusal>());
+    match error.kind() {
+        _ if refusal.is_some() => refusal.map_or("failed", |it| &it.code),
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::TimedOut => "daemon_unreachable",
+        _ => "failed",
+    }
+}
+
+/// The settings that apply to a command itself, as an option of its own overrules them.
+pub struct Preferences {
+    pub json: bool,
+    pub wait: Duration,
+}
+
+impl Preferences {
+    /// Of the project here. A mistake in its files is for the daemon to tell of, and one in a variable is an
+    /// error.
+    pub fn here() -> Result<Self, String> {
+        let read = || {
+            let home = Home::from_environment().ok()?;
+            let project = resolve_project_root(&std::env::current_dir().ok()?);
+            load(&home.root, project.as_deref(), None).ok()
+        };
+        let config = Arc::new(read().unwrap_or_else(CompiledConfig::defaults));
+        // Nothing that a client reads is only for a person to set.
+        let variable = |name: &str| std::env::var(name).ok();
+        let config = config.with_variables(ReadBy::Client, false, variable);
+        let config = config.map_err(|problem| problem.to_string())?;
+        let config = &config.effective_config;
+        Ok(Self {
+            json: config.output.format == OutputFormat::Json,
+            wait: Duration::from_secs(config.timeouts.wait_seconds),
+        })
+    }
 }
 
 fn gone() -> io::Error {
@@ -44,8 +110,8 @@ impl Client {
         for _ in 0..3 {
             let mut daemon = self.open(request.clone(), Some(key.clone())).await?;
             match daemon.receive().await {
-                Ok(Some(ClientResponse::Error { message })) => {
-                    return Err(io::Error::other(message));
+                Ok(Some(ClientResponse::Error { message, code })) => {
+                    return Err(refusal(message, code));
                 }
                 Ok(Some(response)) => return Ok(response),
                 Ok(None) => {}

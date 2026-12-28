@@ -1,0 +1,348 @@
+//! The configuration as the daemon uses it: which project a directory is in, what `config` says, and
+//! starting warm threads by a new one.
+
+use super::requests::{Asked, invalid};
+use super::state::{Created, Fact};
+use super::{Daemon, PROJECT, Shared};
+use crate::config::load::{CompiledConfig, ReloadError, load, resolve_project_root};
+use crate::config::schema::{ConfigWarning, MeridianConfig, ReadBy, Secrecy, key_meta};
+use crate::config::snapshot::{ConfigRow, config_row, config_rows};
+use crate::limits::{Caller, Limits, is_variable};
+use crate::transport::error;
+use crate::wire::{
+    ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild, now_ms,
+};
+use meridian_engine::adapter::{HarnessKind, capabilities};
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::watch;
+use tokio::task::yield_now;
+
+/// Of a prompt cache, where neither the user nor the harness says how long it lasts.
+const CACHE_TTL_SECONDS: u64 = 3600;
+
+/// What a directory belongs to.
+#[derive(Clone)]
+pub struct Project {
+    pub id: String,
+    /// It has the same ID on every machine.
+    pub shared: bool,
+    /// Absent outside of any project.
+    pub root: Option<PathBuf>,
+    pub config: Arc<CompiledConfig>,
+}
+
+impl Project {
+    fn new(root: Option<PathBuf>, config: Arc<CompiledConfig>) -> Self {
+        let identity = config.project_identity.as_ref();
+        Self {
+            id: identity.map_or(PROJECT.to_owned(), |it| it.id.clone()),
+            shared: identity.is_some_and(|it| it.shared),
+            root,
+            config,
+        }
+    }
+
+    /// With the `MERIDIAN_*` variables of the environment that something is to be started with.
+    pub fn with_variables(self, caller: &Caller, env: &[(String, String)]) -> io::Result<Self> {
+        let variable = |name: &str| {
+            let found = env.iter().find(|(it, _)| is_variable(it, name));
+            found.map(|(_, value)| value.clone())
+        };
+        let config = self.config;
+        let config = config.with_variables(ReadBy::Launch, caller.is_owner(), variable);
+        let config = config.map_err(|problem| invalid(problem.to_string()))?;
+        Ok(Self { config, ..self })
+    }
+
+    /// Its `[env]`, for what the caller starts. An agent can edit the project's files, so for one only the
+    /// user's own counts.
+    pub fn env_for(&self, caller: &Caller) -> &BTreeMap<String, String> {
+        match caller.is_owner() {
+            true => &self.config.effective_config.env,
+            false => &self.config.user_config.env,
+        }
+    }
+
+    /// A thread that begins in it.
+    pub fn created(&self, handle: String, limits: Limits) -> Created {
+        Created {
+            project_shared: self.shared,
+            project_root: self.root.clone(),
+            ..Created::new(handle, self.id.clone(), limits)
+        }
+    }
+}
+
+/// How long a harness's prompt cache lasts after its last use, as far as anyone can say beforehand.
+pub fn cache_ttl_ms(config: Option<&MeridianConfig>, harness: &str) -> u64 {
+    let configured = config.and_then(|it| it.idle_for(harness).ttl_seconds);
+    let known = || {
+        let kind = HarnessKind::ALL.into_iter().find(|it| it.name() == harness);
+        capabilities(kind?).default_cache_lifetime_secs
+    };
+    configured.or_else(known).unwrap_or(CACHE_TTL_SECONDS) * 1000
+}
+
+fn unusable(problem: &ReloadError) -> io::Error {
+    let problem = format!("the configuration can't be used: {problem}");
+    error(io::ErrorKind::InvalidData, problem)
+}
+
+/// The key as the caller may see it.
+fn shown_key(key: &str, caller: &Caller) -> String {
+    match key_meta(key) {
+        Some((_, meta)) if meta.secrecy == Secrecy::Name && !caller.is_owner() => {
+            meta.key.to_owned()
+        }
+        _ => key.to_owned(),
+    }
+}
+
+fn notice(warning: &ConfigWarning, caller: &Caller) -> ConfigNotice {
+    ConfigNotice {
+        code: warning.code.to_owned(),
+        key: shown_key(&warning.key, caller),
+        path: warning.path.clone(),
+        message: warning.message.clone(),
+    }
+}
+
+fn setting(row: ConfigRow, caller: &Caller) -> io::Result<ConfigSetting> {
+    let name = |value| -> io::Result<String> { Ok(serde_json::from_value(value)?) };
+    let is_secret = row.secrecy != Secrecy::Open;
+    let redacted = is_secret && row.value.is_some() && !caller.is_owner();
+    Ok(ConfigSetting {
+        value: match redacted {
+            true => None,
+            false => row.value.map(serde_json::to_value).transpose()?,
+        },
+        key: shown_key(&row.key, caller),
+        source: row.source,
+        tier: name(serde_json::to_value(row.tier)?)?,
+        scope: name(serde_json::to_value(row.scope)?)?,
+        merge: name(serde_json::to_value(row.merge)?)?,
+        redacted,
+    })
+}
+
+impl Daemon {
+    #[expect(dead_code, reason = "the connection to the hub comes next")]
+    /// Tells of every change to `[hub]`, for whoever keeps the connection to it.
+    pub fn subscribe_hub(&self) -> watch::Receiver<u64> {
+        self.config.borrow().subscribe_hub()
+    }
+
+    /// The project of a directory, with its configuration as the files have it now.
+    pub fn project_at(&self, directory: &Path) -> io::Result<Project> {
+        let root = resolve_project_root(directory);
+        let config = self.configuration(root.as_deref())?;
+        Ok(Project::new(root, config))
+    }
+
+    /// The project that a thread began in, or none, wherever whoever asks is. Take it once for each request.
+    pub fn project_of(&self, thread: &Shared) -> io::Result<Project> {
+        let thread = thread.borrow();
+        let state = &thread.state;
+        Ok(Project {
+            id: state.project.clone(),
+            shared: state.project_shared,
+            root: state.project_root.clone(),
+            config: self.configuration(state.project_root.as_deref())?,
+        })
+    }
+
+    /// The configuration for one of a project's roots, or for outside of any.
+    fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
+        let config = self.config.borrow_mut().fresh(root);
+        config.map_err(|problem| unusable(&problem))
+    }
+
+    /// Take in what was changed meanwhile, so that what applies at once does so even when nobody asks.
+    pub fn refresh_configuration(&self) {
+        for problem in self.config.borrow_mut().refresh() {
+            super::daemon_log!("the configuration stays as it was: {problem}");
+        }
+    }
+
+    pub async fn reload_configuration(
+        &self,
+        asked: &Asked,
+        directory: Option<PathBuf>,
+        force: bool,
+        dry_run: bool,
+    ) -> io::Result<ClientResponse> {
+        let root = directory.as_deref().and_then(resolve_project_root);
+        let root = root.as_deref();
+        let before = self.config.borrow().current(root).cloned();
+        // The one that has the accounts. The project's may never have been read yet.
+        let user_before = self.config.borrow().current(None).cloned();
+        let (generation, diff, warnings) = if dry_run {
+            let new = load(&self.home.root, root, None).map_err(|it| unusable(&it))?;
+            let diff = before.as_ref().map(|it| it.diff(&new));
+            let generation = before.as_ref().map_or(0, |it| it.generation);
+            (generation, diff.unwrap_or_default(), new.warnings)
+        } else {
+            let report = self.config.borrow_mut().reload(root);
+            let report = report.map_err(|problem| {
+                let stays = match before.is_some() {
+                    true => ". The one before stays in use",
+                    false => "",
+                };
+                error(
+                    io::ErrorKind::InvalidData,
+                    format!("{}{stays}", unusable(&problem)),
+                )
+            })?;
+            (report.generation, report.diff, report.warnings)
+        };
+        let forced = match force {
+            true => Some(self.rebuild_warm(user_before, dry_run).await?),
+            false => None,
+        };
+        let changed = diff.changed.into_iter().map(|(tier, keys)| {
+            let tier = serde_json::from_value(serde_json::to_value(tier)?)?;
+            let mut keys: Vec<_> = keys.iter().map(|it| shown_key(it, &asked.caller)).collect();
+            keys.dedup();
+            Ok((tier, keys))
+        });
+        Ok(ClientResponse::ConfigReloaded(ConfigReloaded {
+            generation,
+            dry_run,
+            changed: changed.collect::<io::Result<_>>()?,
+            warnings: warnings
+                .iter()
+                .map(|it| notice(it, &asked.caller))
+                .collect(),
+            forced,
+        }))
+    }
+
+    /// Have each spawn whose process runs or whose cache may be warm start by the new configuration next
+    /// time. Nothing that runs is ended. One that is cold does so anyway.
+    async fn rebuild_warm(
+        &self,
+        user_before: Option<Arc<CompiledConfig>>,
+        dry_run: bool,
+    ) -> io::Result<ForcedRebuild> {
+        let now = now_ms();
+        let user = self.configuration(None)?;
+        let ttl = |config: &MeridianConfig, harness: &str| cache_ttl_ms(Some(config), harness);
+        let harnesses = HarnessKind::ALL.into_iter().map(HarnessKind::name);
+        // A project may set a longer one, which only its own threads are then held to below.
+        let configs = self.config.borrow().all_current();
+        let longest = harnesses.flat_map(|harness| {
+            let each = configs.iter().chain([&user]);
+            each.map(move |it| ttl(&it.effective_config, harness))
+        });
+        let longest = longest.max().unwrap_or(CACHE_TTL_SECONDS * 1000);
+        let mut forced = ForcedRebuild {
+            warning: "a rebuilt thread reads its whole conversation again, uncached, when it next \
+                      starts, which costs more"
+                .to_owned(),
+            ..ForcedRebuild::default()
+        };
+        for row in self.index.list_live(None)? {
+            if row.kind == "chat" {
+                forced.skipped_interactive.push(row.handle);
+            }
+        }
+        for row in self.index.list_non_cold_headless(now, longest)? {
+            // Its journal is read, so everyone else gets a turn in between.
+            yield_now().await;
+            let Ok(thread) = self.thread(&row.handle) else {
+                continue;
+            };
+            let config = self.project_of(&thread).map(|it| it.config);
+            let config = config.unwrap_or_else(|_| user.clone());
+            let mut thread = thread.borrow_mut();
+            let state = &thread.state;
+            let Some(recipe) = &state.process.recipe else {
+                continue;
+            };
+            let harness = recipe.harness.name();
+            if !state.is_warm_or_live(now, ttl(&config.effective_config, harness)) {
+                continue;
+            }
+            // Accounts are only ever the user's.
+            let is_same = |name: &String| {
+                let account = user.user_config.accounts.get(name);
+                let was = user_before.as_ref();
+                let was = was.map(|it| it.user_config.accounts.get(name));
+                account.is_some_and(|it| it.harness == harness)
+                    && was.is_none_or(|was| was == account)
+            };
+            if !recipe.account.as_ref().is_none_or(is_same) {
+                forced.incompatible_identity.push(row.handle);
+                continue;
+            }
+            if !dry_run && !state.rebuild_recipe_on_next_start {
+                thread.record(vec![Fact::RecipeRebuildOnNextStart])?;
+            }
+            forced.marked.push(row.handle);
+        }
+        Ok(forced)
+    }
+
+    pub fn show_configuration(
+        &self,
+        caller: &Caller,
+        directory: Option<PathBuf>,
+        all: bool,
+    ) -> io::Result<ConfigShown> {
+        let root = directory.as_deref().and_then(resolve_project_root);
+        let config = self.readable_configuration(root.as_deref())?;
+        let harnesses: Vec<_> = match all {
+            true => HarnessKind::ALL.into_iter().map(|it| it.name()).collect(),
+            false => Vec::new(),
+        };
+        let rows = config_rows(&config, &harnesses).into_iter();
+        let problem = self
+            .config
+            .borrow()
+            .last_reload_error(root.as_deref())
+            .map(ToString::to_string);
+        let mut above = root.iter().flat_map(|it| it.ancestors());
+        Ok(ConfigShown {
+            generation: config.generation,
+            project_id: config.project_identity.as_ref().map(|it| it.id.clone()),
+            mars_root: above
+                .find(|it| it.join("mars.toml").is_file())
+                .map(Path::to_owned),
+            project_root: root,
+            last_reload_error: problem,
+            warnings: config
+                .warnings
+                .iter()
+                .map(|it| notice(it, caller))
+                .collect(),
+            settings: rows
+                .map(|row| setting(row, caller))
+                .collect::<io::Result<_>>()?,
+        })
+    }
+
+    pub fn show_setting(
+        &self,
+        caller: &Caller,
+        directory: Option<PathBuf>,
+        key: &str,
+    ) -> io::Result<ConfigSetting> {
+        let root = directory.as_deref().and_then(resolve_project_root);
+        let config = self.readable_configuration(root.as_deref())?;
+        let row = config_row(&config, key);
+        let unknown = || {
+            let problem = format!("there is no setting {key}; `config show` lists them");
+            error(io::ErrorKind::NotFound, problem)
+        };
+        setting(row.ok_or_else(unknown)?, caller)
+    }
+
+    /// For looking at only: the user's own where the project's was never right.
+    fn readable_configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
+        let config = self.configuration(root);
+        config.or_else(|problem| self.configuration(None).map_err(|_| problem))
+    }
+}

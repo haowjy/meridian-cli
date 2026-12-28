@@ -493,6 +493,14 @@ class NativeStoreReader(Protocol):
         ``tail_bytes`` limits a JSONL history to its last N bytes."""
         ...
 
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        """The session's context size: every token its latest response read, cached or not.
+
+        After a compaction no response has read the new context yet, so it is the harness's
+        own figure for it, or None when it records none. None is unknown, never zero. Runs
+        on each message to a cold session: read the newest records, not the whole history."""
+        ...
+
 
 @runtime_checkable
 class SubprocessHarness(HarnessAdapter[ResolvedLaunchSpec], NativeStoreReader, Protocol):

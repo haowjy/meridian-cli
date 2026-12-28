@@ -37,8 +37,9 @@ stateDiagram-v2
   unchanged. The stamp contains no child ID or report and grants no access.
 - `PreInvocation` checks the child-result stamp outside the sandbox. It re-reads owed
   rows for its own conversation and delivers only finished results. It shares
-  `spawn collect`'s byte budget and acknowledgement record but includes reports for
-  current launches as well as past ones. If a wait took the results
+  `spawn collect`'s byte budget and acknowledgement record, includes reports for
+  current launches as well as past ones, and splits reports into steps under the
+  40 KiB cap (`agy` truncates at 48 KiB) with the `spawn ack` instruction in its own step. If a wait took the results
   after the stamp, the hook no longer delivers them. A stale stamp can still wake
   the session in the time between the wait and the next poll. If the hook cannot read
   or record the delivery, it leaves the stamp for the next model call. The re-armed
@@ -58,9 +59,10 @@ file keeps its `tmux_pane`, `tmux_socket` and `herdr_terminal` keys, so a hook f
 build can register with a sensor still running the older one. Without a `terminal` field, the sensor can still send a reminder but cannot
 offer `compact-now`.
 
-The sensor reads the newest `PLANNER_RESPONSE` before the reminder and adds its
-`input_tokens` and `cache_read_tokens`. It does not offer `compact-now` below
-`compact_min_tokens`, when usage is missing, or after a checkpoint with no new response, and
+The sensor reads the newest `PLANNER_RESPONSE` that counted any before each prompt and adds its
+`input_tokens` and `cache_read_tokens`. Under `min_warm_tokens` core skips the prompt and it stays
+owed. The reminder does not offer `compact-now` below
+`compact_min_tokens`, when no response has usage, or after a checkpoint with no new response, and
 records the reason in the launch's `debug.jsonl` (`idle.compaction`).
 It also requires the address to resolve to the registered agy process: the process birth matches, it is at or below the terminal's reported process,
 its TTY matches, and its job is in the foreground. A launcher can be above agy even when

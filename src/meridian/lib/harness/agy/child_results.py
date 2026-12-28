@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from meridian.lib.core.logging import warn_once
 from meridian.lib.harness.agy.state import busy_since, child_stamp_path, read_json, row_path
+from meridian.lib.harness.agy.steps import split_step_text
 from meridian.lib.harness.agy.watch import POLL_SECONDS, watcher_running
 from meridian.lib.ops.spawn.owed import (
     OwedSpawnScope,
@@ -122,12 +123,12 @@ async def watch_children(proc_dir: Path, conversation: str, row: HeldRow) -> Non
         await asyncio.sleep(POLL_SECONDS)
 
 
-def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
+def collect_for_turn(proc_dir: Path, conversation: str) -> list[str]:
     """Use the hook's own conversation identity and never wait for a child to finish."""
 
     stamp = child_stamp_path(proc_dir, conversation)
     if not stamp.exists() or (row := read_json(row_path(proc_dir, conversation))) is None:
-        return None
+        return []
     runtime_root = Path(row["runtime_root"])
     ready = _ready(
         runtime_root,
@@ -135,11 +136,11 @@ def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
         deadline=time.monotonic() + _HOOK_READ_SECONDS,
     )
     if ready is None:
-        return None
+        return []
     scope, rows = ready
     if not rows:
         stamp.unlink(missing_ok=True)
-        return None
+        return []
     delivery = deliver_owed_results(
         project_root=Path(row["project_root"]),
         runtime_root=runtime_root,
@@ -150,11 +151,15 @@ def collect_for_turn(proc_dir: Path, conversation: str) -> str | None:
         inline_reports=True,
     )
     if delivery is None:
-        return None
+        return []
     stamp.unlink(missing_ok=True)
     ack = json.dumps(["spawn", "ack", *delivery.ids])
-    return (
-        f"{delivery.text}\n\n"
-        "Acknowledge these delivered results via `mcp_meridian_meridian` with "
-        f"`args: {ack}`. Do not wait for spawns still running."
-    )
+    # Split reports under agy's per-step ceiling and place the ack instruction in its own
+    # step so a large batch (up to DELIVERY_MAX_BYTES = 64 KiB) can never lose the ack.
+    return [
+        *(split_step_text(delivery.text) if delivery.text else ()),
+        (
+            "Acknowledge these delivered results via `mcp_meridian_meridian` with "
+            f"`args: {ack}`. Do not wait for spawns still running."
+        ),
+    ]

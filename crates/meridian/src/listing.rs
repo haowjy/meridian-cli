@@ -1,0 +1,311 @@
+//! How lists and settings look to a person. `--json` prints the answers themselves instead.
+
+use meridian::wire::{
+    ConfigReloaded, ConfigSetting, ConfigShown, OperationSchemas, StandingOrders, ThreadList,
+    ThreadSummary, WorkItem, WorkList,
+};
+use serde_json::{Value, json};
+
+/// Of a column whose text can be of any length.
+const WIDEST: usize = 72;
+
+/// Aligned, with two spaces between. The last column isn't filled up.
+fn table<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
+    let heads = heads.map(str::to_owned);
+    let rows: Vec<_> = std::iter::once(heads).chain(rows).collect();
+    let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
+    let widths: [usize; N] = std::array::from_fn(|column| width(column).unwrap_or(0));
+    let line = |row: &[String; N]| {
+        let cells = row.iter().zip(widths);
+        let cells: Vec<_> = cells
+            .map(|(cell, width)| format!("{cell:width$}"))
+            .collect();
+        cells.join("  ").trim_end().to_owned()
+    };
+    rows.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+fn or_dash(text: Option<&str>) -> String {
+    text.filter(|it| !it.is_empty()).unwrap_or("-").to_owned()
+}
+
+/// On one line, whatever an agent wrote there.
+fn short(text: &str) -> String {
+    let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.char_indices().nth(WIDEST) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text,
+    }
+}
+
+fn duration(seconds: u64) -> String {
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m"),
+        (0, _, _) => format!("{hours}h {}m", minutes % 60),
+        _ => format!("{days}d {}h", hours % 24),
+    }
+}
+
+fn state(thread: &ThreadSummary) -> String {
+    if thread.waiting_permission {
+        return "waiting on you".to_owned();
+    }
+    match &thread.idle {
+        // One that is over says how it went.
+        Some(idle) if thread.duration_secs.is_none() => {
+            let warmth = match idle.warm {
+                true => "(warm)",
+                false => "(COLD)",
+            };
+            format!("idle {} {warmth}", duration(idle.seconds))
+        }
+        _ => thread.status.clone(),
+    }
+}
+
+/// Rows of every project say which one, and those of another machine which that is.
+pub fn threads(list: &ThreadList, details: bool) -> String {
+    let project = match (&list.project_name, &list.project_id) {
+        (Some(name), _) => name,
+        (None, Some(id)) => id,
+        (None, None) => "all projects",
+    };
+    let mut text = format!("{}: {project}\n", list.machine);
+    if list.threads.is_empty() {
+        return text + "\nNone.";
+    }
+    let is_global = list.project_id.is_none();
+    let row = |thread: &ThreadSummary| {
+        let took = thread.elapsed_secs.map(|it| duration(it as u64));
+        let mut desc = short(thread.desc.as_deref().unwrap_or_default());
+        let mut before = Vec::new();
+        if let Some(machine) = &thread.machine {
+            let age = thread.cache_age_seconds.map(duration);
+            let age = age.map_or(String::new(), |age| format!(", {age} ago"));
+            before.push(format!("on {machine}{age}"));
+        }
+        if is_global {
+            before.push(thread.project_name.clone().unwrap_or_default());
+        }
+        before.retain(|it| !it.is_empty());
+        if !before.is_empty() {
+            desc = format!("[{}] {desc}", before.join("; "));
+        }
+        [
+            thread.handle.clone(),
+            or_dash(thread.agent.as_deref().or(thread.harness.as_deref())),
+            or_dash(thread.work_id.as_deref()),
+            state(thread),
+            or_dash(took.as_deref()),
+            desc,
+        ]
+    };
+    let heads = ["SPAWN", "AGENT", "WORK", "STATE", "DURATION", "DESC"];
+    let rows = table(heads, list.threads.iter().map(row).collect());
+    if details {
+        let mut lines = rows.lines();
+        text += &format!("\n{}", lines.next().unwrap_or_default());
+        for (thread, line) in list.threads.iter().zip(lines) {
+            text += &format!("\n{line}");
+            let path =
+                |it: &Option<std::path::PathBuf>| it.as_ref().map(|it| it.display().to_string());
+            let about = [
+                ("harness", thread.harness.clone()),
+                ("model", thread.model.clone()),
+                ("started by", thread.parent.clone()),
+                ("forked from", thread.forked_from.clone()),
+                ("terminal", thread.terminal.clone()),
+                ("works in", path(&thread.cwd)),
+                ("since", Some(thread.created_at.clone())),
+            ];
+            let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));
+            let about: Vec<_> = about.map(|(what, it)| format!("{what} {it}")).collect();
+            text += &format!("\n    {}", about.join(", "));
+        }
+    } else {
+        text += &format!("\n{rows}");
+    }
+    if let Some(total) = list.total_count {
+        let shown = list.threads.len();
+        text += &format!("\n\n{shown} of {total}; --limit <n> shows more.");
+    }
+    text
+}
+
+fn with_warnings(mut text: String, warnings: &[String]) -> String {
+    for warning in warnings {
+        text += &format!("\nWarning: {warning}");
+    }
+    text.trim().to_owned()
+}
+
+pub fn work(list: &WorkList) -> String {
+    let row = |work: &WorkItem| {
+        let about = work.goal.as_deref().or(work.description.as_deref());
+        [
+            work.name.clone(),
+            or_dash(work.status.as_deref()),
+            short(about.unwrap_or_default()),
+        ]
+    };
+    let text = match list.items.is_empty() {
+        true => "No work items.".to_owned(),
+        false => table(
+            ["WORK", "STATUS", "GOAL"],
+            list.items.iter().map(row).collect(),
+        ),
+    };
+    with_warnings(text + "\n", &list.warnings)
+}
+
+pub fn standing(orders: &StandingOrders) -> String {
+    let mut parts = Vec::new();
+    for file in &orders.standing {
+        let of = match file.scope.as_str() {
+            "agent" => format!("for {}", or_dash(orders.agent.as_deref())),
+            _ => "for everyone".to_owned(),
+        };
+        let text = file.text.trim();
+        parts.push(format!(
+            "Standing orders {of} ({}):\n{text}",
+            file.path.display()
+        ));
+    }
+    if parts.is_empty() {
+        parts.push("No standing orders.".to_owned());
+    }
+    if let Some(work) = &orders.work {
+        let status = or_dash(work.status.as_deref());
+        let mut lines = vec![format!("Work item: {} ({status})", work.name)];
+        let about = [("Goal", &work.goal), ("Description", &work.description)];
+        let about = about
+            .into_iter()
+            .filter_map(|(what, it)| Some((what, it.as_ref()?)));
+        lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
+        lines.push(format!("Directory: {}", work.work_dir.display()));
+        parts.push(lines.join("\n"));
+    }
+    if orders.may_spawn == Some(false) {
+        parts.push("This session may not start spawns.".to_owned());
+    }
+    with_warnings(parts.join("\n\n") + "\n", &orders.warnings)
+}
+
+fn settings<'a>(settings: impl Iterator<Item = &'a ConfigSetting>) -> String {
+    let row = |setting: &ConfigSetting| {
+        let value = match &setting.value {
+            _ if setting.redacted => "(set; only its owner is shown it)".to_owned(),
+            None => "-".to_owned(),
+            Some(Value::String(text)) => text.clone(),
+            Some(value) => value.to_string(),
+        };
+        [
+            setting.key.clone(),
+            short(&value),
+            setting.source.clone(),
+            setting.tier.clone(),
+            setting.scope.clone(),
+        ]
+    };
+    let heads = ["KEY", "VALUE", "SOURCE", "TIER", "SCOPE"];
+    table(heads, settings.map(row).collect())
+}
+
+pub fn setting(setting: &ConfigSetting) -> String {
+    settings(std::iter::once(setting))
+}
+
+pub fn config(shown: &ConfigShown) -> String {
+    let mut lines = Vec::new();
+    if let Some(problem) = &shown.last_reload_error {
+        lines.push(format!(
+            "NOT IN USE: the files as they are now have a mistake, so this is what was read before.\n\
+             {problem}\n"
+        ));
+    }
+    if let Some(root) = &shown.project_root {
+        let id = or_dash(shown.project_id.as_deref());
+        lines.push(format!("Project: {} (ID {id})", root.display()));
+    }
+    if let Some(root) = &shown.mars_root {
+        lines.push(format!("Mars: {}", root.display()));
+    }
+    lines.push(format!("Generation: {}\n", shown.generation));
+    lines.push(settings(shown.settings.iter()));
+    let warnings = shown
+        .warnings
+        .iter()
+        .map(|it| format!("{}: {}", it.key, it.message));
+    with_warnings(lines.join("\n") + "\n", &warnings.collect::<Vec<_>>())
+}
+
+pub fn reloaded(done: &ConfigReloaded) -> String {
+    let mut lines = vec![match done.dry_run {
+        true => format!(
+            "The files are valid. Generation {} stays in use.",
+            done.generation
+        ),
+        false => format!("Read again: generation {}.", done.generation),
+    }];
+    if done.changed.values().all(Vec::is_empty) {
+        lines.push("Nothing changed since they were last read.".to_owned());
+    }
+    for (tier, keys) in &done.changed {
+        let when = match tier.as_str() {
+            "live" => "at once",
+            "next-spawn" => "to the next spawn",
+            _ => "to a thread's next start",
+        };
+        lines.push(format!("Applies {when} ({tier}): {}", keys.join(", ")));
+    }
+    if let Some(forced) = &done.forced {
+        let what = match done.dry_run {
+            true => "Would start",
+            false => "Will start",
+        };
+        let of = |handles: &[String]| match handles.is_empty() {
+            true => "none".to_owned(),
+            false => handles.join(", "),
+        };
+        lines.push(format!(
+            "{what} by the new configuration next time: {}",
+            of(&forced.marked)
+        ));
+        if !forced.marked.is_empty() {
+            lines.push(format!("Note: {}", forced.warning));
+        }
+        if !forced.skipped_interactive.is_empty() {
+            let chats = forced.skipped_interactive.join(", ");
+            lines.push(format!(
+                "Open chats keep what they have until they are continued: {chats}"
+            ));
+        }
+        if !forced.incompatible_identity.is_empty() {
+            let threads = forced.incompatible_identity.join(", ");
+            lines.push(format!(
+                "Left alone, as their account is another one now: {threads}"
+            ));
+        }
+    }
+    let warnings = done
+        .warnings
+        .iter()
+        .map(|it| format!("{}: {}", it.key, it.message));
+    with_warnings(lines.join("\n") + "\n", &warnings.collect::<Vec<_>>())
+}
+
+pub fn operations(schemas: &OperationSchemas) -> String {
+    let word = |value: Value| value.as_str().unwrap_or_default().to_owned();
+    let rows = schemas.operations.iter().map(|it| {
+        [
+            it.name.clone(),
+            or_dash(it.cli_command.as_deref()),
+            it.caller_policy.clone(),
+            word(json!(it.remote_scope)),
+        ]
+    });
+    let rows = table(["OPERATION", "COMMAND", "CALLER", "REMOTE"], rows.collect());
+    format!("{rows}\n\n`schema <operation>` prints what goes in and what comes out.")
+}

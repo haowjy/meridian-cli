@@ -107,6 +107,10 @@ class BaseNativeStoreReader:
         _ = session_id, native, tail_bytes
         return None
 
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        _ = session_id, native
+        return None
+
 
 class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
     """Base adapter with contract enforcement and optional helper defaults."""

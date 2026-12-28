@@ -44,10 +44,10 @@ HARNESS_EXTENSION_TOUCHPOINTS: tuple[str, ...] = (
         "take roots)"
     ),
     (
-        "adapter read_last_model(), native_session_evidence() and transcript_file_facts() "
-        "(override to read the model from, to repair, and to recognise passed by path, a "
-        "native session file; the defaults read nothing, refuse `session repair --native` "
-        "and recognise no file)"
+        "adapter read_last_model(), read_context_tokens(), native_session_evidence() and "
+        "transcript_file_facts() (override to read the model and context size from, to "
+        "repair, and to recognise passed by path, a native session file; the defaults read "
+        "nothing, refuse `session repair --native` and recognise no file)"
     ),
     (
         "src/meridian/lib/config/harness_models.py::HarnessConfig "
