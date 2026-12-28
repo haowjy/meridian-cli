@@ -6,6 +6,33 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.11] - 2026-12-28
+
+### Fixed
+- An OpenCode primary started with `-p` or `--prompt-file` answers that prompt as your agent, on your model, with Meridian's system prompt, and stays on that agent for later turns. On OpenCode 2.x it ran as OpenCode's Build agent.
+- An OpenCode 1.x primary started without a prompt no longer sends a blank message and spends a model turn on it.
+- `meridian opencode --dry-run` shows when the first prompt is sent, and no longer says there is no fallback when the managed attach fails.
+
+## [0.44.10] - 2026-12-28
+
+### Changed
+- An idle `agy` session no longer spends model calls restarting Meridian's watcher after each wake. The watcher stays running and wakes the session through agy's own `agentapi send-message`, so a message or finished spawn that took 4 model calls takes 2. With agy's terminal sandbox on, the watcher still has to be restarted, but in the same response that handles the wake.
+- Agents no longer answer a message just to say they received it. `meridian message` tells the sender to expect no reply unless it asked for one, and the messaging skill says to batch small updates.
+
+### Fixed
+- A model that mistyped the conversation ID when starting the `agy` watcher left the session without one. The command no longer includes the ID.
+
+## [0.44.9] - 2026-12-28
+
+### Added
+- `meridian init --link` and `meridian bootstrap --link` take several harness names at once, such as `--link claude codex opencode pi grok`. Repeating the flag, dotted names (`.claude`) and a project path after the names still work.
+
+### Fixed
+- `meridian init --link claude codex` no longer creates a project in `./codex` and links only Claude.
+- `meridian init` prints a warning once when several links repeat it, and lists each linked directory once.
+- `meridian mars` commands act on the project you are standing in. Inside a Meridian session they silently used the session's project instead, so `meridian mars check` in another package checked the wrong one. With no `mars.toml` in or above the current directory they still use the session's project, and now say so.
+- The suggested `meridian mars --user` command no longer carries a `-C` that has no effect on it.
+
 ## [0.44.8] - 2026-12-28
 
 ### Added

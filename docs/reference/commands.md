@@ -50,8 +50,8 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
 | `meridian --from [REF]` | Fresh primary session with `REF`'s context as reference material only (`<machine>/<id>` reads a saved machine's session) |
 | `meridian --task-dir PATH` | Override the task directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
-| `meridian bootstrap [--add SOURCE] [--link DIR]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first and can't combine with `--dry-run` |
-| `meridian init [--add SOURCE] [--link DIR]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install and link a Mars package |
+| `meridian bootstrap [--add SOURCE] [--link TARGET...]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first (linking several harnesses at once, e.g. `claude codex` or `.claude`) and can't combine with `--dry-run` |
+| `meridian init [PATH] [--add SOURCE] [--link TARGET...]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install a Mars package and link several harnesses at once (`claude`, `codex`, `opencode`, `pi`, `agy`, or dotted directories; `grok` installs skills into `.grok/skills/` only — Meridian can't launch Grok) |
 
 `meridian spawn -m neon -p "reply OK"` routes to agy headless. It supports profiles,
 messages, reports, usage, resume, cancellation and background-child wake-up like other spawns.
@@ -485,6 +485,36 @@ Mars also has `adopt`, `override`, `rename`, `resolve`, `outdated`, `why`, `cach
 `provide`, `build`, `validate` and `export`. Every `meridian mars` command that syncs passes
 Meridian's own skill bundle to Mars, so plugin-hosted harnesses (`.agy`) receive
 Meridian's skills.
+
+### Which project a `mars` command uses
+
+`meridian mars` acts on the project you are standing in: the nearest folder with a `mars.toml`,
+from the working directory up. In a session this holds outside the session's project too, so an
+agent can set up a scratch project or sync a git worktree without touching the main checkout:
+
+```bash
+cd ../my-repo.worktrees/new-agent
+meridian mars sync                      # writes this worktree's .mars/, not the main checkout's
+```
+
+With no `mars.toml` there or above, a session's command uses the session's project, and a line on
+stderr says so:
+
+```console
+$ cd /tmp/scratch && meridian mars init
+note: using the session's project, /home/me/my-repo (MERIDIAN_PROJECT_DIR): no project's mars.toml is in or above /tmp/scratch. To use another: meridian -C DIR mars ...
+  /home/me/my-repo already initialized
+```
+
+So start a new project with `meridian -C /tmp/scratch mars init`; after that, commands run in the
+folder use it. (Inside a project, `mars init` and `mars check` with no path use the working
+directory itself, not the folder above that has the `mars.toml`: run them in the project's top
+folder.) `-C DIR` and `--project ID` (before `mars`) and Mars's own `--root DIR` choose the
+project from anywhere. Your home directory and `~/.mars/` are never a project; use `--user` for
+your user level.
+
+Only `mars` commands follow the working directory. `meridian spawn` started from another
+repository still uses the session's project for its agents, models and config.
 
 ## Extensions and the MCP server
 

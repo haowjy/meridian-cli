@@ -275,12 +275,24 @@ or `"v2"`, or the `MERIDIAN_HARNESS_OPENCODE_VERSION` variable
 ([reference/configuration.md](reference/configuration.md)).
 
 Like Codex, a managed OpenCode primary attaches its TUI directly to your terminal (see
-Codex's terminal notes above, including `reset`). Differences from Codex:
+Codex's terminal notes above, including `reset`). To start it on a task, pass the first prompt:
+
+```bash
+meridian opencode -a reviewer -p "Review the last commit"
+meridian opencode -a reviewer --prompt-file task.md
+```
+
+Meridian sends the prompt to the session before the TUI opens, so it runs as your agent on your
+model, and the TUI opens on the answer as it streams. What you type next stays on that agent
+until you switch in the TUI. Differences from Codex:
 
 - **Attach failure falls back.** If the managed attach fails, Meridian logs a warning, removes
   its sidecar processes and starts a black-box OpenCode TUI. Your provider and model choice still
   apply, and Meridian's prompt rides a default agent in the launch config. Without the managed
-  attach, there is no message route: `meridian message` returns the no-route error.
+  attach, there is no message route: `meridian message` returns the no-route error. On 2.x, a
+  first prompt (`-p`, `--prompt-file`) in this TUI runs as OpenCode's Build agent, without your
+  agent's prompt or permission rules, and so do later turns. If the TUI's footer says `Build`,
+  quit and launch again, or switch agents in the TUI.
 - **Native config is untouched.** Meridian passes the model, prompt, permissions and workspace
   grants through the launch config. It rejects invalid inherited OpenCode JSON instead of
   silently dropping it.
@@ -403,7 +415,8 @@ Meridian MCP server serves its messages and idle notices; no Meridian runner sit
 between you and `agy`. A conversation you start with `/clear`, or with plain `agy`,
 gets its own row. The launch requires a terminal on stdin and stdout (`--dry-run`
 works anywhere). `meridian mars link agy` needs a project Mars root. In a fresh
-project, `meridian init --link .agy` initializes the project and links the target.
+project, `meridian init --link agy` initializes the project and links the target (pass several
+names to link more harnesses at once, e.g. `--link claude codex agy`).
 
 A dry run prints `agy`, the working directory and the `_MERIDIAN_AGY_*` environment the command
 sets, then a permission report distinguishing native, partial and unsupported fields.
@@ -576,10 +589,12 @@ session's attached item. If that shell can read Meridian's state, pass the item 
   push, so the message reaches the model at its next model call. The plugin confirms it by finding
   it in `agy`'s transcript and queues it again if it is missing, up to three sends.
 - **Waking for messages and child results.** An idle session wakes when a message or a child
-  result is ready while its watcher runs. At the end of a turn the plugin asks the model
-  to start a daemon task in agy's default sandbox. It uses system Perl, not
-  `meridian` inside the sandbox. The task can exit to wake the session without
-  keeping the turn open while it waits.
+  result is ready while its watcher runs. At the end of the first turn the plugin asks the
+  model to start the watcher, a background task run with system Perl. It keeps running
+  and wakes the session through agy's own `agentapi send-message`, so a wake costs only the
+  model calls that handle it. agy's terminal sandbox blocks that command, so a session with
+  the sandbox on (agy's default; `approval: never` turns it off) wakes when the watcher exits,
+  and the model is asked to start it again in the same turn.
   The plugin never asks in `agy -p`. If you or the model decline twice, it asks less often.
 
   For example, to have an interactive agy session send a task to a configured `coder`, ask
@@ -612,8 +627,8 @@ need a project sync or an agy restart.
   stay available through `spawn wait` if you cannot run the watcher.
 - On agy 1.5.19 and later, other non-daemon tasks or subagents can still wake an idle
   session after 30 minutes. A model turn from that wake restarts the cache-warning clock.
-- After you cancel a turn with Esc, `agy` waits for you to type before it acts on a finished
-  background command, so a message sent after Esc waits too. The idle push and cache warning
+- After you cancel a turn with Esc, nothing wakes the session until you type, so a message
+  sent after Esc waits too. The idle push and cache warning
   still go out.
 - `agy` often offers the tool only from a conversation's second prompt.
 - `spawn cancel` on an interactive `agy` primary is refused ("this session runs in agy; end it there"), and
@@ -675,9 +690,7 @@ keepwarm_pings = 3          # at most this many per stretch (the reminder takes 
 ```
 
 With `keepwarm = true`, Meridian sends up to `keepwarm_pings` prompts at and after the
-warning, one lead apart. Both the state reminder and the keepwarm ping ask the model
-to restart the watcher in the same turn. If it doesn't, the Stop hook can ask again
-in a follow-up call. A ping only goes out when the session can be woken. Typing `/compact`
+warning, one lead apart. A ping only goes out when the session can be woken. Typing `/compact`
 counts as a return and ends the old stretch. Automatic compaction stops remaining keepwarm
 pings on agy just like on Claude. Unlike Claude's ping, agy's ping runs an ordinary turn that can use tools. A ping
 still queued when the cache goes cold is dropped. See the

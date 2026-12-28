@@ -480,7 +480,12 @@ def init_alias(
         list[str] | None,
         Parameter(
             name="--link",
-            help="Link .mars/ into tool directory after config bootstrap (for example .claude).",
+            consume_multiple=True,
+            negative_iterable=(),
+            help=(
+                "Link .mars/ into one or more harness directories after config bootstrap "
+                "(e.g. claude codex opencode pi grok, or dotted forms like .claude). Repeatable."
+            ),
         ),
     ] = None,
     add: Annotated[
@@ -495,12 +500,12 @@ def init_alias(
 
     from meridian.cli import mars_passthrough
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
+    from meridian.lib.ops.init_ops import run_init_flow, split_init_link_and_path
 
+    path, link = split_init_link_and_path(path, link)
     project_root = mars_passthrough.resolve_init_project_root(path)
 
-    if add or link:
-        from meridian.lib.ops.init_ops import run_init_flow
-
+    if add or link is not None:
         result = run_init_flow(
             project_root=project_root,
             add_sources=add or [],
