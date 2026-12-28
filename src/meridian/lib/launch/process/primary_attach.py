@@ -54,6 +54,7 @@ from meridian.lib.platform.signals import (
     signal_coordinator,
     signal_to_exit_code,
 )
+from meridian.lib.safety.redact import redact_secrets
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.primary_meta import ActivityState, PrimaryMetadata, write_primary_metadata
 from meridian.lib.state.process_scope_projection import record_scope
@@ -118,7 +119,7 @@ def _log_tail(path: Path, *, max_chars: int = 600) -> str:
             text = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return ""
-    return " ".join(text.split())[-max_chars:]
+    return redact_secrets(" ".join(text.split()))[-max_chars:]
 
 
 def _process_birth_epoch(pid: int) -> float | None:
