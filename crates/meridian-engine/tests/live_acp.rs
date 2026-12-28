@@ -67,7 +67,8 @@ fn drive(agent: &Agent, cli: &LiveCli) {
             _ => false,
         });
         println!("[LIVE] {name}: {kind}: {seen}");
-        assert!(seen || kind == "counts", "{name}: no {kind}");
+        let is_there = seen || kind == "counts";
+        assert!(is_there, "{name}: no {kind}: {:?}", driven.events);
     }
 
     // A second message while it works waits for the end.
