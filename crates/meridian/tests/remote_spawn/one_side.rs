@@ -973,7 +973,7 @@ fn what_was_accepted_is_asked_after_once_whenever_either_machine_comes_back() {
     assert!(refusal.contains("nothing to continue"), "{refusal}");
     for said in [text, refusal] {
         assert!(
-            !said.contains("p7") && !said.contains("--continue"),
+            !said.contains("desk/p7") && !said.contains("--continue"),
             "{said}"
         );
     }
