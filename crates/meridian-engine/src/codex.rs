@@ -273,6 +273,8 @@ struct Execution {
     texts: BTreeMap<(String, &'static str, u64), usize>,
     /// Whether each is told as ended.
     tools: BTreeMap<String, bool>,
+    /// By item, the paths and the diff of each file. A request to allow them names only the item.
+    file_changes: BTreeMap<String, Value>,
     /// A part of the execution that couldn't be read.
     changed: Option<&'static str>,
 }
@@ -689,6 +691,10 @@ impl CodexAdapter {
             }
             "contextCompaction" => self.phase.compacting = !ended,
             _ if TOOLS.split_whitespace().any(|tool| tool == kind) => {
+                if item["changes"].is_array() {
+                    let changes = item["changes"].clone();
+                    execution.file_changes.insert(id.clone(), changes);
+                }
                 execution.on_tool(id, kind, item, ended, out);
             }
             _ => {}
@@ -792,10 +798,17 @@ impl CodexAdapter {
             known.repeated = true;
             return;
         }
+        let mut detail = params.clone();
+        if tool == "fileChange" {
+            let execution = self.execution.as_ref();
+            let changes = text(params, "/itemId")
+                .and_then(|item| execution.and_then(|it| it.file_changes.get(item)).cloned());
+            detail["changes"] = changes.unwrap_or_else(|| "unknown: Codex didn't say".into());
+        }
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.clone(),
             tool: tool.into(),
-            detail: params.clone(),
+            detail,
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),

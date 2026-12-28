@@ -55,6 +55,8 @@ crate's `AGENTS.md`.
   hasn't `completedAt`, and only the newest can still begin. The adapter waits for its events and doesn't take it for one
   that is told.
 - **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
+- **Codex's request to allow a file change names only its item.** The paths and the diff came before in that item
+  (`item/started`, or the thread after a reconnect), and the adapter puts them into the request's detail as `changes`.
 - **Every client gets each approval, and may answer for the person.** So one is opened only in a turn that began with a
   message of ours, and only while that turn runs. The TUI asks for the rest.
 - **An interrupt stops the turn whoever began it**, and drops what the person typed meanwhile. So the core never
