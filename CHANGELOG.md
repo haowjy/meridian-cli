@@ -6,6 +6,17 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.9] - 2026-12-28
+
+### Added
+- `meridian init --link` and `meridian bootstrap --link` take several harness names at once, such as `--link claude codex opencode pi grok`. Repeating the flag, dotted names (`.claude`) and a project path after the names still work.
+
+### Fixed
+- `meridian init --link claude codex` no longer creates a project in `./codex` and links only Claude.
+- `meridian init` prints a warning once when several links repeat it, and lists each linked directory once.
+- `meridian mars` commands act on the project you are standing in. Inside a Meridian session they silently used the session's project instead, so `meridian mars check` in another package checked the wrong one. With no `mars.toml` in or above the current directory they still use the session's project, and now say so.
+- The suggested `meridian mars --user` command no longer carries a `-C` that has no effect on it.
+
 ## [0.44.8] - 2026-12-28
 
 ### Added
