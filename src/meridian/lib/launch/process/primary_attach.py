@@ -442,7 +442,7 @@ class PrimaryAttachLauncher:
                             launch_task,
                             reason="signal_cancelled",
                         )
-                    elif launched.exit_code != 0 and self._connection.backend_dead():
+                    elif self._connection.backend_dead():
                         self._facts.warnings.append(self._backend_died_warning())
                     tui_lifecycle_finished = True
                 finally:
