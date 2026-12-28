@@ -15,8 +15,8 @@ use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadSummary,
-    refused_as, unix,
+    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadState,
+    ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -143,6 +143,7 @@ impl Daemon {
                 Some(target) => self.started_there(id).remove(target),
                 None => None,
             };
+            let own = own.map(|it| it.handle);
             let (Some(own), Some(target)) = (own, hello.request.target_mut()) else {
                 let spawn = None;
                 return Ok(Route::Ask(Addressee { machine, spawn }));
@@ -211,7 +212,7 @@ impl Daemon {
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
-        let answers = match &hello.request {
+        let mut answers = match &hello.request {
             ClientRequest::Answer { request_id, .. } => Some(request_id.clone()),
             _ => None,
         };
@@ -229,9 +230,15 @@ impl Daemon {
             Ok(sent) => sent,
             Err(error) => return connection.send(&refusal(&error)).await,
         };
+        // That machine says that it is over on this connection, and brings the report on another, perhaps later. Until
+        // then it runs on here.
+        let mut awaits_report = false;
         loop {
             let answer = tokio::select! {
                 answer = asking.receive::<ClientResponse>() => answer,
+                state = self.once_over(spawn.as_ref()), if awaits_report => {
+                    Ok(Some(ClientResponse::Thread(state?)))
+                }
                 // Dropped, the connection tells the other side that nobody waits.
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             };
@@ -243,10 +250,18 @@ impl Daemon {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
                     }
                     if let Some(spawn) = spawn {
-                        if let (Some(id), ClientResponse::Done) = (&answers, &response) {
+                        if matches!(response, ClientResponse::Done)
+                            && let Some(id) = answers.take()
+                        {
                             spawn.borrow_mut().close_permission(id);
                         }
+                        let is_over = |it: &ClientResponse| match it {
+                            ClientResponse::Thread(it) => it.ended,
+                            _ => false,
+                        };
+                        awaits_report |= is_over(&response);
                         self.say_of(&machine.name, spawn, &mut response)?;
+                        awaits_report &= !is_over(&response);
                     }
                     let from = spawn.is_none().then_some(machine);
                     self.name_threads(&mut response, from);
@@ -364,6 +379,21 @@ impl Daemon {
         })
     }
 
+    /// How a spawn there stands once it is over here.
+    async fn once_over(&self, spawn: Option<&Shared>) -> io::Result<Box<ThreadState>> {
+        let Some(spawn) = spawn else {
+            return std::future::pending().await;
+        };
+        let changed = spawn.borrow().changed.clone();
+        loop {
+            let change = changed.notified();
+            if spawn.borrow().state.process.ended.is_some() {
+                return self.describe(spawn, None);
+            }
+            change.await;
+        }
+    }
+
     /// An answer about a spawn there, as one about its thread here.
     fn say_of(
         &self,
@@ -426,12 +456,22 @@ impl Daemon {
     /// Name threads so that a command here means the same ones. Machines tell each other of their own by the handle
     /// alone, and of another's with that one's ID before it.
     ///
-    /// One that it runs for this machine now has its own thread here, and is called by that.
+    /// One that it runs for this machine now has its own thread here, and is called by that. While it does, `desk/p7` means
+    /// that one, so nothing can be asked by it of a row of the same name that isn't by our start, and lists leave it out:
+    /// its owner has gone on with the thread, or was set back to an older copy.
     pub fn name_threads(&self, response: &mut ClientResponse, from: Option<&TrustedPeer>) {
         if from.is_some() {
             keep_its_own(response);
         }
         let (mut own, mut trusted, mut started) = (None, None, None);
+        if let (Some(from), ClientResponse::Threads(list)) = (from, &mut *response) {
+            let ours = &*started.insert(self.started_there(&from.machine_id));
+            let is_named = |it: &ThreadSummary| {
+                let own = ours.get(&it.handle);
+                own.is_none_or(|own| it.start.as_ref() == Some(&own.start))
+            };
+            list.threads.retain(is_named);
+        }
         for name in response.names_mut() {
             let of_other = name.split_once('/').filter(|(id, _)| is_machine_id(id));
             let Some((id, handle)) = of_other else {
@@ -439,7 +479,7 @@ impl Daemon {
                     let id = &from.machine_id;
                     let started = started.get_or_insert_with(|| self.started_there(id));
                     *name = match started.get(name.as_str()) {
-                        Some(own) => own.clone(),
+                        Some(own) => own.handle.clone(),
                         None => format!("{}/{name}", from.name),
                     };
                 }

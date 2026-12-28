@@ -177,6 +177,13 @@ fn what_desk_said_later_counts_and_its_list_says_nothing_of_a_spawn_of_this_mach
     assert!(!is_waiting(&laptop, "p2"));
     tell(&desk, "p2", &key, &said(6, &["new"]));
     assert!(!is_waiting(&laptop, "p2"));
+    // Also what it said last, in answer to a look, before the answer came.
+    tell(&desk, "p2", &key, &said(8, &["new"]));
+    assert!(!is_waiting(&laptop, "p2"));
+    tell(&desk, "p2", &key, &said(9, &["new", "another"]));
+    let open = laptop.show("p2").permissions;
+    let open: Vec<_> = open.iter().map(|it| &it.id).collect();
+    assert_eq!(open, ["another"]);
 
     // Set back to an older copy, desk counts from an earlier number.
     desk.vanish();
@@ -185,6 +192,36 @@ fn what_desk_said_later_counts_and_its_list_says_nothing_of_a_spawn_of_this_mach
     assert_eq!(asked.known(), key);
     asked.answer(ClientResponse::Thread(Box::new(said(1, &["again"]))));
     until("what it says now", || is_waiting(&laptop, "p2"));
+}
+
+/// The owner of desk has gone on with p7, and its report for this machine is still on the way.
+#[test]
+fn a_row_of_another_machine_has_the_name_of_a_spawn_here_only_by_its_start() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let key = begin(&laptop, &desk);
+    let ours = row(&laptop, "p7", false, Some(&key));
+    let own = row(&laptop, "p7", true, None);
+    let other = row(&laptop, "p8", false, None);
+    let shown = |command: &[&str], rows: &[Value]| {
+        let asked = laptop.in_background(command);
+        desk.next().answer(list(rows));
+        let answer = answer_of(asked);
+        let rows = answer["spawns"].as_array().unwrap().iter();
+        let rows = rows.map(|it| (it["handle"].clone(), it["waiting_permission"].clone()));
+        json!(rows.collect::<Vec<_>>())
+    };
+    let theirs = ["spawn", "list", "--machine", "desk", "--global", "--json"];
+    let all = ["live", "--global", "--refresh", "--json"];
+    let expected = json!([["p2", false], ["desk/p8", false]]);
+    for command in [&theirs[..], &all] {
+        assert_eq!(shown(command, &[ours.clone(), other.clone()]), expected);
+    }
+    // `desk/p7` means p2 here, so nothing could be asked of this one by its name.
+    let rows = [own, other];
+    assert_eq!(shown(&theirs, &rows), json!([["desk/p8", false]]));
+    assert_eq!(shown(&all, &rows), expected);
 }
 
 #[test]
@@ -212,8 +249,13 @@ fn a_list_from_before_the_report_brings_back_nothing() {
     // The next daemon has it from the file.
     let cache = laptop.file("hub/cache.json");
     until("the file", || cache.exists());
-    let kept = std::fs::read_to_string(cache).unwrap();
-    assert!(kept.contains("p8") && !kept.contains("p7"), "{kept}");
+    let kept: Value = serde_json::from_slice(&std::fs::read(cache).unwrap()).unwrap();
+    let machines = kept["machines"].as_object().unwrap().values();
+    let kept: Vec<_> = machines
+        .flat_map(|it| it["rows"].as_array().unwrap())
+        .collect();
+    let kept: Vec<_> = kept.iter().map(|it| &it["handle"]).collect();
+    assert_eq!(kept, ["p8", "p9"]);
     desk.vanish();
     laptop.kill_daemon();
     assert_eq!(

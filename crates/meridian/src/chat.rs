@@ -40,6 +40,7 @@ pub async fn chat(
             if let (Some(harness), Some(native_id)) = (state.harness, &state.native_id) {
                 request.begin_again = !is_session_saved(harness, native_id)?;
             }
+            request.resume = Some(state.handle);
             state.harness
         }
         None => request.harness,

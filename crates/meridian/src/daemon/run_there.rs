@@ -36,6 +36,13 @@ use std::time::Duration;
 use tokio::task::spawn_local;
 use tokio::time::{Instant, timeout, timeout_at};
 
+/// The thread here of a spawn that another machine runs.
+pub struct StartedThere {
+    pub handle: String,
+    /// The key of its start.
+    pub start: String,
+}
+
 /// How long whoever starts one waits for that machine's first answer.
 const FIRST_ANSWER: Duration = Duration::from_secs(10);
 /// How long whoever looks at one waits for what that machine says of it now.
@@ -583,18 +590,22 @@ impl Daemon {
 
     /// The threads here of all that a machine runs for this one now, by what they are called there. **This alone says when
     /// `desk/p7` means a thread here**: before and after, it is desk's own to speak of.
-    pub fn started_there(&self, machine_id: &str) -> HashMap<String, String> {
-        let mut started = HashMap::new();
+    pub fn started_there(&self, machine_id: &str) -> HashMap<String, StartedThere> {
+        let mut started: HashMap<_, StartedThere> = HashMap::new();
         for thread in self.in_memory() {
-            let own = thread.borrow().handle.clone();
-            if let Some((machine, Some(there))) = self.runs_there(&own)
-                && machine == machine_id
-            {
-                // A machine that was set back to an older copy gives a name again, and means the later one by it.
-                let is_later = |it: &String| (it.len(), it) > (own.len(), &own);
-                if !started.get(&there).is_some_and(is_later) {
-                    started.insert(there, own);
-                }
+            let thread = thread.borrow();
+            let process = &thread.state.process;
+            let remote = process.remote().filter(|_| process.ended.is_none());
+            let remote = remote.filter(|it| it.asked.machine == machine_id);
+            let Some((there, remote)) = remote.and_then(|it| Some((it.handle.clone()?, it))) else {
+                continue;
+            };
+            // A machine that was set back to an older copy gives a name again, and means the later one by it.
+            let own = &thread.handle;
+            let is_later = |it: &StartedThere| (it.handle.len(), &it.handle) > (own.len(), own);
+            if !started.get(&there).is_some_and(is_later) {
+                let (handle, start) = (own.clone(), remote.asked.key.clone());
+                started.insert(there, StartedThere { handle, start });
             }
         }
         started

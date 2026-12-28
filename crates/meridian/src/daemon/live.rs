@@ -233,7 +233,7 @@ impl Daemon {
     }
 
     /// The one place where the threads of other machines come together with those of this one. A spawn that one of them
-    /// runs for this machine is in the list already, by its thread here, and so is what that name means here.
+    /// runs for this machine is in the list already, by its thread here.
     fn join_others(&self, list: &mut ThreadList, others: Vec<Shown>, scope: &Scope) {
         // Only if it has the same ID on both does an ID mean the same project.
         let is_wanted = |thread: &ThreadSummary| match &scope.id {
@@ -246,10 +246,9 @@ impl Daemon {
                 continue;
             }
             let heard = it.other.heard.borrow();
-            let own = self.started_there(&it.peer.machine_id);
             let age = heard.as_ref().map(Heard::age_seconds);
             let rows = heard.iter().flat_map(|it| &it.rows);
-            let rows = rows.filter(|it| !own.contains_key(&it.handle) && is_wanted(it));
+            let rows = rows.filter(|it| is_wanted(it));
             let threads = rows.map(|row| ThreadSummary {
                 cache_age_seconds: age,
                 ..row.clone()
