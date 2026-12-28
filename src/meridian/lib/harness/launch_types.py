@@ -23,7 +23,7 @@ class SessionSeed(BaseModel):
 PORT_PLACEHOLDER = "<port>"
 
 
-class HarnessRequest(BaseModel):
+class BackendRequest(BaseModel):
     """One request a launch sends the harness server it started."""
 
     model_config = ConfigDict(frozen=True)

@@ -16,7 +16,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.permission_policy import EnforcementReport, format_report_lines
 from meridian.lib.core.util import FormatContext
-from meridian.lib.harness.launch_types import HarnessRequest
+from meridian.lib.harness.launch_types import BackendRequest
 from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides, SessionRequest
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.mars import MarsModelRow, MarsRoute
@@ -317,7 +317,7 @@ class SpawnActionOutput(BaseModel):
     task_cwd_source: str | None = None
     task_cwd_work_item: str | None = None
     cli_command: tuple[str, ...] = ()
-    harness_requests: tuple[HarnessRequest, ...] = ()
+    harness_requests: tuple[BackendRequest, ...] = ()
     permission_report: EnforcementReport = ()
     exit_code: int | None = None
     duration_secs: float | None = None

@@ -27,7 +27,7 @@ from meridian.lib.harness.idle_types import (
 )
 from meridian.lib.harness.launch_types import (
     PORT_PLACEHOLDER,
-    HarnessRequest,
+    BackendRequest,
     ManagedPrimaryPreview,
 )
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
@@ -73,7 +73,7 @@ class SpawnRequestsProjector(Protocol[ProjectorSpecT]):
 
     def __call__(
         self, spec: ProjectorSpecT, *, project_root: Path
-    ) -> tuple[HarnessRequest, ...]: ...
+    ) -> tuple[BackendRequest, ...]: ...
 
 
 class ManagedPrimaryPreviewProjector(Protocol[ProjectorSpecT]):
@@ -449,7 +449,7 @@ def project_spawn_requests(
     spec: object,
     *,
     project_root: Path,
-) -> tuple[HarnessRequest, ...]:
+) -> tuple[BackendRequest, ...]:
 
     project = _require_launch_spec(harness_id, spec).projections.spawn_requests
     return project(cast("Any", spec), project_root=project_root) if project else ()
