@@ -424,7 +424,10 @@ def command_for_reader(
     The command still begins with its command words, which a harness lets out of its sandbox.
     For ``mars``, whose arguments are all Mars's, options go before ``mars``."""
 
-    if ref is not None and project is not None:
+    # ``mars --user`` acts on the user level, never a project.
+    if command.startswith("meridian mars --user "):
+        project = None
+    elif ref is not None and project is not None:
         from meridian.lib.state.machine_ids import claim_root
 
         if claim_root(ref) is not None:
@@ -465,9 +468,7 @@ def _project_option_here(command: str, project: Path | None) -> str:
         from meridian.lib.config.project_root import resolve_project_root_resolution
 
         current = resolve_project_root_resolution()
-        follows_shell = command.startswith("meridian mars ") and not command.startswith(
-            "meridian mars --user "
-        )
+        follows_shell = command.startswith("meridian mars ")
         if project.expanduser().resolve() == current.project_root and (
             not follows_shell or current.execution_cwd.is_relative_to(current.project_root)
         ):
