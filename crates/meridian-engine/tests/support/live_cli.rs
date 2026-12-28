@@ -219,18 +219,18 @@ impl LiveCli {
                 }
             }
         }
-        let Some(projects) = &self.projects else {
-            return Ok(());
-        };
-        let in_store = |error: io::Error| format!("{}: {error}", projects.display());
-        for project in fs::read_dir(projects).map_err(in_store)? {
-            let project = project.map_err(in_store)?;
-            if !project.file_name().to_string_lossy().contains(ours) {
-                continue;
+        let in_directory = |error: io::Error, it: &Path| format!("{}: {error}", it.display());
+        if let Some(projects) = &self.projects {
+            for project in fs::read_dir(projects).map_err(|it| in_directory(it, projects))? {
+                let project = project.map_err(|it| in_directory(it, projects))?.path();
+                if project.to_string_lossy().contains(ours) {
+                    fs::remove_dir_all(&project).map_err(|it| in_directory(it, &project))?;
+                }
             }
-            fs::remove_dir_all(project.path()).map_err(in_store)?;
         }
-        Ok(())
+        // `TempDir` would say nothing of what it can't delete.
+        let scratch = self.scratch.path();
+        fs::remove_dir_all(scratch).map_err(|it| in_directory(it, scratch))
     }
 }
 
@@ -239,10 +239,7 @@ impl Drop for LiveCli {
         let Err(left) = self.delete_sessions() else {
             return;
         };
-        let left = format!(
-            "{}: sessions may be left in the person's account: {left}",
-            self.name
-        );
+        let left = format!("{}: sessions may be left: {left}", self.name);
         // A second panic would end the tests that still run.
         match std::thread::panicking() {
             true => eprintln!("{left}"),
