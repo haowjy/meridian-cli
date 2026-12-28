@@ -55,19 +55,21 @@ You need at least one harness installed: [Claude Code](https://docs.anthropic.co
 meridian init
 ```
 
-To initialize Mars package content in the same step, use setup flags:
+To initialize Mars package content and link several harnesses at once in the same step:
 
 ```bash
-meridian init --add haowjy/meridian-dev-workflow --link .claude
+meridian init --add haowjy/meridian-dev-workflow --link claude codex opencode pi
 ```
 
 For first-run onboarding, bootstrap can do setup + launch in one command:
 
 ```bash
-meridian bootstrap --add haowjy/meridian-dev-workflow --link .claude
+meridian bootstrap --add haowjy/meridian-dev-workflow --link claude codex opencode pi
 ```
 
-`--add` / `--link` setup flags cannot be combined with `--dry-run`.
+Short names (`claude`, `codex`, ...) and dotted directories (`.claude`, `.codex`, ...) both
+work. Including `grok` installs the package's skills into `.grok/skills/`; Meridian cannot
+launch Grok. `--add` / `--link` setup flags cannot be combined with `--dry-run`.
 
 ## Usage
 

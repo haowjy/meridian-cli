@@ -163,7 +163,8 @@ Meridian's side, which runs `mars`: the catalog (`mars agents show`, `mars agent
 `mars models`, `mars models resolve`) and the launch (`mars build launch-bundle`), listing agents
 once per launch. It runs Mars in the working directory and lets Mars choose the root. It passes
 `--root` only as where Mars's walk-up starts, when Meridian's project is one the working
-directory is not inside (an agent in a worktree). `lib/catalog/mars_cli.py` holds where Mars runs and what a
+directory is not inside (an agent in a worktree). `meridian mars ...` first asks Mars for a
+project from the working directory, and passes `--root` only when there is none. `lib/catalog/mars_cli.py` holds where Mars runs and what a
 lookup or sync adds. `lib/mars_launch.py` finds the binary (its own install environment, then
 `PATH`) and builds the environment every Mars command runs with (`mars_env()`:
 `MERIDIAN_MANAGED`, `MERIDIAN_VERSION`). `meridian mars ...` passes any command straight
