@@ -52,6 +52,10 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
   exception is a conversation shared with a person's TUI (`tui::attach_to_tui`): there the first answer wins, so one
   that isn't ours is left to the TUI.
+- **What a CLI doesn't say proves nothing.** A message was refused, taken, or nobody knows. Only an error that is known to
+  mean that nothing was taken is a refusal, after which the core sends it again. After any other it stays sent until
+  what follows tells, and is `message.unknown` at the last. A field that may be absent is read with `text_if_any`: one
+  that is there and can't be read is a change of the protocol. What a transcript tells is checked like an event.
 - **Only a result known to mean success completes an execution.** Claude sets `is_error` on some good reports;
   `outcome` in `claude.rs` says which.
 - **An event's preview is scrubbed** of what names the account. Never report a line another way.

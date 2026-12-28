@@ -205,6 +205,35 @@ fn codex_ends_an_execution_as_what_it_says() {
 }
 
 #[test]
+fn codex_message_it_needs_and_cannot_read_is_no_success() {
+    let mut run = codex_execution();
+    run.feed(codex_end(json!({ "status": "completed" })));
+    run.expect(&["error protocol_changed"]);
+
+    // Those servers would run unasked.
+    let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, "");
+    run.input(message("a", true));
+    run.feed(json!({ "id": "engine:initialize", "result": {} }));
+    let servers = json!({ "config": { "mcp_servers": ["one"] } });
+    run.feed(json!({ "id": "engine:config", "result": servers }));
+    run.expect(&["failed a"]);
+
+    let mut run = Run::codex("");
+    run.input(message("a", true));
+    run.feed(json!({ "id": "engine:initialize" }));
+    run.expect(&["failed a"]);
+
+    // Too long for Codex. It says so before it takes anything.
+    let mut run = Run::codex("");
+    run.input(message("a", true));
+    run.feed(json!({ "id": "engine:initialize", "result": {} }));
+    run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": "th" } } }));
+    let error = json!({ "code": -32602, "message": "too long" });
+    run.feed(json!({ "id": "a", "error": error }));
+    run.expect(&["bound", "sending a", "failed a"]);
+}
+
+#[test]
 fn codex_dead_or_silent_before_a_message_was_written_never_sent_it() {
     let mut run = Run::codex("");
     run.input(message("a", true));

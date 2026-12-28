@@ -258,6 +258,11 @@ fn claude_results_end_an_execution_as_what_they_say() {
             vec!["error protocol_changed"],
         ),
         (json!({ "stop_reason": "refusal" }), vec!["error refusal"]),
+        (json!({ "stop_reason": 1 }), vec!["error protocol_changed"]),
+        (
+            json!({ "terminal_reason": {} }),
+            vec!["error protocol_changed"],
+        ),
         (
             json!({ "terminal_reason": "prompt_too_long" }),
             vec!["error prompt_too_long"],
@@ -270,6 +275,21 @@ fn claude_results_end_an_execution_as_what_they_say() {
         let mut run = claude_execution();
         run.feed(claude_result(changes));
         run.expect(&expected);
+    }
+}
+
+#[test]
+fn claude_message_is_dropped_only_where_it_says_so() {
+    let changed = ["sending a", "reported command_lifecycle", "unknown a"];
+    for (state, expected) in [
+        ("cancelled", &["sending a", "failed a"][..]),
+        ("brand_new", &changed),
+    ] {
+        let mut run = Run::claude("");
+        run.input(message("a", true));
+        run.feed(json!({ "type": "command_lifecycle", "command_uuid": "a", "state": "queued" }));
+        run.feed(json!({ "type": "command_lifecycle", "command_uuid": "a", "state": state }));
+        run.expect(expected);
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
+    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -288,13 +288,18 @@ impl ClaudeAdapter {
                 self.enter(message, out);
             }
             "started" if self.execution.is_none() => self.enter(None, out),
-            // One that ends without having started was dropped.
-            _ if ours => {
+            "cancelled" if ours => {
                 self.sending = None;
                 out.events.push(HarnessEvent::MessageFailed {
                     id: id.into(),
-                    reason: format!("Claude: {state}"),
+                    reason: "Claude dropped it".into(),
                 });
+            }
+            _ if ours => {
+                self.sending = None;
+                out.report("command_lifecycle", line);
+                out.events
+                    .push(HarnessEvent::MessageUnknown { id: id.into() });
             }
             _ => {}
         }
@@ -642,7 +647,12 @@ fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -
     else {
         return changed("without subtype or is_error");
     };
-    let ended = text(line, "/terminal_reason");
+    let (Ok(ended), Ok(stop_reason)) = (
+        text_if_any(line, "terminal_reason"),
+        text_if_any(line, "stop_reason"),
+    ) else {
+        return changed("with an unreadable terminal_reason or stop_reason");
+    };
     let interrupting = execution.is_some_and(|execution| execution.interrupting);
     if ended.is_some_and(|reason| reason.starts_with("aborted"))
         || (interrupting && subtype == "error_during_execution")
@@ -669,7 +679,6 @@ fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -
     let Some(answer) = answer else {
         return changed("without its text");
     };
-    let stop_reason = text(line, "/stop_reason");
     if is_error {
         // Claude also sets it on some executions that end well: their text is the agent's own report.
         let ended_well = api_error.is_none()

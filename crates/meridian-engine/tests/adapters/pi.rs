@@ -464,6 +464,13 @@ fn pi_ends_an_execution_as_what_it_says() {
     run.expect(&["error protocol_changed"]);
 
     let mut run = execution();
+    let mut wordless = ends("stop", None);
+    wordless["message"]["content"][1] = json!({ "type": "text", "words": "answer" });
+    run.feed(wordless);
+    run.feed(settled(false));
+    run.expect(&["error protocol_changed"]);
+
+    let mut run = execution();
     let named = "429: limit for org-Ab12 (me@example.org), key sk-proj-1*2. Later";
     run.feed(ends("error", Some(named)));
     run.feed(settled(false));

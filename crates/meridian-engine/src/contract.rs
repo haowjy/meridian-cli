@@ -531,6 +531,16 @@ pub(crate) fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer)?.as_str()
 }
 
+/// A field that a CLI may leave out. An error where it is there and isn't text: that is a change of the protocol, and
+/// not the field's absence.
+pub(crate) fn text_if_any<'a>(value: &'a Value, name: &str) -> Result<Option<&'a str>, ()> {
+    match &value[name] {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok(Some(text)),
+        _ => Err(()),
+    }
+}
+
 /// A deadline set without a clock at hand: it runs from the first tick after.
 #[derive(Debug, Default)]
 pub(crate) enum Timer {

@@ -14,6 +14,7 @@ pub enum Move {
     /// An execution starts by itself.
     Begin,
     Refuse,
+    /// Where it holds none, the next that waits.
     Fail,
     Lose,
     Complete,
@@ -62,6 +63,7 @@ pub struct Cli {
     questions_end_with_execution: bool,
     pub exited: bool,
     given: Option<String>,
+    refuses_next: bool,
     in_execution: bool,
     working: bool,
     asking: BTreeSet<String>,
@@ -89,6 +91,10 @@ impl Cli {
                 let decision = if *allow { "allow" } else { "deny" }.into();
                 let id = id.clone();
                 Some(Event::PermissionClosed { id, decision })
+            }
+            Action::Prepare { id } if std::mem::take(&mut self.refuses_next) => {
+                let (id, reason) = (id.clone(), "no such model".into());
+                Some(Event::MessageFailed { id, reason })
             }
             Action::Prepare { .. } | Action::Interrupt | Action::CloseStdin => None,
         }
@@ -121,10 +127,13 @@ impl Cli {
                 out.push(Event::ExecutionStarted { message_ids });
             }
             Move::Refuse => out.extend(self.given.take().map(|id| Event::MessageRefused { id })),
-            Move::Fail => out.extend(self.given.take().map(|id| {
-                let reason = "dropped".into();
-                Event::MessageFailed { id, reason }
-            })),
+            Move::Fail => match self.given.take() {
+                Some(id) => {
+                    let reason = "dropped".into();
+                    out.push(Event::MessageFailed { id, reason });
+                }
+                None => self.refuses_next = true,
+            },
             Move::Lose => out.extend(self.given.take().map(|id| Event::MessageUnknown { id })),
             Move::Complete | Move::Cancel | Move::Break if self.in_execution => {
                 self.in_execution = false;

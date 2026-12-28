@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text,
+    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -392,7 +392,13 @@ fn outcome(result: &Value, execution: &Execution, denied_before: usize) -> Harne
         let detail = format!("Antigravity: a result {what}");
         failed("protocol_changed", Some(detail))
     };
-    let reason = text(result, "/finished_reason");
+    let denied = &result["denied_actions"];
+    let Ok(reason) = text_if_any(result, "finished_reason") else {
+        return changed("with an unreadable finished_reason");
+    };
+    if !(denied.is_null() || denied.is_array()) {
+        return changed("with unreadable denied_actions");
+    }
     let status = text(result, "/status");
     if reason == Some("interrupted") || (execution.interrupted && status == Some("ERROR")) {
         return cancelled();

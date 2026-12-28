@@ -195,7 +195,7 @@ fn attached_counts_a_message_only_by_its_own_item() {
     let mut run = idle();
     run.input(message("a", false));
     run.feed(began("review"));
-    run.feed(json!({ "id": "a", "error": { "message": "takes no message" } }));
+    run.feed(json!({ "id": "a", "error": { "code": -32600, "message": "takes no message" } }));
     run.expect(&["sending a", "started ", "refused a"]);
     run.written();
     run.feed(ended("review", "completed"));
@@ -516,6 +516,69 @@ fn attached_message_lost_with_the_connection_is_never_sent_twice() {
         json!([turn("t", "completed", json!([user("a")]))]),
     );
     run.expect(&["sending b", "unknown b", "completed "]);
+}
+
+/// Codex has no more to say of a request that went wrong inside it.
+#[test]
+fn attached_message_after_an_error_that_refuses_nothing_is_never_sent_twice() {
+    let internal = |id: &str| json!({ "id": id, "error": { "code": -32603, "message": "broke" } });
+    for taken in [true, false] {
+        let mut run = running();
+        run.input(message("b", true));
+        run.feed(internal("b"));
+        run.expect(&["sending b"]);
+        if taken {
+            run.feed(item("t", user("b")));
+        }
+        run.feed(ended("t", "completed"));
+        run.expect(&[if taken { "joined b" } else { "unknown b" }, "completed "]);
+        assert_eq!(methods(&mut run), ["turn/steer"]);
+
+        // The turn that it may begin comes only after.
+        let mut run = idle();
+        run.input(message("b", true));
+        run.feed(internal("b"));
+        run.feed(began("t"));
+        run.expect(&["sending b"]);
+        if taken {
+            run.feed(item("t", user("b")));
+        }
+        run.feed(ended("t", "completed"));
+        let without = ["started ", "unknown b", "completed "];
+        run.expect(if taken {
+            &["started b", "completed "]
+        } else {
+            &without
+        });
+        assert_eq!(methods(&mut run), ["turn/start"]);
+    }
+
+    // Nothing comes of it.
+    let mut run = idle();
+    run.input(message("b", true));
+    run.feed(internal("b"));
+    run.tick(0);
+    run.tick(120_000);
+    run.expect(&["sending b", "unknown b", "exited"]);
+}
+
+#[test]
+fn attached_history_that_it_cannot_read_is_no_success() {
+    let nameless = json!({ "status": "completed", "completedAt": 5, "items": [] });
+    let without_items = json!({ "id": "t", "status": "completed", "completedAt": 5 });
+    let without_status = json!({ "id": "t", "completedAt": 5, "items": [] });
+    let textless = json!([user("a"), { "type": "agentMessage", "id": "m", "completedAtMs": 1 }]);
+    for changed in [
+        nameless,
+        without_items,
+        without_status,
+        turn("t", "completed", textless),
+    ] {
+        let mut run = running();
+        reconnect(&mut run, json!([changed.clone()]));
+        let told = briefs(&run.events);
+        assert_eq!(told[0], "error protocol_changed", "{changed}");
+    }
 }
 
 #[test]

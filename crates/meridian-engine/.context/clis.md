@@ -15,6 +15,8 @@ crate's `AGENTS.md`.
 
 ## Codex
 
+- **Codex took nothing of a message only where the error is -32600 or -32602** (`REFUSALS`): `no active turn to steer`, a
+  turn that takes none, a message that is too long. After -32603 the message's item may still come.
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
 - **A Codex fork needs its parent's rollout for good**, and without a model it runs on the configured one.
 - **A Codex TUI's conversations are read from its requests and their answers** (`TuiLink` in `tui/codex.rs`). A side
@@ -80,6 +82,8 @@ crate's `AGENTS.md`.
   needs a case of its own needs an adapter of its own.
 - **An ACP prompt's reply is only its own end.** Text of work that an agent starts by itself comes after it with nothing
   that says when it is over, so it is logged and is no execution. A permission request then still needs its answer.
+- **An error to an ACP prompt mostly means that the agent took it and failed**, as at a used-up quota (-32603), though
+  nothing came before it. Only JSON-RPC's own errors, which are of the request, say that it didn't.
 - **An ACP agent never gets a second prompt while one is open**: one answers the first as finished and works on.
 - **An ACP agent isn't offered files or a terminal.** With a terminal, one leaves a cancelled command running in it.
 - **An ACP conversation's model and effort are set again after a resume**: one goes back to its expensive default.
@@ -89,6 +93,7 @@ crate's `AGENTS.md`.
 - **An OpenCode status says little.** A path that isn't a route answers 200 with a web page, and withdrawing a message
   answers 204 whatever became of it. `opencode.rs` checks what a reply holds, and believes only
   `session.inbox.cancelled` or a look at the inbox and the transcript.
+- **A model that OpenCode won't have is known before the message goes out**, so the message fails without having been sent.
 - **OpenCode repeats no event after its stream was lost**, and a piece of text doesn't say where it belongs. The
   adapter then holds what comes and reads how things stand (`Look`), and every event and every part of the transcript
   is told by its ID, so it can come twice. A new event that matters needs its counterpart in `on_transcript`.

@@ -9,7 +9,7 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use attached::Shared;
@@ -20,6 +20,10 @@ use std::ffi::OsString;
 /// How long Codex may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
+
+/// JSON-RPC's errors for a request that Codex took nothing of: it is invalid, or its parameters are, as of a message that
+/// is too long. After any other it may have the message.
+const REFUSALS: [i64; 2] = [-32600, -32602];
 
 /// Our own requests' IDs. A message's request carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
@@ -239,6 +243,8 @@ struct Sending {
     steers: bool,
     /// Codex accepted it, and this turn is to take it.
     turn: Option<String>,
+    /// Codex's error, which doesn't say that it took nothing.
+    doubt: Option<String>,
     /// The connection it was written to is gone, and with it the reply.
     lost: bool,
 }
@@ -349,11 +355,14 @@ impl CodexAdapter {
 
     fn on_reply(&mut self, id: &str, line: &Value, out: &mut AdapterStep) {
         let result = &line["result"];
-        let error = line.get("error").filter(|error| !error.is_null());
-        let error = error.map(|error| text(error, "/message").unwrap_or("unnamed error"));
+        let failure = line.get("error").filter(|error| !error.is_null());
+        let error = failure.map(|error| text(error, "/message").unwrap_or("unnamed error"));
         match id {
             INITIALIZE | CONFIG if error.is_some() => {
                 self.give_up("handshake_failed", error.unwrap_or_default(), out);
+            }
+            INITIALIZE if !result.is_object() => {
+                self.give_up("protocol_changed", "initialize without a result", out);
             }
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
@@ -369,11 +378,11 @@ impl CodexAdapter {
             CONFIG => {
                 // A server the user set to approve its own tools would never ask. Only the
                 // thread's own table can turn it off: it replaces the launch flags'.
-                let Some(config) = result["config"].as_object() else {
+                let servers = &result["config"]["mcp_servers"];
+                if !result["config"].is_object() || !(servers.is_null() || servers.is_object()) {
                     return self.give_up("protocol_changed", "config/read without config", out);
-                };
-                let servers = config.get("mcp_servers").and_then(Value::as_object);
-                let names = servers.into_iter().flat_map(Map::keys);
+                }
+                let names = servers.as_object().into_iter().flat_map(Map::keys);
                 let off = names.map(|name| (name.clone(), json!({ "enabled": false })));
                 self.open_thread(off.collect(), out);
             }
@@ -383,7 +392,11 @@ impl CodexAdapter {
             },
             INTERRUPT => {}
             _ if self.on_settled(id, out) => {}
-            _ => self.on_message_reply(id, result, error, out),
+            _ => {
+                let is_refusal =
+                    failure.is_some_and(|error| REFUSALS.iter().any(|code| error["code"] == *code));
+                self.on_message_reply(id, result, error, is_refusal, out);
+            }
         }
     }
 
@@ -447,12 +460,19 @@ impl CodexAdapter {
         id: &str,
         result: &Value,
         error: Option<&str>,
+        is_refusal: bool,
         out: &mut AdapterStep,
     ) {
         let Some(sending) = self.sending.as_mut().filter(|it| it.id == id) else {
             return;
         };
         let (id, steers) = (id.to_owned(), sending.steers);
+        if let Some(error) = error.filter(|_| !is_refusal) {
+            // The turn that runs or comes next takes it, if Codex has it.
+            sending.doubt = Some(error.into());
+            sending.turn = self.execution.as_ref().map(|it| it.turn_id.clone());
+            return self.on_stir(out);
+        }
         if let Some(error) = error {
             if self.execution.is_some() {
                 self.announce(None, out);
@@ -512,6 +532,14 @@ impl CodexAdapter {
         });
         if matches!(&self.told, Told::UpTo(last) if last == turn_id) {
             self.told = Told::Unknown;
+        }
+        if let Some(Sending {
+            turn: turn @ None,
+            doubt: Some(_),
+            ..
+        }) = &mut self.sending
+        {
+            *turn = Some(turn_id.into());
         }
         if !matches!(self.sending, Some(Sending { steers: false, .. })) {
             self.announce(None, out);
@@ -597,11 +625,16 @@ impl CodexAdapter {
     fn on_item(&mut self, item: &Value, turn_id: &str, ended: bool, out: &mut AdapterStep) {
         let kind = text(item, "/type").unwrap_or("untyped");
         if kind == "userMessage" {
-            let is_sent = |id: &str| self.sending.as_ref().is_some_and(|it| it.id == id);
-            let ours = text(item, "/clientId").filter(|id| is_sent(id));
-            if let Some(id) = ours
-                && !turn_id.is_empty()
-            {
+            let is_sent = |id: &&str| self.sending.as_ref().is_some_and(|it| it.id == *id);
+            let Ok(client_id) = text_if_any(item, "clientId") else {
+                let what = "a message with an unreadable clientId";
+                return self.give_up("protocol_changed", what, out);
+            };
+            if let Some(id) = client_id.filter(is_sent) {
+                if turn_id.is_empty() {
+                    let what = "a message's item without its turn";
+                    return self.give_up("protocol_changed", what, out);
+                }
                 self.enter(turn_id, out);
                 self.announce(Some(id.into()), out);
             }
@@ -664,9 +697,10 @@ impl CodexAdapter {
     }
 
     fn on_turn_completed(&mut self, ended: &Value, out: &mut AdapterStep) {
-        let id = text(ended, "/id");
-        let ends = |execution: &Execution| id.is_none_or(|id| execution.turn_id == id);
-        if !self.execution.as_ref().is_some_and(ends) {
+        let Some(id) = text(ended, "/id") else {
+            return self.give_up("protocol_changed", "a turn without its ID", out);
+        };
+        if !self.execution.as_ref().is_some_and(|it| it.turn_id == id) {
             return;
         }
         self.announce(None, out);
@@ -802,10 +836,15 @@ impl CodexAdapter {
             Some(Sending {
                 id,
                 turn: None,
+                doubt,
                 lost: false,
                 ..
             }) => {
-                owed.push((format!("the reply to message {id}"), REPLY_LIMIT_MS));
+                let owes = match doubt {
+                    Some(error) => format!("what became of message {id} after the error {error:?}"),
+                    None => format!("the reply to message {id}"),
+                };
+                owed.push((owes, REPLY_LIMIT_MS));
             }
             // An execution that runs takes it in its own time.
             Some(Sending {
@@ -896,6 +935,7 @@ impl CliAdapter for CodexAdapter {
             id: id.into(),
             steers: joined.is_some(),
             turn: None,
+            doubt: None,
             lost: false,
         });
         self.call(id, method, params, &mut out);

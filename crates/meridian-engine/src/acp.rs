@@ -3,7 +3,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, withdrawn,
+    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any,
+    withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -17,6 +18,9 @@ const REPLY_LIMIT_MS: u64 = 120_000;
 /// agents don't show that the model thinks.
 const FIRST_SIGN_LIMIT_MS: u64 = 600_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
+
+/// JSON-RPC's own errors, all of the request itself: the agent didn't take it.
+const REFUSALS: [i64; 4] = [-32700, -32600, -32601, -32602];
 
 /// Our own requests' IDs. A prompt carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
@@ -195,13 +199,18 @@ impl AcpAdapter {
 
     fn on_reply(&mut self, id: &str, line: &Value, out: &mut AdapterStep) {
         let result = &line["result"];
-        let error = line.get("error").filter(|error| !error.is_null());
-        let error = error.map(describe);
+        let failure = line.get("error").filter(|error| !error.is_null());
+        let error = failure.map(describe);
         match id {
             INITIALIZE => self.on_initialized(result, error, out),
             SESSION => self.on_session(result, error, out),
             SETTING => self.on_setting(result, error, out),
             _ if self.prompt.as_ref().is_some_and(|it| it.id == id) => {
+                let is_refusal =
+                    failure.is_some_and(|error| REFUSALS.iter().any(|code| error["code"] == *code));
+                if !is_refusal {
+                    self.enter(out);
+                }
                 self.on_prompt_reply(result, error, out);
             }
             _ => out.report("unexpected reply", line),
@@ -252,10 +261,11 @@ impl AcpAdapter {
             return self.give_up(failure, &error, out);
         }
         // The protocol has an ID only in the reply to `session/new`.
-        let id = match (text(result, "/sessionId"), &self.request.mode) {
-            (Some(id), _) => id.to_owned(),
-            (None, SessionMode::Resume(id)) => id.clone(),
-            _ => return self.give_up("protocol_changed", "a session without its ID", out),
+        let named = text_if_any(result, "sessionId").ok();
+        let id = match (named.filter(|_| result.is_object()), &self.request.mode) {
+            (Some(Some(id)), _) => id.to_owned(),
+            (Some(None), SessionMode::Resume(id)) => id.clone(),
+            _ => return self.give_up("protocol_changed", "no session, or one without its ID", out),
         };
         if let Some(why) = self.request.mode.rejects(&id) {
             return self.give_up(failure, why, out);
@@ -359,9 +369,6 @@ impl AcpAdapter {
     }
 
     fn on_prompt_reply(&mut self, result: &Value, error: Option<String>, out: &mut AdapterStep) {
-        if error.is_none() {
-            self.enter(out);
-        }
         let Some(prompt) = self.prompt.take() else {
             return;
         };

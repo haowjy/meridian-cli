@@ -733,14 +733,14 @@ fn tool(line: &Value) -> (String, String) {
     (field("/toolCallId"), field("/toolName"))
 }
 
-/// A message's text. Pi writes it in blocks, among those for thinking and tool calls.
+/// A message's text, unless a part of it can't be read. Pi writes it in blocks, among those for thinking and tool calls.
 fn blocks(message: &Value) -> Option<String> {
     let blocks = message["content"].as_array()?.iter();
-    let texts: Vec<_> = blocks
+    let texts: Option<Vec<_>> = blocks
         .filter(|block| block["type"] == "text")
-        .filter_map(|block| text(block, "/text"))
+        .map(|block| text(block, "/text"))
         .collect();
-    Some(texts.join("\n"))
+    Some(texts?.join("\n"))
 }
 
 /// `agent_settled` says only whether it was aborted. How it went is in the last assistant message.

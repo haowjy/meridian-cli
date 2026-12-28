@@ -351,9 +351,14 @@ fn acp_only_end_turn_is_a_success() {
     run.feed(json!({ "id": "a", "error": error }));
     assert_eq!(failure(&run), "Agent 1.2.3: Free usage limit reached");
     run.expect(&["error agent_error"]);
-    // Before anything of it was worked on, there is no execution to end.
+    // It took the prompt, though nothing showed that it worked on it.
     let mut run = prompted();
     run.feed(json!({ "id": "a", "error": error }));
+    assert_eq!(failure(&run), "Agent 1.2.3: Free usage limit reached");
+    run.expect(&["started a", "error agent_error"]);
+    // Only an error of the request itself says that it didn't.
+    let mut run = prompted();
+    run.feed(json!({ "id": "a", "error": { "code": -32602, "message": "no such session" } }));
     run.expect(&["failed a"]);
     let mut run = prompted();
     run.feed(ends("end_turn"));
@@ -377,6 +382,23 @@ fn acp_message_it_needs_and_cannot_read_is_no_success() {
         "reported session/update/no_session",
         "error protocol_changed",
     ]);
+
+    // The protocol leaves an ID out of the reply to a resume, and not the reply itself.
+    for (reply, expected) in [
+        (json!({ "result": {} }), &["bound", "sending a"][..]),
+        (json!({}), &["failed a"]),
+        (json!({ "result": { "sessionId": 7 } }), &["failed a"]),
+    ] {
+        let mut run = start(&request(resume("s")), "");
+        run.input(message("a", true));
+        run.feed(initialized(json!({ "loadSession": true })));
+        let mut line = json!({ "id": "engine:session" });
+        line.as_object_mut()
+            .unwrap()
+            .extend(reply.as_object().unwrap().clone());
+        run.feed(line);
+        run.expect(expected);
+    }
 
     let mut run = working();
     run.feed(json!({ "id": 3, "method": "session/request_permission", "params": {} }));

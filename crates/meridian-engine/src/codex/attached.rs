@@ -147,6 +147,15 @@ impl CodexAdapter {
         let Some(turns) = page["data"].as_array() else {
             return self.give_up("protocol_changed", "a thread without its turns", out);
         };
+        let readable = |turn: &Value| {
+            text(turn, "/id").is_some()
+                && text(turn, "/status").is_some()
+                && turn["items"].is_array()
+        };
+        if !turns.iter().all(readable) {
+            let what = "a turn without its ID, status or items";
+            return self.give_up("protocol_changed", what, out);
+        }
         let id = |turn: &Value| text(turn, "/id").unwrap_or_default().to_owned();
         let told = match &self.told {
             Told::Unknown => None,
@@ -185,6 +194,9 @@ impl CodexAdapter {
             let ended = text(turn, "/status") != Some("inProgress") && has_ended(turn);
             for item in turn["items"].as_array().into_iter().flatten() {
                 self.on_item(item, &id, ended || has_ended(item), out);
+            }
+            if let Link::Broken(_) = self.link {
+                return;
             }
             if ended {
                 self.on_turn_completed(turn, out);

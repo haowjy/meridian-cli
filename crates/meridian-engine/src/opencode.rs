@@ -327,9 +327,9 @@ impl Reply {
         }
     }
 
-    /// Whether the server understood the request and won't do it.
+    /// Whether the server understood the request and won't do it. After a 408 it may have it.
     fn is_refusal(&self) -> bool {
-        matches!(self, Self::Status(400..=499, _))
+        matches!(self, Self::Status(400..=407 | 409..=499, _))
     }
 
     fn describe(&self) -> String {
@@ -524,7 +524,9 @@ impl OpenCodeAdapter {
                 }
             };
         }
-        let Some(items) = reply.data().and_then(Value::as_array) else {
+        let items = reply.data().and_then(Value::as_array);
+        let readable = |items: &&Vec<Value>| items.iter().all(|it| text(it, "/id").is_some());
+        let Some(items) = items.filter(readable) else {
             let why = format!("{id}: {}", reply.describe());
             return self.give_up(self.request.mode.failure(), &why, out);
         };
@@ -823,7 +825,9 @@ impl OpenCodeAdapter {
             }
             "session.text.ended" | "session.reasoning.ended" => {
                 match (place, text(data, "/text")) {
-                    (Some(place), Some(whole)) => self.tell(message, reasoning, place, whole, out),
+                    (Some(place), Some(whole)) if !message.is_empty() => {
+                        self.tell(message, reasoning, place, whole, out)
+                    }
                     _ if reasoning => {}
                     _ => self.changed("a text without its words"),
                 }
@@ -866,7 +870,9 @@ impl OpenCodeAdapter {
     }
 
     fn on_delivered(&mut self, native_id: Option<&str>, out: &mut AdapterStep) {
-        let native_id = native_id.unwrap_or_default();
+        let Some(native_id) = native_id else {
+            return self.give_up("protocol_changed", "a delivery without its message", out);
+        };
         self.job_results.remove(native_id);
         self.enter(out);
         if !self.is_sent_message(native_id) {
@@ -1140,6 +1146,15 @@ impl OpenCodeAdapter {
             return self.give_up("protocol_changed", &why, out);
         };
         let items = data.as_array().cloned().unwrap_or_default();
+        // What can't be read isn't the same as what isn't there.
+        let readable = |item: &Value| {
+            text(item, "/id").is_some()
+                && (part != LookPart::Transcript || text(item, "/type").is_some())
+        };
+        if !items.iter().all(readable) {
+            let why = format!("an item of the {} without its ID or type", part.name());
+            return self.give_up("protocol_changed", &why, out);
+        }
         look.part = match part {
             LookPart::Active => {
                 look.active = data.get(&self.session_id).is_some();
@@ -1296,12 +1311,21 @@ impl OpenCodeAdapter {
             "assistant" => {
                 self.announce(out);
                 let mut places = [0, 0];
-                for part in message["content"].as_array().into_iter().flatten() {
+                let parts = message["content"].as_array();
+                if parts.is_none() {
+                    self.changed("an answer without its content");
+                }
+                for part in parts.into_iter().flatten() {
                     match text(part, "/type").unwrap_or_default() {
+                        "" => self.changed("a part of an answer without its type"),
                         kind @ ("text" | "reasoning") => {
                             let reasoning = kind == "reasoning";
                             let place = &mut places[usize::from(reasoning)];
-                            let whole = text(part, "/text").unwrap_or_default();
+                            let whole = text(part, "/text");
+                            if whole.is_none() && !reasoning {
+                                self.changed("a text without its words");
+                            }
+                            let whole = whole.unwrap_or_default();
                             self.tell(id, reasoning, *place, whole, out);
                             *place += 1;
                         }
@@ -1419,7 +1443,7 @@ impl CliAdapter for OpenCodeAdapter {
         // The running execution has its model.
         let has_model = self.request.model.is_none()
             || self.execution.is_some()
-            || matches!(self.model, Model::Set | Model::Refused(_));
+            || matches!(self.model, Model::Set);
         match &self.link {
             Link::Broken(reason) => Readiness::Never(reason.clone()),
             Link::Ready if self.hears_all() && has_model => Readiness::Ready,
@@ -1432,9 +1456,16 @@ impl CliAdapter for OpenCodeAdapter {
         match self.link {
             Link::New if self.connected => self.open(&mut out),
             Link::New => self.link = Link::Awaited,
-            Link::Ready if self.hears_all() && matches!(self.model, Model::Unset) => {
-                self.set_model(id, &mut out);
-            }
+            Link::Ready if self.hears_all() => match &self.model {
+                Model::Unset => self.set_model(id, &mut out),
+                Model::Refused(reason) => {
+                    let (id, reason) = (id.into(), reason.clone());
+                    out.events.push(HarnessEvent::MessageFailed { id, reason });
+                    // It may be there for the next.
+                    self.model = Model::Unset;
+                }
+                Model::Setting | Model::Set => {}
+            },
             _ => {}
         }
         self.finish(out)
@@ -1455,12 +1486,8 @@ impl CliAdapter for OpenCodeAdapter {
 
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if !join_active
-            && let Model::Refused(reason) = std::mem::replace(&mut self.model, Model::Unset)
-        {
-            let id = id.into();
-            out.events.push(HarnessEvent::MessageFailed { id, reason });
-            return self.finish(out);
+        if !join_active {
+            self.model = Model::Unset;
         }
         let body = json!({ "id": native_message(id), "text": text });
         self.sending = Some(Sending {

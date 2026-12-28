@@ -276,6 +276,13 @@ fn agy_results_end_an_execution_as_what_they_say() {
         (json!({ "status": null }), "error protocol_changed"),
         (json!({ "response": null }), "error protocol_changed"),
         (json!({ "finished_reason": "novel" }), "error novel"),
+        // Of another kind than before isn't the same as absent.
+        (json!({ "finished_reason": {} }), "error protocol_changed"),
+        (json!({ "denied_actions": {} }), "error protocol_changed"),
+        (
+            json!({ "finished_reason": null, "denied_actions": null }),
+            "completed ok",
+        ),
         (
             json!({ "status": "ERROR", "error": quota, "finished_reason": "error" }),
             "error out_of_quota",

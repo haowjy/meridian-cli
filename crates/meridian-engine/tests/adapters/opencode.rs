@@ -510,6 +510,88 @@ fn opencode_message_without_a_reply_is_looked_for_and_never_sent_again() {
     let mut run = ready();
     reply(&mut run, "prompt:a", 400, json!({ "message": "no" }));
     assert_eq!(failure(&run), "no (HTTP 400)");
+    // It gave up waiting for it, and says nothing of what it had.
+    let mut run = ready();
+    reply(&mut run, "prompt:a", 408, json!({ "message": "too slow" }));
+    look(&mut run, false, json!({}));
+    run.expect(&["unknown a"]);
+}
+
+#[test]
+fn opencode_row_that_it_cannot_read_is_no_row_that_is_missing() {
+    let idle = |id: &str| json!({ "id": id, "type": "idle", "outcome": "succeeded" });
+    let ends = |run: &mut Run| {
+        let data = json!({ "reason": "user" });
+        event_as(run, "evt_1", "session.execution.interrupted", data);
+    };
+    let user = |id: &str| json!({ "id": id, "type": "user" });
+    // `b` was in the inbox, is there no more, and may be the row without an ID.
+    for (row, expected) in [
+        (json!({ "type": "user" }), &["unknown b"][..]),
+        (json!({ "id": "msg_2" }), &["unknown b"]),
+        (
+            user("msg_2"),
+            &["started ", "completed ", "refused b", "sending b"],
+        ),
+    ] {
+        let mut run = working();
+        run.input(message("b", true));
+        accept(&mut run, "b");
+        ends(&mut run);
+        run.expect(&["sending b", "cancelled by itself"]);
+        lose(&mut run);
+        connect(&mut run);
+        let answer = json!({ "id": "msg_3", "type": "assistant", "content": [] });
+        let transcript = json!([idle("msg_4"), answer, row, idle("msg_1")]);
+        look(&mut run, false, json!({ "transcript": transcript }));
+        run.expect(expected);
+    }
+
+    // The text of a row is checked as that of an event is.
+    for content in [
+        json!([{ "type": "text" }]),
+        json!([{}]),
+        json!("yes"),
+        json!(null),
+    ] {
+        let mut run = working();
+        lose(&mut run);
+        connect(&mut run);
+        let answer = json!({ "id": "msg_1", "type": "assistant", "content": content });
+        let transcript = json!([idle("msg_2"), answer, user("msg_meridian_a")]);
+        look(&mut run, false, json!({ "transcript": transcript }));
+        run.expect(&["error protocol_changed"]);
+    }
+}
+
+#[test]
+fn opencode_model_that_is_refused_fails_a_message_that_was_never_sent() {
+    let mut run = Run::of(&request(SessionMode::Fresh), "");
+    run.input(message("a", true));
+    connect(&mut run);
+    reply(&mut run, "open", 200, json!({ "data": { "id": "s" } }));
+    run.input(message("b", true));
+    reply(
+        &mut run,
+        "model:a",
+        400,
+        json!({ "message": "no such model" }),
+    );
+    run.expect(&["bound", "failed a"]);
+    let asked = paths(&mut run);
+    assert_eq!(asked.last().unwrap(), "POST /api/session/s/model");
+    assert_eq!(asked.iter().filter(|it| it.ends_with("/model")).count(), 2);
+
+    // The one that asked for it is withdrawn, and another took its place.
+    run.input(interrupt(Some("b")));
+    run.input(message("c", true));
+    reply(
+        &mut run,
+        "model:b",
+        400,
+        json!({ "message": "no such model" }),
+    );
+    run.expect(&["withdrawn b", "failed c"]);
 }
 
 #[test]
