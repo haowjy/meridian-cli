@@ -741,17 +741,21 @@ fn kill_at_each_step(killed: Killed, cancels: bool) -> usize {
         let there = there.strip_prefix("desk/").unwrap();
         desk.wait_for(there, "report.taken");
         let run = desk.said(there);
-        // A cancel may be there before its CLI begins.
         let begun = count(&run, "cli.authorized");
-        assert!(begun == 1 || cancels && begun == 0, "{words} {run}");
+        assert!(begun <= 1, "{words} {run}");
         assert_eq!(count(&run, "report.taken"), 1, "{words} {run}");
         let expected = if cancels {
+            // It may be there before its CLI begins.
             Status::Cancelled
+        } else if begun == 0 && killed == Killed::There {
+            // Killed between accepting it and giving the shim its environment, which is never on disk.
+            Status::Failed
         } else {
             Status::Ok
         };
         assert_eq!(state.status, expected, "{words} {journal}");
-        if !cancels {
+        assert!(begun == 1 || expected != Status::Ok, "{words} {run}");
+        if expected == Status::Ok {
             assert_eq!(state.report, format!("echo: {words}"));
         }
         if !is_told {
