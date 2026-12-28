@@ -68,6 +68,8 @@ at that moment, and the report shows as one that may not have arrived until a wa
 A cancelled report becomes ready only after final log reconciliation; physical cancellation can complete first.
 
 Coarser than the code: one wait at a time, no limit to a batch's size, and no other thread that goes on with a child.
+Permission requests and held messages (`permissions.rs`, `held.rs`) aren't in it: neither keeps an assignment open, and
+neither is sent again when its fate is unknown.
 
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.

@@ -57,6 +57,25 @@ is said at its head: read that before you change it.
   fixed name, so that a killed program leaves one such file at most. Use it only in Meridian's own directories. Beside a
   person's file, that name could be a file of theirs: `replace` and `write_beside` take a new name each time.
 
+## What a thread is sent
+
+- **Four files write to a headless thread, each with its own `Purpose`**: `converse.rs` what somebody says to it, and in
+  `follow_up`'s order `permissions.rs` what its spawns ask for, `held.rs` the messages held for it, `deliver.rs` the
+  reports that it is owed. `State::ending` says for each purpose whether one that was lost fails the assignment.
+- **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
+  (`running_below`, `all_owed_to`, `holds`). A report is owed from the message that asked for it, also when another
+  thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
+- **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
+  intent names its reports before anything is sent. Its text is never made again, and a resend is a new intent.
+- **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
+- **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
+  it answers, and has given them once the client says `Printed`. Whoever ends a command that prints reports calls
+  `Reply::confirm`, or they are sent again.
+- **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
+  `Harness::may_hold_back`). A CLI that never asks isn't enough: it may refuse instead.
+- **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
+  nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
+
 ## Who may do what
 
 - **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` and `converse.rs` with `limits.rs`**, after
