@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.15] - 2026-12-28
+
+### Added
+- `meridian init --add PACKAGE` makes the agent a package recommends your project's default, so the next plain `meridian` starts it. The first package that names one wins, and a default you already set stays. Package authors name it with `primary-agent` under `[package]`. See [Get started](https://github.com/haowjy/meridian-cli/blob/main/docs/getting-started.md#for-one-project).
+- `meridian mars check --offline` checks a package's own files without network. See [Without network](https://github.com/haowjy/mars-agents/blob/main/docs/cli/commands.md#without-network).
+
+### Changed
+- Meridian uses Mars 0.55.15. Run `meridian mars sync` to put the text of each agent's loaded skills in its Antigravity (`agy`) agent file. Agents then keep those skills when `agy` compacts a long conversation, and spawns no longer get them twice. A skill the file doesn't hold, or holds in an older version, still comes in the spawn's first message, and your personal copy of a skill wins.
+- With `[harness.agy] custom_agent = false`, interactive `agy` sessions get the full text of loaded skills instead of a line asking the agent to load them.
+
+### Fixed
+- An `agy` spawn with a long first message no longer loses its report instructions when `agy` compacts the conversation.
+
 ## [0.44.14] - 2026-12-28
 
 ### Added
