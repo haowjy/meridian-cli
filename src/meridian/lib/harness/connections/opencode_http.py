@@ -89,6 +89,7 @@ from meridian.lib.observability.trace_helpers import (
     trace_wire_send,
 )
 from meridian.lib.platform.process_scope.base import ProcessScopeSnapshot, ScopedProcessHandle
+from meridian.lib.safety.redact import redact_secrets
 from meridian.lib.telemetry.lifecycle import StartupPhase, StartupPhaseEmitter
 
 logger = logging.getLogger(__name__)
@@ -1763,7 +1764,7 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
         if return_code is None:
             raise RuntimeError("OpenCode process-exit event requested before process exit")
         detail = f"OpenCode subprocess exited with code {return_code}."
-        stderr_excerpt = self._read_startup_stderr_excerpt()
+        stderr_excerpt = redact_secrets(self._read_startup_stderr_excerpt())
         if stderr_excerpt:
             detail = f"{detail}\n\nOpenCode subprocess stderr:\n{stderr_excerpt}"
         self._set_failed()
@@ -1790,7 +1791,7 @@ class OpenCodeV1Connection(HarnessConnection[ResolvedLaunchSpec]):
     def _startup_exit_exception(self) -> Exception:
         process = self._process
         exit_code = process.returncode if process is not None else None
-        stderr_excerpt = self._read_startup_stderr_excerpt()
+        stderr_excerpt = redact_secrets(self._read_startup_stderr_excerpt())
         if _looks_like_address_in_use(stderr_excerpt) or self._startup_port_is_claimed():
             return PortBindError(
                 "OpenCode backend failed to bind HTTP port "

@@ -248,8 +248,8 @@ status_line = ["model-with-reasoning", "current-dir", "thread-name", "context-re
 A session you fork keeps the first line of the one it came from. Run `!echo $MERIDIAN_CHAT_ID` in
 the fork for its own ID.
 
-**A managed attach that fails stops the launch.** `meridian codex` does not fall back to a
-black-box Codex, because the hidden instructions and session tracking are the point of the
+**A managed attach that fails stops the launch.** `meridian codex` does not open plain
+Codex instead, because the hidden instructions and session tracking are the point of the
 command. Find the failing phase (app-server start, observer connection, bootstrap turn, TUI
 attach):
 
@@ -315,15 +315,31 @@ meridian opencode -a reviewer --prompt-file task.md
 
 Meridian sends the prompt to the session before the TUI opens, so it runs as your agent on your
 model, and the TUI opens on the answer as it streams. What you type next stays on that agent
-until you switch in the TUI. Differences from Codex:
+until you switch in the TUI.
 
-- **Attach failure falls back.** If the managed attach fails, Meridian logs a warning, removes
-  its sidecar processes and starts a black-box OpenCode TUI. Your provider and model choice still
-  apply, and Meridian's prompt rides a default agent in the launch config. Without the managed
-  attach, there is no message route: `meridian message` returns the no-route error. On 2.x, a
-  first prompt (`-p`, `--prompt-file`) in this TUI runs as OpenCode's Build agent, without your
-  agent's prompt or permission rules, and so do later turns. If the TUI's footer says `Build`,
-  quit and launch again, or switch agents in the TUI.
+**If OpenCode's server or TUI can't start, the launch stops.** As with Codex, Meridian does not
+open plain OpenCode instead: that session would run without your agent's instructions and
+permission rules. The error gives the reason, what to try and where the server's log is:
+
+```text
+error: The opencode launch stopped: OpenCode backend failed to start (exit=1).
+Error: ...
+
+Run `opencode` on its own to see whether it starts without Meridian.
+Server log: ~/.meridian/projects/.../spawns/p123/launches/1/stderr.log
+```
+
+1. Run `opencode` in the same directory. If it fails too, fix what it reports.
+2. If it works, read the server log, and preview the launch with `meridian opencode --dry-run`.
+3. Launch again. If the error says the session had already started, run the
+   `meridian --continue c123` it prints instead: your first prompt may already be in that session.
+
+If the server dies after that, the TUI reports only that it could not connect. The launch then ends
+with a warning that the opencode server stopped, its last output, and the `meridian --continue`
+command for the session.
+
+Differences from Codex:
+
 - **Native config is untouched.** Meridian passes the model, prompt, permissions and workspace
   grants through the launch config. It rejects invalid inherited OpenCode JSON instead of
   silently dropping it.

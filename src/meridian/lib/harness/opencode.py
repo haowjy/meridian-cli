@@ -106,9 +106,6 @@ from meridian.lib.harness.projections.project_opencode_streaming import (
     project_opencode_spec_to_serve_command,
     project_opencode_spec_to_session_payload,
 )
-from meridian.lib.harness.projections.project_opencode_subprocess import (
-    project_opencode_spec_to_cli_args,
-)
 from meridian.lib.harness.semantics import (
     MERIDIAN_CONNECTION_CLOSED_EVENT,
     EventSemantics,
@@ -202,9 +199,8 @@ def bind_opencode_spec(
 
     The preference is the ``[harness.opencode] version`` bind put in the env; ``auto``
     probes the binary on the env's ``PATH``, and an unprobeable one gets V2. The permission
-    compile and its report, the config projection, the argv guards (resume with a model, the
-    bare TUI's V2 flags), the managed-primary preview and the connection all read the
-    result, so none of them can disagree with another.
+    compile and its report, the config projection, the managed-primary preview and the
+    connection all read the result, so none of them can disagree with another.
     """
 
     _ = child_cwd
@@ -292,7 +288,7 @@ def project_opencode_primary_preview(
             "Preserve inherited configuration; the bound config selects Meridian's policy agent.",
             "Launch, inspections and bootstrap share one startup deadline.",
             "Native configuration and actual message model are unavailable in dry-run.",
-            "If the managed attach fails, start OpenCode's own TUI without it.",
+            "If OpenCode's server or TUI can't start, the launch stops with the error.",
         ),
         model=spec.model if not continuing else None,
     )
@@ -361,7 +357,6 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     continues_in_source_store: ClassVar[frozenset[Operation]] = frozenset({"resume", "fork"})
     tui_recovers_directory: ClassVar[bool] = True
 
-    BASE_COMMAND: ClassVar[tuple[str, ...]] = ("opencode", "run")
     PRIMARY_BASE_COMMAND: ClassVar[tuple[str, ...]] = ("opencode",)
     _CONSUMED_FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -405,7 +400,6 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             launch_spec_cls="ResolvedLaunchSpec",
             bootstrap_mode=BootstrapMode.MANAGED_PRIMARY_ATTACH,
             workspace_roots=WorkspaceRoots.ENV,
-            primary_attach_failure_policy="fallback_to_blackbox",
             sends_server_requests=True,
             primary_session_runtime_request_policy=PrimaryRuntimeRequestPolicy.SURFACE_EVENTS,
             primary_session_runtime_event_surface=(
@@ -433,10 +427,8 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             # unsupported fork to in-place resume with a warning.
             supports_session_fork=False,
             # V2 applies an explicit model on resume via ``POST /api/session/{id}/model``.
-            # V1 cannot switch the model on resume: the streaming transport fails
-            # loudly in ``OpenCodeV1Connection._create_session``, and the
-            # subprocess projector fails loudly for the same request rather
-            # than forwarding ``--model``.
+            # V1 cannot switch the model on resume: it fails loudly in
+            # ``OpenCodeV1Connection._create_session``.
             supports_named_primary_resume=True,
             supports_native_file_injection=False,
             terminal_surface_mode=TerminalSurfaceMode.NATIVE_INHERIT,
@@ -490,9 +482,8 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             # keeps the committed model, so a replayed token is not a switch
             # request. Drop it: V1 cannot change the model on resume and would
             # otherwise fail loudly on a no-op. An explicit ``--model`` override
-            # is kept and still reaches the V1 guards (the streaming
-            # ``_create_session`` raise and the ``opencode run`` subprocess
-            # projector); V2 applies it via ``POST /api/session/{id}/model``.
+            # is kept and still reaches V1's guard in ``_create_session``; V2 applies it
+            # via ``POST /api/session/{id}/model``.
             normalized_model = None
         return ResolvedLaunchSpec(
             harness=HarnessId.OPENCODE,
@@ -845,7 +836,7 @@ register_harness(
         adapter=OpenCodeAdapter(),
         spec_cls=ResolvedLaunchSpec,
         projections=HarnessProjectionPorts(
-            subprocess_cli_args=project_opencode_spec_to_cli_args,
+            subprocess_cli_args=None,
             permission_report=lambda spec: compile_opencode_permissions(spec)[1],
             bind_spec=bind_opencode_spec,
             managed_primary=ManagedPrimaryProjectionPorts(

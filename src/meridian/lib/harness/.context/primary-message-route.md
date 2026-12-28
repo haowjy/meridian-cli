@@ -23,5 +23,4 @@ loaded thread and OpenCode session switching do not give.
 On OpenCode
 V2 a message carries text only, so the server runs it with the session's last model, which is
 the one the person picked in the TUI. V1 copies the agent and model of the session's last
-committed turn, so an agent switched in the TUI since then is not followed. If the OpenCode attach failed and the launch fell back to a
-black-box session, no socket is bound and the sender gets the no-route error.
+committed turn, so an agent switched in the TUI since then is not followed.
