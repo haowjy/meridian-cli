@@ -25,6 +25,12 @@ use tokio::task::{LocalSet, spawn_local};
 /// Longer than it takes to ask again the first times.
 const QUIET: Duration = Duration::from_secs(4);
 
+/// Keys as a Meridian makes them.
+const K: &str = "0000000000000000000000000000000a";
+const L: &str = "0000000000000000000000000000000b";
+const LATE: &str = "0000000000000000000000000000000c";
+const NEW: &str = "0000000000000000000000000000000d";
+
 enum Command {
     /// Without a request it only connects.
     Ask(Option<Box<Opening>>, Sender<Option<ClientResponse>>),
@@ -348,22 +354,40 @@ fn a_start_that_comes_again_runs_once_and_a_refusal_stays_one() {
     let laptop = Hand::start(&hub, "laptop", &desk);
     let owner = || Who::Owner;
     // Both arrive before either is accepted.
-    let both = ["k", "k"].map(|key| laptop.send(Some(key), owner(), started(&LONG)));
+    let both = [K, K].map(|key| laptop.send(Some(key), owner(), started(&LONG)));
     let both = both.map(|it| handle_of(it.recv_timeout(LIMIT).unwrap().unwrap()));
     assert_eq!(both, ["p2", "p2"]);
     desk.wait_for("p2", "cli.authorized");
     desk.kill_daemon();
-    assert_eq!(handle_of(laptop.ask(Some("k"), started(&LONG))), "p2");
+    assert_eq!(handle_of(laptop.ask(Some(K), started(&LONG))), "p2");
     assert_eq!(count(&desk.said("p2"), "cli.authorized"), 1);
 
     desk.hub(&["drain"]);
-    let refused = || code_of(laptop.ask(Some("late"), started(&[])));
+    let refused = || code_of(laptop.ask(Some(LATE), started(&[])));
     assert_eq!(refused(), "machine_draining");
     desk.hub(&["drain", "--cancel"]);
     // That machine has said that it never runs.
     assert_eq!(refused(), "machine_draining");
     assert_eq!(desk.spawns(), 2);
-    assert_eq!(handle_of(laptop.ask(Some("new"), started(&[]))), "p3");
+    assert_eq!(handle_of(laptop.ask(Some(NEW), started(&[]))), "p3");
+}
+
+/// What it would have to keep for good is what a Meridian makes, and nothing else.
+#[test]
+fn a_key_of_another_form_is_refused_and_not_kept() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let long = "0".repeat(1 << 20);
+    for key in [&*long, "k", &K.to_uppercase()] {
+        assert_eq!(code_of(laptop.ask(None, cancelled(key))), "refused");
+        assert_eq!(code_of(laptop.ask(Some(key), started(&[]))), "refused");
+    }
+    let mut named = asks_for(&[]);
+    named.handle = "p9\n".to_owned();
+    let named = ClientRequest::RemoteStart(Box::new(named));
+    assert_eq!(code_of(laptop.ask(Some(K), named)), "refused");
+    assert_eq!(desk.spawns(), 1);
 }
 
 /// The other machine forgets what it was asked only once nothing about it can still be on its way.
@@ -385,19 +409,16 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
     let hub = hub();
     let desk = real(&hub, "desk");
     let laptop = Hand::start(&hub, "laptop", &desk);
-    assert_eq!(code_of(laptop.ask(None, cancelled("k"))), NEVER_STARTED);
-    assert_eq!(
-        code_of(laptop.ask(Some("k"), started(&LONG))),
-        NEVER_STARTED
-    );
+    assert_eq!(code_of(laptop.ask(None, cancelled(K))), NEVER_STARTED);
+    assert_eq!(code_of(laptop.ask(Some(K), started(&LONG))), NEVER_STARTED);
     assert_eq!(desk.spawns(), 1);
 
-    let there = handle_of(laptop.ask(Some("l"), started(&LONG)));
+    let there = handle_of(laptop.ask(Some(L), started(&LONG)));
     // Without a conversation there would be nothing for its owner to continue.
     desk.wait_until(&there, |it| it.native_id.is_some());
     for _ in 0..2 {
         assert!(matches!(
-            laptop.ask(None, cancelled("l")),
+            laptop.ask(None, cancelled(L)),
             ClientResponse::Done
         ));
     }
@@ -409,7 +430,7 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
     let again = ["spawn", "--continue", &there, "--bg", "--prompt", "for me"];
     desk.run(&again);
     assert!(matches!(
-        laptop.ask(None, cancelled("l")),
+        laptop.ask(None, cancelled(L)),
         ClientResponse::Done
     ));
     std::thread::sleep(Duration::from_millis(500));
@@ -424,7 +445,7 @@ fn a_report_is_sent_until_it_is_taken_and_until_then_nothing_is_drained() {
     let hub = hub();
     let desk = real(&hub, "desk");
     let laptop = Hand::start(&hub, "laptop", &desk);
-    let there = handle_of(laptop.ask(Some("k"), started(&[])));
+    let there = handle_of(laptop.ask(Some(K), started(&[])));
     desk.wait_for(&there, "cli.authorized");
     desk.hub(&["drain"]);
     let state = |it: &Value| it["admission"].as_str().unwrap().to_owned();
@@ -440,7 +461,7 @@ fn a_report_is_sent_until_it_is_taken_and_until_then_nothing_is_drained() {
     let ClientRequest::RemoteReport { handle, start, .. } = &last.request else {
         panic!("{:?}", last.request);
     };
-    assert_eq!((handle.as_str(), start.as_str()), ("p9", "k"));
+    assert_eq!((handle.as_str(), start.as_str()), ("p9", K));
     let report = last.report();
     assert_eq!(
         (report.status, report.handle.as_str()),
@@ -464,7 +485,7 @@ fn a_spawn_whose_machine_loses_its_trust_never_begins() {
     // The daemon and its shim are quicker sometimes.
     for tries in 1.. {
         assert!(tries < 40, "the trust never ended in time");
-        let there = handle_of(laptop.ask(Some(&format!("k{tries}")), started(&LONG)));
+        let there = handle_of(laptop.ask(Some(&format!("{tries:032x}")), started(&LONG)));
         let distrust = ClientRequest::HubDistrust {
             machine: laptop.id.clone(),
         };
@@ -520,7 +541,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         start.limits = Some(limits);
         change(&mut start);
         let start = ClientRequest::RemoteStart(Box::new(start));
-        laptop.ask_as(agent(), Some(&format!("k{number}")), start)
+        laptop.ask_as(agent(), Some(&format!("f{number:031x}")), start)
     };
     let says = |answer: ClientResponse, words: &str| match answer {
         ClientResponse::Error { message, .. } => assert!(message.contains(words), "{message}"),
@@ -580,7 +601,7 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
 
     // And an owner's to what this one's owner allows.
     desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
-    says(laptop.ask(Some("o"), started(&[])), "sandbox");
+    says(laptop.ask(Some(K), started(&[])), "sandbox");
     says(asked(23, all, &nothing), "sandbox");
 }
 
@@ -592,11 +613,11 @@ fn a_start_that_this_machine_cannot_place_says_what_to_do() {
     desk.join(&hub.blocking_lock());
     let laptop = Hand::start(&hub, "laptop", &desk);
     assert_eq!(
-        code_of(laptop.ask(Some("a"), started(&[]))),
+        code_of(laptop.ask(Some(K), started(&[]))),
         "project_unknown"
     );
     zero(&desk);
-    assert_eq!(handle_of(laptop.ask(Some("b"), started(&[]))), "p2");
+    assert_eq!(handle_of(laptop.ask(Some(L), started(&[]))), "p2");
     laptop.next().done();
     // A second checkout.
     let other = desk.root.path().join("other");
@@ -614,13 +635,13 @@ fn a_start_that_this_machine_cannot_place_says_what_to_do() {
     args.extend(["--cwd", other.to_str().unwrap()]);
     desk.run(&args);
     assert_eq!(
-        code_of(laptop.ask(Some("c"), started(&[]))),
+        code_of(laptop.ask(Some(LATE), started(&[]))),
         "project_ambiguous"
     );
     let mut there = asks_for(&[]);
     (there.project, there.spawn.cwd) = (None, other.clone());
     let there = ClientRequest::RemoteStart(Box::new(there));
-    assert_eq!(handle_of(laptop.ask(Some("d"), there)), "p4");
+    assert_eq!(handle_of(laptop.ask(Some(NEW), there)), "p4");
     assert_eq!(laptop.next().report().status, Status::Ok);
 }
 
@@ -630,18 +651,18 @@ fn a_cancel_and_a_report_need_no_remote_access() {
     let hub = hub();
     let desk = real(&hub, "desk");
     let laptop = Hand::start(&hub, "laptop", &desk);
-    let there = handle_of(laptop.ask(Some("k"), started(&LONG)));
+    let there = handle_of(laptop.ask(Some(K), started(&LONG)));
     desk.wait_for(&there, "cli.authorized");
-    for access in ["off", "read-only"] {
+    for (access, key) in [("off", L), ("read-only", LATE)] {
         desk.configure(&format!("remote_access = \"{access}\""));
         assert_eq!(
-            code_of(laptop.ask(Some(access), started(&[]))),
+            code_of(laptop.ask(Some(key), started(&[]))),
             "remote_policy_denied"
         );
     }
     desk.configure("remote_access = \"off\"");
     assert!(matches!(
-        laptop.ask(None, cancelled("k")),
+        laptop.ask(None, cancelled(K)),
         ClientResponse::Done
     ));
     let report = laptop.next();

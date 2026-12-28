@@ -2,28 +2,27 @@
 //! on it are the JSON lines that a client on this machine speaks. It is answered as one from here is, once it is settled
 //! whom it is from and what they may do. Asking another machine is `forward.rs`.
 
+use super::guests::Guest;
 use super::peers::TrustedPeer;
 use super::{Daemon, refusal};
 use crate::config::schema::RemoteAccess;
 use crate::hub::keys::{Device, Kind};
 use crate::hub::peer::{self, Trusted};
 use crate::hub::stream::{Circuits, Incoming};
-use crate::limits::{Authority, Caller, Claim, Elsewhere, Limits, Origin, Sandbox, Who, refused};
+use crate::limits::{
+    Authority, Caller, Claim, Elsewhere, Limits, Origin, Sandbox, Who, is_handle, refused,
+};
 use crate::registry::{OperationSpec, lookup};
-use crate::transport::Connection;
-use crate::wire::{ClientHello, Opening, RemoteScope, refused_as};
+use crate::transport::{Connection, is_random_id};
+use crate::wire::{ClientHello, ClientRequest, Opening, RemoteScope, refused_as};
 use serde_json::Value;
-use std::collections::HashMap;
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Semaphore;
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 
-/// With one machine at a time. One more waits its turn.
-const MOST_HANDSHAKES: usize = 8;
 /// How long one that failed keeps its turn. A hub can repeat a trusted machine's opening as fast as it likes, and
 /// answering each takes this thread about a millisecond.
 const AFTER_FAILED: Duration = Duration::from_secs(1);
@@ -55,19 +54,20 @@ pub async fn finish(connection: Connection<impl AsyncRead + AsyncWrite + Unpin>)
 impl Daemon {
     /// Until the connection to the hub is over.
     pub async fn take_circuits(self: Rc<Self>, circuits: Circuits, device: Rc<Device>) {
-        let mut turns = HashMap::new();
         while let Some(incoming) = circuits.accept().await {
             // Dropped, it is refused.
             if self.trusts(incoming.from()).is_none() {
                 continue;
             }
-            let from = incoming.from().to_owned();
-            let turns = turns.entry(from);
-            let turns = turns.or_insert_with(|| Rc::new(Semaphore::new(MOST_HANDSHAKES)));
-            spawn_local(
-                self.clone()
-                    .answer_machine(incoming, device.clone(), turns.clone()),
-            );
+            let guest = self.guests.get(incoming.from());
+            let Some(place) = guest.admit() else {
+                continue;
+            };
+            let answering = self.clone().answer_machine(incoming, device.clone(), guest);
+            spawn_local(async move {
+                answering.await;
+                drop(place);
+            });
         }
     }
 
@@ -83,10 +83,10 @@ impl Daemon {
         self: Rc<Self>,
         incoming: Incoming,
         device: Rc<Device>,
-        turns: Rc<Semaphore>,
+        guest: Rc<Guest>,
     ) {
         let (trusted, peer) = {
-            let Ok(_turn) = turns.acquire().await else {
+            let Ok(_turn) = guest.handshakes.acquire().await else {
                 return;
             };
             let Some(trusted) = self.trusts(incoming.from()) else {
@@ -239,6 +239,15 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
     let Opening::Client(mut hello) = serde_json::from_value(asked)? else {
         return Err(refused("another machine only asks as a client"));
     };
+    // They are kept here, so they are what every Meridian makes and nothing else.
+    let named = match &hello.request {
+        ClientRequest::RemoteStart(start) => is_handle(&start.handle),
+        ClientRequest::RemoteCancel { start } => is_random_id(start),
+        _ => true,
+    };
+    if !named || !hello.key.as_deref().is_none_or(is_random_id) {
+        return Err(refused("the request's key isn't one that a Meridian makes"));
+    }
     let target = hello.request.target_mut();
     if hello.machine.is_some() || target.is_some_and(|it| it.contains('/')) {
         return Err(refused("this machine passes nothing on to a third one"));

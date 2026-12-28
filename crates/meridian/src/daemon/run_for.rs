@@ -15,7 +15,7 @@ use crate::limits::{Authority, Caller, Limits, Who, refused};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
-    ClientRequest, ClientResponse, NEVER_STARTED, RemoteScope, RemoteStart, refused_as,
+    ClientRequest, ClientResponse, NEVER_STARTED, NOT_NOW, RemoteScope, RemoteStart, refused_as,
 };
 use std::cell::Cell;
 use std::io;
@@ -26,13 +26,17 @@ use tokio::task::{spawn_blocking, spawn_local};
 /// How long this user's start-up files may take.
 const SHELL_LIMIT: Duration = Duration::from_secs(10);
 
-/// An answer that settles nothing: that machine asks again, as it does when it isn't trusted.
+/// An answer that settles nothing: that machine asks again.
 fn not_yet(why: &io::Error) -> io::Error {
-    refused_as("not_trusted", format!("this can't be looked up now: {why}"))
+    refused_as(NOT_NOW, format!("this can't be looked up now: {why}"))
 }
 
-fn is_final(answer: &ClientResponse) -> bool {
-    !matches!(answer, ClientResponse::Error { code, .. } if code.as_deref() == Some("not_trusted"))
+/// That machine asks again for one that isn't.
+pub fn is_final(answer: &ClientResponse) -> bool {
+    let ClientResponse::Error { code, .. } = answer else {
+        return true;
+    };
+    !matches!(code.as_deref(), Some("not_trusted" | NOT_NOW))
 }
 
 impl Daemon {
@@ -46,6 +50,8 @@ impl Daemon {
         if let Some(answer) = self.known_start(asked, &id)? {
             return Ok(answer);
         }
+        let guest = self.guests.get(&id.0);
+        guest.has_room()?;
         let answer = match self.try_start_for(asked, start, &id).await {
             Ok(answer) => return Ok(answer),
             Err(why) => super::refusal(&why),
@@ -54,10 +60,10 @@ impl Daemon {
         if let Some(answer) = self.known_start(asked, &id)? {
             return Ok(answer);
         }
-        if is_final(&answer) {
-            self.settled_starts.borrow_mut().insert(id, answer.clone());
-        }
-        Ok(answer)
+        Ok(match is_final(&answer) {
+            true => guest.settle(id.1, answer),
+            false => answer,
+        })
     }
 
     /// That it runs or ran, or that it was refused or cancelled before it could.
@@ -67,7 +73,7 @@ impl Daemon {
         id: &(String, String),
     ) -> io::Result<Option<ClientResponse>> {
         let answer = self.repeated(asked).map_err(|why| not_yet(&why))?;
-        Ok(answer.or_else(|| self.settled_starts.borrow().get(id).cloned()))
+        Ok(answer.or_else(|| self.guests.get(&id.0).settled(&id.1)))
     }
 
     async fn try_start_for(
@@ -79,10 +85,7 @@ impl Daemon {
         // Before anything runs for it.
         let caller = self.starter(asked, &start)?;
         self.takes_new_work()?;
-        let shell = LoginShell::of_user()?;
-        let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
         let mut request = start.spawn.clone();
-        request.env = env;
         let project = match &start.project {
             // It begins in the one that was asked for, whatever its directory seems to be in.
             Some(project) => {
@@ -104,7 +107,15 @@ impl Daemon {
             }
             None => self.project_at(&request.cwd)?,
         };
-        let prepared = self.prepare(&caller, project, &mut request).await?;
+        let shell = LoginShell::of_user()?;
+        let prepare = async {
+            request.env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
+            self.prepare(&caller, project, &mut request).await
+        };
+        let prepared = self
+            .guests
+            .in_turn(&self.guests.get(&id.0), prepare)
+            .await?;
         // From here to the line in the journal nothing is awaited.
         self.identify_again(asked)?;
         if let Some(answer) = self.known_start(asked, id)? {
@@ -182,13 +193,13 @@ impl Daemon {
         let machine = machine.ok_or_else(|| refused("only another machine asks for this"))?;
         let begun = self.index.request(&asked.caller.key(), &start);
         let Some((_, answer)) = begun.map_err(|why| not_yet(&why))? else {
-            let id = (machine.machine_id.clone(), start);
+            let guest = self.guests.get(&machine.machine_id);
+            guest.has_room()?;
             let never = ClientResponse::Error {
                 message: "it hadn't started here, and won't".to_owned(),
                 code: Some(NEVER_STARTED.to_owned()),
             };
-            self.settled_starts.borrow_mut().insert(id, never.clone());
-            return Ok(never);
+            return Ok(guest.settle(start, never));
         };
         let ClientResponse::Accepted(accepted) = serde_json::from_str(&answer)? else {
             return Err(error(

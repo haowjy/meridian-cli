@@ -482,6 +482,8 @@ pub enum ClientRequest {
 
 /// What was to be cancelled never began, and never will.
 pub const NEVER_STARTED: &str = "never_started";
+/// It settles nothing, and can be asked again.
+pub const NOT_NOW: &str = "not_now";
 
 /// A spawn for another machine to run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]

@@ -398,8 +398,9 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
         ClientResponse::Accepted(accepted) => accepted.message,
         other => panic!("{other:?}"),
     };
-    let first = sent(desk.ask(Claim::Owner, Some("k"), note("a")));
-    let theirs = |text| laptop.ask_of(Some("desk"), Origin::owner(), Some("k"), note(text));
+    let key = Some("0000000000000000000000000000000a");
+    let first = sent(desk.ask(Claim::Owner, key, note("a")));
+    let theirs = |text| laptop.ask_of(Some("desk"), Origin::owner(), key, note(text));
     let second = sent(theirs("b"));
     assert_ne!(first, second);
     assert_eq!(sent(theirs("b")), second);

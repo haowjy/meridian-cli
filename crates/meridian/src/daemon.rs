@@ -5,6 +5,7 @@ mod callers;
 mod context;
 mod courier;
 mod forward;
+mod guests;
 mod hub_files;
 mod hub_problems;
 mod hub_requests;
@@ -37,6 +38,7 @@ use crate::transport::{
 };
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use forward::Route;
+use guests::{Guests, MOST_STARTING_FOR_ALL};
 use index::{Found, Index};
 use link::Link;
 use live::Others;
@@ -84,9 +86,7 @@ struct Daemon {
     unwritten: Cell<bool>,
     stop: Notify,
     link: Link,
-    /// What became of the starts that other machines asked for and that never came to run here, by the machine's ID and
-    /// the start's key.
-    settled_starts: RefCell<HashMap<(String, String), ClientResponse>>,
+    guests: Guests,
     others: Others,
 }
 
@@ -201,15 +201,16 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         unwritten: Cell::new(false),
         stop: Notify::new(),
         link: Link::new()?,
-        settled_starts: RefCell::default(),
+        guests: Guests::default(),
         others: Others::default(),
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         // Shims being started, dead ones cleaned up after, and Mars, which may take seconds. Looking up the hub's
-        // name can hang for half a minute, and is given up before that, so up to three may be at it.
-        .max_blocking_threads(16)
+        // name can hang for half a minute, and is given up before that, so up to three may be at it. What other machines
+        // wait for has threads besides these.
+        .max_blocking_threads(16 + MOST_STARTING_FOR_ALL)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));

@@ -46,6 +46,11 @@ pub fn random_id() -> io::Result<String> {
     Ok(hex(id))
 }
 
+/// Whether [`random_id`] could have made it.
+pub fn is_random_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|it| matches!(it, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// A version 4 UUID, as a CLI takes for a new session's ID.
 pub fn random_uuid() -> io::Result<String> {
     let mut id = [0; 16];

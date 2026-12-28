@@ -6,6 +6,7 @@ use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
 use super::place::place_of;
 use super::requests::{Asked, invalid};
+use super::run_for::is_final;
 use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, There};
 use super::thread::Thread;
 use super::{Daemon, Shared};
@@ -393,11 +394,7 @@ impl Daemon {
         let mut thread = thread.borrow_mut();
         match (due, answer) {
             // It may trust this machine again, or for the first time.
-            (_, ClientResponse::Error { code, .. })
-                if sent.get() && code.as_deref() == Some("not_trusted") =>
-            {
-                return Ok(Told::Unheard);
-            }
+            (_, answer) if sent.get() && !is_final(&answer) => return Ok(Told::Unheard),
             (Due::Start, ClientResponse::Accepted(accepted)) if is_handle(&accepted.handle) => {
                 let warnings = accepted.warnings.iter().map(|it| with_names(it, &name));
                 thread.record(vec![Fact::AcceptedThere {
