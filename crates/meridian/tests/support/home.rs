@@ -66,9 +66,9 @@ impl Home {
 
     pub fn run(&self, args: &[&str]) -> String {
         let output = self.output(args);
-        let problem = text(&output.stderr);
-        assert!(output.status.success(), "{args:?}: {problem}");
-        text(&output.stdout)
+        let (answer, problem) = (text(&output.stdout), text(&output.stderr));
+        assert!(output.status.success(), "{args:?}: {problem}{answer}");
+        answer
     }
 
     pub fn refusal(&self, args: &[&str]) -> String {

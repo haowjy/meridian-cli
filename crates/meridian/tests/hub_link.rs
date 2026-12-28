@@ -211,12 +211,13 @@ fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
     let hub = Hub::start();
     let (laptop, copy) = (machine("laptop"), Home::new());
     laptop.join(&hub);
-    std::fs::create_dir(copy.file("hub")).unwrap();
+    // Meridian makes the directory that is its user's alone, in each system's way.
+    copy.hub(&["drain"]);
+    copy.hub(&["drain", "--cancel"]);
+    copy.kill_daemon();
     for name in ["machine.json", "config.toml", "hub/device.key"] {
         std::fs::copy(laptop.file(name), copy.file(name)).unwrap();
     }
-    let mode = std::fs::metadata(laptop.file("hub")).unwrap().permissions();
-    std::fs::set_permissions(copy.file("hub"), mode).unwrap();
     // Each drives the other out, until the hub has seen enough.
     let begun = Instant::now();
     loop {
