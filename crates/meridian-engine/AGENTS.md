@@ -8,24 +8,28 @@ command line plan a chat's TUI. Design: the Rust rewrite's
 
 ## Driving it
 
-`core.rs` decides, each CLI's module (such as `claude.rs`) translates, and neither does I/O: the host
-feeds `core::Engine` lines, commands and a clock, and carries out what each step returns.
+`core.rs` decides, each CLI's module (such as `claude.rs`) translates, and neither does I/O. The host is the program
+that uses this crate, such as the shim in `crates/meridian`: it feeds `core::Engine` lines, commands and a clock, and
+carries out what each step returns.
 
-`contract.rs` holds what a CLI's module implements (`Harness`, `CliAdapter`) and the helpers they share, and
-knows no CLI. `adapter.rs`, above them all, registers the CLIs and re-exports what a host uses. `tui.rs` and
-`tui/` hold what only a person's TUI needs, which a CLI without one leaves alone.
+`contract.rs` holds the two traits of a CLI's module and the helpers they share, and knows no CLI. `Harness` says what
+the CLI can do (`HarnessCapabilities`) and plans its launch. `CliAdapter` follows one running process of it.
+`adapter.rs`, above them all, registers the CLIs and re-exports what a host uses. `tui.rs` and `tui/` hold what only a
+person's TUI needs, which a CLI without one leaves alone.
 
 `LaunchPlan::connection` says what carries the lines. The host adds its `variable` to the CLI's environment, and its
 `start` (`connection.rs`) gives a sender for the lines to the CLI. For a CLI that is a server those go through
 `http::run`, which turns each line into a request and back. The adapter still only reads and writes lines
-(`HttpRequest`, `HttpLine`), and the CLI still ends when its stdin closes.
+(`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
 
-**To add a CLI**, write its module and implement `Harness` in it, building the launch with `LaunchPlan::new`.
+**To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
-`xtask/src/layers.rs` (its layer, `harnesses` and `pure_files`). Its tests are a module of `tests/adapters/`.
+`xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
+it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+`tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 
 - **An adapter never sees a `\\?\` directory of Windows that works without it.** `adapter.rs` and `start_cli` take it off
   with `resolve::plain_path`, for every host. Give a directory that enters elsewhere to that function too: Pi can't
@@ -34,32 +38,34 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   program. A setting that the CLI would ignore in silence is refused in its own `plan_launch`, as
   `LaunchError::SettingUnsupported`.
 - **Ask `SessionMode::rejects` before reporting `native.bound`.** A CLI may open another session than the one to
-  resume, or go on in the one to fork.
+  resume, or go on in the
+  one to fork. If it returns a reason, fail with that and take nothing more from the process.
 - **A CLI with no setting for a system prompt** puts it ahead of the first message with `Preamble`.
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
   write is a message that may be sent twice.
 - **Record the step's events, not the adapter's.** The core adds the interrupt's ID and the text so far.
 - **An adapter that can't write a message now says so in `readiness`** and never holds one. While a message waits,
-  the core calls `on_message_waiting` after every step, which begins a handshake that only a message is worth, and can
-  still withdraw it. A process that can't be used any more is `Never`: the core fails what waits, with the reason.
+  the core calls `on_message_waiting` after every step, where an adapter opens its conversation, and the message can
+  still be withdrawn. A process that can't be used any more is `Readiness::Never`, with why: the core fails what waits.
 - **While an adapter is behind on what the CLI did (`Readiness::Behind`), the core sends it nothing that addresses what
   runs.** That may be over already, and an interrupt would then stop what came after. The core keeps the interrupt and the
   answers, and sends those that still apply once the adapter is level. An adapter only says that it is behind: it needs no
   care of its own in `on_interrupt` or `on_answer_permission`, except that one that knows that the CLI took an interrupt
   doesn't send it again.
-- **An execution isn't told while a message is on its way that it may carry**, and is as soon as there is none, whatever
-  became of it. Each adapter that waits so does that in its `finish`.
+- **`execution.started` waits while a message is on its way that may be part of that execution**, since it names its
+  messages. Once that message was taken, refused or given up, the adapter reports the start in its `finish`.
 - **An answer that the CLI refuses goes into `refused_answers`.** The engine then denies the request by the same rules as
   any answer. An adapter that sends its own denial would send it while it is behind.
 - **An adapter that catches up settles first what became of the execution it knew**, which runs on, ended or is gone, and
   then tells the later ones, oldest first.
 - **An adapter waits for nothing without a time.** `owes` names from its state all that the CLI owes: a reply, an
-  interrupted execution's end, how things stand after a lost connection. `Owed` gives each a time of its own, which only
-  its own coming ends. A single timer that every request sets anew lets an interrupt wait for good.
+  interrupted execution's end, how things stand after a lost connection. `Owed` gives each a time of its own, which ends only
+  when that very thing comes, and what is overdue ends the process. With one timer for all, each new request would start it
+  again, and an interrupt could wait forever.
 - **Only the adapter says that a message it was given can no longer start.** The core can't settle it at an
-  execution's end: Claude starts it as its next one, and Codex may refuse it only after `turn/completed`, which means
-  it can be sent again.
+  execution's end: Claude starts the message as its next execution, and Codex may refuse it only after
+  `turn/completed`. After a refusal the core sends it again.
 - **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
   exception is a conversation shared with a person's TUI (`tui::attach_to_tui`): there the first answer wins, so one
   that isn't ours is left to the TUI.
@@ -69,11 +75,11 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   that is there and can't be read is a change of the protocol. What a transcript tells is checked like an event.
 - **Only a result known to mean success completes an execution.** Claude sets `is_error` on some good reports;
   `outcome` in `claude.rs` says which.
-- **No diagnostic opens the account.** Each event passes `HarnessEvent::scrubbed`: private fields go out of JSON by their
-  names, and out of free text go words that are an e-mail address or begin like a key or a token. An account's name in free
-  text stays, since a rule that guessed at it damaged messages that say what to do. `HarnessEvent::unknown` does the same to
-  a preview before it cuts it. What the model or the person wrote stays as it is, and so does what a permission
-  asks to run: only the request's own fields are checked there.
+- **No diagnostic shows what opens the person's account.** Each event passes `HarnessEvent::scrubbed`: private fields
+  go out of JSON by their names, and out of free text go words that are an e-mail address or begin like a key or a
+  token. An account's name in free text stays, since a rule that guessed at it damaged messages that say what to do.
+  `HarnessEvent::unknown` does the same to a preview before it cuts it. What the model or the person wrote stays as it
+  is, and so does the input of the tool that a permission is for.
 
 - **A fork during a tool call holds that call with a made-up result**: Claude's says that the session ended, Codex's
   that the user interrupted it. Neither is true, so the fork's first message has to say that its parent still runs
@@ -93,9 +99,9 @@ and deletes the sessions at the end. A new CLI says there where it keeps its sig
 command that has to wait comes from `wait_and_say`, since `cmd.exe` has no `sleep`, or from `wait_to_say` where the test
 says when it ends: how fast the model answers then doesn't matter.
 
-`tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated
-conversations, against the model written again in Rust, and over histories Quint made. A change to what the
-core decides changes both and the model. `PROPTEST_CASES=20000` searches longer than the 256 it runs by default.
+`tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated conversations, against
+the model written again in Rust, and over histories Quint made. A change to what the core decides changes the model,
+its copy in that test, and the histories. `PROPTEST_CASES=20000` searches longer than the 256 it runs by default.
 
 `tests/recovery/` holds the catching up of OpenCode and of Codex's shared thread to what a simulated server did, in
 orders made at random: what it does, takes in, sends, repeats and loses. **When you change how an adapter catches up, run
@@ -111,8 +117,8 @@ without which nothing fails is needless, or the simulation doesn't do what it is
 connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
 settings and executions are the person's. An execution goes through the same functions as in a process of our own, so
 the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Reply::Lost`,
-`Permission::repeated`). Most of what it does with them is in `codex/attached.rs`, and how it answers and what it takes for
-proof in `Session` in `codex.rs`: put a new difference in one of those.
+`Permission::repeated`). What becomes of a lost connection is in `codex/attached.rs`. How it answers
+and what it takes for proof that a message arrived is in `Session` in `codex.rs`.
 
 `tests/live_codex_tui.rs` runs it beside a real TUI in a private tmux server, and needs a Codex login:
 `cargo test -p meridian-engine --test live_codex_tui -- --ignored`.
@@ -138,13 +144,14 @@ proof in `Session` in `codex.rs`: put a new difference in one of those.
 - **Never wait for an exit with a blocking `waitid`**: macOS ends it, with success, when a suspended child goes
   on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
-  build. So a grace wait looks every 300 ms, and cleanup only while it kills.
+  build. So a grace wait looks every 300 ms, and a cleanup only while there is something left to kill.
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - **On Linux a process whose first thread has exited reads as a zombie** while its other threads
   run. It is dead only when no other thread is left.
 - **On Windows every process is created by `windows_process.rs`**, which names the handles it
   inherits. `std::process::Command` would also pass on another launch's pipes.
-- On Windows the job does all of this, and only its last handle must stay in the program that owns it.
+- On Windows a job object holds the whole tree and ends it when its last handle closes, so no process but the owner may
+  get one.
 
 `tests/gate.rs` is the gate, run on all three systems by `rust.yml`. Its processes are
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The

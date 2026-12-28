@@ -22,13 +22,15 @@ crate's `AGENTS.md`.
 - **Codex took nothing of a message only where the error is -32600 or -32602** (`REFUSALS`): `no active turn to steer`, a
   turn that takes none, a message that is too long. After -32603 the message's item may still come.
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
-- **A Codex fork needs its parent's rollout for good**, and without a model it runs on the configured one.
+- **A Codex fork needs its parent's rollout file for as long as it lives**, and without a model it runs on the
+  configured one.
 - **A Codex TUI's conversations are read from its requests and their answers** (`TuiLink` in `tui/codex.rs`). A side
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
   execution goes on in a conversation the TUI has left.
-- **A Codex chat refuses the person's own sandbox and approval arguments** (`restricts` in `tui/codex.rs`). Meridian's
-  tool runs outside Codex's sandbox and needs no approval, so what it starts wouldn't be narrowed by them.
+- **A Codex chat doesn't start with the person's own sandbox and approval arguments** (`restricts` in `tui/codex.rs`).
+  Meridian's tool runs outside Codex's sandbox and needs no approval, so the agents it starts wouldn't be narrowed by
+  them.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
 
@@ -47,10 +49,10 @@ crate's `AGENTS.md`.
   time.
 - **No event is repeated after a lost connection, but open approvals are.** The reply to `thread/resume` holds the
   newest turns as they stand, and the approvals follow it. `thread/turns/list` gives the older ones, and the adapter
-  reads back to the last turn that it told. Where the person took that one back, the adapter reports that turns are
-  missing and tells only what runs. A turn that it told as running and that is gone ends with an error, before any later
-  one begins. The reply to a `thread/read` sent after it comes later than all
-  of them: an approval that wasn't repeated by then was answered.
+  reads back to the last turn that it told. Where the person took that turn back, the adapter reports that turns are
+  missing and tells only the one that runs. A turn that it told as running and that is gone ends with an error, before
+  any later one begins. The adapter then sends a `thread/read`, whose reply comes after all repeated approvals: one
+  that wasn't repeated by then was answered.
 - **A turn that is about to begin reads as `interrupted`** in the thread, as does one that was cut off while it began. It
   hasn't `completedAt`, and only the newest can still begin. The adapter waits for its events and doesn't take it for one
   that is told.
@@ -68,7 +70,7 @@ crate's `AGENTS.md`.
 - **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and
   `follow_up` commands, an idle Pi keeps the message and runs nothing.
 - **An interrupt of Pi has an order**: the last message's reply, `clear_queue`, a no to each open question, `abort`.
-  Otherwise it does nothing, leaves a message for the next execution, or waits for a person. The next message
+  In another order Pi does nothing, leaves a queued message for the next execution, or waits for a person. The next message
   waits until `abort` is answered.
 - **Pi goes back to a session only by its full ID and from the directory it was saved in.** By path it begins a new
   one where the file is missing, and from another directory it asks on its stdin and exits with 0.
@@ -106,7 +108,7 @@ crate's `AGENTS.md`.
 - **An OpenCode status says little.** A path that isn't a route answers 200 with a web page, and withdrawing a message
   answers 204 whatever became of it. `opencode.rs` checks what a reply holds, and believes only
   `session.inbox.cancelled` or a look at the inbox and the transcript.
-- **A model that OpenCode won't have is known before the message goes out**, so the message fails without having been sent.
+- **OpenCode is asked for the model before the message goes out**, so a model that it won't have fails the message unsent.
 - **OpenCode repeats no event after its stream was lost**, and a piece of text doesn't say where it belongs. The
   adapter then holds what comes and reads how things stand (`Look`), and every part of the transcript is told by its ID,
   so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
@@ -114,10 +116,10 @@ crate's `AGENTS.md`.
   read last. Its parts are of different moments, and only then do they fit together. Otherwise all of it is thrown away
   and taken again with the next tick, and so is one with a request that failed. Mending one with the endings that came
   meanwhile was tried: each order needed a rule of its own.
-- **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Only the
-  session's log orders the two: `durable.seq` in an event, and the `log.synced` that ends
-  `GET /api/experimental/session/{id}/log?after=…`, which a look asks for first. An event up to there is old and dropped.
-  IDs begin with the machine's clock, which may go back, so they are compared only for being the same.
+- **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Only
+  the session's log orders the two: `durable.seq` in an event, and the `log.synced` that ends `GET
+  /api/experimental/session/{id}/log?after=…`, which a look asks for first. An event whose `seq` isn't above that is
+  old and dropped. OpenCode's IDs aren't used for order: they begin with the machine's clock, which may go back.
 - **Pieces of text, permission requests, forms and jobs aren't in that log.** A new request that comes before the events
   have reached the last look's place may have ended with something that was dropped, so the adapter looks again and takes
   it from the list. What the transcript has doesn't say its place either: an ending that a look finds counts once the
@@ -141,11 +143,11 @@ crate's `AGENTS.md`.
 - **OpenCode asks the model again under the same message ID** (`session.retry.scheduled`), though only where nothing had
   come of it but beginnings. Its texts then start from nothing. The event may arrive after a look that told the new
   text already, so it only marks the parts, and the next whole text says whether it goes on or begins anew.
-- **An OpenCode interrupt names the session and no execution**, so one that is on its way as an execution ends may stop
-  the next. So one that OpenCode answered isn't sent again after a lost stream. `interrupted: false` says that nothing ran,
-  or that it was ending already. While it stops, it also takes back the wake-up of a message that just came: that one would lie in the inbox
-  until something else wakes the session. The adapter withdraws it at the end of an execution that it was to interrupt,
-  and the core sends it again.
+- **An OpenCode interrupt names the session and no execution**, so an interrupt that is on its way as an execution
+  ends may stop the next. One that OpenCode answered isn't sent again after a lost stream. `interrupted: false` says
+  that nothing ran, or that the execution was ending already. While OpenCode stops an execution, a message that just
+  came doesn't start the next one, and would lie in the inbox until something else does. So at the end of an execution
+  that was to be interrupted, the adapter withdraws such a message, and the core sends it again.
 - **An OpenCode request that failed is never repeated by `http.rs`.** `unsent` means that the server can't have it all,
   `unanswered` that it may have acted on it.
 - **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
@@ -154,15 +156,16 @@ crate's `AGENTS.md`.
   conversation keeps it in the bare CLI, a resume and a fork, as with Codex. A config agent would be missing in the bare
   CLI, and the `instructions` of a config are declared void there, after which the model distrusts them.
 - **A lockdown of OpenCode is a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
-  user's `deny` rules. A session's own `permissions` would override those, and stay. The project's config is left out
-  then, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first and could allow
-  everything. The user's own config can still lift the lockdown with an `experimental.tool.auto` policy. A host that has
-  the variable in the environment loses what is in it.
+  user's `deny` rules. A session's own `permissions` would override those, and stay. Under a lockdown the project's
+  config is left out, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first
+  and could allow everything. The user's own config can still lift the lockdown with an `experimental.tool.auto`
+  policy. What the variable held in the host's environment is replaced.
 
 ## What a lockdown leaves open
 
-A lockdown (`LaunchRequest::lockdown`) sets what a launch can set. Nothing uses it yet. Before a host relies on it,
-these have to be closed, or told to the person:
+A lockdown (`LaunchRequest::lockdown`) is to make the CLI ask before each action, by the settings that a launch can
+give. No command sets it yet. The following can still act without asking. Before a host relies on a lockdown, these
+have to be closed, or told to the person:
 
 - **Claude**: by its documentation, settings that an administrator manages always load, with their allow rules and
   hooks. Not tried.
