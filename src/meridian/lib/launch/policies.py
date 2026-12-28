@@ -185,7 +185,7 @@ class ResolvedLaunchPolicy:
 ResolvedPolicies = ResolvedLaunchPolicy
 
 
-# Which agents the launch prompt offers: the profile's ``subagents:`` list (``declared``),
+# Which agents the launch prompt offers: the list Mars gives for the agent (``declared``),
 # Meridian's built-in agents by name (``builtin``), or, with no list and ``spawn.builtin_agents``
 # off, every installed agent through ``spawn subagents --all`` (``all``).
 SpawnOffer = Literal["declared", "builtin", "all"]
@@ -590,7 +590,10 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
     carried_skills = _carried_skills(agent)
     profile_warning = "\n".join(profile_warnings) or None
     profile = (
-        parse_agent_profile(Path(bundle_result.agent_source_path).expanduser())
+        parse_agent_profile(
+            Path(bundle_result.agent_source_path).expanduser(),
+            subagents=bundle_result.subagents,
+        )
         if bundle_result.agent_source_path is not None
         else None
     )

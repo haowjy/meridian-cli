@@ -66,13 +66,19 @@ known spawn capability is not refused.
 `prepare_launch_surface` calls `resolve_spawn_access` after profile opt-out. It uses the
 profile's mode if set, else primary for a root launch and subagent for a child. It uses
 the explicit spawn override if set, else grants spawning to effective primaries and
-profiles with a non-empty `subagents:` list. The result carries the mode and the offer:
-no offer if denied, `declared` if the profile lists subagents (the prompt sends the agent to
+agents with a non-empty `subagents` list. Mars computes that list (the profile's, edited by the
+user's `[agents.NAME] subagents`) and sends it in the launch bundle; nothing here reads it from
+the profile file, which doesn't have the user's edits. The result carries the mode and the offer:
+no offer if denied, `declared` if the list names any (the prompt sends the agent to
 `meridian spawn subagents`), else `builtin` when `spawn.builtin_agents` is on (the prompt names
 Meridian's built-ins) or `all` when it is off (the prompt sends the agent to
 `meridian spawn subagents --all`, since a bare one would list nothing).
 Guidance, shell grants and the caller boundary use that result. A root still gets
 lead-only skills even if its profile sets `mode: subagent`.
+
+The launch snapshot stores the list with the rest of the profile. `--continue` replays it, so a
+session keeps the capability it started with, and its prompt stays the same bytes. A fork or
+`--from` builds a new bundle and gets the current list.
 
 A `subagents:` list limits recommendations, not which name the caller can select (issue #742).
 Spawn-capable sessions without a list get recommendations from `DEFAULT_BUILTIN_SUBAGENTS`,

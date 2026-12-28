@@ -84,8 +84,9 @@ meridian spawn -a session-miner -p "What did I decide about the config format?" 
 ```
 
 A plain `meridian` session with no profile can delegate. If your session can spawn,
-`meridian spawn subagents` shows its profile's `subagents:` list, or this built-in when
-there's no list:
+`meridian spawn subagents` shows its
+[`subagents` list](agents.md#choose-which-agents-an-agent-may-start), or this built-in when there's
+no list:
 
 - `session-miner` finds and quotes what the user said in past Meridian sessions. It is read-only and returns its quotes in its report.
 

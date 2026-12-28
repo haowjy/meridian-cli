@@ -48,7 +48,6 @@ def test_tracked_codex_fork_runs_shell_in_recorded_namespace(
         model="gpt-5.4",
         harness="codex",
         sandbox="workspace-write",
-        subagents=("reviewer",),
     )
     sid = "12345678-1234-4234-8234-123456789abc"
     store = tmp_path / "recorded" / "sessions"

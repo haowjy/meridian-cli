@@ -55,7 +55,7 @@ You summarize documents. Be concise. Return only the summary.
 | `standing-context` | bool | `true` | `false` launches the agent knowing only its brief: it is not told to run `meridian standing`, so it never sees standing orders or the work item's goal. See [`standing-context`](#standing-context) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
 | `user-invocable` | bool | `true` | Accepted, with no effect on an agent: no harness's agent file carries it, and Meridian doesn't read it |
-| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name |
+| `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name. `[agents.NAME] subagents` in Mars config [changes it](../agents.md#choose-which-agents-an-agent-may-start) |
 | `skills` | list[str] or `{load, available}` | `[]` | Skills loaded into the system prompt; the mapping form also lists skills the agent may load itself. See [Skills](#skills) |
 | `tools` | map | none | Per-tool rules: `bash: allow`, `edit: deny`, `web: ask`. A map containing `'*': deny` is an allowlist. A scoped key such as `bash(rg *)` limits a rule to matching calls. MCP rules use `mcp(server)` or `mcp(server/tool)`. See [Permissions by harness](#permissions-by-harness) |
 | `sandbox` | str | none | `default`, `read-only`, `workspace-write` or `danger-full-access` |
@@ -738,8 +738,8 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   floor, and accepts completion signals only from the spawn or an ancestor in the same
   project.
 - **Spawn capability.** An explicit `capabilities.spawn` overrides the default. Otherwise,
-  a launch can spawn if its effective [mode](#mode) is primary or its profile has a non-empty
-  `subagents:` list. The list does not restrict which agent the caller selects. Spawning
+  a launch can spawn if its effective [mode](#mode) is primary or its `subagents` list, after
+  your [overlays](#overlays-agentsname), is non-empty. The list does not restrict which agent the caller selects. Spawning
   includes `--continue` and `--fork`. Sessions that cannot spawn can still
   preview a launch (`meridian spawn --dry-run`), send messages, list/read/offer inbox
   messages, cancel themselves or their descendants, and prepare a work path. Taking or releasing an inbox
@@ -789,14 +789,14 @@ override = { effort = "medium", sandbox = "workspace-write" }
 
 **Supported fields.** `model`, `models`, `cross-family` (requires Mars `>= 0.46.0`), `harness`, `effort`, `approval` (`default`, `confirm`,
 `auto`, `never`), `sandbox` (`default`, `read-only`, `workspace-write`, `danger-full-access`),
-`network` (`allow`, `deny`, `allowlist`), `tools`, `skills` (`[agents.<name>.skills]` with `load` / `available`, `"..."` inheritance, and `-name` drops; requires Mars `>= 0.55.9`), and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
+`network` (`allow`, `deny`, `allowlist`), `tools`, `skills` (`[agents.<name>.skills]` with `load` / `available`, `"..."` inheritance, and `{ skill = "x", drop = true }` drops; requires Mars `>= 0.55.9`), `subagents` (the same list form, with `{ subagent = "x", drop = true }`; requires Mars `>= 0.55.11`), and `append_instructions` (`append-instructions`, requires Mars `>= 0.52.0`). Mars checks these when it loads
 `mars.toml`, so a bad value (for example `approval = "yolo"`) fails every `meridian mars` command
 and launch (an unknown `cross-family` category instead warns and is ignored). Compaction is not an overlay field: set `autocompact` and `autocompact_pct` on
 `[models.<alias>]`. A `model-policies` override sets only `effort`, `sandbox`, `approval`,
 `network` and `append_instructions`. `timeout` is not supported; it resolves through CLI, environment, profile and
 Meridian config.
 
-**Package agent overlays.** A package can extend a dependency's agent with `[package.agents.<name>]` (`append-instructions` and `[package.agents.<name>.skills]`; requires Mars `>= 0.55.9`) in its own `mars.toml`. Package overlays apply below `~/.mars/config.toml`, so user, project, and local `[agents.<name>]` overlays always have the last word ([Change an agent's skills](../agents.md#change-an-agents-skills)).
+**Package agent overlays.** A package can extend a dependency's agent with `[package.agents.<name>]` (`append-instructions` and `[package.agents.<name>.skills]`; requires Mars `>= 0.55.9`) in its own `mars.toml`. Package overlays apply below `~/.mars/config.toml`, so user, project, and local `[agents.<name>]` overlays always have the last word. They can't set `subagents`: what an agent may start is your choice ([Change an agent's skills](../agents.md#change-an-agents-skills)).
 
 **Tool rules.** A `[agents.<name>.tools]` table merges into the profile's tool policy. The form
 is a map of tool key to `allow`, `deny` or `ask`; an entry replaces the same key in the profile,

@@ -47,17 +47,15 @@ class _BillingFallback:
         ``.agy/skills/``.
         """
 
-        from meridian.lib.catalog.agent import parse_agent_profile
         from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
         from meridian.lib.harness.agy.context import PROFILE_HEADING
         from meridian.lib.ops.mars import mars_agent_view
 
         try:
-            row = mars_agent_view(cwd, name).row
+            view = mars_agent_view(cwd, name)
         except MarsAgentNotFoundError:
             return None
-        profile = parse_agent_profile(Path(cast("str", row["source_path"])))
-        skills = cast("dict[str, list[str]]", row.get("skills_structured") or {})
+        skills = cast("dict[str, list[str]]", view.row.get("skills_structured") or {})
         load = tuple(dict.fromkeys(skills.get("load", ())))
         available = tuple(
             skill for skill in dict.fromkeys(skills.get("available", ())) if skill not in load
@@ -66,7 +64,7 @@ class _BillingFallback:
             f"{PROFILE_HEADING}{name}",
             f"You are running as the Meridian agent profile `{name}`. These instructions apply "
             "for the whole conversation.",
-            profile.body.strip(),
+            view.profile.body.strip(),
         ]
         if load:
             parts.append(

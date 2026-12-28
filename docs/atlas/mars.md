@@ -119,8 +119,9 @@ Code (mars-agents): `src/sync/`, `src/resolve/`, `src/lock/`, `src/target/`.
 ## bundlecmd
 
 `mars build launch-bundle --json`: for one agent, the routed model and harness, the effort,
-approval, sandbox and network policy, typed tool rules, the loaded and missing skills, and where
-each came from. Meridian requires at least Mars 0.54.0 and bundle schema 4.
+approval, sandbox and network policy, typed tool rules, the loaded and missing skills, where each
+came from, and the agents it is offered to start. Meridian requires at least Mars 0.54.0 and
+bundle schema 5.
 
 - Kind: service
 - Paths: `src/meridian/lib/launch/bundle_adapter.py`

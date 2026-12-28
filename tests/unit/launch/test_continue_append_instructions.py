@@ -56,6 +56,7 @@ def _fake_bundle(
         skills_loaded=(),
         skills_available=(),
         skills_missing=(),
+        subagents=(),
         append_instructions=append_instructions,
     )
 

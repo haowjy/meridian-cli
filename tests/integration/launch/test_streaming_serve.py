@@ -55,7 +55,6 @@ async def test_streaming_serve_shutdown_finalizes_once_as_cancelled(
         model="gpt-5.4",
         harness="codex",
         sandbox="workspace-write",
-        subagents=("reviewer",),
     )
     stub_bundle_request_and_resolve(
         monkeypatch,

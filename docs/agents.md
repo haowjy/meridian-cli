@@ -62,8 +62,8 @@ has no alias, so it has no description and no line in the key.
 `(primary)` marks a lead, which gets its own session (`meridian skills handoff__meridian`); spawn
 one only when nobody will steer it.
 
-Without `--all`, a session that can spawn sees its profile's
-[`subagents`](reference/agent-profile.md#frontmatter-fields) list, or the
+Without `--all`, a session that can spawn sees its agent's
+[`subagents`](#choose-which-agents-an-agent-may-start) list, or the
 [built-in `session-miner`](spawning.md#choose-the-agent-and-model) if it has no list. A plain shell
 also sees `session-miner`. The list is advice: a spawner can launch any installed agent with
 `meridian spawn -a NAME`. Use `--all` to inspect every installed agent, including
@@ -308,6 +308,47 @@ apply on top: a project can still drop what a package added. The rules for names
 packages extending one agent are under "Extend a dependency's agent" in Mars's
 `config/mars-toml.md`, in the docs folder `meridian mars -h` prints.
 
+## Choose which agents an agent may start
+
+An agent whose profile lists no `subagents` can't start other agents when it runs as a spawn. To
+let an installed one delegate, for example so a tester can hand a long check to a helper, give it
+a list in your config:
+
+```toml
+# mars.toml
+[settings]
+min_mars_version = "0.55.11"
+
+[agents.prober]
+subagents = ["session-miner"]
+```
+
+`prober` is now offered `session-miner` when it runs `meridian spawn subagents`, and may start
+agents, as if its profile had the list. The same three files apply as for
+[models](#change-an-agents-models), and each edits the list the one below produced:
+
+- `["...", "reviewer"]` keeps the list below and adds `reviewer`.
+- `["...", { subagent = "coder", drop = true }]` keeps it without `coder`.
+- `["reviewer"]` replaces it.
+- `[]` empties it. A spawn of that agent can then start nothing; an agent with `mode: primary`, or
+  one you open yourself with `meridian -a NAME`, can still start agents, as one whose profile has
+  no list can.
+
+The list chooses what the agent is offered. An agent that may start agents can start any installed
+one by name. A profile that sets `capabilities.spawn: false` still can't start any, whatever you
+list. A package can't change this list for another package's agent.
+
+Check the list, then what a spawn would get:
+
+```bash
+meridian mars agents show prober                 # subagents: session-miner
+meridian spawn -a prober -p "hi" --dry-run       # the prompt tells it to run `spawn subagents`
+```
+
+A name that isn't installed stays in `agents show` and is left out of what the agent is offered,
+with no warning. The change reaches new spawns and forks; `--continue` keeps the list the session
+started with.
+
 ## Write an agent
 
 An agent in `.mars-src/agents/` belongs to your project. `meridian mars sync` installs it into
@@ -358,7 +399,8 @@ The fields you will use most:
   carry `no-fallback: true` and a `when`. (`model:` is the older spelling of a one-model list.)
 - **`subagents`**: the agents this one may delegate to. A non-empty list makes the agent
   spawn-capable and tells it to run `meridian spawn subagents` before delegating. Write it on a
-  lead: `subagents: [coder, reviewer]`.
+  lead: `subagents: [coder, reviewer]`. To change an installed agent's list, use
+  [your config](#choose-which-agents-an-agent-may-start).
 - **`skills`**: skills loaded into the system prompt. Use `load:` for what the agent needs on
   every turn and `available:` for skills it may load itself.
 - **`tools`**, **`sandbox`**, **`network`**, **`approval`**: limits, see

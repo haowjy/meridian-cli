@@ -228,15 +228,13 @@ class ConversationHolds:
 
 
 def _may_spawn(project_root: Path, agent: str) -> bool:
-    from meridian.lib.catalog.agent import parse_agent_profile
     from meridian.lib.launch.policies import resolve_spawn_access
-    from meridian.lib.ops.mars import mars_resolve_agent
+    from meridian.lib.ops.mars import mars_agent_view
 
     profile = None
     if agent:
         try:
-            path = mars_resolve_agent(project_root, agent)
-            profile = parse_agent_profile(path)
+            profile = mars_agent_view(project_root, agent).profile
         except (OSError, ValueError) as exc:
             logger.warning("agy spawn access for %r: using no profile (%s)", agent, exc)
     return resolve_spawn_access(profile, kind="primary").may_spawn

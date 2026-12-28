@@ -17,7 +17,9 @@ copying the file: an `[agents.NAME]` table in `mars.toml` (or `mars.local.toml` 
 machine only) sets fields such as `model`, `sandbox`, `tools`, or `description`, and the
 agent keeps receiving upstream body changes. `[agents.NAME.skills]` edits its `load` and
 `available` lists the way `models` is edited: `"..."` keeps the list below,
-`{ skill = "x", drop = true }` removes one (Mars `>= 0.55.9`). A package adds its skills
+`{ skill = "x", drop = true }` removes one (Mars `>= 0.55.9`). `subagents` in `[agents.NAME]`
+edits the profile's `subagents:` list the same way (`{ subagent = "x", drop = true }`, Mars
+`>= 0.55.11`); a package can't set it for a dependency's agent. A package adds its skills
 and `append-instructions` to its own or a dependency's agent with `[package.agents.NAME]`
 (`requires-mars = ">=0.55.9"`), for everyone who installs it; consumers' overlays apply on
 top. A same-named file in `.mars-src/agents/` replaces the package's agent outright, and
@@ -57,8 +59,8 @@ skill covers, such as past sessions and notify, are named only in its trigger.
 A spawn is told its final message is the report its caller reads, with a default list of
 what that holds; a primary is told it is talking to the user.
 
-A launch can spawn if its effective mode is primary or its `subagents:` list is non-empty,
-unless `harness-overrides.meridian-cli.capabilities.spawn` says otherwise. Explicit `mode`
+A launch can spawn if its effective mode is primary or its `subagents:` list, after
+the user's overlays, is non-empty, unless `harness-overrides.meridian-cli.capabilities.spawn` says otherwise. Explicit `mode`
 applies at any launch. With no mode set, `meridian -a NAME` chooses primary and
 `meridian spawn -a NAME` chooses subagent. Set `mode: subagent` for a worker that should
 stay in subagent mode even at a root launch.

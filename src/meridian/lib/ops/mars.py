@@ -11,6 +11,7 @@ from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict
 
+from meridian.lib.catalog.agent import AgentProfile, parse_agent_profile
 from meridian.lib.catalog.mars_cli import (
     MARS_AGENT_NOT_FOUND_CODE,
     MARS_UPGRADE_HINT,
@@ -102,7 +103,7 @@ class MarsAgentEntry(BaseModel):
     source_path: str | None = None
     description: str = ""
     mode: Literal["primary", "subagent"] = "subagent"
-    # The profile's advisory `subagents:` list.
+    # The agents it may start, with the config layers' `[agents.<name>] subagents` applied.
     subagents: tuple[str, ...] = ()
     model_invocable: bool = True
     # Harnesses the last sync installed the agent into natively.
@@ -313,12 +314,6 @@ def _json_warnings(payload: dict[str, object]) -> tuple[str, ...]:
     return tuple(line.strip() for line in _string_tuple(payload.get("warnings")) if line.strip())
 
 
-def mars_resolve_agent(project_root: Path, name: str) -> Path:
-    """The profile file Mars resolves for agent *name*, the one a launch bundle reads."""
-
-    return Path(cast("str", _mars_agent_row(project_root, name)[0]["source_path"]))
-
-
 @dataclass(frozen=True)
 class MarsAgentView:
     """``mars agents show NAME``'s row, Mars's warnings, and (for a primary agent queried
@@ -327,6 +322,15 @@ class MarsAgentView:
     row: dict[str, object]
     warnings: tuple[str, ...] = ()
     spawn_selected: MarsRoute | None = None
+
+    @property
+    def profile(self) -> AgentProfile:
+        """The agent's profile, as a launch bundle for it would give."""
+
+        return parse_agent_profile(
+            Path(cast("str", self.row["source_path"])),
+            subagents=_string_tuple(self.row.get("subagents")),
+        )
 
 
 def mars_agent_view(
@@ -339,7 +343,7 @@ def mars_agent_view(
     """``mars agents show NAME``'s row, what agent *name* runs on and what else it could,
     evaluated as a launch would, with Mars's warnings.
 
-    Raises what ``mars_resolve_agent`` raises.
+    Raises what ``_mars_agent_row`` raises.
     """
 
     row, warnings = _mars_agent_row(
@@ -725,7 +729,6 @@ __all__ = [
     "format_upgrade_availability",
     "mars_agent_inventory",
     "mars_agent_view",
-    "mars_resolve_agent",
     "mars_root_report",
     "sync_mars_project",
     "try_mars_agent_inventory",

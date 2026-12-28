@@ -50,15 +50,14 @@ def _project_root(cwd: Path) -> Path:
 
 
 def _profile(project_root: Path, agent: str | None) -> AgentProfile | None:
-    from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.ops.mars import mars_resolve_agent
+    from meridian.lib.ops.mars import mars_agent_view
 
     if agent is None:
         return None
     # A broken mars.toml falls back to the defaults: the session that has to fix it still
     # gets Meridian's guidance.
     with suppress(ValueError, OSError):
-        return parse_agent_profile(mars_resolve_agent(project_root, agent))
+        return mars_agent_view(project_root, agent).profile
     return None
 
 
