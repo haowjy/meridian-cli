@@ -173,7 +173,7 @@ impl Program {
             Self::Chat(request) => chat::chat(&client, request, environment()).await,
             Self::Attach { handle, machine } => {
                 client.machine = machine;
-                attach::attach(&client, handle, environment()).await
+                attach::attach(client, handle, environment()).await
             }
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {

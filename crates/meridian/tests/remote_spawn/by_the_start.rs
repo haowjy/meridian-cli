@@ -6,13 +6,17 @@
 
 use super::home::{Home, LIMIT};
 use super::one_side::{
-    Hand, K, accepted, answer_of, cancelled, error, handle_of, hub, real, started,
+    Hand, K, accepted, answer_of, cancelled, ended, error, handle_of, hub, real, report, started,
 };
-use super::{AGENT, LONG};
+use super::serving::Hub;
+use super::{AGENT, LONG, two, until};
 use meridian::limits::{Claim, Who};
 use meridian::registry::OPERATIONS;
 use meridian::wire::{ClientRequest, ClientResponse, NEVER_STARTED, RemoteScope, Status};
 use serde_json::json;
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 /// One of each. An operation that needs a field which isn't here has to be given it.
 fn all_about(target: &str) -> Vec<ClientRequest> {
@@ -149,4 +153,67 @@ fn whatever_is_asked_of_a_spawn_elsewhere_names_its_start() {
             sent.join().unwrap();
         });
     }
+}
+
+/// `desk/p2` is that spawn when somebody attaches to it, and desk's own thread once it is over.
+#[test]
+fn whoever_is_attached_to_a_spawn_there_stays_with_it() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let [here, there] = laptop.start_long(&desk);
+    let mut attach = laptop.command(&["attach", &format!("desk/{there}")]);
+    let attach = attach.stdin(Stdio::piped()).stdout(Stdio::null());
+    let mut attach = attach.stderr(Stdio::piped()).spawn().unwrap();
+    let mut typed = attach.stdin.take().unwrap();
+    let told = Arc::new(Mutex::new(String::new()));
+    let (lines, all) = (attach.stderr.take().unwrap(), told.clone());
+    let reads = std::thread::spawn(move || {
+        for line in BufReader::new(lines).lines().map_while(Result::ok) {
+            *all.lock().unwrap() += &line;
+        }
+    });
+    let tells = |words: &str| until(words, || told.lock().unwrap().contains(words));
+    tells(&format!("[{here} running]"));
+    desk.run(&["spawn", "cancel", &there]);
+    laptop.end(&here);
+    laptop.kill_daemon();
+    let its_owners = ["--prompt", "for its owner", "--arg", "--hold-ms"];
+    let args = [&["spawn", "--bg", "--continue", &there][..], &its_owners];
+    desk.run(&[&args.concat()[..], &["--arg", "600000"]].concat());
+    tells(&format!("[{here} cancelled"));
+    writeln!(typed, "for the first alone").unwrap();
+    // Refused, as the spawn that it is for is over.
+    tells(&format!("{here} "));
+    drop(typed);
+    attach.wait().unwrap();
+    reads.join().unwrap();
+    let journal = desk.said(&there);
+    assert!(
+        journal.contains("for its owner") && !journal.contains("for the first alone"),
+        "{journal}"
+    );
+}
+
+/// What a command shows after it has ended the spawn is that one.
+#[test]
+fn a_command_that_asks_twice_asks_twice_about_the_same() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    let done = laptop.in_background(&["spawn", "done", "desk/p7", "--json"]);
+    let mut heard = desk.next();
+    assert!(matches!(heard.request, ClientRequest::Done { .. }));
+    assert_eq!(*heard.request.target_mut().unwrap(), key);
+    let taken = desk.ask(None, report("p2", &key, &ended(&laptop, "all of it")));
+    assert!(matches!(taken, ClientResponse::Done), "{taken:?}");
+    heard.done();
+    desk.hears_nothing();
+    let shown = answer_of(done);
+    assert_eq!(shown["handle"], "p2", "{shown}");
+    assert_eq!(shown["report"], "all of it", "{shown}");
 }

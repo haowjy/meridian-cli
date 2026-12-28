@@ -14,8 +14,8 @@ use tokio::sync::mpsc;
 
 /// Until its input has ended and the spawn has nothing more to do. A person ends it with Ctrl-C.
 pub async fn attach(
-    client: &Client,
-    handle: String,
+    mut client: Client,
+    mut handle: String,
     env: Vec<(String, String)>,
 ) -> io::Result<ExitCode> {
     let (sender, mut typed) = mpsc::channel(1);
@@ -40,7 +40,11 @@ pub async fn attach(
         loop {
             tokio::select! {
                 answer = daemon.receive() => match answer {
-                    Ok(Some(ClientResponse::Thread(state))) => view.show_thread(*state)?,
+                    Ok(Some(ClientResponse::Thread(state))) => {
+                        // What it was called by at first may name another thread by the next time that it is asked for.
+                        (client.machine, handle) = (None, state.handle.clone());
+                        view.show_thread(*state)?;
+                    }
                     Ok(Some(ClientResponse::Line { proc_num, line })) => {
                         view.show_line(proc_num, line)?;
                     }
@@ -53,7 +57,7 @@ pub async fn attach(
                     Ok(None) | Err(_) => break,
                 },
                 line = typed.recv(), if typing && view.state.is_some() => match line {
-                    Some(line) => match act(client, &handle, &line, &env).await {
+                    Some(line) => match act(&client, &handle, &line, &env).await {
                         Ok(ClientResponse::Accepted(accepted)) => {
                             let shown = view.state.as_ref().map(|it| it.assignment.clone());
                             before = shown.filter(|it| *it != accepted.assignment);
