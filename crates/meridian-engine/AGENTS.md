@@ -55,6 +55,10 @@ it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its 
   doesn't send it again.
 - **`execution.started` waits while a message is on its way that may be part of that execution**, since it names its
   messages. Once that message was taken, refused or given up, the adapter reports the start in its `finish`.
+- **`message.saved` alone says that a CLI has a message for good**, and each adapter reports it at the event after which its
+  CLI has written it down. A CLI that is killed right after `execution.started` mostly loses the message, so a message
+  whose execution failed before it was saved is unknown. Only a completed or a cancelled execution proves it too. To find
+  the event for a new CLI, kill it with SIGKILL at each and look for the message in the resumed conversation.
 - **An answer that the CLI refuses goes into `refused_answers`.** The engine then denies the request by the same rules as
   any answer. An adapter that sends its own denial would send it while it is behind.
 - **An adapter that catches up settles first what became of the execution it knew**, which runs on, ended or is gone, and

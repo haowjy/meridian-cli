@@ -161,12 +161,6 @@ impl Session {
         }
     }
 
-    /// Whether the reply to `turn/start` proves that the turn it names carries the message. In a shared thread
-    /// that turn may be the person's, and only the message's own item proves it.
-    fn reply_is_proof(&self) -> bool {
-        matches!(self, Self::Own(_))
-    }
-
     /// What became of a permission request that we answered. A person may have been faster, and Codex doesn't
     /// say whose answer counted.
     fn decision(&self, allow: bool) -> &'static str {
@@ -513,10 +507,6 @@ impl CodexAdapter {
         let named = text(result, if steers { "/turnId" } else { "/turn/id" });
         sending.turn = Some(named.unwrap_or_default().into());
         sending.reply = Reply::Accepted;
-        if !steers && self.session.reply_is_proof() {
-            self.enter(named.unwrap_or_default(), out);
-            self.announce(Some(id), out);
-        }
         if named.is_none() {
             return self.give_up(
                 "protocol_changed",
@@ -565,7 +555,8 @@ impl CodexAdapter {
         }
     }
 
-    /// The running execution carries the message being sent, or began without one.
+    /// The running execution carries the message being sent, or began without one. Only the message's own item says that
+    /// it does: Codex accepts one before it has written it down, and in a shared thread the turn may be the person's.
     fn announce(&mut self, message: Option<String>, out: &mut AdapterStep) {
         let Some(execution) = &mut self.execution else {
             return;
@@ -576,12 +567,14 @@ impl CodexAdapter {
             return;
         }
         let message_ids: Vec<_> = message.into_iter().collect();
+        let saved = message_ids.clone();
         out.events.push(if execution.announced {
             HarnessEvent::ExecutionJoined { message_ids }
         } else {
             execution.announced = true;
             HarnessEvent::ExecutionStarted { message_ids }
         });
+        out.saved(saved);
     }
 
     fn on_notification(&mut self, method: &str, line: &Value, out: &mut AdapterStep) {

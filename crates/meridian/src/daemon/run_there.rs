@@ -17,7 +17,7 @@ use super::forward::{answered, not_trusted, with_names};
 use super::place::place_of;
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
-use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, There};
+use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, Purpose, There};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Limits, is_handle, refused};
@@ -232,6 +232,7 @@ impl Daemon {
             Fact::Message(Message::new(
                 message_id,
                 caller.key(),
+                Purpose::Request,
                 !is_owner,
                 prompt,
                 None,

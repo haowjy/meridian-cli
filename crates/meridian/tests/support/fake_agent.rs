@@ -4,7 +4,7 @@
 //! `--hold-ms N` keeps each execution open that long, using no CPU. `--alloc-mb N` holds that much
 //! memory. `--permission` asks in the middle of each execution. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
-//! one. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
+//! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
 //!
 //! What it does in each execution needs no shell, so that it is the same on every system.
@@ -41,6 +41,18 @@ use std::time::{Duration, Instant};
 fn emit(event: &HarnessEvent) {
     let line = serde_json::to_string(event).expect("an event is JSON");
     writeln!(stdout(), "{line}").expect("the shim reads this");
+}
+
+/// An execution takes up these messages, and unless `--save-nothing` has them for good at once.
+fn carry(options: &Options, ids: Vec<String>, joins: bool) {
+    let message_ids = ids.clone();
+    emit(&match joins {
+        true => HarnessEvent::ExecutionJoined { message_ids },
+        false => HarnessEvent::ExecutionStarted { message_ids },
+    });
+    if !ids.is_empty() && !options.has("--save-nothing") {
+        emit(&HarnessEvent::MessageSaved { ids });
+    }
 }
 
 fn say(text: &str) {
@@ -110,8 +122,8 @@ impl Agent {
             Some(message) => format!("echo: {}", message.text),
             None => "the background work is done".to_owned(),
         };
-        let message_ids = message.into_iter().map(|message| message.id).collect();
-        emit(&HarnessEvent::ExecutionStarted { message_ids });
+        let ids = message.into_iter().map(|message| message.id).collect();
+        carry(&self.options, ids, false);
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
@@ -166,8 +178,7 @@ impl Agent {
                     text,
                     join: true,
                 }) => {
-                    let message_ids = vec![id];
-                    emit(&HarnessEvent::ExecutionJoined { message_ids });
+                    carry(&self.options, vec![id], true);
                     format!(" + {text}")
                 }
                 Some(FakeLine::Message { id, text, .. }) => {

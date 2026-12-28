@@ -179,7 +179,14 @@ fn launches_say_what_was_asked() {
         fork,
         args.replace(&resumes, &format!("{resumes} --fork-session"))
     );
-    assert_eq!(env, [("CLAUDE_CONFIG_DIR".into(), "/accounts/work".into())]);
+    let expected = [
+        ("CLAUDE_CONFIG_DIR", "/accounts/work"),
+        ("CLAUDE_CODE_EAGER_FLUSH", "1"),
+    ];
+    assert_eq!(
+        env,
+        expected.map(|(name, value)| (name.into(), value.into()))
+    );
     let found = "2.1.99 (Claude Code)".to_owned();
     request.cli_version = Some(found.clone());
     let oldest = capabilities(HarnessKind::Claude).min_version;

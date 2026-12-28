@@ -35,6 +35,8 @@ pub struct MessageEntry {
     /// Whether an execution that is already running may take it.
     pub may_join: bool,
     pub state: MessageState,
+    /// The CLI has it for good. One that an execution failed with before that may never have been read.
+    pub is_saved: bool,
     /// The interrupt that came while it was being sent. An execution that starts with it is interrupted.
     interrupted_by: Option<String>,
     /// The running execution wouldn't take it, so it waits for that execution's end.
@@ -189,6 +191,7 @@ impl EngineCore {
                     text,
                     may_join,
                     state: MessageState::Waiting,
+                    is_saved: false,
                     interrupted_by: None,
                     turned_away: false,
                 });
@@ -387,6 +390,11 @@ impl EngineCore {
             HarnessEvent::MessageFailed { id, .. } => self.set(id, MessageState::Failed),
             HarnessEvent::MessageUnknown { id } => self.set(id, MessageState::Unknown),
             HarnessEvent::MessageWithdrawn { id } => self.set(id, MessageState::Withdrawn),
+            HarnessEvent::MessageSaved { ids } => {
+                for message in &mut self.messages {
+                    message.is_saved |= ids.contains(&message.id);
+                }
+            }
             HarnessEvent::PermissionOpened { id, .. } => {
                 self.permissions.insert(id.clone());
             }
@@ -397,8 +405,18 @@ impl EngineCore {
             HarnessEvent::ExecutionCompleted { .. }
             | HarnessEvent::ExecutionCancelled { .. }
             | HarnessEvent::ExecutionError { .. } => {
+                let failed = matches!(event, HarnessEvent::ExecutionError { .. });
                 for id in self.execution.take().unwrap_or_default().message_ids {
-                    self.set(&id, MessageState::Ended);
+                    let mut messages = self.messages.iter_mut();
+                    let Some(message) = messages.find(|it| it.id == id) else {
+                        continue;
+                    };
+                    message.is_saved |= !failed;
+                    let state = match message.is_saved {
+                        true => MessageState::Ended,
+                        false => MessageState::Unknown,
+                    };
+                    self.set(&id, state);
                 }
                 for message in &mut self.messages {
                     message.turned_away = false;

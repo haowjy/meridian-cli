@@ -241,8 +241,10 @@ impl AgyAdapter {
         self.preamble.arrived();
         self.execution = Some(Execution::default());
         let message_ids = vec![id];
+        let saved = message_ids.clone();
         out.events
             .push(HarnessEvent::ExecutionStarted { message_ids });
+        out.saved(saved);
         // Not when it opened: a conversation without a message can be resumed, and would then never get the
         // system prompt.
         if !std::mem::replace(&mut self.is_bound, true) {

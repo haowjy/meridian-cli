@@ -70,6 +70,7 @@ struct Mail {
     id: String,
     may_join: bool,
     status: Status,
+    saved: bool,
     interrupted: Option<String>,
     /// By the running execution. The model leaves it out: there, a refused message may be offered again
     /// at once.
@@ -145,6 +146,7 @@ impl Model {
                         id: id.clone(),
                         may_join: *may_join,
                         status: Status::Waiting,
+                        saved: false,
                         interrupted: None,
                         refused: false,
                     });
@@ -273,10 +275,14 @@ impl Model {
                     }
                 }
             }
-            Event::ExecutionCompleted { .. }
-            | Event::ExecutionCancelled { .. }
-            | Event::ExecutionError { .. } => {
-                self.end_execution();
+            Event::ExecutionCompleted { .. } | Event::ExecutionCancelled { .. } => {
+                self.end_execution(true);
+            }
+            Event::ExecutionError { .. } => self.end_execution(false),
+            Event::MessageSaved { ids } => {
+                for id in ids {
+                    self.mail(id).unwrap().saved = true;
+                }
             }
             Event::MessageRefused { id } => {
                 let active = self.active;
@@ -320,9 +326,15 @@ impl Model {
         said.cloned().collect::<Vec<_>>().join("\n\n")
     }
 
-    fn end_execution(&mut self) {
+    /// `proves` that the CLI has what the execution carried.
+    fn end_execution(&mut self, proves: bool) {
         for id in std::mem::take(&mut self.members) {
-            self.mail(&id).unwrap().status = Status::Ended;
+            let mail = self.mail(&id).unwrap();
+            mail.saved |= proves;
+            mail.status = match mail.saved {
+                true => Status::Ended,
+                false => Status::Unknown,
+            };
         }
         for mail in &mut self.mail {
             mail.refused = false;
@@ -367,7 +379,7 @@ impl Model {
                 detail: None,
                 text: self.said(),
             });
-            self.end_execution();
+            self.end_execution(false);
         }
         out.events.push(Event::HarnessExited {
             code: None,
@@ -384,9 +396,11 @@ fn text_of(id: &str) -> String {
     format!("text of {id}")
 }
 
-fn statuses(core: &EngineCore) -> Vec<(&str, Status)> {
+fn statuses(core: &EngineCore) -> Vec<(&str, Status, bool)> {
     let messages = core.messages.iter();
-    messages.map(|it| (it.id.as_str(), it.state)).collect()
+    messages
+        .map(|it| (it.id.as_str(), it.state, it.is_saved))
+        .collect()
 }
 
 struct Conversation {
@@ -501,7 +515,7 @@ impl Conversation {
         let expected: Vec<_> = model
             .mail
             .iter()
-            .map(|it| (it.id.as_str(), it.status))
+            .map(|it| (it.id.as_str(), it.status, it.saved))
             .collect();
         prop_assert_eq!(statuses(core), expected);
         prop_assert_eq!(core.process, model.process);
@@ -676,6 +690,7 @@ impl Replay {
                 reason: String::new(),
             },
             "MessageUnknown" => Event::MessageUnknown { id: id() },
+            "MessageSaved" => Event::MessageSaved { ids: ids() },
             "MessageWithdrawn" => Event::MessageWithdrawn { id: id() },
             "ExecutionStarted" => Event::ExecutionStarted { message_ids: ids() },
             "ExecutionJoined" => Event::ExecutionJoined { message_ids: ids() },
@@ -762,7 +777,8 @@ impl Replay {
         let mail: BTreeMap<_, _> = pairs(&engine["mail"])
             .map(|(id, mail)| {
                 let status = mail["status"]["tag"].as_str().unwrap();
-                (id.to_string(), status.to_owned())
+                let saved = mail["saved"].as_bool().unwrap();
+                (id.to_string(), (status.to_owned(), saved))
             })
             .collect();
         let members = engine["members"].as_array().unwrap().iter();
@@ -770,7 +786,7 @@ impl Replay {
         for core in [&self.core, &self.reader] {
             let messages = core.messages.iter();
             let messages: BTreeMap<_, _> = messages
-                .map(|it| (it.id.clone(), format!("{:?}", it.state)))
+                .map(|it| (it.id.clone(), (format!("{:?}", it.state), it.is_saved)))
                 .collect();
             assert_eq!(messages, mail, "mail: {history}");
             let execution = core.execution.clone();

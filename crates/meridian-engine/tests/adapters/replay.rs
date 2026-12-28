@@ -49,6 +49,7 @@ pub fn brief(event: &Event) -> Option<String> {
         Event::MessageFailed { id, .. } => format!("failed {id}"),
         Event::MessageUnknown { id } => format!("unknown {id}"),
         Event::MessageWithdrawn { id } => format!("withdrawn {id}"),
+        Event::MessageSaved { ids: saved } => format!("saved {}", ids(saved)),
         Event::PermissionOpened { tool, .. } => format!("asks {tool}"),
         Event::PermissionClosed { decision, .. } => format!("closed {decision}"),
         Event::BackgroundChanged { running } => format!("background {running}"),
@@ -68,8 +69,18 @@ pub fn brief(event: &Event) -> Option<String> {
     })
 }
 
+/// A message that is saved at the moment an execution takes it up isn't mentioned again.
 pub fn briefs(events: &[Event]) -> Vec<String> {
-    events.iter().filter_map(brief).collect()
+    let mut briefs: Vec<String> = Vec::new();
+    for brief in events.iter().filter_map(brief) {
+        let saved = brief.strip_prefix("saved ");
+        let last = briefs.last().and_then(|it| it.split_once(' '));
+        let at_once = matches!(last, Some(("started" | "joined", ids)) if saved == Some(ids));
+        if !at_once {
+            briefs.push(brief);
+        }
+    }
+    briefs
 }
 
 /// Of a recording.

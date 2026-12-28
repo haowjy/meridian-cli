@@ -992,11 +992,13 @@ impl OpenCodeAdapter {
             (self.sending.take(), &mut self.execution)
         {
             let message_ids = vec![id];
+            let saved = message_ids.clone();
             let joins = std::mem::replace(&mut execution.announced, true);
             out.events.push(match joins {
                 true => HarnessEvent::ExecutionJoined { message_ids },
                 false => HarnessEvent::ExecutionStarted { message_ids },
             });
+            out.saved(saved);
         }
     }
 

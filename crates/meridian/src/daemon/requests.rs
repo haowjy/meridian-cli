@@ -15,8 +15,8 @@ use super::remote::Via;
 use super::room::Room;
 use super::settings::Project;
 use super::state::{
-    Created, Fact, Message, ProcessEnd, ProcessState, Recipe, ReportTo, RequestRecord, Runs,
-    Server, server_ended,
+    Created, Fact, Message, ProcessEnd, ProcessState, Purpose, Recipe, ReportTo, RequestRecord,
+    Runs, Server, server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
@@ -809,6 +809,7 @@ impl Daemon {
         let mut message = Message::new(
             attempt.2.clone(),
             asked.caller.key(),
+            Purpose::Request,
             !asked.caller.is_owner(),
             request.prompt,
             None,
@@ -1181,6 +1182,10 @@ impl Daemon {
                         )));
                     }
                     let id = state.next_id();
+                    let purpose = match note {
+                        true => Purpose::Note,
+                        false => Purpose::Request,
+                    };
                     let assignment = state.open_assignment().map(|it| it.id.clone());
                     let response = ClientResponse::Accepted(Accepted {
                         handle: handle.to_owned(),
@@ -1193,6 +1198,7 @@ impl Daemon {
                     let message = Message::new(
                         id,
                         caller.key(),
+                        purpose,
                         !note && !caller.is_owner(),
                         delivery.text,
                         note.then(|| caller.introduction()),
@@ -1268,7 +1274,7 @@ impl Daemon {
                     "{handle} was cancelled; `spawn --continue {handle}` wakes it"
                 )));
             }
-            let native_id = state.native_id.clone().ok_or_else(|| {
+            let native_id = state.conversation().cloned().ok_or_else(|| {
                 invalid(format!(
                     "{handle} never got as far as a conversation, so there is nothing to continue"
                 ))
@@ -1317,12 +1323,17 @@ impl Daemon {
             note.then(|| caller.introduction()),
         ];
         let notice: Vec<_> = notice.into_iter().flatten().collect();
+        let purpose = match note {
+            true => Purpose::Note,
+            false => Purpose::Request,
+        };
         let start = Start {
             facts,
             recipe,
             message: Message::new(
                 attempt.2.clone(),
                 caller.key(),
+                purpose,
                 !note && !caller.is_owner(),
                 delivery.text,
                 (!notice.is_empty()).then(|| notice.join("\n\n")),

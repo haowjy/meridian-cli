@@ -14,6 +14,7 @@ module shim_engine {
     | MessageFailed(int)
     | MessageUnknown(int)
     | MessageWithdrawn(int)
+    | MessageSaved(int) // the CLI has it in its own conversation for good
     | ExecutionStarted(int)
     | ExecutionJoined(int)
     | ExecutionEnded(Outcome)
@@ -25,7 +26,9 @@ module shim_engine {
     | Unfamiliar // from a newer build: every reader skips it
     | Exited
 
-  type Mail = { message: Message, status: Status, interrupted: bool, answered: bool }
+  // An execution may carry a message that isn't saved yet. If it is cut off then, nobody can tell whether the
+  // CLI has the message.
+  type Mail = { message: Message, status: Status, saved: bool, interrupted: bool, answered: bool }
   type Engine = {
     mail: int -> Mail, active: bool, members: Set[int],
     // The CLI started the execution, though a message may have joined it since. In a conversation shared with a
@@ -70,7 +73,7 @@ module shim_engine {
     match event {
       | Applied(id) => match commands[id] {
         | Give(m) => { ...e, checkWorked: if (m.purpose == Check) false else e.checkWorked, mail: e.mail.put(id, {
-            message: m, status: Waiting, interrupted: false, answered: false
+            message: m, status: Waiting, saved: false, interrupted: false, answered: false
           }) }
         | Interrupt(target) => interrupt(e, target)
         | Close => { ...e, closing: true }
@@ -81,6 +84,7 @@ module shim_engine {
       | MessageFailed(id) => withStatus(e, id, Failed)
       | MessageUnknown(id) => withStatus(e, id, Unknown)
       | MessageWithdrawn(id) => withStatus(e, id, Withdrawn)
+      | MessageSaved(id) => { ...e, mail: e.mail.set(id, { ...e.mail.get(id), saved: true }) }
       | ExecutionStarted(id) => if (id == -1)
           { ...e, active: true, members: Set(), beganAlone: true }
         else {
@@ -93,7 +97,12 @@ module shim_engine {
           interrupting: e.interrupting or e.mail.get(id).interrupted }
       | ExecutionEnded(outcome) => {
         val mail = e.members.fold(e.mail, (m, id) =>
-          m.set(id, { ...m.get(id), status: Ended, answered: outcome == Completed, interrupted: outcome == Cancelled }))
+          {
+            // Only a CLI that has the message can complete or cancel what it carries it in.
+            val saved = m.get(id).saved or outcome != ProcessExited
+            m.set(id, { ...m.get(id), status: if (saved) Ended else Unknown, saved: saved,
+              answered: outcome == Completed, interrupted: outcome == Cancelled })
+          })
         { ...e, mail: mail, active: false, members: Set(), beganAlone: false,
           interrupting: false, permission: false }
       }

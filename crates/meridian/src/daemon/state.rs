@@ -434,6 +434,8 @@ pub struct ProcessEnd {
 pub struct Message {
     pub id: String,
     pub from: String,
+    #[serde(default)]
+    pub purpose: Purpose,
     /// The sender is a thread that gets the report.
     pub owed: bool,
     pub text: String,
@@ -449,8 +451,22 @@ pub struct Message {
     pub taken_ms: u64,
     #[serde(skip)]
     pub state: MessageState,
+    /// The CLI has it for good. That is how it arrived: an execution may carry one and be cut off before.
+    #[serde(skip)]
+    pub is_saved: bool,
     #[serde(skip)]
     interrupt_asked: bool,
+}
+
+/// Why a message is sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    /// The assignment is to answer it.
+    #[default]
+    Request,
+    /// Something to know about somebody else's request.
+    Note,
 }
 
 /// A start as the machine that asked for it knows it.
@@ -467,6 +483,7 @@ impl Message {
     pub fn new(
         id: String,
         from: String,
+        purpose: Purpose,
         owed: bool,
         text: String,
         notice: Option<String>,
@@ -475,6 +492,7 @@ impl Message {
         Self {
             id,
             from,
+            purpose,
             owed,
             text,
             notice,
@@ -482,6 +500,7 @@ impl Message {
             report_to: None,
             taken_ms: 0,
             state: MessageState::Waiting,
+            is_saved: false,
             interrupt_asked: false,
         }
     }
@@ -527,7 +546,7 @@ pub struct Assignment {
     pub answers: Vec<Answer>,
     pub waived: bool,
     interrupted: bool,
-    /// An execution the CLI started by itself failed.
+    /// An execution failed that no message is known to be in: the CLI started it, or was cut off too early.
     failure: Option<String>,
     /// Permission requests that were declined.
     pub declined: Vec<String>,
@@ -575,6 +594,8 @@ pub struct State {
     pub created_ms: u64,
     pub updated_ms: u64,
     pub native_id: Option<String>,
+    /// Its harness has something of it on disk. A CLI names a conversation before it has written any of it.
+    is_saved: bool,
     pub assignments: Vec<Assignment>,
     /// The reports that it let go of.
     waived: BTreeSet<Debt>,
@@ -957,6 +978,7 @@ impl State {
     }
 
     fn follow_recipe(&mut self, recipe: &Recipe) {
+        self.is_saved |= recipe.resume.is_some();
         self.model = recipe.model.clone();
         self.cwd = Some(recipe.cwd.clone());
         if recipe.agent.is_some() {
@@ -993,6 +1015,13 @@ impl State {
         self.running().next().is_some() || deadline > now_ms
     }
 
+    /// Its conversation in its harness, unless it ended before there was one to go on with. Of a chat only the harness
+    /// itself knows that.
+    pub fn conversation(&self) -> Option<&String> {
+        let may_exist = self.is_saved || self.is_chat() || self.process.ended.is_none();
+        self.native_id.as_ref().filter(|_| may_exist)
+    }
+
     /// Take in an event of the log.
     pub fn see(&mut self, event: HarnessEvent, ts_ms: u64) {
         if let Some(execution) = &mut self.process.execution {
@@ -1022,6 +1051,14 @@ impl State {
                 self.set(&[id], &MessageState::Failed(reason));
             }
             HarnessEvent::MessageUnknown { id } => self.set(&[id], &MessageState::Unknown),
+            HarnessEvent::MessageSaved { ids } => {
+                self.is_saved = true;
+                for id in &ids {
+                    if let Some(message) = self.message(id) {
+                        message.is_saved = true;
+                    }
+                }
+            }
             HarnessEvent::MessageWithdrawn { id } => {
                 if let Some(message) = self.message(&id) {
                     message.state = match message.interrupt_asked {
@@ -1052,7 +1089,8 @@ impl State {
                     Some(detail) => format!("{reason}: {detail}"),
                     None => reason,
                 };
-                if self.process.execution.is_some() && self.carried().is_empty() {
+                let has_any = self.in_execution().any(|it| it.is_saved);
+                if self.process.execution.is_some() && !has_any {
                     self.on_open_assignment(|assignment| assignment.failure = Some(reason.clone()));
                 }
                 self.end_execution(&MessageState::Failed(reason));
@@ -1099,9 +1137,21 @@ impl State {
         }
     }
 
+    /// One that wasn't saved before its execution failed may never have been read.
     fn end_execution(&mut self, state: &MessageState) {
-        let carried = self.carried();
-        self.set(&carried, state);
+        let failed = matches!(state, MessageState::Failed(_));
+        self.is_saved |= !failed && self.process.execution.is_some();
+        self.on_open_assignment(|assignment| {
+            for message in &mut assignment.messages {
+                if message.state == MessageState::InExecution {
+                    message.is_saved |= !failed;
+                    message.state = match message.is_saved {
+                        true => state.clone(),
+                        false => MessageState::Unknown,
+                    };
+                }
+            }
+        });
         self.process.execution = None;
         self.process.permissions.clear();
     }
@@ -1156,13 +1206,15 @@ impl State {
 
     /// The messages in the running execution.
     pub fn carried(&self) -> Vec<String> {
+        self.in_execution().map(|it| it.id.clone()).collect()
+    }
+
+    fn in_execution(&self) -> impl Iterator<Item = &Message> {
         let messages = self
             .open_assignment()
             .map_or(&[][..], |assignment| &assignment.messages);
-        let carried = messages
-            .iter()
-            .filter(|it| it.state == MessageState::InExecution);
-        carried.map(|message| message.id.clone()).collect()
+        let carried = |it: &&Message| it.state == MessageState::InExecution;
+        messages.iter().filter(carried)
     }
 
     /// What an interrupt ends: the running execution, or else the next message. `None` between executions.
@@ -1287,7 +1339,11 @@ impl State {
             || is(|it| it.state == MessageState::Interrupted && it.owed)
             || (interrupted && !answered);
         let mut problems: Vec<String> = assignment.failure.iter().cloned().collect();
-        for message in &assignment.messages {
+        // What it isn't asked to answer may be lost, unless it was woken for that.
+        let counts =
+            |at: usize, it: &Message| at == 0 || it.purpose == Purpose::Request || it.is_saved;
+        let messages = assignment.messages.iter().enumerate();
+        for (_, message) in messages.filter(|(at, it)| counts(*at, it)) {
             let problem = match &message.state {
                 MessageState::Failed(reason) => reason.clone(),
                 MessageState::Unknown => "nobody can tell if it read a message".to_owned(),

@@ -10,6 +10,7 @@ module shim_scenarios {
   action launch(i: int, asks: bool): bool = boot(i, asks).then(receive(i, 0)).then(releaseCli(i))
   action starts(i: int, k: int): bool =
     offer(i, k).then(writeCli(i)).then(member(i)).then(read(i)).then(read(i))
+  action saved(i: int): bool = saves(i).then(read(i))
   action finishes(i: int, o: Outcome): bool = executionEnd(i, o).then(saveAnswer(i)).then(read(i))
   action openA(mode: Mode, check: bool): bool =
     initAs(mode, check).then(launch(1, true)).then(receive(1, 1)).then(starts(1, 1))
@@ -213,7 +214,19 @@ module shim_scenarios {
       .then(daemonDies).then(restart).then(recovered)
       .then(openWait(OwedWait)).then(settleWait).expect(s.debt.reply == OnItsWay and held(s.debt))
       .then(take(1)).then(act(1)).then(read(1)).then(read(1)).then(starts(1, 2))
+      .expect(s.debt.delivery == Reserved).then(saved(1))
       .expect(s.debt.delivery == Consumed and s.debt.receipt == Pending and safety)
+
+  action cutOffIn(first: bool): bool =
+    shimDies(1).then(cleanup(1)).then(saveAnswer(1)).then(finishDead(1))
+      .then(if (first) resolveDelivery(1, 2) else s' = s)
+  run reportCutOffBeforeItIsSavedIsUnknownTest =
+    debtReady(true).then(planDelivery).then(receive(1, 2)).then(starts(1, 2)).then(cutOffIn(true))
+      .expect(at(1).view.mail.get(2).status == Unknown and s.debt.delivery == UnknownOnce and safety)
+  run reportCutOffAfterItIsSavedArrivedTest =
+    debtReady(true).then(planDelivery).then(receive(1, 2)).then(starts(1, 2)).then(saved(1))
+      .then(cutOffIn(false))
+      .expect(at(1).view.mail.get(2).status == Ended and s.debt.delivery == Consumed and safety)
 
   run nonOwedWaitAndExactAssignmentTest =
     debtReady(true).then(openWait(ReadOnly)).then(journal(4, false))
@@ -297,5 +310,6 @@ module shim_scenarios {
     debtReady(true).then(planDelivery).then(receive(1, 2))
       .then(autonomous(1)).then(read(1)).expect(not(canOffer(at(1).engine, 2)))
       .then(finishes(1, Completed)).then(starts(1, 2))
-      .expect(at(1).log[at(1).cursor - 1] == ExecutionStarted(2) and s.debt.delivery == Consumed and safety)
+      .expect(at(1).log[at(1).cursor - 1] == ExecutionStarted(2)).then(saved(1))
+      .expect(s.debt.delivery == Consumed and safety)
 }

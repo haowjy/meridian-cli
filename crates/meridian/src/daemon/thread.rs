@@ -812,7 +812,7 @@ impl Thread {
                 None => None,
             },
             model: state.model.clone(),
-            native_id: state.native_id.clone(),
+            native_id: state.conversation().cloned(),
             assignment: found.map_or(String::new(), |it| it.id.clone()),
             status: self.status(found),
             reason,

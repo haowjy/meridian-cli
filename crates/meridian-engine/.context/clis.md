@@ -7,6 +7,10 @@ crate's `AGENTS.md`.
 
 - **A message that starts an execution goes to Claude as `priority: "later"`**, or one Claude starts by itself
   in between would take it.
+- **Claude calls the model before it writes a message down**, so neither `started` nor an event of a reply that was
+  running already says that it has it. The first event of a reply that began later does, and so does `result`, which
+  comes alone after a failed call. With an API that answers within 0.1 s the model is faster than the write, which is what
+  `CLAUDE_CODE_EAGER_FLUSH` prevents, though not for a message that joins (16 of 20 saved).
 - **Claude reports background work as over only after the execution that answers it.** So one that ends while
   `background_running` is set followed work, and a host must count its reply.
 - **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
@@ -19,6 +23,9 @@ crate's `AGENTS.md`.
 
 ## Codex
 
+- **Only a message's own item, by its `clientId`, says that it joined or started.** The reply to `turn/start` or
+  `turn/steer` comes up to 2 s before that, and Codex loses the message if it is killed in between. It writes the
+  message before it sends the item.
 - **Codex took nothing of a message only where the error is -32600 or -32602** (`REFUSALS`): `no active turn to steer`, a
   turn that takes none, a message that is too long. After -32603 the message's item may still come.
 - **Codex runs no command in a login shell** (`NO_LOGIN_SHELL` in `codex.rs`), as it would by default. Such a shell's
@@ -44,8 +51,6 @@ crate's `AGENTS.md`.
 - **A thread can't be resumed before its first turn is saved**: `no rollout found`. The adapter asks again
   when the thread's status changes or a `turn/start` of its own is answered. That `turn/start` works before.
 - **A setting in `thread/resume` or `turn/start` changes the person's session**, so neither carries one.
-- **Only a message's own item, by its `clientId`, says that it joined or started.** The reply to `turn/start` or
-  `turn/steer` comes before that, and Codex can still drop the message.
 - **Codex doesn't notice a message sent twice**, even with the same `clientId`. One whose connection was lost before
   its item came is looked for in the thread and never sent again. Codex drops a request when the connection closes
   right behind it, so such a message may be nowhere. In a thread that isn't saved it can't be looked for, and waits its
@@ -72,6 +77,7 @@ crate's `AGENTS.md`.
 
 - **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and
   `follow_up` commands, an idle Pi keeps the message and runs nothing.
+- **Pi writes a message down between its `message_start` and `message_end`.** Killed at the first, it lost it 5 of 5 times.
 - **An interrupt of Pi has an order**: the last message's reply, `clear_queue`, a no to each open question, `abort`.
   In another order Pi does nothing, leaves a queued message for the next execution, or waits for a person. The next message
   waits until `abort` is answered.

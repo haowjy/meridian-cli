@@ -259,6 +259,16 @@ module shim_protocol {
       s' = updateAttempt(i, recordEvent({ ...a, offered: -1, written: false, steer: false }, e))
     }
   }
+  // Some time after the execution took it up: the CLI calls the model first, or writes just after it says so.
+  action saves(i: int): bool = all {
+    val a = at(i)
+    val unsaved = a.engine.members.filter(k => not(a.engine.mail.get(k).saved))
+    all {
+      alive(a), a.cli, unsaved != Set(), a.log.length() < 45,
+      nondet k = unsaved.oneOf()
+      s' = updateAttempt(i, recordEvent(a, MessageSaved(k)))
+    }
+  }
   action autonomous(i: int): bool = all {
     val a = at(i)
     all {
@@ -365,6 +375,10 @@ module shim_protocol {
       s' = updateAttempt(i, { ...a, answers: a.answers.put(a.startLine, answerFrom(a, a.startLine, a.cursor)) })
     }
   }
+  pure def savedReports(e: Engine): Set[int] = e.mail.keys().filter(k => {
+    val m = e.mail.get(k)
+    m.saved and (match m.message.purpose { | Report(_) => true | _ => false })
+  })
   action read(i: int): bool = all {
     val a = at(i)
     all {
@@ -378,13 +392,9 @@ module shim_protocol {
           committed: if (endEvent(e)) a.committed.union(Set(a.startLine)) else a.committed
         }
         all {
-          val k = memberId(e)
-          all {
-            val delivered = i == 1 and k >= 0 and (match a.view.mail.get(k).message.purpose {
-              | Report(_) => true | _ => false
-            })
-            s' = { ...updateAttempt(i, b), debt: if (delivered) succeeded(s.debt) else s.debt }
-          }
+          // Not when an execution takes it up: that may be cut off before the CLI has saved it.
+          val delivered = i == 1 and savedReports(b.view) != savedReports(a.view)
+          s' = { ...updateAttempt(i, b), debt: if (delivered) succeeded(s.debt) else s.debt }
         }
       }
     }
@@ -580,7 +590,7 @@ module shim_protocol {
   action engineStep(i: int): bool = any {
     { nondet m = at(i).engine.mail.keys().oneOf(); offer(i, m) },
     { nondet m = at(i).engine.mail.keys().oneOf(); neverOffered(i, m) },
-    writeCli(i), refuse(i), failedWrite(i, false), failedWrite(i, true), member(i), autonomous(i),
+    writeCli(i), refuse(i), failedWrite(i, false), failedWrite(i, true), member(i), saves(i), autonomous(i),
     { nondet o = Set(Completed, Cancelled, ProcessExited).oneOf(); executionEnd(i, o) },
     { nondet e = Set(Stream, PermissionOpened, CheckWork).oneOf(); output(i, e) },
     { nondet on = Set(true, false).oneOf(); background(i, on) }
@@ -690,6 +700,7 @@ module shim_protocol {
       and (not(a.engine.active) implies a.engine.members == Set())
       and (a.engine.interrupting implies a.engine.active)
       and a.engine.members.forall(k => a.engine.mail.get(k).status == Started)
+      and a.engine.mail.keys().forall(k => a.engine.mail.get(k).status == Ended implies a.engine.mail.get(k).saved)
       and a.log.indices().forall(k => match a.log[k] {
         | ExecutionJoined(m) => a.engine.mail.get(m).message.mayJoin
         | _ => true

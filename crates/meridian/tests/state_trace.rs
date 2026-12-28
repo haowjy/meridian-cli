@@ -6,8 +6,8 @@
 mod simulated_cli;
 
 use meridian::daemon::state::{
-    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Recipe, State,
-    first_message_id,
+    Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
+    State, first_message_id,
 };
 use meridian::limits::{Limits, Sandbox};
 use meridian::wire::{CommandKind, Status};
@@ -136,7 +136,13 @@ impl World {
     fn message(&self, id: String, may_join: bool, owed: bool) -> Fact {
         let (from, text) = ("t0".to_owned(), format!("text of {id}"));
         let notice = owed.then(|| "from another agent".to_owned());
-        Fact::Message(Message::new(id, from, owed, text, notice, may_join))
+        let purpose = match owed {
+            true => Purpose::Request,
+            false => Purpose::Note,
+        };
+        Fact::Message(Message::new(
+            id, from, purpose, owed, text, notice, may_join,
+        ))
     }
 
     /// A process of the thread's that isn't proved gone.
@@ -475,6 +481,7 @@ impl World {
                 ),
             };
             prop_assert!(same, "{:?} is {:?}", entry, message.state);
+            prop_assert_eq!(entry.is_saved, message.is_saved);
         }
         prop_assert_eq!(told, core.messages.len());
         // In the order they were sent there, and joined it here.
@@ -566,7 +573,10 @@ fn permissions(state: &State) -> impl Iterator<Item = String> {
 /// All that the daemon would say and do.
 fn view(state: &State, sent: u64) -> String {
     let assignments = state.assignments.iter().map(|assignment| {
-        let messages = assignment.messages.iter().map(|it| (&it.id, &it.state));
+        let messages = assignment
+            .messages
+            .iter()
+            .map(|it| (&it.id, &it.state, it.is_saved));
         (
             state.status(assignment),
             messages.collect::<Vec<_>>(),

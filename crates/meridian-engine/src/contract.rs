@@ -473,6 +473,12 @@ impl AdapterStep {
         self.lines_to_write.push(line.to_string());
     }
 
+    pub(crate) fn saved(&mut self, ids: Vec<String>) {
+        if !ids.is_empty() {
+            self.events.push(HarnessEvent::MessageSaved { ids });
+        }
+    }
+
     pub(crate) fn stream(&mut self, piece: Option<&str>, reasoning: bool) {
         if let Some(text) = piece.filter(|piece| !piece.is_empty()) {
             let text = text.into();
