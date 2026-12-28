@@ -7,6 +7,7 @@ use super::settings::Project;
 use crate::config::load::place_in_project;
 use crate::limits::refused;
 use crate::wire::refused_as;
+use meridian_engine::plain_path;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -50,8 +51,8 @@ pub fn place_of(directory: &Path, root: &Path) -> io::Result<String> {
         Some((found, below)) if found == root => to_text(&below),
         _ => Err(invalid(format!(
             "{} isn't in the project {}",
-            directory.display(),
-            root.display()
+            plain_path(directory).display(),
+            plain_path(root).display()
         ))),
     }
 }
@@ -62,14 +63,14 @@ pub fn directory_at(root: &Path, place: &str) -> io::Result<PathBuf> {
     let real = directory.canonicalize().map_err(|_| {
         invalid(format!(
             "this project has no {place} there, or it can't be read: {}",
-            directory.display()
+            plain_path(&directory).display()
         ))
     })?;
     match real.starts_with(root) {
         true => Ok(real),
         false => Err(refused(format!(
             "{} leads out of the project",
-            directory.display()
+            plain_path(&directory).display()
         ))),
     }
 }
@@ -94,7 +95,10 @@ impl Daemon {
                  After that it is known, if the meridian.toml there has the same `project.id`",
             )),
             _ => {
-                let roots: Vec<_> = found.iter().map(|it| it.1.display().to_string()).collect();
+                let roots: Vec<_> = found
+                    .iter()
+                    .map(|it| plain_path(&it.1).display().to_string())
+                    .collect();
                 let message = format!(
                     "this project is in several places on this machine: {}. Only a person can say which one is \
                      meant, with --cwd: an agent asks its own",

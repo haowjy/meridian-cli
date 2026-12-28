@@ -36,7 +36,7 @@ use crate::wire::{
     SpawnRequest, refused_as,
 };
 use meridian_engine::adapter::{LaunchRequest, SessionMode, plan_launch};
-use meridian_engine::resolve_executable;
+use meridian_engine::{plain_path, resolve_executable};
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
@@ -126,7 +126,7 @@ impl Daemon {
             None if !request.cwd.is_absolute() => {
                 return Err(invalid(format!(
                     "{} isn't an absolute path on this machine",
-                    request.cwd.display()
+                    plain_path(&request.cwd).display()
                 )));
             }
             None => self.project_at(&request.cwd)?,
@@ -134,7 +134,8 @@ impl Daemon {
         let elsewhere = start.asked_in.as_ref();
         let elsewhere = elsewhere.filter(|it| !project.shared || **it != project.id);
         let elsewhere = elsewhere.map(|asked_in| {
-            let place = request.cwd.display();
+            let place = plain_path(&request.cwd);
+            let place = place.display();
             let found = match (&project.root, project.shared) {
                 (Some(_), true) => format!("in the project `{}`", project.id),
                 (Some(_), false) => {
