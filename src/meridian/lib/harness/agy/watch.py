@@ -10,7 +10,6 @@ from contextlib import suppress
 from pathlib import Path
 
 from meridian.lib.harness.agy.state import (
-    legacy_watch_lock_path,
     watch_lock_path,
     watch_root,
 )
@@ -194,14 +193,13 @@ def _held(path: Path, *, create: bool = False) -> bool:
 def watcher_running(proc_dir: Path, conversation: str, *, create: bool = True) -> bool:
     """Whether a process holds the conversation's watch lock (for the ``Stop`` hook).
 
-    At Stop, creates the lock file, which the sandboxed watcher cannot. A watcher started
-    before the watch subtree holds the old lock, which counts while it exists.
+    At Stop, creates the lock file, which the sandboxed watcher cannot.
     """
 
     path = watch_lock_path(proc_dir, conversation)
     if create:
         path.parent.mkdir(parents=True, exist_ok=True)
-    return _held(path, create=create) or _held(legacy_watch_lock_path(proc_dir, conversation))
+    return _held(path, create=create)
 
 
 __all__ = ["start_instructions", "watcher_running"]

@@ -42,9 +42,32 @@ stateDiagram-v2
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
   the turn ends and asks for a watcher if no command holds the lock. `executionNum` above 0
-  marks the `Stop` of a continuation, which is not asked again. Esc can leave the busy mark
-  behind, and the watcher then waits until the person types. agy itself ignores a finished
-  background command after Esc, but `send-message` does start a turn (1.6.4).
+  marks the `Stop` of a continuation, which is not asked again.
+- Esc leaves the busy mark behind: agy runs no `Stop` for a cancelled turn, and an Esc during
+  the `Stop` hook kills it. `turn_running` (`agy/idle.py`) removes a mark that is left over, and
+  `send-message` then wakes the session. It asks agy's conversation database how the last turn
+  ended (`agy/turn_end.py`) and stores nothing itself, so a restarted sensor decides the same.
+  The last turn is over and one of its steps ended after the mark: the mark is that turn's. The
+  mark is newer than all its steps: either a woken turn is starting, whose first step agy stores
+  only after the `PreInvocation` hook, or Esc came before the turn's next step. The mark then
+  stays until that hook's 10 s are up, so after such an Esc a message can wait about 12 s.
+- In the sandbox the watcher exits instead of waking the session, which agy ignores after Esc
+  until the person types; it then shows the model the watcher's last line, so the model restarts
+  it in that turn.
+- When the last turn was cancelled, the hook opens a woken turn that carries a message or a child
+  result with a note that the user stopped the work before it, because a woken model otherwise
+  took that work up again. A turn the person typed gets no note: agy stores its prompt before
+  the hook runs, so the cancelled turn is no longer the last. The exception is a prompt typed
+  while agy holds back the exit of a background command after Esc: agy stores that prompt only
+  after the hook. The hook therefore also requires a running watcher, which in the sandbox has
+  exited by then.
+  A typed `/compact` is a turn too, but asks the model for nothing: the turn before it decides
+  whether the user stopped the work, and agy no longer holds exits back, so the watcher test is
+  skipped. Its hook injects waiting messages, which the compaction then drops (its summary may
+  quote them, but no model call follows), so `Stop` puts those back in the queue
+  (`turn_queue.confirm`). `Stop` doesn't ask for a watcher after one: the ask would start a turn.
+  The note is a `userMessage` step: Claude took the same text for tool output as a system message
+  after a tool result. Idle prompts are skipped, since Gemini ignored that note beside a reminder.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
   The inbox owns its stamp. The MCP server polls for finished owed children of its
   held row only while the watcher runs and the conversation is idle. It writes an
