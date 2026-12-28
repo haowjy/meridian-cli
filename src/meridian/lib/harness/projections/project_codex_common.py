@@ -39,25 +39,13 @@ _CODEX_NETWORK_PROXY_DOMAINS_KEY = "features.network_proxy.domains"
 
 @dataclass(frozen=True)
 class CodexSandboxProjection:
-    """One sandbox configuration, spelled for each Codex launch boundary."""
+    """One sandbox configuration, as app-server flags and as thread request fields."""
 
     sandbox_mode: str | None
     writable_roots: tuple[str, ...]
     network_access: bool | None
     network_proxy_enabled: bool
     network_domains: tuple[tuple[str, str], ...]
-
-    def subprocess_args(self) -> tuple[str, ...]:
-
-        arguments: list[str] = []
-        if self.sandbox_mode is not None:
-            arguments.extend(("--sandbox", self.sandbox_mode))
-
-        for root in self.writable_roots:
-            arguments.extend(("--add-dir", root))
-
-        self._append_network_args(arguments)
-        return tuple(arguments)
 
     def appserver_args(self) -> tuple[str, ...]:
 
@@ -78,10 +66,6 @@ class CodexSandboxProjection:
                 )
             )
 
-        self._append_network_args(arguments)
-        return tuple(arguments)
-
-    def _append_network_args(self, arguments: list[str]) -> None:
         if self.network_access is not None:
             arguments.extend(
                 (
@@ -94,6 +78,7 @@ class CodexSandboxProjection:
             domains = codex_toml_literal(dict(self.network_domains))
             assert domains is not None
             arguments.extend(("-c", f"{_CODEX_NETWORK_PROXY_DOMAINS_KEY}={domains}"))
+        return tuple(arguments)
 
     def thread_fields(self) -> tuple[dict[str, object], dict[str, object]]:
 
@@ -113,8 +98,6 @@ class CodexSandboxProjection:
 
 
 def project_codex_approval_args(permissions: CodexPermissions) -> list[str]:
-    """The ``-c`` overrides for approval, shared by ``codex exec`` and ``codex app-server``."""
-
     args: list[str] = []
     if permissions.approval_policy is not None:
         args += [

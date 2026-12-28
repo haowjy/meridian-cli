@@ -160,8 +160,6 @@ class ResolvedLaunchSpec(BaseModel):
 
     user_turn_content: str | None = None
 
-    # Codex only: subprocess `-o` target; None for every other harness.
-    report_output_path: str | None = None
     base_instructions: str | None = None
     developer_instructions: str | None = None
     codex_runtime: CodexRuntimeResolution | None = None

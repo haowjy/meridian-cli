@@ -54,7 +54,11 @@ from meridian.lib.harness.connections.base import (
 )
 from meridian.lib.harness.connections.codex_ws import CodexConnection
 from meridian.lib.harness.extractors.codex import CODEX_EXTRACTOR
-from meridian.lib.harness.launch_types import ManagedPrimaryPreview
+from meridian.lib.harness.launch_types import (
+    PORT_PLACEHOLDER,
+    ManagedPrimaryPreview,
+    OutgoingRequest,
+)
 from meridian.lib.harness.legacy_native_stores import codex_session_evidence
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
 from meridian.lib.harness.passthrough.codex import build_codex_attach_command
@@ -65,11 +69,10 @@ from meridian.lib.harness.projections.permissions_codex import (
     effective_codex_policy,
 )
 from meridian.lib.harness.projections.project_codex_streaming import (
+    project_codex_inject_request,
     project_codex_spec_to_appserver_command,
     project_codex_spec_to_thread_request,
-)
-from meridian.lib.harness.projections.project_codex_subprocess import (
-    project_codex_spec_to_cli_args,
+    project_codex_turn_request,
 )
 from meridian.lib.harness.projections.tool_extension_policy import TOOL_POLICY_ENV
 from meridian.lib.harness.semantics import (
@@ -92,7 +95,6 @@ from meridian.lib.launch.composition import (
     render_task_context,
     snapshot_append_instructions,
 )
-from meridian.lib.launch.constants import DRY_RUN_REPORT_PATH
 from meridian.lib.launch.launch_types import (
     CodexRuntimeResolution,
     CompositionWarning,
@@ -169,15 +171,42 @@ def project_codex_spec_to_thread_request_for_project(
     return project_codex_spec_to_thread_request(spec, cwd=str(project_root))
 
 
+def _previewed_session(spec: ResolvedLaunchSpec) -> ResolvedLaunchSpec:
+    """``spec`` as a launch would bind it: a fork copies its source's rollout first, then
+    resumes the copy."""
+
+    if not spec.continue_fork:
+        return spec
+    return spec.model_copy(
+        update={"continue_session_id": "<forked thread>", "continue_fork": False}
+    )
+
+
+def project_codex_spawn_requests(
+    spec: ResolvedLaunchSpec,
+    *,
+    project_root: Path,
+) -> tuple[OutgoingRequest, ...]:
+
+    spec = _previewed_session(spec)
+    thread_id = spec.continue_session_id or "<thread>"
+    requests = [project_codex_spec_to_thread_request_for_project(spec, project_root=project_root)]
+    if spec.codex_runtime is not None and spec.codex_runtime.resume_append_instructions:
+        requests.append(
+            project_codex_inject_request(thread_id, spec.codex_runtime.resume_append_instructions)
+        )
+    requests.append(project_codex_turn_request(thread_id, spec.prompt))
+    return tuple(OutgoingRequest(method=method, params=params) for method, params in requests)
+
+
 def project_codex_primary_preview(
     spec: ResolvedLaunchSpec,
     *,
     project_root: Path,
 ) -> ManagedPrimaryPreview:
 
-    backend = project_codex_spec_to_appserver_command(spec, host="127.0.0.1", port=0)
-    listen_index = backend.index("--listen") + 1
-    backend[listen_index] = "ws://127.0.0.1:<port>"
+    spec = _previewed_session(spec)
+    backend = project_codex_spec_to_appserver_command(spec, host="127.0.0.1", port=PORT_PLACEHOLDER)
     method, payload = project_codex_spec_to_thread_request_for_project(
         spec,
         project_root=project_root,
@@ -197,7 +226,7 @@ def project_codex_primary_preview(
         bootstrap_payload=payload,
         attach_command=build_codex_attach_command(
             session_id,
-            "ws://127.0.0.1:<port>",
+            f"ws://127.0.0.1:{PORT_PLACEHOLDER}",
             spec.user_turn_content,
         ),
         steps=tuple(steps),
@@ -257,7 +286,6 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     refused_identity_flags = frozenset(["--session-id", "--resume", "--fork"])
     continues_in_source_store: ClassVar[frozenset[Operation]] = frozenset({"resume", "fork"})
 
-    BASE_COMMAND: ClassVar[tuple[str, ...]] = ("codex", "exec", "--json")
     PRIMARY_BASE_COMMAND: ClassVar[tuple[str, ...]] = ("codex",)
     _CONSUMED_FIELDS: ClassVar[frozenset[str]] = frozenset(
         {
@@ -419,14 +447,6 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     def build_adhoc_agent_payload(self, *, name: str, description: str, prompt: str) -> str:
         _ = name, description
         return prompt.strip()
-
-    def bind_launch_paths(
-        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths, dry_run: bool
-    ) -> ResolvedLaunchSpec:
-        if spec.interactive:
-            return spec
-        report = DRY_RUN_REPORT_PATH if dry_run else launch.report.as_posix()
-        return spec.model_copy(update={"report_output_path": report})
 
     def run_prompt_policy(self) -> RunPromptPolicy:
         return RunPromptPolicy(
@@ -767,7 +787,7 @@ register_harness(
         adapter=CodexAdapter(),
         spec_cls=ResolvedLaunchSpec,
         projections=HarnessProjectionPorts(
-            subprocess_cli_args=project_codex_spec_to_cli_args,
+            subprocess_cli_args=None,
             permission_report=lambda spec: compile_codex_permissions(spec)[1],
             effective_policy=effective_codex_policy,
             bind_runtime=_bind_codex_runtime,
@@ -776,6 +796,7 @@ register_harness(
                 bootstrap_payload=project_codex_spec_to_thread_request_for_project,
                 preview=project_codex_primary_preview,
             ),
+            spawn_requests=project_codex_spawn_requests,
         ),
         semantics=CODEX_SEMANTICS,
     ),

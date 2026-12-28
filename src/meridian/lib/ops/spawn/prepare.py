@@ -8,6 +8,7 @@ from meridian.lib.config.loader import load_config
 from meridian.lib.context.runtime import RuntimeContext
 from meridian.lib.core.execution_policy import ResolvedExecutionPolicy
 from meridian.lib.diagnostics import capture_library_diagnostics
+from meridian.lib.harness.bundle import project_spawn_requests
 from meridian.lib.harness.registry import HarnessRegistry, get_default_harness_registry
 from meridian.lib.launch.composition_spawn import (
     bind_spawn_launch_context,
@@ -311,6 +312,11 @@ def bind_create_payload_preview(
         resolved_request = preview_context.resolved_request.model_copy(
             update={
                 "cli_command": preview_context.binding.argv,
+                "harness_requests": project_spawn_requests(
+                    preview_context.harness.id,
+                    preview_context.binding.spec,
+                    project_root=preview_context.control_root,
+                ),
                 "permission_report": preview_context.enforcement_report(),
             }
         )

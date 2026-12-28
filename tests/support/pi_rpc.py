@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     import pytest
 
 _HELP = (
-    "--mode rpc --model --append-system-prompt --session --session-id --fork "
+    "--mode rpc --model --system-prompt --append-system-prompt --session --session-id --fork "
     "--session-dir --no-extensions -e --extension PI_CODING_AGENT_SESSION_DIR"
 )
 

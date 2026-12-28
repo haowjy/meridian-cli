@@ -12,6 +12,10 @@ Codex managed primary uses these channels:
 
 That keeps Meridian's system content out of the visible TUI prompt on managed paths.
 
+Spawns use the same `app-server` command and thread request, so Codex has no subprocess
+projection (`subprocess_cli_args=None`), and its dry run calls the request builders the
+connection calls. A fork is a `thread/resume`: Meridian writes the forked rollout first.
+
 A resumed or forked thread keeps the `developerInstructions` it was started with and ignores new ones until its next compaction (observed on `codex-cli 0.179.0`). So a change of model or agent would leave the old per-model `append_instructions` in force. Meridian keeps two records in the session's `LaunchPolicySnapshot`:
 
 - `append_instructions`: what the run should have. Written before Codex starts, never cleared.

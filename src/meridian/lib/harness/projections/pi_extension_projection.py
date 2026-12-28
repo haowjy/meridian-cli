@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from meridian.lib.harness.pi_paths import (
     resolve_meridian_pi_extension_root,
@@ -12,26 +12,12 @@ from meridian.lib.harness.pi_paths import (
 
 _EXTENSION_SOURCE_ROOT_OVERRIDE: Final[str] = "MERIDIAN_PI_EXTENSION_SOURCE_ROOT"
 
-_MANAGED_BASH_EXTENSION_RELATIVE_PATH: Final[tuple[str, str]] = (
-    "managed-bash",
-    "managed-bash/index.js",
-)
-_MERIDIAN_SPAWN_WATCH_EXTENSION_RELATIVE_PATH: Final[tuple[str, str]] = (
-    "meridian-spawn-watch",
-    "meridian-spawn-watch/index.js",
-)
-_MERIDIAN_IDLE_EXTENSION_RELATIVE_PATH: Final[tuple[str, str]] = (
-    "meridian-idle",
-    "meridian-idle/index.js",
-)
-_MERIDIAN_PERMISSIONS_EXTENSION_RELATIVE_PATH: Final[tuple[str, str]] = (
-    "meridian-permissions",
-    "meridian-permissions/index.js",
-)
-
 
 class PiExtensionProjectionError(RuntimeError):
     """Raised when required Pi extension artifacts cannot be projected."""
+
+
+PiPromptMode = Literal["replace", "append", "none"]
 
 
 @dataclass(frozen=True)
@@ -41,39 +27,13 @@ class PiExtensionLaunchProfile:
     background_tasks_enabled: bool
     spawn_watch_enabled: bool
     interactive: bool
+    prompt_mode: PiPromptMode
     session_boundary_enabled: bool = True
-
-
-def resolve_pi_managed_bash_entrypoint() -> tuple[str, ...]:
-
-    return (_resolve_bundle_entrypoint(*_MANAGED_BASH_EXTENSION_RELATIVE_PATH),)
-
-
-def resolve_pi_spawn_watch_entrypoint() -> tuple[str, ...]:
-
-    return (_resolve_bundle_entrypoint(*_MERIDIAN_SPAWN_WATCH_EXTENSION_RELATIVE_PATH),)
-
-
-def resolve_pi_idle_entrypoint() -> tuple[str, ...]:
-
-    return (_resolve_bundle_entrypoint(*_MERIDIAN_IDLE_EXTENSION_RELATIVE_PATH),)
 
 
 def resolve_pi_permissions_entrypoint() -> tuple[str, ...]:
 
-    return (_resolve_bundle_entrypoint(*_MERIDIAN_PERMISSIONS_EXTENSION_RELATIVE_PATH),)
-
-
-def resolve_pi_lifecycle_extension_entrypoint() -> tuple[str, ...]:
-    """Legacy alias for the spawn-watch policy extension."""
-
-    return resolve_pi_spawn_watch_entrypoint()
-
-
-def resolve_pi_background_tasks_entrypoint() -> tuple[str, ...]:
-    """Legacy alias for the managed-bash mechanism extension."""
-
-    return resolve_pi_managed_bash_entrypoint()
+    return (_resolve_bundle_entrypoint("meridian-permissions"),)
 
 
 def resolve_pi_extension_entrypoints(
@@ -85,31 +45,22 @@ def resolve_pi_extension_entrypoints(
         # Pi runs session_shutdown handlers one at a time in load order. Loaded first,
         # meridian-message closes its socket before a slow handler (managed-bash waits on
         # background tasks) can leave it accepting messages for a session being replaced.
-        entrypoints.append(
-            _resolve_bundle_entrypoint("meridian-message", "meridian-message/index.js")
-        )
+        entrypoints.append(_resolve_bundle_entrypoint("meridian-message"))
     if profile.background_tasks_enabled:
-        entrypoints.extend(resolve_pi_managed_bash_entrypoint())
+        entrypoints.append(_resolve_bundle_entrypoint("managed-bash"))
     if profile.spawn_watch_enabled:
-        entrypoints.extend(resolve_pi_spawn_watch_entrypoint())
+        entrypoints.append(_resolve_bundle_entrypoint("meridian-spawn-watch"))
     if profile.session_boundary_enabled:
-        entrypoints.append(
-            _resolve_bundle_entrypoint("session-boundary", "session-boundary/index.js")
-        )
+        entrypoints.append(_resolve_bundle_entrypoint("session-boundary"))
+    # Each one restores what Pi leaves out under the prompt flag this launch passes;
+    # with no prompt flag Pi already discovers APPEND_SYSTEM.md and keeps its own rules.
+    if profile.prompt_mode == "replace":
+        entrypoints.append(_resolve_bundle_entrypoint("tool-rules"))
+    elif profile.prompt_mode == "append":
+        entrypoints.append(_resolve_bundle_entrypoint("user-append-prompt"))
     if profile.interactive:
-        entrypoints.extend(resolve_pi_idle_entrypoint())
+        entrypoints.append(_resolve_bundle_entrypoint("meridian-idle"))
     return tuple(entrypoints)
-
-
-def resolve_pi_all_extension_entrypoints() -> tuple[str, ...]:
-
-    return resolve_pi_extension_entrypoints(
-        PiExtensionLaunchProfile(
-            background_tasks_enabled=True,
-            spawn_watch_enabled=True,
-            interactive=True,
-        )
-    )
 
 
 def discover_pi_extension_entrypoints_under(root: Path) -> tuple[str, ...]:
@@ -137,9 +88,9 @@ def resolve_extra_pi_extension_entrypoints(
     return tuple(entrypoints)
 
 
-def _resolve_bundle_entrypoint(extension_name: str, relative_path: str) -> str:
+def _resolve_bundle_entrypoint(extension_name: str) -> str:
     source_root = _resolve_extension_source_root()
-    source_path = source_root / relative_path
+    source_path = source_root / extension_name / "index.js"
     if source_path.is_file():
         return str(source_path.resolve())
 
@@ -172,15 +123,10 @@ def default_extra_extension_path() -> Path:
 __all__ = [
     "PiExtensionLaunchProfile",
     "PiExtensionProjectionError",
+    "PiPromptMode",
     "default_extra_extension_path",
     "discover_pi_extension_entrypoints_under",
     "resolve_extra_pi_extension_entrypoints",
-    "resolve_pi_all_extension_entrypoints",
-    "resolve_pi_background_tasks_entrypoint",
     "resolve_pi_extension_entrypoints",
-    "resolve_pi_idle_entrypoint",
-    "resolve_pi_lifecycle_extension_entrypoint",
-    "resolve_pi_managed_bash_entrypoint",
     "resolve_pi_permissions_entrypoint",
-    "resolve_pi_spawn_watch_entrypoint",
 ]

@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Final
 
-DRY_RUN_REPORT_PATH: Final[str] = "<spawn-report-path>"
-
 DEFAULT_INFRA_EXIT_CODE: Final[int] = 2
 POST_EXIT_PIPE_DRAIN_TIMEOUT_SECONDS: Final[float] = 1.0
 REPORT_WATCHDOG_POLL_SECONDS: Final[float] = 1.0
@@ -33,7 +31,6 @@ BLOCKED_CHILD_ENV_VARS: Final[frozenset[str]] = frozenset(
 __all__ = [
     "BLOCKED_CHILD_ENV_VARS",
     "DEFAULT_INFRA_EXIT_CODE",
-    "DRY_RUN_REPORT_PATH",
     "POST_EXIT_PIPE_DRAIN_TIMEOUT_SECONDS",
     "REPORT_WATCHDOG_GRACE_SECONDS",
     "REPORT_WATCHDOG_POLL_SECONDS",
