@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -61,15 +61,19 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     request
         .extra_env
         .push(("BASH_ENV".into(), "/work/env".into()));
-    let goes_on = plan_launch(&request).unwrap();
-    request.mode = SessionMode::Fork("native".into());
-    let plan = plan_launch(&request).unwrap();
-    assert!(plan.enforcement.is_some());
-    assert_eq!(plan.enforcement, goes_on.enforcement);
-    assert_eq!(plan.env_remove, goes_on.env_remove);
-    assert_eq!(plan.program, std::path::Path::new("agy"));
-    assert_eq!(plan.args, ["acp"]);
-    assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
+    for system in [System::Linux, System::MacOs, System::Windows] {
+        request.system = system;
+        request.mode = SessionMode::Resume("native".into());
+        let goes_on = plan_launch(&request).unwrap();
+        request.mode = SessionMode::Fork("native".into());
+        let plan = plan_launch(&request).unwrap();
+        assert!(plan.enforcement.is_some());
+        assert_eq!(plan.enforcement, goes_on.enforcement);
+        assert_eq!(plan.env_remove, goes_on.env_remove);
+        assert_eq!(plan.program, std::path::Path::new("agy"));
+        assert_eq!(plan.args, ["acp"]);
+        assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
+    }
 }
 
 #[test]

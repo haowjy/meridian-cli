@@ -1,7 +1,7 @@
 //! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
 //! one CLI.
 
-use crate::adapter::{adapter, fork_launch};
+use crate::adapter::{adapter, harness};
 use crate::contract::{AdapterStep, CliAdapter, HarnessKind, LaunchRequest, Readiness, withdrawn};
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
@@ -508,9 +508,9 @@ impl Engine {
     ///
     /// [`LaunchPlan::cache_lifetime_secs`]: crate::adapter::LaunchPlan::cache_lifetime_secs
     pub fn new(request: &LaunchRequest, cache_lifetime_secs: Option<u64>) -> Self {
-        let maker = fork_launch(request);
-        let request = maker.as_ref().unwrap_or(request);
-        let policy = request.sandbox.as_ref();
+        // A process that only makes a fork has nobody to ask, whatever the policy says of the one that goes on with it.
+        let maker = harness(request.kind).fork_launch(request);
+        let policy = maker.as_ref().unwrap_or(request).sandbox.as_ref();
         Self {
             denies_requests: policy.is_some_and(|it| it.approvals == Approvals::Deny),
             ..Self::with(adapter(request), cache_lifetime_secs)
