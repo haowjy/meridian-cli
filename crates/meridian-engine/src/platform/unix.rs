@@ -5,7 +5,7 @@ mod os;
 #[path = "macos.rs"]
 mod os;
 
-use super::{KILL_WAIT, at, poll, publish};
+use super::{KILL_WAIT, Seat, at, poll, publish};
 use crate::record::AttemptRecord;
 use crate::{
     ATTEMPT_VARIABLE, AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError,
@@ -26,9 +26,12 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(300);
 
 /// A process's number means it only together with when it started.
 #[derive(Debug, Clone, Copy)]
-struct RunningProcess {
+pub struct RunningProcess {
     pid: u32,
     ppid: u32,
+    session: u32,
+    /// The one that controls it, by its device.
+    terminal: Option<u32>,
     started: u64,
 }
 
@@ -484,10 +487,49 @@ fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
     }
 }
 
-pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
-    let parent = os::running(record.pid)?.map(|it| it.started);
-    let is_it = parent.is_some() && parent == started_this_boot(&record.birth)?;
-    Ok(is_it && os::running(pid)?.is_some_and(|it| it.ppid == record.pid))
+/// The process and those above it, nearest first, up to one that the system doesn't show: macOS shows no
+/// other user's. An error of the kind `NotFound` when it has ended.
+pub fn lineage(pid: u32) -> io::Result<Vec<RunningProcess>> {
+    let mut child = os::running(pid)?.ok_or(io::ErrorKind::NotFound)?;
+    let mut lineage = vec![child];
+    while child.ppid != 0 {
+        let parent = os::running(child.ppid)?;
+        // A process that ends leaves its children to another, and its number to anyone. So this was the
+        // parent only if the child still says so. Otherwise it is asked anew who is above.
+        let still = os::running(child.pid)?;
+        if still.is_none_or(|it| (it.started, it.ppid) != (child.started, child.ppid)) {
+            return self::lineage(pid);
+        }
+        let Some(parent) = parent else { break };
+        lineage.push(parent);
+        child = parent;
+    }
+    Ok(lineage)
+}
+
+pub fn is_recorded(process: &RunningProcess, record: &AttemptRecord) -> io::Result<bool> {
+    let is_it = process.pid == record.pid;
+    Ok(is_it && started_this_boot(&record.birth)? == Some(process.started))
+}
+
+/// Of the first of these, seen from the CLI, which is the last.
+pub fn seat(lineage: &[RunningProcess]) -> io::Result<Seat> {
+    let (caller, cli) = (lineage[0], lineage[lineage.len() - 1]);
+    if caller.terminal.is_none() {
+        return Ok(Seat::Nowhere);
+    }
+    if caller.terminal == cli.terminal {
+        return Ok(Seat::AtTheCli);
+    }
+    // Whoever gets a terminal of its own has a session of its own, and what began that is no part of it.
+    let opener = lineage.iter().find(|it| it.session != caller.session);
+    // A CLI can be several programs, as npm's Codex is.
+    let is_cli = |it: &RunningProcess| {
+        it.pid == cli.pid || it.terminal.is_none() && it.session == cli.session
+    };
+    Ok(Seat::Own {
+        opened_by_cli: opener.is_some_and(is_cli),
+    })
 }
 
 pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {

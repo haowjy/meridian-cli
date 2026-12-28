@@ -5,6 +5,8 @@ use std::ptr::{null, null_mut};
 
 /// From `<sys/proc_info.h>`; the libc crate doesn't have it.
 const PROC_ALL_PIDS: u32 = 1;
+/// `NODEV`, from `<sys/param.h>`.
+const NO_DEVICE: u32 = u32::MAX;
 
 /// Birth times are wall-clock microseconds, which no reboot repeats.
 pub fn birth_prefix() -> io::Result<String> {
@@ -36,6 +38,9 @@ pub fn running(pid: u32) -> io::Result<Option<RunningProcess>> {
         Ok(info) => Ok(Some(RunningProcess {
             pid,
             ppid: info.pbi_ppid,
+            // SAFETY: a plain system call. It fails, with -1, only once the process is gone.
+            session: unsafe { libc::getsid(pid as i32) } as u32,
+            terminal: (info.e_tdev != NO_DEVICE).then_some(info.e_tdev),
             started: start(&info),
         })),
         Err(error) if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) => Ok(None),

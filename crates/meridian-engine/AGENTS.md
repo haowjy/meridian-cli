@@ -160,3 +160,18 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
 `tests/gate.rs` is the gate, run on all three systems by `rust.yml`. Its processes are
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The
 `MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only.
+
+## Whose tool a process is
+
+`agent_behind` says which CLI's agent runs a process, and `platform::is_persons` whether a person does.
+
+- **Parents tell** (`platform::lineage`), and what isn't found that way has detached itself. A CLI's job on Windows
+  doesn't tell: Git Bash takes its programs out of a job that lets them go, as a TUI's does.
+- **On Unix a parent's number is believed only when the child still names it after the parent was read.** Start times
+  can't stand in for that: macOS takes them from a clock that people set. Windows names a dead parent for ever, so there
+  the start times have to do.
+- **On Windows a parent that has ended still counts while it can be opened.** `env -i` in Git Bash always leaves one in
+  between, and Git Bash holds on to it.
+- **A terminal alone doesn't show a person**: Codex and `agy` open one for each of their tools. What counts is who opened
+  it, the CLI or a terminal program. On Windows that is the parent of the console's host, and an ordinary console, such as
+  the hidden one a tool gets, is nobody's terminal.
