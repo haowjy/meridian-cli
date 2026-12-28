@@ -1,11 +1,8 @@
 //! What clients ask for. `identify` settles who asks, and does so again after every wait: a cancel may
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
-//!
-//! **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced meanwhile,
-//! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
-//! dropped, with nothing journaled.
 
+use super::converse::{Delivery, Takeover};
 use super::launch::{
     Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,
 };
@@ -15,13 +12,13 @@ use super::remote::Via;
 use super::room::Room;
 use super::settings::Project;
 use super::state::{
-    Created, Fact, Message, ProcessEnd, ProcessState, Purpose, Recipe, ReportTo, RequestRecord,
-    Runs, Server, server_ended,
+    Created, Fact, Message, ProcessState, Purpose, Recipe, ReportTo, RequestRecord, Runs, Server,
+    server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, refused, with_configured};
+use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
@@ -37,7 +34,6 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::io;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -96,24 +92,6 @@ impl Asked {
         let id = machine.and_then(|it| Some((it.machine_id.clone(), self.key.clone()?)));
         id.ok_or_else(|| invalid("a start comes from another machine, with a key"))
     }
-}
-
-/// What to give a thread.
-struct Delivery {
-    text: String,
-    may_join: bool,
-    env: Vec<(String, String)>,
-    /// `spawn --continue`: it makes the caller the thread's parent, and wakes a cancelled one. Absent for a
-    /// message.
-    takeover: Option<Takeover>,
-}
-
-/// What a continued spawn is started with instead of what it had.
-struct Takeover {
-    program: Option<PathBuf>,
-    args: Vec<String>,
-    model: Option<String>,
-    work: Option<String>,
 }
 
 /// What a new spawn is started by, as it was when it was asked for.
@@ -659,7 +637,7 @@ impl Daemon {
     }
 
     /// A second program in a conversation would write over what the first one does there.
-    fn must_be_free(&self, handle: &str) -> io::Result<()> {
+    pub fn must_be_free(&self, handle: &str) -> io::Result<()> {
         let open_in = self.open_in(handle);
         let Some(other) = open_in.iter().find(|it| *it != handle) else {
             if !open_in.is_empty() {
@@ -1136,226 +1114,6 @@ impl Daemon {
         }
     }
 
-    /// Give a thread a message: into the open assignment of a running one, else as a new assignment that
-    /// starts its CLI again.
-    async fn converse(
-        self: &Rc<Self>,
-        asked: &mut Asked,
-        handle: &str,
-        delivery: Delivery,
-    ) -> io::Result<ClientResponse> {
-        let takeover = delivery.takeover.is_some();
-        let thread = self.thread(handle)?;
-        if thread.borrow().state.is_chat() {
-            return Err(invalid(format!(
-                "{handle} is a person's chat, which takes no messages yet. They continue it with \
-                 `meridian-next --continue {handle}`"
-            )));
-        }
-        if let Some(recipe) = thread.borrow().state.process.recipe() {
-            must_be_takeable(recipe.harness, &delivery.text)?;
-        }
-        self.stays_there(&thread.borrow())?;
-        let changed = thread.borrow().changed.clone();
-        loop {
-            let change = changed.notified();
-            {
-                let caller = &asked.caller;
-                let note = !takeover && !self.is_own(caller, handle)?;
-                let conflicts = self.conflicts(handle);
-                let mut thread = thread.borrow_mut();
-                let state = &thread.state;
-                if state.process.cancelling || state.cancel.is_some() {
-                    return Err(invalid(format!("{handle} is being cancelled")));
-                }
-                if state.process.ended.is_none() && !state.is_closing(&state.process) {
-                    if takeover {
-                        return Err(invalid(format!("{handle} is running; send it a message")));
-                    }
-                    if !note {
-                        may_control(caller, &thread)?;
-                    }
-                    if let Some(other) = conflicts.first() {
-                        return Err(invalid(format!(
-                            "{handle} is open in two programs at once, its own and the chat that \
-                             began as {other}, so it takes no messages until one of them ends"
-                        )));
-                    }
-                    let id = state.next_id();
-                    let purpose = match note {
-                        true => Purpose::Note,
-                        false => Purpose::Request,
-                    };
-                    let assignment = state.open_assignment().map(|it| it.id.clone());
-                    let response = ClientResponse::Accepted(Accepted {
-                        handle: handle.to_owned(),
-                        message: id.clone(),
-                        assignment: assignment.unwrap_or_default(),
-                        joined: true,
-                        note,
-                        warnings: Vec::new(),
-                    });
-                    let message = Message::new(
-                        id,
-                        caller.key(),
-                        purpose,
-                        !note && !caller.is_owner(),
-                        delivery.text,
-                        note.then(|| caller.introduction()),
-                        delivery.may_join,
-                    );
-                    let request = asked.record(&response)?;
-                    thread.record_request(vec![Fact::Message(message)], request)?;
-                    return Ok(response);
-                }
-                if state.process.ended.is_some() {
-                    break;
-                }
-            }
-            // Its CLI is just closing.
-            change.await;
-            self.identify_again(asked)?;
-        }
-        if asked.caller.machine.is_some() {
-            return Err(invalid(format!(
-                "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
-                 machine's: meridian-next spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one \
-                 there from here"
-            )));
-        }
-        let proc_num = thread.borrow().state.process.proc_num;
-        // Looked at again now: some may have ended since, and it is what the agent is told.
-        let leftovers = self.leftovers(&thread).await?;
-        let model = delivery.takeover.as_ref().and_then(|it| it.model.clone());
-        let project = self.project_of(&thread)?;
-        let project = project.with_variables(&asked.caller, &delivery.env)?;
-        let profile = self.profile_again(&thread, &project, model.as_deref(), &delivery.env);
-        let profile = profile.await?;
-        self.identify_again(asked)?;
-        if let Some(answer) = self.repeated(asked)? {
-            return Ok(answer);
-        }
-        if thread.borrow().state.process.proc_num != proc_num {
-            return Err(invalid(format!("{handle} was just woken by someone else")));
-        }
-        self.wake(asked, thread, delivery, &project, profile, &leftovers)
-    }
-
-    /// Start an ended thread's CLI again.
-    fn wake(
-        self: &Rc<Self>,
-        asked: &Asked,
-        thread: Shared,
-        delivery: Delivery,
-        project: &Project,
-        profile: Option<Profile>,
-        leftovers: &ProcessEnd,
-    ) -> io::Result<ClientResponse> {
-        self.takes_new_work()?;
-        let takeover = delivery.takeover.is_some();
-        let caller = &asked.caller;
-        let handle = &thread.borrow().handle.clone();
-        self.must_be_free(handle)?;
-        let note = !takeover && !self.is_own(caller, handle)?;
-        let config = &project.config.effective_config;
-        let mut recipe = {
-            let thread = thread.borrow();
-            let state = &thread.state;
-            if takeover && !caller.is_owner() && self.is_below(&caller.key(), handle)? {
-                return Err(refused(format!("{handle} is above this session")));
-            }
-            let was_cancelled = state
-                .process
-                .ended
-                .as_ref()
-                .is_some_and(|end| end.cancelled);
-            if was_cancelled && !takeover {
-                return Err(invalid(format!(
-                    "{handle} was cancelled; `spawn --continue {handle}` wakes it"
-                )));
-            }
-            let native_id = state.conversation().cloned().ok_or_else(|| {
-                invalid(format!(
-                    "{handle} never got as far as a conversation, so there is nothing to continue"
-                ))
-            })?;
-            let mut recipe = state
-                .process
-                .recipe()
-                .cloned()
-                .ok_or_else(|| invalid("no recipe"))?;
-            let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
-            check_headless(config, recipe.harness)?;
-            (recipe.cwd, recipe.limits) =
-                caller.waking_limits(granted, &recipe.cwd, note, config.spawn.max_depth)?;
-            recipe.resume = Some(native_id);
-            follow_model(&mut recipe, state.model.clone());
-            recipe
-        };
-        let parent = caller.parent_name();
-        let mut facts = Vec::new();
-        let mut model = None;
-        if let Some(changes) = delivery.takeover {
-            facts.push(Fact::ThreadAdopted { parent });
-            if changes.work.is_some() {
-                let work = self.work_of(asked, changes.work)?;
-                facts.push(Fact::WorkChanged { work });
-            }
-            recipe.program = changes.program.or(recipe.program);
-            model = changes.model;
-            if !changes.args.is_empty() {
-                recipe.args = changes.args;
-            }
-        }
-        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
-        change_model(&mut recipe, model, profile, &thread.borrow())?;
-        let attempt = self.next_attempt(&thread);
-        let response = ClientResponse::Accepted(Accepted {
-            handle: handle.to_owned(),
-            message: attempt.2.clone(),
-            assignment: attempt.2.clone(),
-            joined: false,
-            note,
-            warnings,
-        });
-        let notice = [
-            thread.borrow().notice(leftovers)?,
-            note.then(|| caller.introduction()),
-        ];
-        let notice: Vec<_> = notice.into_iter().flatten().collect();
-        let purpose = match note {
-            true => Purpose::Note,
-            false => Purpose::Request,
-        };
-        let start = Start {
-            facts,
-            recipe,
-            message: Message::new(
-                attempt.2.clone(),
-                caller.key(),
-                purpose,
-                !note && !caller.is_owner(),
-                delivery.text,
-                (!notice.is_empty()).then(|| notice.join("\n\n")),
-                delivery.may_join,
-            ),
-            request: asked.record(&response)?,
-            env: with_configured(delivery.env, project.env_for(caller)),
-        };
-        let over = {
-            let thread = thread.borrow();
-            let last = thread.state.assignments.last();
-            let last = last.filter(|it| it.report_to().is_some());
-            last.map(|it| it.id.clone())
-        };
-        if let Some(over) = over {
-            let state = self.describe(&thread, Some(&over))?;
-            thread.borrow().leave_behind(&state)?;
-        }
-        self.start_process(thread, attempt, start)?;
-        Ok(response)
-    }
-
     fn interrupt(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
         let thread = self.controlled(asked, handle)?;
         let done = ClientResponse::Done;
@@ -1586,7 +1344,7 @@ impl Daemon {
 }
 
 /// The model as last heard of. What its harness calls another one, nobody has said.
-fn follow_model(recipe: &mut Recipe, model: Option<String>) {
+pub fn follow_model(recipe: &mut Recipe, model: Option<String>) {
     if recipe.model != model {
         recipe.model = model;
         recipe.harness_model = None;
@@ -1595,7 +1353,7 @@ fn follow_model(recipe: &mut Recipe, model: Option<String>) {
 
 /// Go on by a new profile, or with another model where the thread has none. A model by another of its names
 /// changes nothing.
-fn change_model(
+pub fn change_model(
     recipe: &mut Recipe,
     model: Option<String>,
     profile: Option<Profile>,
@@ -1627,7 +1385,7 @@ fn summary(thread: &Thread) -> (Option<String>, Status, bool) {
 }
 
 /// Asked before anything is journaled: a message the CLI refuses fails the assignment it joins.
-fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
+pub fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
     refuses_message(harness, message).map_or(Ok(()), |why| Err(invalid(why)))
 }
 

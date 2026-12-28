@@ -59,7 +59,7 @@ is said at its head: read that before you change it.
 
 ## Who may do what
 
-- **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` with `limits.rs`**, after
+- **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` and `converse.rs` with `limits.rs`**, after
   the request's last `await` and before anything is journaled: a cancel, or a link that leads elsewhere, makes an
   earlier answer old. A bad token is refused, never taken for the owner. A Python session inside one of our processes
   shows its own identity and that process's token, and gets the narrower rights of the two.
