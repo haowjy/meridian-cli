@@ -109,8 +109,9 @@ crate's `AGENTS.md`.
 
 - **`agy` forks only as `agy acp`** (`session/fork`), which saves the fork without a message or a model call. A plain
   `agy --conversation` then resumes it. Nothing of it is cached.
-- **`agy` runs commands in a sandbox of its own unless its settings say otherwise**, and that hides the person's home but
-  for the place it works in (1.6.4). A `meridian` installed there isn't found then, so such an agent can start nothing.
+- **`agy` runs commands in a sandbox of its own unless its settings say otherwise**, and an agent in it can start nothing
+  (1.6.4). On Linux it hides the person's home but for the place it works in, so a `meridian` installed there isn't
+  found. On macOS `meridian` runs, but may not connect to the daemon's socket.
 
 ## Agent Client Protocol
 
