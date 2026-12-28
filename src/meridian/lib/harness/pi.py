@@ -21,6 +21,7 @@ from meridian.lib.harness.adapter import (
     NativeRelocation,
     NativeRelocationResult,
     RecordConfigDirFn,
+    RunPromptPolicy,
     SpawnParams,
     TranscriptFileFacts,
     TranscriptView,
@@ -185,6 +186,11 @@ def _write_pi_runtime_metadata_sidecar(
             permissions=PRIVATE_FILE_MODE,
         ),
     )
+
+
+_WORKING_RULES = """\
+On Pi:
+- Use `read`, `edit` and `write` for files, not shell commands."""
 
 
 class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
@@ -540,6 +546,9 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def redact_primary_command(self, command: tuple[str, ...]) -> tuple[str, ...]:
         return tuple(redact_pi_command_for_history(command))
+
+    def run_prompt_policy(self) -> RunPromptPolicy:
+        return RunPromptPolicy(working_rules=_WORKING_RULES)
 
     def project_content(
         self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None

@@ -62,6 +62,10 @@ pointer unless the profile sets `standing-context: false`, used for blind agents
 should not see project standing orders or work goals) and trigger lines for Meridian's
 own skills, read with `meridian skills NAME`; commands a skill covers, such as past
 sessions and notify, are named only in its trigger.
+Every launch with an agent also gets a short `# Working rules` section: keep files the agent
+didn't make, check a path before deleting or overwriting, treat a new message as an addition
+to the task, carry on after a summary, and run independent tool calls together. Codex, Pi and
+OpenCode each add a line or two about their own tools or messages.
 Launch method sets audience: `meridian spawn` tells the agent its final message is the
 report its caller reads (with a default list of what that holds), while `meridian -a`
 tells it it is talking to the user. Effective `mode` plus `subagents:` sets spawning
@@ -107,8 +111,9 @@ agent to follow `/NAME`.
 
 On `claude`, `codex`, `opencode`, and `pi`, and on `agy` launched with `--agent`, the body
 takes the place of the harness's own coding prompt, so its habits (when to run tests, how
-to edit, how long to answer) are gone too. Tool definitions, `AGENTS.md`, and the skill
-list still arrive. Write in the body the working habits the agent needs.
+long to answer) are gone too. Tool definitions, `AGENTS.md`, and the skill list still
+arrive, and Meridian's working rules (§ What Meridian Adds) put back a few. Write in the
+body the other working habits the agent needs.
 
 ## Permissions
 

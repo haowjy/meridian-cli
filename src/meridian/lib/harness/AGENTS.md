@@ -8,6 +8,41 @@ dropped without a record.
 OpenCode 1.x is legacy and frozen; new OpenCode work targets V2. Transcript and storage
 reads pick their dialect by DB schema, never by the installed binary or an env var.
 
+## Working rules
+
+> **STOP: check these when a harness version changes.** They stand in for text in the
+> harnesses' own prompts, and nothing fails when a harness changes that text.
+
+An agent's prompt replaces the harness's own, and useful rules go with it. Meridian gives every
+launch with an agent a short `# Working rules` block instead; a launch without one gets none.
+The rules for all harnesses are `_WORKING_RULES` in `launch/spawn_guidance.py`. A harness's own
+lines are `RunPromptPolicy.working_rules`, set in its adapter. Jimmy approved the wording: bring
+him a change to it, don't make one.
+
+| Line | What it replaces | Checked against (2026-12-28) |
+|---|---|---|
+| Files you didn't make | "NEVER revert existing changes you did not make", "treat unfamiliar files … as potential user work" | Codex 0.180.0 (gpt-5.5), Claude 2.1.358, OpenCode 2.6.7 |
+| Delete or overwrite | "Do not use `$HOME`, `~`, `/`, a workspace root …" as a target | Codex 0.180.0 (gpt-5.6-luna) |
+| A new message | "The user may send messages while you are working" | Codex 0.180.0 (gpt-5.5) |
+| After a summary | "Do not restart from scratch" | Codex 0.180.0 (gpt-5.5, gpt-6.x) |
+| Tool calls at the same time | "make all independent tool calls in parallel" | Claude 2.1.358, Codex 0.180.0, OpenCode 2.6.7 |
+| Codex: `apply_patch` | "Use `apply_patch` for manual code edits" | Codex 0.180.0 (gpt-5.5, gpt-5.6-luna; gpt-6.x prompts don't say it) |
+| Codex: hidden updates | earlier commentary updates "are collapsed" once the final answer shows | Codex 0.180.0 (gpt-6.x, gpt-5.6-luna) |
+| Pi: `read`, `edit`, `write` | "Use read to examine files instead of cat or sed" | Pi 1.12.0 |
+| OpenCode: both lines | the `<system-update>` and `<background-result>` lines under "# Harness" | OpenCode 2.6.7 |
+
+agy 1.6.4 has no line of its own, and its prompt wasn't compared with the general rules.
+
+To check again, read the prompt the harness sends with no agent and look for each quote:
+
+1. Point the harness's API base URL at a local server that logs request bodies and returns a
+   canned reply, in a scratch `HOME` with a fake key. Run the harness itself: under Meridian,
+   OpenCode loses its prompt even without an agent. Codex has one prompt per model, all in
+   `~/.codex/models_cache.json`. agy takes no fake server, so ask what changed upstream.
+2. If a quote is gone or says something else, or the harness now sends the rule beside an agent
+   too, tell Jimmy which line it affects. Look for new rules worth adding.
+3. Update the versions and date above, and the entry in [.context/TODO](.context/TODO).
+
 ## Bootstrap
 
 Importing a submodule must not load the adapters (a lint bars module-level bootstrap

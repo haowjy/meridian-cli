@@ -426,7 +426,7 @@ impl Caller {
             Authority::Owner { .. } => Ok(None),
             Authority::Agent(limits) => Ok(Some(limits)),
             Authority::Stranger { .. } => Err(refused(
-                "an agent on another machine can only look and send notes here so far",
+                "this was started on its own machine and not from yours, so an agent on yours can only look at it or cancel it",
             )),
         }
     }

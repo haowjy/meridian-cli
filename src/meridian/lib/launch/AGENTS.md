@@ -10,6 +10,8 @@ for a real launch.
   Materialize a fork only after the row exists: its session artifact refers to the row.
 - Keep `SpawnRequest.prompt` raw: background execution and session changes prepare
   again, and a composed prompt would duplicate references and prior context.
+- `_WORKING_RULES` in `spawn_guidance.py` stands in for text in the harnesses' own prompts, in
+  words Jimmy approved. Before you edit it, read [Working rules](../harness/AGENTS.md#working-rules).
 - Put composition warnings in `LaunchContext.warnings`, where callers can see them.
 - Execute one attempt per turn; do not replay a model turn after a terminal or
   transport failure. Late diagnostics must use the published-spawn artifact mutation
