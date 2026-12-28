@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.types import SpawnId, normalize_optional_identity
 from meridian.lib.machines.caller import command_for_reader, named_project
 from meridian.lib.state import session_store, spawn_store
@@ -252,6 +253,15 @@ def get_session_record_for_spawn(
     if require_harness_session_id and record.harness_session_id is None:
         return None
     return record
+
+
+def get_row_launch_policy(runtime_root: Path, row: SpawnRecord) -> LaunchPolicySnapshot | None:
+    """The policy the row's session runs under: the session's own, else its launch's."""
+
+    session = get_session_record_for_spawn(runtime_root, row.id)
+    if session is not None:
+        return session_store.get_session_launch_policy_snapshot(runtime_root, session)
+    return spawn_store.get_spawn_launch_policy_snapshot(runtime_root, row)
 
 
 def spawn_matches_owner_chat(row: SpawnRecord, owner_chat_id: str) -> bool:

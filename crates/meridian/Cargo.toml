@@ -27,7 +27,7 @@ test = false
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 getrandom = { version = "0.4", features = ["std"] }
 hmac = "0.13"
-mars-schema = "0.55.9"
+mars-schema = "0.55.12"
 meridian-engine = { path = "../meridian-engine" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 schemars = "1.2"

@@ -41,7 +41,7 @@ and 0.55 together; an older `mars` on `PATH` than 0.54.0 is refused with an upgr
   Meridian no longer finds the agent. Start a new session with the current name instead:
   - The agent existed only as `<name>__<package>`: its own tool and spawn limits no longer apply.
   - An `agy` conversation started with `custom_agent = false`, with an agent whose `name:` differs
-    from its filename: Meridian can't give it the agent's instructions or spawn limits again.
+    from its filename: Meridian can't give it the agent's instructions again, and it can't start other agents.
 
   `--fork` of a session whose agent name changed stops and gives the command to use.
 - **Nothing to do** if no two of your packages share a name, each agent's `name:` matches its filename,

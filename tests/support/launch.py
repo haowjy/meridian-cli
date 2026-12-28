@@ -108,6 +108,7 @@ class FakeBundleResult:
     skills_loaded: tuple[LoadedSkillEntry, ...] = ()
     skills_available: tuple[AvailableSkillEntry, ...] = ()
     skills_missing: tuple[str, ...] = ()
+    subagents: tuple[str, ...] = ()
     append_instructions: tuple[AppendInstructionPiece, ...] = ()
 
 

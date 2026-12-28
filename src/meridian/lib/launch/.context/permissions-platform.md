@@ -66,19 +66,37 @@ known spawn capability is not refused.
 `prepare_launch_surface` calls `resolve_spawn_access` after profile opt-out. It uses the
 profile's mode if set, else primary for a root launch and subagent for a child. It uses
 the explicit spawn override if set, else grants spawning to effective primaries and
-profiles with a non-empty `subagents:` list. The result carries the mode and the offer:
-no offer if denied, `declared` if the profile lists subagents (the prompt sends the agent to
+agents with a non-empty `subagents` list. Mars computes that list (the profile's, edited by the
+user's `[agents.NAME] subagents`) and sends it in the launch bundle; nothing here reads it from
+the profile file, which doesn't have the user's edits. The result carries the mode and the offer:
+no offer if denied, `declared` if the list names any (the prompt sends the agent to
 `meridian spawn subagents`), else `builtin` when `spawn.builtin_agents` is on (the prompt names
 Meridian's built-ins) or `all` when it is off (the prompt sends the agent to
 `meridian spawn subagents --all`, since a bare one would list nothing).
 Guidance, shell grants and the caller boundary use that result. A root still gets
 lead-only skills even if its profile sets `mode: subagent`.
 
+The launch snapshot stores the list with the rest of the profile (`recorded_agent_profile`).
+`--continue` replays it, so a session keeps the capability it started with, and its prompt stays
+the same bytes. `meridian spawn subagents` offers the caller its recorded list, and takes only the
+agents' details from the current catalog. A fork or `--from` builds a new bundle and gets the
+current list. A session that recorded no profile (an agy conversation an older build adopted), or no
+policy at all, keeps its recorded agent's name and gets Mars's current profile: at its next continue
+or adoption, which records it, and in `spawn subagents` until then.
+
+A session that runs as a named agent whose profile is neither recorded nor resolved may not spawn:
+its limits are unknown. `resolve_spawn_access` takes the name beside the profile to tell it from a
+session with no agent. A fresh launch never gets there: an agent that was asked for and is missing
+fails the launch, and a missing configured or `--from` agent is dropped with a warning, name and
+all.
+
 A `subagents:` list limits recommendations, not which name the caller can select (issue #742).
 Spawn-capable sessions without a list get recommendations from `DEFAULT_BUILTIN_SUBAGENTS`,
 filtered through the same Mars catalog as declared names.
 
-The shared agy MCP server uses the same resolver when it adopts a conversation.
+The shared agy MCP server and agy's guidance use the same resolver, with the profile from
+`harness/agy/profile.py`. An existing conversation's recorded agent decides, or its having none,
+never the process that reopens it.
 It carries only the spawn denial into that conversation's calls, not a sandbox floor.
 
 ## Child-spawn guardrail
