@@ -38,6 +38,11 @@ fn a_failed_resume_or_fork_is_an_error_and_never_a_fresh_start() {
             (SessionMode::Resume("gone".into()), "resume_failed: "),
             (SessionMode::Fork("gone".into()), "fork_failed: "),
         ] {
+            // Its forks are its ACP server's.
+            let recording = match (kind, &mode) {
+                (HarnessKind::Agy, SessionMode::Fork(_)) => "acp/bad-resume.txt",
+                _ => recording,
+            };
             let mut run = Run::new(kind, mode, false, recording);
             run.input(message(id, true));
             run.rest();
@@ -225,16 +230,6 @@ fn a_launch_that_cannot_be_as_asked_says_which_cli_and_what() {
         let acp = refusal(kind, &|it| it.acp = Some(AcpProgram::default()));
         assert_eq!(acp, format!("{cli} can't take ACP settings"));
     }
-    let fork = |it: &mut LaunchRequest| it.mode = SessionMode::Fork("parent".into());
-    assert_eq!(
-        refusal(HarnessKind::Fake, &fork),
-        "fake can't fork a session"
-    );
-    assert_eq!(
-        refusal(HarnessKind::Codex, &fork),
-        "a fork in codex needs a model: it doesn't take its parent's"
-    );
-
     // Given anything else, these two may pick another session.
     let whole = "2b1c8a90-5f0e-4c1d-9a77-0d5a3f1e6b42";
     for (kind, cli) in [(HarnessKind::Claude, "claude"), (HarnessKind::Pi, "pi")] {

@@ -462,7 +462,8 @@ mod tests {
 
         let samples = json!([
             {"op": "ping"},
-            {"op": "spawn", "prompt": "x", "args": [], "cwd": "/", "env": [], "harness": "claude"},
+            {"op": "spawn", "task": {"prompt": "x"}, "env": [], "from":
+                {"new": {"args": [], "cwd": "/", "harness": "claude"}}},
             {"op": "chat_start", "args": [], "cwd": "/", "terminal": {"kind": "plain"}},
             {"op": "chat_started", "handle": "c1", "proc_num": 1},
             {"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": 0},
@@ -499,8 +500,8 @@ mod tests {
             {"op": "hub.cancel_drain"},
         ]);
         let between_machines = json!([
-            {"op": "remote.start", "handle": "p1", "project": "x", "limits": null, "spawn":
-                {"prompt": "x", "args": [], "cwd": ".", "env": []}},
+            {"op": "remote.start", "handle": "p1", "project": "x", "limits": null, "task": {"prompt": "x"},
+                "spawn": {"args": [], "cwd": "."}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},
             {"op": "remote.report", "handle": "p1", "start": "x", "state": {

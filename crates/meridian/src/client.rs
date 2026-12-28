@@ -6,7 +6,9 @@ use meridian::image::Image;
 use meridian::limits::Origin;
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
-use meridian::wire::{ClientRequest, ClientResponse, Opening, Refusal, ThreadState, refusal};
+use meridian::wire::{
+    ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState, refusal,
+};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,7 +85,8 @@ impl Client {
         let target = request.target_mut();
         let is_elsewhere = self.machine.is_some() || target.is_some_and(|it| it.contains('/'));
         // A new spawn is this machine's, wherever it runs, and its key makes asking again safe.
-        let is_new = matches!(request, ClientRequest::Spawn(it) if it.resume.is_none());
+        let is_new =
+            matches!(request, ClientRequest::Spawn(it) if matches!(it.from, SpawnFrom::New(_)));
         is_elsewhere && !is_repeatable && !is_new
     }
 
