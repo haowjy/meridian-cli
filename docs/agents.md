@@ -317,7 +317,7 @@ a list in your config:
 ```toml
 # mars.toml
 [settings]
-min_mars_version = "0.55.11"
+min_mars_version = "0.55.12"
 
 [agents.prober]
 subagents = ["session-miner"]
@@ -348,11 +348,13 @@ meridian spawn -a prober -p "hi" --dry-run       # the prompt tells it to run `s
 
 A name that isn't installed stays in `agents show` and is left out of what the agent is offered,
 with no warning. The change reaches new spawns and forks. A session you `--continue` keeps the list
-it started with, in `meridian spawn subagents` too. An `agy` conversation keeps the list it had when
-Meridian first tracked it.
+it started with, in `meridian spawn subagents` too. An `agy` conversation keeps the agent
+and the list it had when Meridian first tracked it, even when you reopen it with plain `agy` or from
+a session of another agent.
 
-If Mars can't find or read an `agy` conversation's agent, and Meridian recorded nothing for the
-conversation, it can't start agents until that is fixed and `agy` is restarted.
+If Meridian has no recorded profile for an `agy` conversation's agent, it uses the installed one. If
+Mars can't find or read that either, the conversation can't start agents until that is fixed and
+`agy` is restarted.
 
 ## Write an agent
 

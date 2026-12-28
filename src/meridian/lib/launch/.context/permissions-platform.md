@@ -80,9 +80,9 @@ The launch snapshot stores the list with the rest of the profile (`recorded_agen
 `--continue` replays it, so a session keeps the capability it started with, and its prompt stays
 the same bytes. `meridian spawn subagents` offers the caller its recorded list, and takes only the
 agents' details from the current catalog. A fork or `--from` builds a new bundle and gets the
-current list. A session that recorded no profile (an agy conversation an older build adopted) gets
-Mars's current one: at its next continue or adoption, which records it, and in `spawn subagents`
-until then.
+current list. A session that recorded no profile (an agy conversation an older build adopted), or no
+policy at all, keeps its recorded agent's name and gets Mars's current profile: at its next continue
+or adoption, which records it, and in `spawn subagents` until then.
 
 A session that runs as a named agent whose profile is neither recorded nor resolved may not spawn:
 its limits are unknown. `resolve_spawn_access` takes the name beside the profile to tell it from a
@@ -95,7 +95,8 @@ Spawn-capable sessions without a list get recommendations from `DEFAULT_BUILTIN_
 filtered through the same Mars catalog as declared names.
 
 The shared agy MCP server and agy's guidance use the same resolver, with the profile from
-`harness/agy/profile.py`: the conversation's recorded one first, else Mars's.
+`harness/agy/profile.py`. An existing conversation's recorded agent decides, or its having none,
+never the process that reopens it.
 It carries only the spawn denial into that conversation's calls, not a sandbox floor.
 
 ## Child-spawn guardrail

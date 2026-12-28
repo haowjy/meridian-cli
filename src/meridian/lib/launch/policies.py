@@ -1073,6 +1073,8 @@ def resolve_launch_policy(surface: SurfacePolicyInput) -> ResolvedLaunchPolicy:
         snapshot = surface.policy_snapshot or LaunchPolicySnapshot(
             model=surface.cli_overrides.model or model,
             harness=session.continue_harness or "",
+            agent=surface.cli_overrides.agent,
+            tool_rules_recorded=False,
         )
         replayed = _resolve_policy_from_snapshot(surface=surface, snapshot=snapshot)
         # A continue replays the stored policy; the options it accepts replace the stored fields.

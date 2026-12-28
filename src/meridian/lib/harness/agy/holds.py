@@ -388,7 +388,7 @@ def _attach_launched_row(
         {
             "spawn_id": held.spawn_id,
             "chat_id": held.chat_id,
-            "agent": agent or target.agent or "",
+            "agent": agent,
             "project_root": project_root.as_posix(),
             "runtime_root": runtime_root.as_posix(),
             "launch_number": launch.n,
@@ -437,9 +437,9 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             hold.row = borrowed
             return
         # Under the lock: a chat this conversation already has must be settled before it is read.
-        name, profile = conversation_agent(project_root, runtime_root, conversation, request)
-        agent = name or ""
-        may_spawn = resolve_spawn_access(profile, agent=name, kind="primary").may_spawn
+        runs_as = conversation_agent(project_root, runtime_root, conversation, request)
+        profile, agent = runs_as.profile, runs_as.name or ""
+        may_spawn = resolve_spawn_access(profile, agent=agent, kind="primary").may_spawn
         # The command the person ran named this agent and approval; the snapshot is what a
         # continue replays, so ``meridian agy --continue`` restores them. The profile is there so
         # the session keeps the list it started with.
@@ -451,7 +451,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
         policy = LaunchPolicySnapshot(
             model=model,
             harness="agy",
-            agent=name,
+            agent=runs_as.name,
             agent_profile=persisted_agent_profile(profile) if profile is not None else None,
             # The plugin records no rules: a continue asks Mars for the agent's current ones.
             tool_rules_recorded=False,

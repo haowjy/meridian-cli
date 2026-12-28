@@ -112,9 +112,11 @@ A root is not added when its pointer resolves to an existing plugin or `.agents/
 holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
-`profile.py` finds the conversation's agent for both the hook's guidance and the server's spawn
-access: the profile the conversation recorded, else Mars's current one, which adoption records. A
-named agent with neither may not spawn.
+`profile.py` decides which agent a conversation runs as, for the hook's guidance, the server's spawn
+access and the row it writes. What was recorded for the conversation's chat decides, even when that
+is no agent; the request file's `agent` counts only while the conversation has no record, since any
+process can reopen a conversation. The profile is the recorded one, else Mars's current one, which
+adoption records. A named agent with neither may not spawn.
 
 Fresh launches run the profile as an agy custom agent (`--agent`) by default.
 `agy/billing_fallback.py` owns explicit `custom_agent = false` delivery: the plugin's
@@ -215,10 +217,11 @@ same transcript reader as interactive sessions.
   whole transcript. Its guidance comes from the launch builders in `guidance.py` (local
   imports, about 0.4 s, so only the call that registers a conversation, the one `PreInvocation`
   after the row appears and the first one after a compaction pay it); never fork that text.
-  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot` (falling back from
-  `row` to `request["adopt_spawn_id"]` and then the process's `ADOPT_ENV` launch row when a
-  snapshot did not record `append_instructions`, so `/new` conversations in the same
-  `meridian agy` process also get the launch's text) and renders `# Instructions for <model>`
+  `guidance.append_instructions` reads the row's `LaunchPolicySnapshot`, then the spawn
+  `profile.py` found for the conversation, then the process's `ADOPT_ENV` launch row, stopping at
+  the first that recorded `append_instructions`. The last gives `/new` conversations in the same
+  `meridian agy` process the launch's text; a conversation that runs as another agent than the
+  launch's gets none from it. It renders `# Instructions for <model>`
   with the shared composition builder, so interactive `meridian agy` gets the same per-model
   instructions once, re-injects them after `CHECKPOINT`, and injects the new model's block
   after `--continue -m`.

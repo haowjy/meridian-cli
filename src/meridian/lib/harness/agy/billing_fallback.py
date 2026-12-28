@@ -9,6 +9,7 @@ ordinary launch case, handled outside this module.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -22,14 +23,15 @@ class _BillingFallback:
     def launch_env(self, agent: str | None) -> dict[str, str]:
         return {_DELIVER_PROFILE_ENV: "1"} if agent else {}
 
-    def profile(self, cwd: Path, segment: Segment) -> str | None:
-        from meridian.lib.harness.agy.state import AGENT_ENV, is_safe_id
+    def profile(self, cwd: Path, segment: Segment, agent: Callable[[], str | None]) -> str | None:
+        from meridian.lib.harness.agy.state import is_safe_id
 
         if segment.held_profile:
             return None
-        name = segment.profile
-        if name is None and not segment.answered and os.environ.get(_DELIVER_PROFILE_ENV):
-            name = os.environ.get(AGENT_ENV) or None
+        starts_here = not segment.answered and os.environ.get(_DELIVER_PROFILE_ENV)
+        if segment.profile is None and not starts_here:
+            return None
+        name = agent()
         if name is None or not is_safe_id(name):
             return None
         block = self.profile_block(cwd, name)

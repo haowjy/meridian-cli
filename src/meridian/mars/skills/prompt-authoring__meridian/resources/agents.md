@@ -19,7 +19,7 @@ agent keeps receiving upstream body changes. `[agents.NAME.skills]` edits its `l
 `available` lists the way `models` is edited: `"..."` keeps the list below,
 `{ skill = "x", drop = true }` removes one (Mars `>= 0.55.9`). `subagents` in `[agents.NAME]`
 edits the profile's `subagents:` list the same way (`{ subagent = "x", drop = true }`, Mars
-`>= 0.55.11`); a package can't set it for a dependency's agent. A package adds its skills
+`>= 0.55.12`); a package can't set it for a dependency's agent. A package adds its skills
 and `append-instructions` to its own or a dependency's agent with `[package.agents.NAME]`
 (`requires-mars = ">=0.55.9"`), for everyone who installs it; consumers' overlays apply on
 top. A same-named file in `.mars-src/agents/` replaces the package's agent outright, and
