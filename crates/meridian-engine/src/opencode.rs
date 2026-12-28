@@ -101,6 +101,7 @@ impl Harness for OpenCode {
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
+            needs_whole_session_id: false,
             late_results_follow_the_screen: false,
             tui_has_server: false,
             closing_check: true,

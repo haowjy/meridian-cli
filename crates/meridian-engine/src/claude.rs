@@ -68,6 +68,7 @@ impl Harness for Claude {
             takes_skills: false,
             takes_extensions: false,
             needs_program: false,
+            needs_whole_session_id: true,
             late_results_follow_the_screen: true,
             tui_has_server: false,
             closing_check: false,

@@ -11,6 +11,9 @@ crate's `AGENTS.md`.
   `background_running` is set followed work, and a host must count its reply.
 - **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
   such message, and an `init` with another session ID ends the process: a spawn has one conversation for good.
+- **Claude also takes a name for a session, and Pi a path or the beginning of an ID**, of which it picks the first that
+  fits. So each may open or fork another session than was meant, and a fork's new ID wouldn't show it. A launch of
+  these two needs the whole ID (`needs_whole_session_id`). A resume that opens another is noticed with every CLI.
 - **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
 
 ## Codex
@@ -116,3 +119,18 @@ crate's `AGENTS.md`.
   then, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first and could allow
   everything. The user's own config can still lift the lockdown with an `experimental.tool.auto` policy. A host that has
   the variable in the environment loses what is in it.
+
+## What a lockdown leaves open
+
+A lockdown (`LaunchRequest::lockdown`) sets what a launch can set. Nothing uses it yet. Before a host relies on it,
+these have to be closed, or told to the person:
+
+- **Claude**: by its documentation, settings that an administrator manages always load, with their allow rules and
+  hooks. Not tried.
+- **Codex**: the user's own hooks and the `allow` rules in their `rules/` approve without asking, and so do those in the
+  `.codex/rules` of a project that the user trusts. No setting stops them.
+- **OpenCode**: an `experimental.tool.auto` policy in the user's global config lifts it.
+- **Pi**: the extension that the host names is the only gate, and only as good as it is. A launch checks that there is
+  one, and not that it asks before every tool.
+- **Antigravity** asks nobody: it denies what its strict mode doesn't allow.
+- **An ACP agent** can't be held to one, so a launch with it is refused.

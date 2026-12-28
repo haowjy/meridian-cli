@@ -56,6 +56,8 @@ pub struct HarnessCapabilities {
     /// Whether it is a protocol that many programs speak, so that a launch has to name one and may describe
     /// it with [`AcpProgram`].
     pub needs_program: bool,
+    /// Whether it also takes a name, a path or the beginning of an ID for a session, and may so pick another one.
+    pub needs_whole_session_id: bool,
     /// Whether a TUI gives the result of a call to the conversation on the screen by then, and not to
     /// the one that made the call.
     pub late_results_follow_the_screen: bool,
@@ -124,7 +126,8 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
-    /// The host decides every permission: user settings that let the CLI approve are overridden.
+    /// The CLI is to ask the host, or to refuse, before it does more than read. A launch sets what it can for that,
+    /// and it is no guarantee: `.context/clis.md` says for each CLI what can still approve.
     pub lockdown: bool,
     pub account_dir: Option<PathBuf>,
     pub skills: Vec<PathBuf>,
@@ -281,7 +284,15 @@ impl LaunchPlan {
         if matches!(request.mode, SessionMode::Fork(_)) && !can.can_fork {
             return Err(LaunchError::ForkUnsupported { cli });
         }
+        let session = match &request.mode {
+            SessionMode::Fresh => None,
+            SessionMode::Resume(id) | SessionMode::Fork(id) => Some(id),
+        };
         for (setting, refused) in [
+            (
+                "a session without its whole ID",
+                can.needs_whole_session_id && session.is_some_and(|id| !is_uuid(id)),
+            ),
             ("skills", !request.skills.is_empty() && !can.takes_skills),
             (
                 "extensions",
@@ -314,6 +325,14 @@ impl LaunchPlan {
             connection: Connection::Stdio,
         })
     }
+}
+
+fn is_uuid(id: &str) -> bool {
+    let groups = id.split('-').map(|group| {
+        let is_hex = group.bytes().all(|it| it.is_ascii_hexdigit());
+        is_hex.then_some(group.len())
+    });
+    groups.eq([8, 4, 4, 4, 12].map(Some))
 }
 
 /// Why a CLI can't be launched as asked, for whoever asked.

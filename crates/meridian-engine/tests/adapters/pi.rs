@@ -640,7 +640,8 @@ fn phase(run: &Run) -> Option<&str> {
 
 #[test]
 fn pi_launch_says_all_that_pi_would_not_miss() {
-    let mode = SessionMode::Resume("native".into());
+    let native = "2b1c8a90-5f0e-4c1d-9a77-0d5a3f1e6b42";
+    let mode = SessionMode::Resume(native.into());
     let mut request = LaunchRequest::new(HarnessKind::Pi, mode, "/work".into());
     request.model = Some("deepseek/deepseek-flash".into());
     request.effort = Some("low".into());
@@ -658,12 +659,12 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     let args = line(&request);
     assert_eq!(
         args,
-        "--mode rpc --no-extensions --no-skills --session native --model deepseek/deepseek-flash \
-         --thinking low --append-system-prompt /prompt.md --skill /a/skill --extension /a/gate.ts"
+        format!("--mode rpc --no-extensions --no-skills --session {native} ")
+            + "--model deepseek/deepseek-flash --thinking low --append-system-prompt /prompt.md --skill /a/skill --extension /a/gate.ts"
     );
     let account = [("PI_CODING_AGENT_DIR".into(), "/accounts/work".into())];
     assert_eq!(plan_launch(&request).unwrap().env, account);
-    request.mode = SessionMode::Fork("native".into());
+    request.mode = SessionMode::Fork(native.into());
     assert_eq!(line(&request), args.replace("--session", "--fork"));
     let fresh = LaunchRequest::new(HarnessKind::Pi, SessionMode::Fresh, "/work".into());
     assert_eq!(line(&fresh), "--mode rpc --no-extensions");

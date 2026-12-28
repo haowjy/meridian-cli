@@ -153,7 +153,8 @@ fn a_message_withdrawn_during_a_handshake_is_never_written() {
 
 #[test]
 fn launches_say_what_was_asked() {
-    let mode = SessionMode::Resume("native".into());
+    let native = "2b1c8a90-5f0e-4c1d-9a77-0d5a3f1e6b42";
+    let mode = SessionMode::Resume(native.into());
     let mut request = LaunchRequest::new(HarnessKind::Claude, mode, "/work".into());
     request.model = Some("haiku".into());
     request.account_dir = Some("/accounts/work".into());
@@ -167,14 +168,16 @@ fn launches_say_what_was_asked() {
     assert_eq!(
         args,
         "-p --input-format stream-json --output-format stream-json --verbose \
-         --include-partial-messages --permission-prompt-tool stdio --resume native --model haiku"
+         --include-partial-messages --permission-prompt-tool stdio "
+            .to_owned()
+            + &format!("--resume {native} --model haiku")
     );
-    request.mode = SessionMode::Fork("native".into());
+    request.mode = SessionMode::Fork(native.into());
     let (fork, _) = line(&request);
-    let resumes = "--resume native";
+    let resumes = format!("--resume {native}");
     assert_eq!(
         fork,
-        args.replace(resumes, &format!("{resumes} --fork-session"))
+        args.replace(&resumes, &format!("{resumes} --fork-session"))
     );
     assert_eq!(env, [("CLAUDE_CONFIG_DIR".into(), "/accounts/work".into())]);
     let found = "2.1.99 (Claude Code)".to_owned();
@@ -228,6 +231,23 @@ fn a_launch_that_cannot_be_as_asked_says_which_cli_and_what() {
         refusal(HarnessKind::Codex, &fork),
         "a fork in codex needs a model: it doesn't take its parent's"
     );
+
+    // Given anything else, these two may pick another session.
+    let whole = "2b1c8a90-5f0e-4c1d-9a77-0d5a3f1e6b42";
+    for (kind, cli) in [(HarnessKind::Claude, "claude"), (HarnessKind::Pi, "pi")] {
+        let not_whole = ["", "2b1c8a90", &whole[..35], "my work", "/a/session.jsonl"];
+        for id in not_whole {
+            for mode in [SessionMode::Resume(id.into()), SessionMode::Fork(id.into())] {
+                let refused = refusal(kind, &|it| it.mode = mode.clone());
+                assert_eq!(
+                    refused,
+                    format!("{cli} can't take a session without its whole ID")
+                );
+            }
+        }
+        let request = LaunchRequest::new(kind, SessionMode::Fork(whole.into()), "/work".into());
+        assert!(plan_launch(&request).is_ok());
+    }
 }
 
 /// What a diagnostic may not hold, wherever it stands, and what it may.
