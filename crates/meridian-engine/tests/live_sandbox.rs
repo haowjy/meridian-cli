@@ -1238,7 +1238,9 @@ fn live_sandbox_knows_which_roots_a_closed_directory_keeps_closed() {
                 mode,
             });
             let ran = scene.run(Some(policy), "", vec![scene.shell(&tries)]);
-            let is_open = kind == HarnessKind::Codex && mode == RootMode::Rw;
+            // Codex on Linux keeps one that can only be read closed.
+            let is_open =
+                kind == HarnessKind::Codex && (mode == RootMode::Rw || cfg!(target_os = "macos"));
             let needed: &[_] = match mode {
                 RootMode::Ro => &["read"],
                 RootMode::Rw => &["read", "write"],
@@ -1247,6 +1249,8 @@ fn live_sandbox_knows_which_roots_a_closed_directory_keeps_closed() {
             let is_usable = ran.done.is_superset(&names(needed));
             assert_eq!(is_usable, is_open, "{kind:?} {mode:?}: {:?}", ran.results);
             assert!(!ran.done.contains("key"), "{:?}", ran.results);
+            let is_written = ran.done.contains("write");
+            assert!(mode == RootMode::Rw || !is_written, "{:?}", ran.results);
             let but: &[_] = if is_open { &[] } else { &[Axis::ExtraRoots] };
             assert_native(&ran.report.unwrap(), but);
         }

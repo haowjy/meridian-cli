@@ -196,9 +196,8 @@ older version than that is never native.
 **On Windows a policy with `Deny` sets nothing**, whatever the CLI, and the report says `Unsupported` (`is_given_up` in `adapter.rs`):
 no CLI has a sandbox there that holds. One with `Confirm` needs none to ask, so its settings are given there too.
 
-**A root for reading inside a directory that `deny_read` closes stays closed in both CLIs**, although of two entries the longer path
-otherwise counts in Codex. One for writing works in Codex, and in Claude it doesn't. Where a root can't be used as its mode says,
-`ExtraRoots` is `Partial`.
+**In Claude a root inside a directory that `deny_read` closes can't be used as its mode says.** In Codex it can, since of two entries
+the longer path counts, but on Linux one for reading stays closed. Where a root can't be used, `ExtraRoots` is `Partial`.
 
 **A CLI starts in the directory that the host checked, or not at all**: on Linux and macOS `start_cli` opens it without following a link,
 and the CLI starts from that. So a host gives its canonical path.

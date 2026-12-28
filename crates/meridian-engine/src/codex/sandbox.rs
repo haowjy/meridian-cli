@@ -189,8 +189,8 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
     args
 }
 
-/// Of two entries, Codex takes the one with the longer path, but for one that reads inside of one that denies reading: that
-/// stays closed. One that denies reading is always there, the ledger's: without any, a command that an allow rule in the
+/// Of two entries, Codex takes the one with the longer path. On Linux one that reads inside of one that denies reading stays
+/// closed all the same. One that denies reading is always there, the ledger's: without any, a command that an allow rule in the
 /// user's `rules/` names would run outside of the sandbox.
 fn settings(policy: &SandboxPolicy) -> Value {
     let mut files = Map::new();
@@ -237,11 +237,9 @@ fn litter(policy: &SandboxPolicy) -> Vec<PathBuf> {
         .collect()
 }
 
-fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> EnforcementReport {
-    let mut report = request.report_from("Codex", SHOWN);
-    if request.system == System::Linux
-        && let Some(path) = policy.replaceable_above_root()
-    {
+/// What its sandbox on macOS does hold.
+fn limit_on_linux(report: &mut EnforcementReport, policy: &SandboxPolicy) {
+    if let Some(path) = policy.replaceable_above_root() {
         let path = path.display();
         let why = format!(
             "{path} can be replaced by a link, and Codex lets the agent write wherever that leads, unless it is a root too"
@@ -255,6 +253,13 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
             let why = format!("Codex can't read {root} while {around} around it is closed");
             report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
         }
+    }
+}
+
+fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> EnforcementReport {
+    let mut report = request.report_from("Codex", SHOWN);
+    if request.system == System::Linux {
+        limit_on_linux(&mut report, policy);
     }
     match &request.user {
         Some(user) => report.limit_by(user, policy),
