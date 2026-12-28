@@ -116,7 +116,7 @@ fn spec(launch: ChatLaunch, env: Vec<(String, String)>, home: &Home) -> io::Resu
         record_path: launch.record_path,
         program: launch.program,
         args: launch.args.into_iter().map(Into::into).collect(),
-        cwd: Some(meridian::strip_verbatim_prefix(&launch.cwd)),
+        cwd: Some(launch.cwd),
         env: env
             .map(|(name, value)| (name.into(), value.into()))
             .collect(),

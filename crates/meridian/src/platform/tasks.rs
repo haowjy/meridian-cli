@@ -12,6 +12,14 @@ use std::process::{Command, exit};
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoDecrementMTAUsage, CoIncrementMTAUsage,
+};
+use windows::Win32::System::TaskScheduler::{
+    ITaskService, TASK_STATE_QUEUED, TASK_STATE_RUNNING, TaskScheduler,
+};
+use windows::Win32::System::Variant::VARIANT;
+use windows::core::BSTR;
 use windows_sys::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_SESSION_INFOW, WTSEnumerateSessionsW, WTSFreeMemory,
     WTSQuerySessionInformationW, WTSUserName,
@@ -136,17 +144,19 @@ fn wake_up(name: &str) -> Vec<u16> {
     super::wide(format!(r"Global\{name}"))
 }
 
-/// Cut the pause short, and say whether there was one. The scheduler doesn't start a task that runs.
-fn wake(name: &str) -> bool {
+/// While [`run_as_service`] is in its pause.
+fn its_pause(name: &str) -> Option<OwnedHandle> {
     // SAFETY: the name ends with a NUL, and a handle that isn't null is new.
     unsafe {
         let event = OpenEventW(EVENT_MODIFY_STATE, 0, wake_up(name).as_ptr());
-        if event.is_null() {
-            return false;
-        }
-        let event = OwnedHandle::from_raw_handle(event);
-        SetEvent(event.as_raw_handle()) != 0
+        (!event.is_null()).then(|| OwnedHandle::from_raw_handle(event))
     }
+}
+
+/// Cut the pause short, and say whether there was one. The scheduler doesn't start a task that runs.
+fn wake(name: &str) -> bool {
+    // SAFETY: the handle is open.
+    its_pause(name).is_some_and(|event| unsafe { SetEvent(event.as_raw_handle()) } != 0)
 }
 
 fn pause(name: &str, length: Duration) -> io::Result<()> {
@@ -191,6 +201,28 @@ pub fn is_known(name: &str) -> io::Result<bool> {
         .args(["/query", "/tn", name])
         .output()?;
     Ok(asked.status.success())
+}
+
+/// Whether the service's program runs now. Not in the pause before it is started again. What `schtasks` calls the last
+/// result doesn't say it: asked to start a task that runs, the scheduler puts its refusal there.
+pub fn has_process(name: &str) -> io::Result<bool> {
+    // SAFETY: COM is there until the last call, and what was got from it is let go of before.
+    let state = unsafe {
+        let com = CoIncrementMTAUsage()?;
+        let ask = || {
+            let scheduler: ITaskService =
+                CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
+            let here = VARIANT::default();
+            scheduler.Connect(&here, &here, &here, &here)?;
+            let folder = scheduler.GetFolder(&BSTR::from("\\"))?;
+            folder.GetTask(&BSTR::from(name))?.State()
+        };
+        let state = ask();
+        CoDecrementMTAUsage(com)?;
+        state?
+    };
+    let runs = [TASK_STATE_QUEUED, TASK_STATE_RUNNING].contains(&state);
+    Ok(runs && its_pause(name).is_none())
 }
 
 pub fn starts() -> String {

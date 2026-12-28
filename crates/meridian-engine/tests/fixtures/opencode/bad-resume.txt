@@ -1,0 +1,5 @@
+< {"stream": "open"}
+< {"event": {"data": {"stream": "59882c3f-2207-436d-9b37-abbd4862bcfd"}, "id": "evt_2b9c89a69001DzglzHX4qTIPrN", "type": "server.connected"}}
+> {"body": null, "id": "open", "method": "GET", "path": "/api/session/ses_000000000000missingLIVE00"}
+< {"reply": "open", "status": 404, "body": {"_tag": "SessionNotFoundError", "message": "Session not found: ses_000000000000missingLIVE00", "sessionID": "ses_000000000000missingLIVE00"}}
+!exit

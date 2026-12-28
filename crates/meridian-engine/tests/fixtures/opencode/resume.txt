@@ -1,0 +1,29 @@
+< {"stream": "open"}
+< {"event": {"data": {"stream": "c8178abb-069e-48b5-a294-7ce773cdf703"}, "id": "evt_2b9c8922c001v2FSI1WBIuWyP1", "type": "server.connected"}}
+> {"body": null, "id": "open", "method": "GET", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA"}
+< {"reply": "open", "status": 200, "body": {"data": {"id": "ses_d4637a2a0ffeO4738vsNmHaLEA", "location": {"directory": "/work"}, "model": {"id": "deepseek-v4.1-flash", "providerID": "opencode-go", "variant": "low"}, "outcome": "succeeded", "time": {"busy": 1798413253789, "idle": 1798413253709}, "title": "Foreground shell command output", "tokens": {"cache": {"read": 34560, "write": 0}, "input": 5167, "output": 236, "reasoning": 288}}}}
+> {"body": null, "id": "open:leftovers", "method": "GET", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA/inbox"}
+< {"reply": "open:leftovers", "status": 200, "body": {"data": [{"delivery": "steer", "id": "msg_meridian_a", "payload": {"text": "Reply LEFTOVER."}, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA", "type": "user"}]}}
+> {"body": null, "id": "noted:withdraw", "method": "DELETE", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA/inbox/msg_meridian_a"}
+> {"body": null, "id": "open:leftovers-again", "method": "GET", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA/inbox"}
+< {"reply": "noted:withdraw", "status": 204, "body": null}
+< {"event": {"data": {"inboxID": "msg_meridian_a", "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c892330012Z28WAO81EkH2d", "type": "session.inbox.cancelled"}}
+< {"reply": "open:leftovers-again", "status": 200, "body": {"data": []}}
+> {"body": null, "id": "open:jobs", "method": "GET", "path": "/api/experimental/job?sessionID=ses_d4637a2a0ffeO4738vsNmHaLEA&descendants=true"}
+< {"reply": "open:jobs", "status": 200, "body": {"data": [{"command": "sleep 70", "id": "sh_2b9c882f40019xfI6cBdwjHtE6", "kind": "shell", "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA", "shellID": "sh_2b9c882f40019xfI6cBdwjHtE6", "status": "running", "time": {"started": 1798413255416}, "title": "sleep 70"}]}}
+> {"body": null, "id": "open:newest", "method": "GET", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA/message?limit=1"}
+< {"reply": "open:newest", "status": 200, "body": {"data": [{"content": [{"executed": false, "id": "call_1bc5bdd47afe48f3ae435a4c", "name": "shell", "state": {"error": {"message": "Tool execution interrupted", "type": "aborted"}, "input": {"command": "sleep 60", "timeout": 70000}, "metadata": {"shellID": "sh_2b9c8861d0013eikSu5yjcCL1Z"}, "status": "error"}, "time": {"completed": 1798413259027}, "type": "tool"}], "error": {"message": "Step interrupted", "type": "aborted"}, "finish": "error", "id": "msg_2b9c88305001Qc5JqVVkSvXYQd", "model": {"id": "deepseek-v4.1-flash", "providerID": "opencode-go", "variant": "low"}, "time": {"completed": 1798413259028}, "tokens": {"cache": {"read": 6656, "write": 0}, "input": 458, "output": 58, "reasoning": 0}, "type": "assistant"}], "cursor": {"next": "next-page"}}}
+> {"body": {"model": {"id": "deepseek-v4.1-flash", "providerID": "opencode-go", "variant": "low"}}, "id": "model:b", "method": "POST", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA/model"}
+< {"reply": "model:b", "status": 204, "body": null}
+> {"body": {"id": "msg_meridian_b", "text": "Reply FRESH only. Use no tools."}, "id": "prompt:b", "method": "POST", "path": "/api/session/ses_d4637a2a0ffeO4738vsNmHaLEA/prompt"}
+< {"reply": "prompt:b", "status": 200, "body": {"data": {"delivery": "steer", "id": "msg_meridian_b", "payload": {"text": "Reply FRESH only. Use no tools."}, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA", "type": "user"}}}
+< {"event": {"data": {"inboxID": "msg_meridian_b", "item": {"delivery": "steer", "payload": {"text": "Reply FRESH only. Use no tools."}, "type": "user"}, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c89665001MVGp9kZX83EkwS", "type": "session.inbox.enqueued"}}
+< {"event": {"data": {"sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c896690016lH4TjEhcaeT3p", "type": "session.execution.started"}}
+< {"event": {"data": {"inboxID": "msg_meridian_b", "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c89677001VNJxwYeC4wSQP1", "type": "session.inbox.delivered"}}
+< {"event": {"data": {"assistantMessageID": "msg_2b9c89681001aTCf59Ta35T6uH", "model": {"id": "deepseek-v4.1-flash", "providerID": "opencode-go", "variant": "low"}, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA", "started": 1798413260423}, "id": "evt_2b9c8991d001K3qKBAVfCMODJU", "type": "session.step.started"}}
+< {"event": {"data": {"assistantMessageID": "msg_2b9c89681001aTCf59Ta35T6uH", "ordinal": 0, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c89921001iXEdgXKwztH7WD", "type": "session.text.started"}}
+< {"event": {"data": {"assistantMessageID": "msg_2b9c89681001aTCf59Ta35T6uH", "delta": "FRESH", "ordinal": 0, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c89923001UyBvQsK6MAFMFw", "type": "session.text.delta"}}
+< {"event": {"data": {"assistantMessageID": "msg_2b9c89681001aTCf59Ta35T6uH", "ordinal": 0, "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA", "text": "FRESH"}, "id": "evt_2b9c89924001CBdRA7iMuDAJme", "type": "session.text.ended"}}
+< {"event": {"data": {"assistantMessageID": "msg_2b9c89681001aTCf59Ta35T6uH", "finish": "stop", "sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA", "tokens": {"cache": {"read": 7040, "write": 0}, "input": 172, "output": 4, "reasoning": 0}}, "id": "evt_2b9c89928001d4hVFiEi4PRVvl", "type": "session.step.ended"}}
+< {"event": {"data": {"sessionID": "ses_d4637a2a0ffeO4738vsNmHaLEA"}, "id": "evt_2b9c8992c001xk041CJj2vTuuR", "type": "session.execution.succeeded"}}
+!exit

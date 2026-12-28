@@ -17,6 +17,7 @@ use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -52,18 +53,19 @@ pub fn detach(
     args: &[OsString],
     env: &[(OsString, OsString)],
     log: Option<&Path>,
-) -> io::Result<()> {
+) -> io::Result<Detached> {
     #[cfg(target_os = "linux")]
-    if linux::start_service(image, args, env, log) {
-        return Ok(());
+    if let Some(unit) = linux::start_service(image, args, env, log) {
+        return Ok(Detached::Unit(unit));
     }
+    let (stdin, held) = io::pipe()?;
     let mut command = Command::new(image);
     command
         .args(args)
         .env_clear()
         .envs(env.iter().map(|(name, value)| (name, value)))
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(match log {
             Some(log) => Stdio::from(open_shared(log, true)?),
@@ -80,7 +82,36 @@ pub fn detach(
             Ok(())
         });
     }
-    command.spawn()?.wait().map(drop)
+    command.spawn()?.wait()?;
+    Ok(Detached::Process(held))
+}
+
+/// A daemon that this program started, and whose parent it isn't.
+pub enum Detached {
+    #[cfg(target_os = "linux")]
+    Unit(String),
+    /// The other end of its stdin, on which nothing ever comes.
+    Process(io::PipeWriter),
+}
+
+impl Detached {
+    pub fn runs(&self) -> io::Result<bool> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Unit(name) => service::has_process(name),
+            Self::Process(held) => {
+                let mut ask = libc::pollfd {
+                    fd: held.as_raw_fd(),
+                    // macOS says that the other end is closed only to whoever wants to write.
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: `ask` is one entry and outlives the call, which doesn't wait.
+                check(unsafe { libc::poll(&mut ask, 1, 0) })?;
+                Ok(ask.revents & (libc::POLLERR | libc::POLLHUP) == 0)
+            }
+        }
+    }
 }
 
 /// Become the service's daemon, with this environment and no other: launchd adds what the person has set

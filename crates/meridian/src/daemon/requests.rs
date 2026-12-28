@@ -854,7 +854,7 @@ impl Daemon {
             program: recipe.program.clone().unwrap_or(plan.program),
             args: plan.args,
             env_remove: plan.env_remove,
-            cwd: crate::strip_verbatim_prefix(&recipe.cwd),
+            cwd: recipe.cwd.clone(),
             warnings,
         };
         let server = match has_server {

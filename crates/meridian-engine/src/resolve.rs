@@ -3,7 +3,6 @@
 use crate::EngineError;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,7 +182,8 @@ fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
         .args
         .last()
         .map_or(command.program.as_path(), Path::new);
-    let script = real_path(script).map_err(|error| error.to_string())?;
+    let script = fs::canonicalize(script).map_err(|error| error.to_string())?;
+    let script = plain_path(&script);
     if !script.ends_with("@openai/codex/bin/codex.js") {
         return Ok(command);
     }
@@ -211,14 +211,45 @@ fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
         .ok_or_else(|| format!("the native program of {package} isn't installed"))
 }
 
-/// Without the `\\?\` that Windows puts first, which not every program takes.
-fn real_path(path: &Path) -> io::Result<PathBuf> {
-    let real = fs::canonicalize(path)?;
-    let plain = real
-        .to_str()
-        .and_then(|text| text.strip_prefix(r"\\?\"))
-        .filter(|text| !text.starts_with("UNC"));
-    Ok(plain.map_or_else(|| real.clone(), PathBuf::from))
+/// Without the `\\?\` that Windows puts before a path it was asked to resolve. Not every program takes that:
+/// Pi makes a folder's name of it, and `cmd.exe` works in `C:\Windows` instead. A path that means something else
+/// without it, or nothing, keeps it.
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
+    let plain = path.to_str().and_then(|text| {
+        let rest = text.strip_prefix(r"\\?\")?;
+        let (start, names) = match rest.strip_prefix(r"UNC\") {
+            Some(share) => (r"\\", share),
+            None => {
+                let (drive, names) = rest.split_at_checked(3)?;
+                let is_drive = drive.ends_with(r":\")
+                    && drive.starts_with(|it: char| it.is_ascii_alphabetic());
+                (is_drive.then_some(drive)?, names)
+            }
+        };
+        let plain = format!("{start}{names}");
+        let fits = plain.encode_utf16().count() < LONGEST_PLAIN_PATH;
+        let mut names = names.split('\\');
+        (fits && !names.any(is_name_changed)).then_some(plain)
+    });
+    plain.map_or_else(|| path.to_owned(), PathBuf::from)
+}
+
+/// Windows' `MAX_PATH`, which counts the zero at the end.
+const LONGEST_PLAIN_PATH: usize = 260;
+
+/// Whether Windows reads this name in a path as another one: it drops dots and spaces at the end, and takes the
+/// names of devices for those, whatever follows a dot.
+fn is_name_changed(name: &str) -> bool {
+    let device = name.split(['.', ':']).next().unwrap_or(name).trim_end();
+    let device = device.to_ascii_uppercase();
+    let numbered = ["COM", "LPT"].iter().any(|kind| {
+        let number = device
+            .strip_prefix(kind)
+            .map(|it| it.chars().collect::<Vec<_>>());
+        matches!(number.as_deref(), Some(['0'..='9' | '¹' | '²' | '³']))
+    });
+    let devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
+    name.ends_with(['.', ' ']) || numbered || devices.contains(&device.as_str())
 }
 
 fn codex_platform() -> Result<(String, String), String> {
@@ -235,4 +266,51 @@ fn codex_platform() -> Result<(String, String), String> {
         other => return Err(format!("codex has no program for {other}")),
     };
     Ok((format!("codex-{os}-{arch}"), format!("{ARCH}-{vendor}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_path;
+    use std::path::Path;
+
+    #[test]
+    fn a_path_loses_its_prefix_only_where_it_means_the_same_without() {
+        let longest = "a".repeat(256);
+        let fits = format!(r"\\?\C:\{longest}");
+        let too_long = format!(r"\\?\C:\{longest}a");
+        for (given, plain) in [
+            (r"\\?\C:\work\.tmpAb 1", r"C:\work\.tmpAb 1"),
+            (r"\\?\d:\", r"d:\"),
+            (
+                r"\\?\C:\console\com\com10\nul-1",
+                r"C:\console\com\com10\nul-1",
+            ),
+            (r"\\?\UNC\server\share\work", r"\\server\share\work"),
+            (&fits, &fits[4..]),
+        ] {
+            assert_eq!(plain_path(Path::new(given)), Path::new(plain), "{given}");
+        }
+        for kept in [
+            r"C:\work",
+            r"\\server\share",
+            r"/tmp/work",
+            r"work",
+            r"\\.\C:\work",
+            r"\\?\C:",
+            r"\\?\é:\work",
+            r"\\?\Volume{0b7e}\work",
+            r"\\?\GLOBALROOT\Device\Harddisk0",
+            r"\\?\C:\work\con",
+            r"\\?\C:\Nul.txt\work",
+            r"\\?\C:\work\LPT1",
+            r"\\?\C:\work\com².log",
+            r"\\?\C:\work.\src",
+            r"\\?\C:\work \src",
+            r"\\?\C:\work\..\src",
+            r"\\?\UNC\server\share\aux",
+            &too_long,
+        ] {
+            assert_eq!(plain_path(Path::new(kept)), Path::new(kept));
+        }
+    }
 }

@@ -4,7 +4,7 @@
 mod server;
 
 use crate::ShimLock;
-use crate::transport::Home;
+use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
     ShimHello, ShimLaunch, now_ms,
@@ -188,7 +188,7 @@ enum Event {
     Disconnected,
     Command(ShimCommand),
     /// A line the CLI wrote.
-    Output(Vec<u8>),
+    Output(String),
     OutputEnded,
     /// The same on stderr.
     Complaint(Vec<u8>),
@@ -200,7 +200,7 @@ enum Cli {
     NotStarted,
     Running {
         cli: RunningCli,
-        /// Lines for its stdin, written by a thread of their own: it may be slow to read them.
+        /// Lines for it.
         input: blocking::Sender<String>,
         /// A second handle on its stdin, which stays open until the engine closes it.
         stdin: File,
@@ -353,7 +353,7 @@ impl Shim {
     fn read(&mut self, event: Event) {
         match event {
             Event::Output(line) => {
-                let step = self.engine.stdout_line(&String::from_utf8_lossy(&line));
+                let step = self.engine.stdout_line(&line);
                 self.carry_out(step);
             }
             Event::Complaint(line) => self.complaint.add(line),
@@ -410,7 +410,7 @@ impl Shim {
         };
         for line in step.lines_to_write {
             // It fails when the CLI has closed its stdin; its end says the rest.
-            let _ = input.send(line + "\n");
+            let _ = input.send(line);
         }
         if step.request_signal_interrupt
             && let Err(error) = cli.interrupt()
@@ -500,6 +500,8 @@ impl Shim {
             plan.env_remove.contains(name) || plan.env.iter().any(|(set, _)| set == name)
         });
         env.extend(plan.env);
+        let password = random_id()?;
+        env.extend(plan.connection.variable(&password));
         let (cli, stdio) = start_cli(AttemptSpec {
             attempt_id: self.launch.attempt_id.clone(),
             record_path: self.launch.record_path.clone(),
@@ -515,21 +517,13 @@ impl Shim {
         let stdin = stdio.stdin.expect("it is piped");
         let stdout = stdio.stdout.expect("it is piped");
         let stderr = stdio.stderr.expect("it is piped");
-        let mut writer = stdin.try_clone()?;
-        let (input, lines) = blocking::channel::<String>();
-        thread::spawn(move || {
-            for line in lines {
-                if writer.write_all(line.as_bytes()).is_err() {
-                    return;
-                }
-            }
-        });
         let sender = self.sender.clone();
-        thread::spawn(move || read_lines(stdout, &sender, Event::Output, Event::OutputEnded));
+        let emit = move |line: Option<String>| {
+            let _ = sender.blocking_send(line.map_or(Event::OutputEnded, Event::Output));
+        };
+        let input = plan.connection.start(password, &stdin, stdout, emit)?;
         let sender = self.sender.clone();
-        thread::spawn(move || {
-            read_lines(stderr, &sender, Event::Complaint, Event::ComplaintsEnded);
-        });
+        thread::spawn(move || read_complaints(stderr, &sender));
         Ok(Cli::Running { cli, input, stdin })
     }
 
@@ -556,23 +550,18 @@ impl Shim {
     }
 }
 
-fn read_lines(
-    stream: File,
-    sender: &mpsc::Sender<Event>,
-    written: fn(Vec<u8>) -> Event,
-    ended: Event,
-) {
+fn read_complaints(stream: File, sender: &mpsc::Sender<Event>) {
     let mut stream = BufReader::new(stream);
     loop {
         let mut line = Vec::new();
         if !matches!(stream.read_until(b'\n', &mut line), Ok(1..)) {
             break;
         }
-        if sender.blocking_send(written(line)).is_err() {
+        if sender.blocking_send(Event::Complaint(line)).is_err() {
             return;
         }
     }
-    let _ = sender.blocking_send(ended);
+    let _ = sender.blocking_send(Event::ComplaintsEnded);
 }
 
 /// Reach a daemon, starting one if need be, and pass on its commands, again and again.
@@ -613,10 +602,16 @@ async fn stay_connected(
                 next_start = Instant::now() + wait;
             }
             Err(_) if Instant::now() >= next_start => {
-                if let Err(error) = home.start_daemon(&image).await {
-                    eprintln!("can't start a daemon: {error}");
+                let until = Instant::now() + START_LIMIT;
+                let started = home.start_daemon(&image, until).await;
+                next_start = Instant::now() + wait;
+                match started {
+                    // One that leaves before it is reached was lost like any other.
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => eprintln!("can't start a daemon: {error}"),
                 }
-                next_start = Instant::now() + Duration::from_secs(5) + wait;
+                next_start += Duration::from_secs(5);
             }
             Err(_) => {}
         }

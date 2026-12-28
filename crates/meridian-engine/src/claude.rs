@@ -1,18 +1,15 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
-use crate::adapter::{
-    AdapterStep, HarnessCapabilities, LaunchRequest, Phase, SessionMode, StdioAdapter, Timer,
-    TuiRequest, Usage, failed, text,
+use crate::contract::{
+    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
+    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-pub(crate) const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
-
-/// Set in what a Claude session runs, and Claude won't start inside another.
-pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
+const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
 /// They go on in another conversation, headless too. Those that a headless Claude doesn't take today are
 /// here as well: a spawn is bound to its conversation for good.
@@ -51,32 +48,79 @@ const IGNORED: &str = "rate_limit_event control_response tool_progress tool_use_
 /// In the message of a spend limit set on an API organization, which has no field of its own.
 const API_SPEND_LIMIT: &str = "reached your specified API usage limits";
 
-pub(crate) fn capabilities() -> HarnessCapabilities {
-    HarnessCapabilities {
-        can_resume: true,
-        can_fork: false,
-        can_join_mid_execution: true,
-        can_interrupt: true,
-        supports_permissions: true,
-        late_results_follow_the_screen: true,
-        tui_has_server: false,
-        closing_check: false,
-        // An hour on some accounts. The shorter one is never wrong about a warm cache.
-        default_cache_lifetime_secs: Some(300),
-        min_version: "2.1.345",
+pub(crate) struct Claude;
+
+impl Harness for Claude {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn session_variable(&self) -> Option<&'static str> {
+        Some("CLAUDE_CODE_SESSION_ID")
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            can_fork: true,
+            can_join_mid_execution: true,
+            supports_permissions: true,
+            reports_background: true,
+            takes_skills: false,
+            takes_extensions: false,
+            needs_program: false,
+            needs_whole_session_id: true,
+            late_results_follow_the_screen: true,
+            tui_has_server: false,
+            closing_check: false,
+            // An hour on some accounts. The shorter one is never wrong about a warm cache.
+            default_cache_lifetime_secs: Some(300),
+            min_version: "2.1.345",
+        }
+    }
+
+    fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+        let mut plan = LaunchPlan::new(
+            self,
+            request,
+            "claude",
+            args(request),
+            Some(CONFIG_VARIABLE),
+        )?;
+        let mut asked = plan.env.iter().rev();
+        if asked
+            .find(|(name, _)| name == CACHE_VARIABLE)
+            .is_some_and(|(_, lifetime)| lifetime == "1h")
+        {
+            plan.cache_lifetime_secs = Some(3600);
+        }
+        Ok(plan)
+    }
+
+    fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
+        Box::new(ClaudeAdapter::new(request))
+    }
+
+    fn refuses_message(&self, text: &str) -> Option<&'static str> {
+        let command = text.split_whitespace().next()?;
+        let moves = MOVES.contains(&command);
+        moves.then_some("a headless spawn cannot move to another conversation")
     }
 }
 
-pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
+fn args(request: &LaunchRequest) -> Vec<OsString> {
     let mut args: Vec<OsString> = "-p --input-format stream-json --output-format stream-json \
         --verbose --include-partial-messages --permission-prompt-tool stdio"
         .split_whitespace()
         .map(OsString::from)
         .collect();
-    let mut flag = |name: &str, value: OsString| args.extend([name.into(), value]);
-    if let SessionMode::Resume(id) = &request.mode {
-        flag("--resume", id.into());
+    if let SessionMode::Resume(id) | SessionMode::Fork(id) = &request.mode {
+        args.extend(["--resume".into(), id.into()]);
     }
+    if let SessionMode::Fork(_) = &request.mode {
+        // Never with a `--session-id`: given the parent's, Claude goes on in the parent.
+        args.push("--fork-session".into());
+    }
+    let mut flag = |name: &str, value: OsString| args.extend([name.into(), value]);
     if let Some(model) = &request.model {
         flag("--model", model.into());
     }
@@ -97,68 +141,8 @@ pub(crate) fn args(request: &LaunchRequest) -> Vec<OsString> {
     args
 }
 
-pub(crate) fn refuses_message(text: &str) -> Option<&'static str> {
-    let command = text.split_whitespace().next()?;
-    let moves = MOVES.contains(&command);
-    moves.then_some("a headless spawn cannot move to another conversation")
-}
-
-/// The hooks that tell Meridian which conversation is on the screen, and which one a call of its tool
-/// comes from. Claude starts them itself, without a shell, so each is a child of the TUI's own process.
-/// The MCP server can't tell by itself: its environment names the first conversation for good.
-fn hooks(meridian: &str) -> Value {
-    let hook = |event: &str| {
-        json!([{
-            "type": "command",
-            "command": meridian,
-            "args": ["hook", "claude", event],
-            "timeout": 30,
-        }])
-    };
-    json!({ "hooks": {
-        "SessionStart": [{ "hooks": hook("session-start") }],
-        "PreToolUse": [{
-            "matcher": "mcp__meridian__meridian",
-            "hooks": hook("pre-tool-use"),
-        }],
-    }})
-}
-
-/// The person's own arguments go after these.
-pub(crate) fn tui_args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
-    let TuiRequest {
-        native_id,
-        model,
-        meridian,
-        passed,
-        ..
-    } = *request;
-    let native_id = native_id.ok_or("Claude needs an ID for its session")?;
-    let is_settings = |arg: &String| arg == "--settings" || arg.starts_with("--settings=");
-    if passed.iter().any(is_settings) {
-        return Err(
-            "Claude takes one --settings, and Meridian's hooks are in it. Put yours in \
-             .claude/settings.local.json",
-        );
-    }
-    let server = json!({ "command": meridian, "args": ["mcp"] });
-    let servers = json!({ "mcpServers": { "meridian": server } }).to_string();
-    let settings = hooks(meridian).to_string();
-    let session = if request.is_resume {
-        "--resume"
-    } else {
-        "--session-id"
-    };
-    let model = model.into_iter().flat_map(|model| ["--model", model]);
-    // The first takes every argument up to the next option.
-    let ours = ["--mcp-config", &servers, "--settings", &settings];
-    let args = ours.into_iter().chain([session, native_id]).chain(model);
-    let args = args.map(str::to_owned);
-    Ok(args.chain(passed.iter().cloned()).collect())
-}
-
-pub struct ClaudeAdapter {
-    resume: Option<String>,
+struct ClaudeAdapter {
+    mode: SessionMode,
     native_id: Option<String>,
     /// Written, and no execution carries it yet.
     sending: Option<String>,
@@ -169,7 +153,7 @@ pub struct ClaudeAdapter {
     tools: BTreeMap<String, String>,
     phase: Phase,
     background: Background,
-    interrupt_timer: Timer,
+    owed: Owed,
     interrupts: u32,
     /// The limit of a plan that is used up, as last reported.
     spent: Option<Value>,
@@ -200,12 +184,9 @@ enum Background {
 }
 
 impl ClaudeAdapter {
-    pub fn new(request: &LaunchRequest) -> Self {
+    fn new(request: &LaunchRequest) -> Self {
         Self {
-            resume: match &request.mode {
-                SessionMode::Resume(id) => Some(id.clone()),
-                SessionMode::Fresh => None,
-            },
+            mode: request.mode.clone(),
             native_id: None,
             sending: None,
             execution: None,
@@ -213,7 +194,7 @@ impl ClaudeAdapter {
             tools: BTreeMap::new(),
             phase: Phase::default(),
             background: Background::None,
-            interrupt_timer: Timer::Off,
+            owed: Owed::default(),
             interrupts: 0,
             spent: None,
             broken: None,
@@ -257,16 +238,14 @@ impl ClaudeAdapter {
                 let Some(id) = text(line, "/session_id") else {
                     return self.give_up("protocol_changed", "init without session_id", out);
                 };
-                match (&self.native_id, &self.resume) {
+                match (&self.native_id, self.mode.rejects(id)) {
                     (Some(bound), _) if bound == id => {}
                     (Some(_), _) => {
                         let detail = format!("it went on in another session, {id}");
                         self.give_up("conversation_moved", &detail, out);
                     }
-                    (None, Some(wanted)) if wanted != id => {
-                        self.give_up("resume_failed", "Claude opened another session", out);
-                    }
-                    (None, _) => {
+                    (None, Some(why)) => self.give_up(self.mode.failure(), why, out),
+                    (None, None) => {
                         self.native_id = Some(id.into());
                         let native_id = id.into();
                         out.events.push(HarnessEvent::NativeBound { native_id });
@@ -310,13 +289,18 @@ impl ClaudeAdapter {
                 self.enter(message, out);
             }
             "started" if self.execution.is_none() => self.enter(None, out),
-            // One that ends without having started was dropped.
-            _ if ours => {
+            "cancelled" if ours => {
                 self.sending = None;
                 out.events.push(HarnessEvent::MessageFailed {
                     id: id.into(),
-                    reason: format!("Claude: {state}"),
+                    reason: "Claude dropped it".into(),
                 });
+            }
+            _ if ours => {
+                self.sending = None;
+                out.report("command_lifecycle", line);
+                out.events
+                    .push(HarnessEvent::MessageUnknown { id: id.into() });
             }
             _ => {}
         }
@@ -471,13 +455,14 @@ impl ClaudeAdapter {
         let execution = self.execution.take();
         let ending = outcome(line, execution.as_ref(), out);
         let Some(mut execution) = execution else {
-            // It failed before any execution, as a session that can't be resumed does.
+            // It failed before any execution, as a session that can't be resumed or forked does. The session ID
+            // that such a line has is of none.
             if let (HarnessEvent::ExecutionError { reason, detail, .. }, Some(id)) =
                 (&ending, &self.sending)
             {
-                let reason = match (&self.resume, &self.native_id) {
-                    (Some(_), None) => "resume_failed",
-                    _ => reason,
+                let reason = match (&self.mode, &self.native_id) {
+                    (SessionMode::Fresh, _) | (_, Some(_)) => reason,
+                    (mode, None) => mode.failure(),
                 };
                 let reason = format!(
                     "{reason}: {}",
@@ -503,7 +488,6 @@ impl ClaudeAdapter {
     fn end_execution(&mut self, execution: Execution, ending: HarnessEvent, out: &mut AdapterStep) {
         out.events.push(ending);
         self.tools.clear();
-        self.interrupt_timer = Timer::Off;
         if let Background::Settling(timer) = &mut self.background {
             if execution.follows_background {
                 self.background = Background::None;
@@ -529,6 +513,13 @@ impl ClaudeAdapter {
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        let interrupting = |it: &Execution| it.interrupting;
+        let interrupted = self.execution.as_ref().is_some_and(interrupting);
+        let end = (
+            "the end of an interrupted execution".into(),
+            INTERRUPT_LIMIT_MS,
+        );
+        self.owed.update(Vec::from_iter(interrupted.then_some(end)));
         let asking = !self.permissions.is_empty();
         self.phase
             .update(self.execution.is_some(), asking, &mut out);
@@ -536,9 +527,16 @@ impl ClaudeAdapter {
     }
 }
 
-impl StdioAdapter for ClaudeAdapter {
+impl CliAdapter for ClaudeAdapter {
     fn capabilities(&self) -> HarnessCapabilities {
-        capabilities()
+        Claude.capabilities()
+    }
+
+    fn readiness(&self) -> Readiness {
+        match &self.broken {
+            Some(reason) => Readiness::Never(reason.clone()),
+            None => Readiness::Ready,
+        }
     }
 
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
@@ -554,11 +552,7 @@ impl StdioAdapter for ClaudeAdapter {
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
         let id = id.to_owned();
-        if let Some(reason) = self.broken.clone() {
-            out.events.push(HarnessEvent::MessageFailed { id, reason });
-            return out;
-        }
-        if let Some(reason) = refuses_message(text) {
+        if let Some(reason) = Claude.refuses_message(text) {
             let reason = reason.to_owned();
             out.events.push(HarnessEvent::MessageFailed { id, reason });
             return out;
@@ -607,7 +601,6 @@ impl StdioAdapter for ClaudeAdapter {
         let mut out = AdapterStep::default();
         if let Some(execution) = &mut self.execution {
             execution.interrupting = true;
-            self.interrupt_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
             self.interrupts += 1;
             let line = json!({
                 "type": "control_request",
@@ -616,12 +609,12 @@ impl StdioAdapter for ClaudeAdapter {
             });
             out.write(line);
         }
-        out
+        self.finish(out)
     }
 
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if self.interrupt_timer.fired(now_ms) {
+        if self.owed.overdue(now_ms).is_some() {
             self.give_up(
                 "protocol_changed",
                 "an interrupt didn't end the execution",
@@ -655,15 +648,17 @@ fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -
     else {
         return changed("without subtype or is_error");
     };
-    let ended = text(line, "/terminal_reason");
+    let (Ok(ended), Ok(stop_reason)) = (
+        text_if_any(line, "terminal_reason"),
+        text_if_any(line, "stop_reason"),
+    ) else {
+        return changed("with an unreadable terminal_reason or stop_reason");
+    };
     let interrupting = execution.is_some_and(|execution| execution.interrupting);
     if ended.is_some_and(|reason| reason.starts_with("aborted"))
         || (interrupting && subtype == "error_during_execution")
     {
-        return HarnessEvent::ExecutionCancelled {
-            interrupt_id: None,
-            text: String::new(),
-        };
+        return cancelled();
     }
     let api_error = execution.and_then(|execution| execution.api_error.clone());
     let answer = text(line, "/result");
@@ -685,7 +680,6 @@ fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -
     let Some(answer) = answer else {
         return changed("without its text");
     };
-    let stop_reason = text(line, "/stop_reason");
     if is_error {
         // Claude also sets it on some executions that end well: their text is the agent's own report.
         let ended_well = api_error.is_none()

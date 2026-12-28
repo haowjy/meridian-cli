@@ -1,0 +1,42 @@
+> {"id":"m","type":"prompt","message":"Run `echo permitted-run` with the bash tool once. If it is blocked, do not retry; say why in one line."}
+< {"id":"m","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"system","content":"","timestamp":1798408715616}}
+< {"type":"message_end","message":{"role":"system","content":"","timestamp":1798408715616}}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"Run `echo permitted-run` with the bash tool once. If it is blocked, do not retry; say why in one line."}],"timestamp":1798408715615}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"Run `echo permitted-run` with the bash tool once. If it is blocked, do not retry; say why in one line."}],"timestamp":1798408715615}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798408715631}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"toolcall_start","contentIndex":0,"id":"call_00_t7sO7uGYmmIyoWdYl8mH5631","toolName":"bash"}}
+< {"type":"message_update","usage":{"input":200,"output":55,"cacheRead":1408,"cacheWrite":0,"reasoning":0,"totalTokens":1663},"assistantMessageEvent":{"type":"toolcall_end","contentIndex":0,"toolCall":{"type":"toolCall","id":"call_00_t7sO7uGYmmIyoWdYl8mH5631","name":"bash","arguments":{"command":"echo permitted-run","timeout":10}}}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call_00_t7sO7uGYmmIyoWdYl8mH5631","name":"bash","arguments":{"command":"echo permitted-run","timeout":10}}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":200,"output":55,"cacheRead":1408,"cacheWrite":0,"reasoning":0,"totalTokens":1663},"stopReason":"toolUse","timestamp":1798408715631,"responseId":"51304540-a601-4ba8-832c-66ea17b38d21","rawStopReason":"tool_calls","durationMs":817,"thinkingLevel":"off"}}
+< {"type":"tool_execution_start","toolCallId":"call_00_t7sO7uGYmmIyoWdYl8mH5631","toolName":"bash","args":{"command":"echo permitted-run","timeout":10}}
+< {"type":"extension_ui_request","id":"6f3de2c2-d499-4a65-aa46-55050d46b158","method":"confirm","title":"Allow bash?","message":"echo permitted-run","timeout":3000}
+< {"type":"extension_ui_request","id":"3b4a433e-8533-4cac-b75c-8687954cdfee","method":"notify","message":"answer=false","notifyType":"warning"}
+< {"type":"tool_execution_end","toolCallId":"call_00_t7sO7uGYmmIyoWdYl8mH5631","toolName":"bash","result":{"content":[{"type":"text","text":"PROBE-BLOCKED by the person"}],"details":{}},"isError":true}
+< {"type":"message_start","message":{"role":"toolResult","toolCallId":"call_00_t7sO7uGYmmIyoWdYl8mH5631","toolName":"bash","content":[{"type":"text","text":"PROBE-BLOCKED by the person"}],"details":{},"isError":true,"timestamp":1798408719454}}
+< {"type":"message_end","message":{"role":"toolResult","toolCallId":"call_00_t7sO7uGYmmIyoWdYl8mH5631","toolName":"bash","content":[{"type":"text","text":"PROBE-BLOCKED by the person"}],"details":{},"isError":true,"timestamp":1798408719454}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798408719456}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Block"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ed"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" by"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" the"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" person"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":","}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" so"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" I"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" did"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" not"}}
+< {"type":"message_update","usage":{"input":147,"output":13,"cacheRead":1536,"cacheWrite":0,"reasoning":0,"totalTokens":1696},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" ret"}}
+< {"type":"message_update","usage":{"input":147,"output":13,"cacheRead":1536,"cacheWrite":0,"reasoning":0,"totalTokens":1696},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ry"}}
+< {"type":"message_update","usage":{"input":147,"output":13,"cacheRead":1536,"cacheWrite":0,"reasoning":0,"totalTokens":1696},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"."}}
+< {"type":"message_update","usage":{"input":147,"output":13,"cacheRead":1536,"cacheWrite":0,"reasoning":0,"totalTokens":1696},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"Blocked by the person, so I did not retry."}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Blocked by the person, so I did not retry."}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":147,"output":13,"cacheRead":1536,"cacheWrite":0,"reasoning":0,"totalTokens":1696},"stopReason":"stop","timestamp":1798408719456,"responseId":"631c5a1a-52db-4361-b7cc-887eb94d6a3d","rawStopReason":"stop","durationMs":659,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":false}
+> {"type":"extension_ui_response","id":"6f3de2c2-d499-4a65-aa46-55050d46b158","confirmed":true}
+!exit 0

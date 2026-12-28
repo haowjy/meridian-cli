@@ -1,0 +1,4 @@
+< {"type":"extension_ui_request","id":"98269f3f-e0b0-4c0c-94f2-2e94014c33ca","method":"confirm","title":"At start?","message":"q"}
+> {"id":"engine:state","type":"get_state"}
+> {"type":"extension_ui_response","id":"98269f3f-e0b0-4c0c-94f2-2e94014c33ca","confirmed":true}
+!exit 0

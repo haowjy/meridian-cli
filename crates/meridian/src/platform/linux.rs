@@ -23,15 +23,18 @@ pub fn ends_at_logout() -> Option<(&'static str, &'static str)> {
 }
 
 /// Start the daemon as a transient user service, so that it isn't in the control group of whoever
-/// started it and doesn't end with that. False when no user service manager took it.
+/// started it and doesn't end with that. Returns the service's name, and `None` when no user service manager took it.
 pub fn start_service(
     image: &Path,
     args: &[OsString],
     env: &[(OsString, OsString)],
     log: Option<&Path>,
-) -> bool {
+) -> Option<String> {
+    // The same process may start one more.
+    let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_nanos();
+    let unit = format!("meridian-detached-{}-{now}", std::process::id());
     let mut command = Command::new("systemd-run");
-    command.args([
+    command.arg(format!("--unit={unit}")).args([
         "--user",
         "--quiet",
         "--collect",
@@ -57,7 +60,7 @@ pub fn start_service(
         option.push(name);
         command.arg(option).env(name, value);
     }
-    command
+    let started = command
         .arg(OsStr::new("--"))
         .arg(image)
         .args(args)
@@ -65,5 +68,6 @@ pub fn start_service(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|status| status.success());
+    started.then_some(unit)
 }

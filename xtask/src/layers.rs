@@ -47,10 +47,20 @@ pub const RULES: Rules = Rules {
         ),
     ],
     pure_files: &[
+        "crates/meridian-engine/src/acp.rs",
+        "crates/meridian-engine/src/adapter.rs",
+        "crates/meridian-engine/src/agy.rs",
         "crates/meridian-engine/src/claude.rs",
         "crates/meridian-engine/src/codex.rs",
+        "crates/meridian-engine/src/codex/attached.rs",
+        "crates/meridian-engine/src/contract.rs",
         "crates/meridian-engine/src/core.rs",
         "crates/meridian-engine/src/events.rs",
+        "crates/meridian-engine/src/fake.rs",
+        "crates/meridian-engine/src/opencode.rs",
+        "crates/meridian-engine/src/pi.rs",
+        "crates/meridian-engine/src/tui/claude.rs",
+        "crates/meridian-engine/src/tui/codex.rs",
         "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/peers.rs",
         "crates/meridian/src/daemon/state.rs",
@@ -75,8 +85,8 @@ pub const RULES: Rules = Rules {
     ],
     harnesses: Harnesses {
         krate: "crates/meridian-engine",
-        modules: &["claude", "codex"],
-        registered_in: &["adapter.rs", "lib.rs"],
+        modules: &["acp", "agy", "claude", "codex", "fake", "opencode", "pi"],
+        registered_in: &["adapter.rs", "lib.rs", "tui.rs"],
     },
     // `platform::rename` waits for a virus scanner that holds the file; the standard one fails.
     platform: Platform {
@@ -90,8 +100,14 @@ pub const RULES: Rules = Rules {
             "crates/meridian-engine",
             &[
                 ("conversation", &["core"]),
-                ("CLIs", &["claude", "codex"]),
-                ("adapter contract", &["adapter"]),
+                ("registered CLIs", &["adapter"]),
+                ("a person's TUI", &["tui"]),
+                (
+                    "CLIs",
+                    &["acp", "agy", "claude", "codex", "fake", "opencode", "pi"],
+                ),
+                ("connections to CLIs", &["connection", "http"]),
+                ("adapter contract", &["contract"]),
                 ("events", &["events"]),
                 ("starting and cleaning up", &["lib"]),
                 ("system", &["platform", "resolve"]),
@@ -127,15 +143,6 @@ pub const RULES: Rules = Rules {
         (
             "crates/meridian-engine",
             &[
-                // `HarnessKind` picks its CLI's adapter in the file that holds the adapters' contract.
-                (
-                    "adapter -> claude",
-                    &["crates/meridian-engine/src/adapter.rs"],
-                ),
-                (
-                    "adapter -> codex",
-                    &["crates/meridian-engine/src/adapter.rs"],
-                ),
                 // `EngineError`, `AttemptSpec` and `LaunchMode` are declared in lib.rs.
                 (
                     "platform -> lib",
@@ -163,9 +170,7 @@ pub const RULES: Rules = Rules {
     allowed_cycle_members: &[
         (
             "crates/meridian-engine",
-            &[
-                "adapter", "claude", "codex", "lib", "platform", "record", "resolve",
-            ],
+            &["lib", "platform", "record", "resolve"],
         ),
         ("crates/meridian", &["lib", "platform", "transport"]),
     ],

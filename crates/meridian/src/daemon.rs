@@ -52,7 +52,7 @@ use std::time::Duration;
 use thread::Thread;
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{LocalSet, spawn_local, yield_now};
-use tokio::time::{interval, sleep};
+use tokio::time::{Instant, interval, sleep};
 
 type Shared = Rc<RefCell<Thread>>;
 
@@ -116,9 +116,21 @@ pub(crate) use daemon_log;
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
 /// new one. Its shims run on.
 pub fn run(home: Home) -> io::Result<()> {
-    match ShimLock::try_acquire(&home.run("daemon.lock"))? {
-        Some(lock) => hold(home, lock, false).map(drop),
-        None => Ok(()),
+    const LIMIT: Duration = Duration::from_secs(5);
+    let begun = Instant::now();
+    // The last one may still hold the lock while it leaves, and a client that looks holds it for an instant. This one
+    // isn't needed where another answers.
+    loop {
+        if let Some(lock) = ShimLock::try_acquire(&home.run("daemon.lock"))? {
+            return hold(home, lock, false).map(drop);
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        if runtime.block_on(home.connect()).is_ok() || begun.elapsed() > LIMIT {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 

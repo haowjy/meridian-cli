@@ -103,7 +103,7 @@ pub fn detach(
     args: &[OsString],
     env: &[(OsString, OsString)],
     log: Option<&Path>,
-) -> io::Result<()> {
+) -> io::Result<Detached> {
     let log = match log {
         Some(log) => open_shared(log, true)?.into(),
         None => null_stream()?,
@@ -112,9 +112,23 @@ pub fn detach(
     // spawn's shim, which is outside, starts one. A chat's lets a daemon out.
     let may_stay = std::env::var_os(ATTEMPT_VARIABLE).is_none();
     match start_apart(image, args, env, null_stream()?, log, may_stay) {
-        Err(error) if !may_stay && is_refused(&error) => Ok(()),
-        started => started.map(drop),
+        Err(error) if !may_stay && is_refused(&error) => Ok(Detached(None)),
+        started => started.map(|it| Detached(Some(it))),
     }
+}
+
+/// A daemon that this program started, or none if it isn't allowed to.
+pub struct Detached(Option<OwnedHandle>);
+
+impl Detached {
+    pub fn runs(&self) -> io::Result<bool> {
+        Ok(self.0.as_ref().is_some_and(|it| !has_ended(it)))
+    }
+}
+
+fn has_ended(process: &OwnedHandle) -> bool {
+    // SAFETY: the handle is open.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 }
 }
 
 fn is_refused(error: &io::Error) -> bool {
@@ -722,8 +736,7 @@ impl ShimProcess {
     }
 
     pub fn exited(&mut self) -> bool {
-        // SAFETY: the handle is open.
-        unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) == WAIT_OBJECT_0 }
+        has_ended(&self.0)
     }
 
     /// Kill it if it still runs, and wait until it is gone, its lock included.
