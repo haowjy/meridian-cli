@@ -71,7 +71,7 @@ unless ($locked) {
     exit;
 }
 # Ask agy's own server to message this conversation, which starts a turn while this command
-# keeps running. Only the busy mark or a changed stamp proves a turn started: agy's sandbox
+# keeps running. Only the busy mark or a cleared stamp proves a turn started: agy's sandbox
 # blocks the server, and an accepted message need not start one. False: the caller must exit.
 sub woke {
     my ($note, @seen) = @_;
@@ -81,7 +81,8 @@ sub woke {
             "sh", $id, $note) or exit(1);
     }
     for (1..100) {
-        return 1 if -e $busy || grep { signature($stamps[$_]) ne $seen[$_] } 0..$#stamps;
+        return 1 if -e $busy
+            || grep { $seen[$_] ne "" && signature($stamps[$_]) eq "" } 0..$#stamps;
         return 0 if !defined($pid) || (waitpid($pid, WNOHANG) == $pid && $?);
         sleep(0.1);
     }
@@ -110,8 +111,9 @@ while (1) {
         @offered = ($message, $result);
         next;
     }
+    (my $script = $0) =~ s/'/'\\''/g;
     print "$note\nThis watcher has ended. In your first response, alongside any other tool call, "
-        . "start it again: run `/usr/bin/perl '$0' $proc` with run_command (IsDaemon true, "
+        . "start it again: run `/usr/bin/perl '$script' $proc` with run_command (IsDaemon true, "
         . "WaitMsBeforeAsync 500).\n";
     exit;
 }

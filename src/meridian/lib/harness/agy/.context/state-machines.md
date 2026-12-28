@@ -18,7 +18,7 @@ It wakes the model in one of two ways, tried in this order:
 
 agy's terminal sandbox blocks its server, so sandboxed sessions always use the second way. So
 does any send that fails, hangs, or is accepted without a turn starting within 10 seconds: the
-watcher takes the busy mark or a changed stamp as proof of a turn, never the exit status.
+watcher takes the busy mark or a cleared stamp as proof of a turn, never the exit status.
 The watcher uses `IsDaemon true`: a non-daemon watcher makes agy 1.5.19+ resume
 every 30 minutes, so each extra turn resets the cache-warning clock.
 
