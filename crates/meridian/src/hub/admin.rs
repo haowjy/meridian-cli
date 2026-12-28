@@ -45,6 +45,10 @@ pub enum AdminResponse {
     },
 }
 
+/// The first file in a hub's directory. Whoever holds it is the hub.
+pub(super) const LOCK: &str = "hub.lock";
+pub(super) const KEY: &str = "hub.key";
+
 /// Where a hub keeps everything. Only its own user may look into it.
 #[derive(Debug, Clone)]
 pub struct DataDir {
@@ -54,7 +58,18 @@ pub struct DataDir {
 }
 
 impl DataDir {
+    /// One that a hub has been in, or a new one: what repairs it would change the rights of everything in it.
     pub fn create(path: &Path) -> io::Result<Self> {
+        let is_used = fs::read_dir(path).is_ok_and(|mut it| it.next().is_some());
+        let is_hubs = || [LOCK, KEY].iter().any(|it| path.join(it).exists());
+        if is_used && !is_hubs() {
+            let problem = format!(
+                "{} has other things in it. A hub needs a directory of its own: give --data-dir one that is empty or \
+                 isn't there yet",
+                path.display()
+            );
+            return Err(error(io::ErrorKind::InvalidInput, problem));
+        }
         platform::private_directory(path, path)?;
         Self::find(path)
     }

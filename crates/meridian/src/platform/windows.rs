@@ -199,30 +199,50 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
         text.strip_prefix(r"\\?\")
             .map_or(text.clone(), str::to_owned)
     };
-    let (why, repair) = if !found.metadata()?.is_dir() {
-        let repair = "Move it away: Meridian makes a directory there.".to_owned();
-        ("it is no directory", repair)
+    let kind = found.metadata()?.file_type();
+    let (why, repair) = if !kind.is_dir() {
+        crate::transport::no_directory(path, kind)
     } else {
         let Access {
             is_owner,
             is_shared,
         } = access_to(&found, SE_FILE_OBJECT)?;
         let (whole, own) = (plain(whole), own_sid()?);
-        // All below takes its access from the top. Quoted, as PowerShell takes a `(` for its own. Without `*` a SID
-        // would be a name.
+        // All below takes its access from the top, which is put right last: cut off before, others still have access
+        // and it is refused again. `/T` would go through links and change what they lead to, also with `/L`, so
+        // PowerShell looks for the directories. No `$`, which PowerShell would replace where this is pasted, and
+        // quoted, as it takes a `(` for its own. Without `*` a SID would be a name.
+        let owner = format!("/setowner '*{own}'");
+        let changes: &[&str] = if is_owner {
+            &["/reset"]
+        } else {
+            &[&owner, "/reset"]
+        };
+        let change_in = |directory: &str| {
+            let change = |it: &&str| format!("icacls ({directory} + '\\*') {it} /L /C /Q");
+            changes.iter().map(change).collect::<Vec<_>>().join("; ")
+        };
+        let quoted = format!("'{}'", whole.replace('\'', "''"));
         let repair = format!(
-            "icacls \"{whole}\" /reset /T /C /Q\n\
-             icacls \"{whole}\" /inheritance:r /grant:r \"*{own}:(OI)(CI)F\" /Q"
+            "icacls \"{whole}\" /reset /Q\n\
+             powershell -NoProfile -Command \"& {{ {}; Get-ChildItem -LiteralPath {quoted} -Recurse -Force -Attributes \
+             Directory+!ReparsePoint | ForEach-Object {{ {} }} }} | Out-Null\"\n\
+             icacls \"{whole}\" /inheritance:r /grant:r \"*{own}:(OI)(CI)F\" /Q",
+            change_in(&quoted),
+            change_in("(Get-Variable _ -ValueOnly).FullName"),
         );
         match (is_owner, is_shared) {
             (true, false) => return Ok(()),
             (true, true) => (
-                "other accounts have access to it, as after it was copied or restored. To repair it, run:",
+                "other accounts have access to it, as after it was copied or restored. To repair it, run:"
+                    .to_owned(),
                 repair,
             ),
             (false, _) => (
-                "it belongs to another account, as after it was copied or restored. To repair it, run:",
-                format!("icacls \"{whole}\" /setowner \"*{own}\" /T /C /Q\n{repair}"),
+                "it belongs to another account, as after it was copied or restored. To repair it, run this in a \
+                 terminal opened as administrator:"
+                    .to_owned(),
+                format!("icacls \"{whole}\" /setowner \"*{own}\" /Q\n{repair}"),
             ),
         }
     };

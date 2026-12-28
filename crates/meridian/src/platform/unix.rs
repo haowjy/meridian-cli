@@ -124,22 +124,26 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Create the directory if needed, and refuse one that another user could read or put things in. `whole` is the
 /// directory of Meridian's that it is in, or itself: what was copied together is repaired together.
 pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    match DirBuilder::new().recursive(true).mode(0o700).create(path) {
+        // Something else is there, or a link that leads nowhere.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        created => created?,
+    }
     let found = fs::symlink_metadata(path)?;
     // SAFETY: it only reads this process's user.
     let user = unsafe { libc::geteuid() };
     let whole = whole.to_string_lossy().replace('\'', r"'\''");
     let (why, repair) = if !found.is_dir() {
-        let repair = "Move it away: Meridian makes a directory there.".to_owned();
-        ("it is no directory", repair)
+        crate::transport::no_directory(path, found.file_type())
     } else if found.uid() != user {
         let repair = format!("sudo chown -R {user} '{whole}'");
-        ("it belongs to another user. To make it yours, run:", repair)
+        let why = "it belongs to another user. To make it yours, run:";
+        (why.to_owned(), repair)
     } else if found.mode() & 0o077 != 0 {
         let repair = format!("chmod -R go= '{whole}'");
         let why =
             "other users have access to it, as after it was copied or restored. To repair it, run:";
-        (why, repair)
+        (why.to_owned(), repair)
     } else {
         return Ok(());
     };

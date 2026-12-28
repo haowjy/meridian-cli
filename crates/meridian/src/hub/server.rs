@@ -1,7 +1,7 @@
 //! `meridian-next hub serve`: lets machines in and tells them of each other. All of it runs on one thread;
 //! signing, checking signatures and writing files go to a few others.
 
-use super::admin::{AdminRequest, AdminResponse, DataDir};
+use super::admin::{AdminRequest, AdminResponse, DataDir, LOCK};
 use super::frame::{
     HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Refusal, is_instance_id,
 };
@@ -102,7 +102,7 @@ pub fn run(options: Options, ready: impl FnOnce(&Ready)) -> io::Result<()> {
         return Err(error(io::ErrorKind::InvalidInput, problem));
     }
     let data = DataDir::create(&data_dir)?;
-    let Some(_lock) = ShimLock::try_acquire(&data.root.join("hub.lock"))? else {
+    let Some(_lock) = ShimLock::try_acquire(&data.root.join(LOCK))? else {
         let problem = format!("a hub already runs with {}", data.root.display());
         return Err(error(io::ErrorKind::AlreadyExists, problem));
     };
