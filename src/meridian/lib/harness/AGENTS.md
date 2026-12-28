@@ -212,7 +212,7 @@ same transcript reader as interactive sessions.
   heavy at module level. No blocking locks (registering a request file waits at most 0.5 s for the
   conversation's lock, the one the notice sweep decides closed-ness under), no output for
   no opinion, catch everything. It writes request files, `briefed` and `seen` markers and, at
-  `Stop`, the idle-wake marks below (`asked`, `backoff`, removing `busy`); it claims inbox
+  `Stop`, the idle-wake marks below (`backoff`, removing `busy`); it claims inbox
   entries at `PreInvocation` and confirms them at `Stop`. The per-call path never reads the
   whole transcript. Its guidance comes from the launch builders in `guidance.py` (local
   imports, about 0.4 s, so only the call that registers a conversation, the one `PreInvocation`
@@ -233,25 +233,28 @@ same transcript reader as interactive sessions.
   and a compaction empties the context of a process that injected them. `agy` has no
   compaction hook; `guard.sh` greps the transcript bytes after the `seen` offset for
   `CHECKPOINT`.
-- Idle wake (`watch.py`; the `Stop` hook and `guard.sh` are its other halves). `agy` wakes the
-  agent when the daemon command it started exits. A non-daemon watcher makes agy 1.5.19+
+- Idle wake (`watch.py`; the `Stop` hook and `guard.sh` are its other halves). The
+  watcher is a daemon command the model starts once. It wakes the session with agy's
+  `agentapi send-message` and keeps running, or exits when that starts no turn (agy's sandbox
+  blocks it), which agy also answers with a turn. A non-daemon watcher makes agy 1.5.19+
   resume every 30 minutes, resetting the cache-warning timer. The hook writes the Perl loop
   atomically to a content-hashed script (`watch/watcher-<hash>.pl`) when missing, prunes
-  older hashes, and asks the model to run `/usr/bin/perl <script> <process> <conversation>`:
+  older hashes, and asks the model to run `/usr/bin/perl <script> <process>` (the conversation comes from
+  `ANTIGRAVITY_CONVERSATION_ID`):
   the sandbox exposes system Perl and `watch/` but hides the installed Meridian and
   Mars's `.agy` hook files. The script derives `watch/` from `$0`, opens its lock in `watch/`
-  (which `Stop` creates) read-only and holds its `flock` until it exits. It exits when the session is idle and
+  (which `Stop` creates) read-only and holds its `flock` until it exits. It wakes the session when it is idle and
   an inbox or child-result stamp is new. See [the agy watcher state machine](agy/.context/state-machines.md)
   for how the MCP server and hook share result ownership and delivery with `spawn collect`.
-  Keepwarm pings and the state reminder arrive as inbox messages and ask for a restart.
+  Keepwarm pings and the state reminder arrive as inbox messages.
   The watcher exits silently when its parent is gone (`getppid()` changes). It checks no
   PID of `agy`'s, so it works inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
-  per turn (`asked`) to start one; it never asks for a subagent, a cancelled turn or an `agy`
+  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
   which exits instead of waiting for a wake. When it
-  doesn't ask, it removes `busy` and `asked`. After two asks in a row end with no watcher, it
+  doesn't ask, it removes `busy`. After two asks in a row end with no watcher, it
   skips 2 turn ends before asking again, then 4, 8, up to 32 (`backoff/<conversation>`); a
   `Stop` that sees a watcher running deletes that back-off file.
   agy 1.5.15 fires no `Stop` on Esc, so a cancelled turn leaves the `busy` file, and after any
@@ -266,7 +269,7 @@ same transcript reader as interactive sessions.
   sensor started mid-turn, can still be missed; a build that renumbers the enum could read a
   mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
   its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
-  start command names the process directory and conversation, and asks for no bypass,
+  start command names the process directory, and asks for no bypass,
   which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
   read-only, through `read_file(<watch_root()>)` in `permissions.allow` of agy's own
   `settings.json` (`user_settings.py`). **Every sandboxed command of every agy session can
@@ -344,7 +347,7 @@ same transcript reader as interactive sessions.
   the transcript tail to catch turns that finished while the MCP server was down.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
-  runs, no `busy` mark exists, and no turn end is unreported; the watcher never exits for a
+  runs, no `busy` mark exists, and no turn end is unreported; the watcher never wakes for a
   running turn or an Esc's leftover mark), reads the latest response's context tokens and, for
   reminders, verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,

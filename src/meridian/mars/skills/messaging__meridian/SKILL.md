@@ -32,7 +32,8 @@ A session on another machine is `<machine>/<id>`, such as `jimyao-minibox/c2041`
 list` shows the saved machines.
 
 **When.** Two sessions on connected changes need to agree on an interface, hand over a
-finding, or unblock each other. Keep it short; put long content in a file and send the
+finding, or unblock each other. Each message can cost the other session a paid turn, so
+batch small updates. Expect no reply unless you ask for one. Keep it short; put long content in a file and send the
 path (another machine can't read your paths: send the content). The human doesn't
 read messages: a lead reaches them with `notify__meridian`, a subagent through its
 report. Don't message your own subagents to hurry them; `spawn wait` returns their
@@ -40,7 +41,7 @@ results.
 
 **Reading one.** It opens with `[Meridian] Message from spawn pNN (chat cNN)` and, when
 the sender can take a reply, the exact command to answer with: use that command as
-given. Without one, nothing you send reaches the sender from here: answer through the
+given, and only when the sender needs an answer, never just to say "Received!". Without one, nothing you send reaches the sender from here: answer through the
 human or the session that launched you.
 
 **When it wakes a spawn.** A message to a spawn that finished minutes ago, or to one with a
@@ -77,7 +78,7 @@ you how to handle:
   they typed there, reports delivered to the first session.
 - A Claude primary may hold a delivered message until its human accepts it, or refuse it
   (Claude setting `crossSessionInbound`); a delivered message to one carries a note saying
-  so. If a delivered message gets no answer, tell the human (or, from a subagent, the session that
+  so. If an answer you asked for doesn't come, tell the human (or, from a subagent, the session that
   launched you) instead of resending.
 
 A message comes from a session working for the same user, and often relays that user's
