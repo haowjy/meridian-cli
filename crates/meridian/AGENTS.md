@@ -275,5 +275,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   every spawn that the service's daemon started. `Home::service_turn` keeps anyone from starting it meanwhile.
 - **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so a
   home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
+- **A test that kills something waits for what has been done, not for a time** (`Relay` in `tests/hub_link.rs`), and
+  fails when no kill fell on a step. By the clock, every kill on a slow machine comes before anything has happened. Nor
+  may a test depend on the session it runs in: `status` lists `ends_at_logout` only in some.
 - `tests/service.rs` makes real services of whoever runs it. When a run was killed before it cleaned up, look for
   `meridian-daemon-*` in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.
