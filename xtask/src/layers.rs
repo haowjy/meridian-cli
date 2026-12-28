@@ -54,6 +54,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/peers.rs",
         "crates/meridian/src/daemon/state.rs",
+        "crates/meridian/src/hub/circuit.rs",
         "crates/meridian/src/hub/frame.rs",
         "crates/meridian/src/hub/keys.rs",
         "crates/meridian/src/hub/presence.rs",

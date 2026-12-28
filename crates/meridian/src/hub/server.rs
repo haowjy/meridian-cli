@@ -1,14 +1,15 @@
-//! `meridian-next hub serve`: lets machines in and tells them of each other. All of it runs on one thread;
+//! `meridian-next hub serve`: lets machines in, tells them of each other and connects them. All of it runs on one thread;
 //! signing, checking signatures and writing files go to a few others.
 
 use super::admin::{AdminRequest, AdminResponse, DataDir};
+use super::circuit::Relay;
 use super::frame::{
-    HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Refusal, is_instance_id,
+    self, HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Refusal, is_instance_id,
 };
 use super::keys::{Hash, HubId, Identity, Nonce, Session, Signature, SigningKey, Token};
 use super::presence::{Conn, File, Machines, TokenRecord};
 use super::registry::{self, Registry};
-use super::socket::{self, Ended, Outbox, Socket};
+use super::socket::{self, Ended, Outbox, Received, Socket};
 use crate::ShimLock;
 use crate::platform::{self, Listener, ServerStream};
 use crate::transport::{Connection, error};
@@ -59,6 +60,7 @@ struct Hub {
     tls: RefCell<Option<TlsAcceptor>>,
     machines: RefCell<Machines>,
     members: RefCell<HashMap<Conn, Rc<Member>>>,
+    relay: RefCell<Relay>,
     /// The oldest first.
     strangers: RefCell<VecDeque<(Conn, AbortHandle)>>,
     last_conn: Cell<Conn>,
@@ -116,6 +118,7 @@ pub fn run(options: Options, ready: impl FnOnce(&Ready)) -> io::Result<()> {
         tls: RefCell::new(acceptor),
         machines: RefCell::new(machines),
         members: RefCell::default(),
+        relay: RefCell::default(),
         strangers: RefCell::default(),
         last_conn: Cell::new(0),
         unsaved: RefCell::default(),
@@ -163,6 +166,8 @@ impl Hub {
                 _ = tick.tick() => {
                     self.machines.borrow_mut().tick(Instant::now(), unix());
                     self.settle();
+                    self.relay.borrow_mut().tick(Instant::now());
+                    self.wake_relayed();
                 }
             }
         }
@@ -318,7 +323,15 @@ impl Hub {
         let silence = receiver.silence(LEASE);
         let listen = async {
             loop {
-                match receiver.receive().await {
+                let frame = match receiver.receive_any().await {
+                    Ok(Received::Frame(frame)) => Ok(frame),
+                    Ok(Received::Data(message)) => match self.relay_data(conn, &message) {
+                        Ok(()) => continue,
+                        Err(refusal) => return Ok(refusal),
+                    },
+                    Err(ended) => Err(ended),
+                };
+                match frame {
                     Ok(MachineFrame::Status(status)) if status.is_valid() => {
                         let mut machines = self.machines.borrow_mut();
                         machines.status(&member.machine_id, conn, status);
@@ -327,17 +340,23 @@ impl Hub {
                     }
                     Ok(MachineFrame::Leave) => self.let_go(conn, member).await,
                     Ok(MachineFrame::Unknown) => {}
-                    Ok(_) | Err(Ended::BadFrame) => return Ok(Refusal::BadFrame),
+                    Ok(frame) => {
+                        if let Err(refusal) = self.relay_frame(conn, member, frame) {
+                            return Ok(refusal);
+                        }
+                    }
+                    Err(Ended::BadFrame) => return Ok(Refusal::BadFrame),
                     Err(ended) => return Err(ended),
                 }
             }
         };
         let ended = tokio::select! {
             ended = listen => ended,
-            ended = sender.work(&member.outbox, || self.news_for(member)) => ended,
+            ended = sender.work(&member.outbox, || self.next_for(conn, member)) => ended,
             () = silence => Ok(Refusal::TooSlow),
         };
         self.members.borrow_mut().remove(&conn);
+        self.end_circuits(conn);
         let heard = socket.receiver.heard();
         let mut machines = self.machines.borrow_mut();
         machines.closed(&member.machine_id, conn, heard);
@@ -351,10 +370,67 @@ impl Hub {
             return;
         }
         self.settle();
+        self.end_circuits(conn);
         match self.save(&File::Machine(id.clone())).await {
             Ok(()) => member.outbox.say(&HubFrame::Left),
             Err(error) => eprintln!("can't save that {id} has left, and will try again: {error}"),
         }
+    }
+
+    /// What a machine says of its circuits, and nothing else.
+    fn relay_frame(&self, conn: Conn, member: &Member, frame: MachineFrame) -> Result<(), Refusal> {
+        let mut relay = self.relay.borrow_mut();
+        let now = Instant::now();
+        match frame {
+            MachineFrame::Circuits => {
+                if relay.join(conn, &member.machine_id) {
+                    member.outbox.say(&HubFrame::Circuits);
+                }
+            }
+            MachineFrame::CircuitOpen { circuit, to } => {
+                let is_known = self.machines.borrow().is_known(&to);
+                relay.open(now, conn, circuit, &to, is_known)?;
+            }
+            MachineFrame::CircuitWindow { circuit, bytes } => {
+                relay.window(now, conn, circuit, bytes)?;
+            }
+            MachineFrame::CircuitClose { circuit, reason } => relay.close(conn, circuit, reason)?,
+            _ => return Err(Refusal::BadFrame),
+        }
+        drop(relay);
+        self.wake_relayed();
+        Ok(())
+    }
+
+    fn relay_data(&self, conn: Conn, message: &[u8]) -> Result<(), Refusal> {
+        let (circuit, bytes) = frame::decode_data(message).ok_or(Refusal::BadFrame)?;
+        let mut relay = self.relay.borrow_mut();
+        relay.data(Instant::now(), conn, circuit, bytes)?;
+        drop(relay);
+        self.wake_relayed();
+        Ok(())
+    }
+
+    /// Now, though the connection itself may take a while to end.
+    fn end_circuits(&self, conn: Conn) {
+        self.relay.borrow_mut().leave(conn);
+        self.wake_relayed();
+    }
+
+    fn wake_relayed(&self) {
+        let woken = self.relay.borrow_mut().take_woken();
+        let members = self.members.borrow();
+        for member in woken.iter().filter_map(|conn| members.get(conn)) {
+            member.outbox.wake();
+        }
+    }
+
+    fn next_for(&self, conn: Conn, member: &Member) -> Option<socket::Data> {
+        let first = self.relay.borrow_mut().next_first(conn);
+        let first = first.map(|frame| socket::data(&frame));
+        first
+            .or_else(|| self.news_for(member))
+            .or_else(|| Some(self.relay.borrow_mut().next_turn(conn)?.into()))
     }
 
     fn news_for(&self, member: &Member) -> Option<socket::Data> {
@@ -373,6 +449,7 @@ impl Hub {
         let outcome = self.machines.borrow_mut().take_outcome();
         let members = self.members.borrow();
         for (conn, refusal) in outcome.closing {
+            self.end_circuits(conn);
             if let Some(member) = members.get(&conn) {
                 member.outbox.close(refusal);
             }

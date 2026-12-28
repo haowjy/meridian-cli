@@ -2,6 +2,7 @@
 //! says who is reachable, and nothing it says is authority.
 
 pub mod admin;
+pub mod circuit;
 pub mod dial;
 pub mod frame;
 pub mod keys;
@@ -10,3 +11,4 @@ mod registry;
 pub mod retry;
 pub mod server;
 pub mod socket;
+pub mod stream;

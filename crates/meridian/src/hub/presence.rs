@@ -158,6 +158,12 @@ impl Machines {
         self.machines.get(id).map(|machine| &machine.record)
     }
 
+    /// Whether there is such a machine, connected or not.
+    pub fn is_known(&self, id: &str) -> bool {
+        let machine = self.machines.get(id);
+        machine.is_some_and(|it| it.is_active() && it.pending.is_none())
+    }
+
     pub fn token(&self, hash: &Hash) -> Option<&TokenRecord> {
         self.tokens.get(hash)
     }

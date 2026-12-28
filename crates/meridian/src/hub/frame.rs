@@ -11,7 +11,33 @@
 //!   status          <->       peer, tombstone      as things change
 //!   leave           ->
 //!                   <-        left          and the connection is over
+//!   circuits        ->                      once, by a machine that takes circuits
+//!                   <-        circuits      from now on, either side may speak of them
 //! ```
+//!
+//! # Circuits
+//!
+//! A circuit is a stream of bytes in each direction between two machines. The machine that wants one says
+//! `circuit_open` with a number that it chooses, odd and higher than any it chose before on this connection. The hub
+//! tells the other machine with a number of its own choice, even and rising in the same way. So a circuit has
+//! another number on each of its two connections, and no number is used twice. What still comes for a circuit
+//! that is over is ignored; what comes for one that never was ends the connection. Nobody answers an opening: the
+//! opener may send at once.
+//!
+//! Its bytes come in WebSocket **binary** messages, and nothing else does: the number in four bytes, big-endian,
+//! then at least one byte and at most [`MAX_FRAME`] less those four. A sender should cut at [`DATA_CUT`], so that
+//! other circuits get their turn.
+//!
+//! In each direction a sender may be [`WINDOW`] bytes ahead of the reader. As the reader takes bytes, its
+//! machine says `circuit_window` with their number, at once: 60 seconds in which bytes wait and none are taken end the
+//! circuit. The hub passes that on, and may add several together first. Whoever sends more than it may, or grants
+//! more than it was sent, loses its connection.
+//!
+//! `circuit_close` ends a circuit in both directions, and says why ([`CircuitEnd`]). After `done` the bytes sent before
+//! it still arrive, and then the `circuit_close`; after any other reason they may not. A circuit can't be closed in
+//! one direction only: that is for what is spoken inside.
+//!
+//! # Growing
 //!
 //! Whether the other side lives is asked with WebSocket's own pings, by the machine.
 //!
@@ -33,6 +59,14 @@ pub const MAX_FRAME: usize = 64 << 10;
 /// Of what a machine says about itself, as JSON. With its identity it still fits in one frame.
 pub const MAX_STATUS: usize = 32 << 10;
 const MAX_FORMER_NAMES: usize = 16;
+
+/// How far the sender on a circuit may be ahead of the reader. This and the next are part of the protocol.
+pub const WINDOW: usize = 256 << 10;
+/// Of one machine at a time, whoever opened them.
+pub const MOST_CIRCUITS: usize = 128;
+/// What one turn of a circuit sends at most. Larger is a little faster on a fast link, and has a new circuit wait
+/// longer behind busy ones on a slow one.
+pub const DATA_CUT: usize = 8 << 10;
 
 /// How often a machine pings, whatever else is said: it keeps its place, and learns whether the hub is there. This
 /// and the next are part of the protocol.
@@ -69,6 +103,23 @@ pub enum MachineFrame {
     Status(Status),
     /// After `hello`, which has proved who asks: never let this key in again.
     Leave,
+    /// It takes circuits, and until now the hub said of it that it is offline to whoever opened one. A hub that doesn't
+    /// know circuits says nothing to this.
+    Circuits,
+    CircuitOpen {
+        circuit: u32,
+        /// The other machine's ID.
+        to: String,
+    },
+    CircuitWindow {
+        circuit: u32,
+        bytes: u32,
+    },
+    /// The reason is `done` or `refused`.
+    CircuitClose {
+        circuit: u32,
+        reason: CircuitEnd,
+    },
     #[serde(other, skip_serializing)]
     Unknown,
 }
@@ -92,9 +143,67 @@ pub enum HubFrame {
     PeersEnd,
     /// It is on disk that this machine has left.
     Left,
+    Circuits,
+    CircuitOpen {
+        circuit: u32,
+        /// Who opened it: the machine on whose connection the hub heard it.
+        from: String,
+    },
+    CircuitWindow {
+        circuit: u32,
+        bytes: u32,
+    },
+    CircuitClose {
+        circuit: u32,
+        reason: CircuitEnd,
+    },
     #[serde(other, skip_serializing)]
     Unknown,
 }
+
+/// Why a circuit is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircuitEnd {
+    /// One side has said all it wanted to, and wants to hear no more.
+    Done,
+    /// The other machine doesn't take it.
+    Refused,
+    /// The other machine isn't connected, or its build takes no circuits.
+    Offline,
+    /// The hub has no such machine besides the one that asks.
+    UnknownMachine,
+    /// One of the two machines has as many as it may.
+    TooMany,
+    /// A reader took nothing for too long while bytes waited for it.
+    SlowSubscriber,
+    /// The other machine's connection to the hub ended, or it was revoked or has left.
+    MachineGone,
+    /// This machine's own connection to the hub ended. Never in a frame.
+    #[serde(skip)]
+    HubGone,
+    /// From a newer build.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+impl std::fmt::Display for CircuitEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Done => "the other machine has closed the connection",
+            Self::Refused => "the other machine refuses the connection",
+            Self::Offline => "the other machine isn't connected to the hub",
+            Self::UnknownMachine => "the hub has no such machine",
+            Self::TooMany => "there are too many connections with this machine",
+            Self::SlowSubscriber => "what was sent wasn't read for too long",
+            Self::MachineGone => "the other machine has lost its connection to the hub",
+            Self::HubGone => "the connection to the hub is gone",
+            Self::Unknown => "the hub has ended the connection",
+        })
+    }
+}
+
+impl std::error::Error for CircuitEnd {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Names {
@@ -209,6 +318,13 @@ pub fn encode(frame: &impl Serialize) -> Option<String> {
 pub fn decode<T: DeserializeOwned>(text: &str) -> Option<T> {
     let fits = text.len() <= MAX_FRAME;
     fits.then(|| serde_json::from_str(text).ok()).flatten()
+}
+
+/// The circuit and its bytes, from a binary message.
+pub fn decode_data(message: &[u8]) -> Option<(u32, &[u8])> {
+    let (circuit, bytes) = message.split_first_chunk()?;
+    let fits = message.len() <= MAX_FRAME && !bytes.is_empty();
+    fits.then_some((u32::from_be_bytes(*circuit), bytes))
 }
 
 /// Why a hub ends a connection.

@@ -440,6 +440,11 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
     }
 }
 
+/// Of all that isn't acknowledged yet, so that what must go first waits for little.
+pub fn limit_unsent(tcp: &tokio::net::TcpStream) -> io::Result<()> {
+    socket2::SockRef::from(tcp).set_send_buffer_size(128 << 10)
+}
+
 /// Windows has no name for a boot, so this keeps one where only memory holds it.
 pub fn boot_id() -> Option<String> {
     let (key_name, value_name) = (wide(r"Software\meridian-next-boot"), wide("id"));
