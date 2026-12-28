@@ -103,7 +103,7 @@ class MarsAgentEntry(BaseModel):
     source_path: str | None = None
     description: str = ""
     mode: Literal["primary", "subagent"] = "subagent"
-    # The agents it may start, with the config layers' `[agents.<name>] subagents` applied.
+    # The agents it is offered, with the config layers' `[agents.<name>] subagents` applied.
     subagents: tuple[str, ...] = ()
     model_invocable: bool = True
     # Harnesses the last sync installed the agent into natively.

@@ -63,7 +63,7 @@ has no alias, so it has no description and no line in the key.
 one only when nobody will steer it.
 
 Without `--all`, a session that can spawn sees its agent's
-[`subagents`](#choose-which-agents-an-agent-may-start) list, or the
+[`subagents`](#let-an-agent-start-other-agents) list, or the
 [built-in `session-miner`](spawning.md#choose-the-agent-and-model) if it has no list. A plain shell
 also sees `session-miner`. The list is advice: a spawner can launch any installed agent with
 `meridian spawn -a NAME`. Use `--all` to inspect every installed agent, including
@@ -308,7 +308,7 @@ apply on top: a project can still drop what a package added. The rules for names
 packages extending one agent are under "Extend a dependency's agent" in Mars's
 `config/mars-toml.md`, in the docs folder `meridian mars -h` prints.
 
-## Choose which agents an agent may start
+## Let an agent start other agents
 
 An agent whose profile lists no `subagents` can't start other agents when it runs as a spawn. To
 let an installed one delegate, for example so a tester can hand a long check to a helper, give it
@@ -334,9 +334,10 @@ agents, as if its profile had the list. The same three files apply as for
   one you open yourself with `meridian -a NAME`, can still start agents, as one whose profile has
   no list can.
 
-The list chooses what the agent is offered. An agent that may start agents can start any installed
-one by name. A profile that sets `capabilities.spawn: false` still can't start any, whatever you
-list. A package can't change this list for another package's agent.
+The list decides what the agent is offered and whether it may start agents at all. It doesn't limit
+which: an agent that may start agents can start any installed one by name. A profile that sets
+`capabilities.spawn: false` still can't start any, whatever you list. A package can't change this
+list for another package's agent.
 
 Check the list, then what a spawn would get:
 
@@ -346,8 +347,12 @@ meridian spawn -a prober -p "hi" --dry-run       # the prompt tells it to run `s
 ```
 
 A name that isn't installed stays in `agents show` and is left out of what the agent is offered,
-with no warning. The change reaches new spawns and forks; `--continue` keeps the list the session
-started with.
+with no warning. The change reaches new spawns and forks. A session you `--continue` keeps the list
+it started with, in `meridian spawn subagents` too. An `agy` conversation keeps the list it had when
+Meridian first tracked it.
+
+If Mars can't find or read an `agy` conversation's agent, and Meridian recorded nothing for the
+conversation, it can't start agents until that is fixed and `agy` is restarted.
 
 ## Write an agent
 
@@ -400,7 +405,7 @@ The fields you will use most:
 - **`subagents`**: the agents this one may delegate to. A non-empty list makes the agent
   spawn-capable and tells it to run `meridian spawn subagents` before delegating. Write it on a
   lead: `subagents: [coder, reviewer]`. To change an installed agent's list, use
-  [your config](#choose-which-agents-an-agent-may-start).
+  [your config](#let-an-agent-start-other-agents).
 - **`skills`**: skills loaded into the system prompt. Use `load:` for what the agent needs on
   every turn and `available:` for skills it may load itself.
 - **`tools`**, **`sandbox`**, **`network`**, **`approval`**: limits, see

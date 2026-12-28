@@ -80,7 +80,6 @@ def _continue_surface(
     return SurfacePolicyInput(
         surface=LaunchCompositionSurface.PRIMARY,
         catalog=catalog,
-        mars_agents=None,
         layers=(
             RuntimeOverrides(
                 model=requested_model if selection_source == "explicit_override" else None

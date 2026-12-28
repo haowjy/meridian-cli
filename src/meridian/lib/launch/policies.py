@@ -38,7 +38,6 @@ from meridian.lib.core.tools import PLATFORM_ORIGIN, PROJECT_ORIGIN, ToolRule
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.adapter import SubprocessHarness
 from meridian.lib.harness.registry import HarnessRegistry
-from meridian.lib.ops.mars import MarsAgentInventory
 from meridian.plugin_api.types import SpawnKind
 
 from . import bundle_adapter
@@ -117,9 +116,6 @@ class SurfacePolicyInput:
 
     surface: LaunchCompositionSurface
     catalog: CatalogSession
-    # One `mars agents list` per launch, shared with `prepare_launch_surface`; None when
-    # Mars cannot answer.
-    mars_agents: MarsAgentInventory | None
     layers: tuple[RuntimeOverrides, ...]
     config_overrides: RuntimeOverrides
     config: MeridianConfig
@@ -206,11 +202,20 @@ class SpawnAccess:
 
 
 def resolve_spawn_access(
-    profile: AgentProfile | None, *, kind: SpawnKind, builtin_agents: bool = True
+    profile: AgentProfile | None,
+    *,
+    agent: str | None,
+    kind: SpawnKind,
+    builtin_agents: bool = True,
 ) -> SpawnAccess:
+    """``agent`` is the name the session runs as, which outlives a failed profile lookup."""
+
     mode = profile.mode if profile is not None else None
     if mode is None:
         mode = "primary" if kind == "primary" else "subagent"
+    if agent and profile is None:
+        # The agent's limits are unknown, and it may be one that must not spawn.
+        return SpawnAccess(mode=mode, offer=None)
     has_declared = profile is not None and bool(profile.subagents)
     capabilities = profile.meridian_capabilities if profile is not None else None
     may_spawn = capabilities.spawn if capabilities is not None else None
@@ -589,14 +594,7 @@ def _resolve_policy_from_bundle(surface: SurfacePolicyInput) -> ResolvedLaunchPo
                 )
     carried_skills = _carried_skills(agent)
     profile_warning = "\n".join(profile_warnings) or None
-    profile = (
-        parse_agent_profile(
-            Path(bundle_result.agent_source_path).expanduser(),
-            subagents=bundle_result.subagents,
-        )
-        if bundle_result.agent_source_path is not None
-        else None
-    )
+    profile = _bundle_profile(bundle_result)
 
     profile_overrides = RuntimeOverrides(
         resident_rearm_budget=None if profile is None else profile.resident_rearm_budget
@@ -836,10 +834,8 @@ def _resolve_policy_from_snapshot(
 
     replayed = replay_launch_policy_snapshot(
         snapshot=snapshot,
-        project_root=surface.catalog.project_root,
         harness_registry=surface.harness_registry,
         alias_catalog=surface.catalog.alias_map(no_refresh_models=surface.models_readonly),
-        mars_root=surface.mars_agents.root if surface.mars_agents is not None else None,
     )
     execution_policy = replayed.execution_policy.model_copy(
         update={
@@ -868,6 +864,14 @@ def _resolve_policy_from_snapshot(
         bundle_available_skills=replayed.available_skills,
         skill_delivery=snapshot.skill_delivery,
         append_instructions=snapshot.append_instructions or (),
+    )
+
+
+def _bundle_profile(bundle: bundle_adapter.BundleResult) -> AgentProfile | None:
+    if bundle.agent_source_path is None:
+        return None
+    return parse_agent_profile(
+        Path(bundle.agent_source_path).expanduser(), subagents=bundle.subagents
     )
 
 
@@ -933,7 +937,8 @@ def _with_current_bundle_rules(
     so none is missing for an exemption the agent has.
 
     The snapshot's ``append_instructions`` are replayed too, unless the model changed or an
-    older build recorded none: then they come from Mars asked with the agent.
+    older build recorded none: then they come from Mars asked with the agent. So does the
+    agent's profile when the session recorded none (an agy conversation an older build adopted).
     """
 
     effort = policy.execution_policy.effort
@@ -977,7 +982,7 @@ def _with_current_bundle_rules(
     if (
         agent is not None
         and not snapshot.agent_opt_out
-        and (sendable or resolve_append_instructions)
+        and (sendable or resolve_append_instructions or policy.profile is None)
     ):
         try:
             agent_bundle = ask(agent=agent)
@@ -1019,8 +1024,12 @@ def _with_current_bundle_rules(
         moved = "\n".join(bundle_adapter.warnings_to_print(bundle, effort_typed=False)).strip()
         if moved:
             warnings = (*warnings, CompositionWarning(code="model_warning", message=moved))
+    profile = policy.profile
+    if profile is None and agent_bundle is not None:
+        profile = _bundle_profile(agent_bundle)
     return replace(
         policy,
+        profile=profile,
         resolved_tool_rules=rules,
         platform_tool_rules=policy.platform_tool_rules or bundle.platform_tool_rules,
         execution_policy=execution_policy,

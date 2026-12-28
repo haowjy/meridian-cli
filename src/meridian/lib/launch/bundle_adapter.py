@@ -135,7 +135,7 @@ class BundleResult:
     skills_available: tuple[AvailableSkillEntry, ...]
     skills_missing: tuple[str, ...]
     subagents: tuple[str, ...]
-    """The agents this one may start: its profile's list with the config layers' applied."""
+    """The agents this one is offered: its profile's list with the config layers' applied."""
     append_instructions: tuple[AppendInstructionPiece, ...] = ()
 
 

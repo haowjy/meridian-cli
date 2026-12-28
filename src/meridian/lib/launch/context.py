@@ -913,7 +913,6 @@ def compile_prepared_policy_surface(
     project_root: Path,
     harness_registry: HarnessRegistry,
     catalog: CatalogSession,
-    mars_agents: MarsAgentInventory | None,
     dry_run: bool = False,
 ) -> PreparedPolicySurface:
 
@@ -952,7 +951,6 @@ def compile_prepared_policy_surface(
         SurfacePolicyInput(
             surface=runtime.composition_surface,
             catalog=catalog,
-            mars_agents=mars_agents,
             layers=(cli_overrides, env_overrides),
             inherited_overrides=request.inherited_overrides,
             config_overrides=config_overrides,
@@ -1258,6 +1256,7 @@ def prepare_launch_surface(
     )
     spawn_access = resolve_spawn_access(
         profile,
+        agent=policies.routing.agent,
         kind=kind,
         builtin_agents=load_config_for_launch(
             config_snapshot=runtime.config_snapshot, project_root=project_paths.project_root
@@ -1463,6 +1462,7 @@ def prepare_launch_surface(
                     execution_policy=execution_policy,
                     selection_report=policies.selection_report,
                     append_instructions=policies.append_instructions,
+                    profile=profile,
                     field_provenance={
                         **original.field_provenance,
                         **{

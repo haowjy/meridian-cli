@@ -169,7 +169,7 @@ impl LaunchBundleArgs {
 }
 
 /// Run `mars build launch-bundle` using `caller_env` (never the daemon's own environment)
-/// and parse the returned v4 bundle strictly with `mars_schema::launch_bundle::read`.
+/// and parse the returned bundle strictly with `mars_schema::launch_bundle::read`.
 pub fn run_launch_bundle(
     mars_program: &Path,
     project_root: &Path,
@@ -242,11 +242,12 @@ mod tests {
     use super::*;
     use mars_schema::launch_bundle::{LAUNCH_BUNDLE_VERSION, read};
 
-    fn valid_v4_bundle_json() -> String {
+    fn valid_bundle_json() -> String {
         serde_json::json!({
             "version": LAUNCH_BUNDLE_VERSION,
             "root": { "kind": "project", "path": "/tmp/project" },
             "agent": "coder",
+            "subagents": ["reviewer"],
             "append_instructions": [
                 {
                     "source": "settings",
@@ -365,9 +366,10 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_v4_bundle_and_composes_prompt_in_order() {
-        let bundle = read(&valid_v4_bundle_json()).expect("valid v4 bundle");
+    fn parses_valid_bundle_and_composes_prompt_in_order() {
+        let bundle = read(&valid_bundle_json()).expect("valid bundle");
         assert_eq!(bundle.version, LAUNCH_BUNDLE_VERSION);
+        assert_eq!(bundle.subagents, vec!["reviewer"]);
         assert_eq!(bundle.append_instructions.len(), 3);
         assert_eq!(bundle.tools.allowed, vec!["Read", "Edit"]);
         assert_eq!(bundle.skills.loaded.len(), 1);
@@ -394,9 +396,8 @@ mod tests {
 
     #[test]
     fn rejects_wrong_or_missing_bundle_version() {
-        for version in [3_u32, 99_u32] {
-            let mut value: serde_json::Value =
-                serde_json::from_str(&valid_v4_bundle_json()).unwrap();
+        for version in [LAUNCH_BUNDLE_VERSION - 1, 99] {
+            let mut value: serde_json::Value = serde_json::from_str(&valid_bundle_json()).unwrap();
             value["version"] = serde_json::json!(version);
             let err = read(&value.to_string()).unwrap_err();
             assert!(
@@ -409,7 +410,7 @@ mod tests {
             );
         }
 
-        let mut missing: serde_json::Value = serde_json::from_str(&valid_v4_bundle_json()).unwrap();
+        let mut missing: serde_json::Value = serde_json::from_str(&valid_bundle_json()).unwrap();
         missing.as_object_mut().unwrap().remove("version");
         assert!(matches!(
             read(&missing.to_string()).unwrap_err(),
@@ -417,8 +418,8 @@ mod tests {
         ));
 
         let mut non_numeric: serde_json::Value =
-            serde_json::from_str(&valid_v4_bundle_json()).unwrap();
-        non_numeric["version"] = serde_json::json!("4");
+            serde_json::from_str(&valid_bundle_json()).unwrap();
+        non_numeric["version"] = serde_json::json!(LAUNCH_BUNDLE_VERSION.to_string());
         assert!(matches!(
             read(&non_numeric.to_string()).unwrap_err(),
             LaunchBundleError::InvalidVersion { .. }

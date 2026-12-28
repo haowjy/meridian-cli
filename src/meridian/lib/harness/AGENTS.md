@@ -112,6 +112,9 @@ A root is not added when its pointer resolves to an existing plugin or `.agents/
 holds skills, agents or loose plugin files. A dangling pointer alone loads nothing. The hook copies the overlay into the request
 file and `holds.py` writes it, with the model, into the row's `LaunchPolicySnapshot` and
 model selection, which is what a continue replays; a row without them still continues with `-m`.
+`profile.py` finds the conversation's agent for both the hook's guidance and the server's spawn
+access: the profile the conversation recorded, else Mars's current one, which adoption records. A
+named agent with neither may not spawn.
 
 Fresh launches run the profile as an agy custom agent (`--agent`) by default.
 `agy/billing_fallback.py` owns explicit `custom_agent = false` delivery: the plugin's

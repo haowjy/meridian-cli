@@ -23,7 +23,7 @@ class AgentProfile(BaseModel):
     name: str
     description: str
     mode: AgentMode | None = None
-    # The agents this one is offered and may start, as Mars computed them: the file's list with
+    # The agents this one is offered, as Mars computed them: the file's list with
     # every config layer's `[agents.<name>]` applied. Never read it from the file.
     subagents: tuple[str, ...] = ()
     meridian_capabilities: MeridianCapabilities | None = None
