@@ -19,7 +19,7 @@ use meridian::transport::{FAILED, Home};
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
-use plain::plain;
+use plain::{aside, plain};
 use serde_json::json;
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -107,7 +107,7 @@ fn main() -> ExitCode {
     result.unwrap_or_else(|error| {
         match json {
             true => println!("{}", error_json(code_of(&error), &error.to_string())),
-            false => eprintln!("{FAILED}{}", plain(&error.to_string())),
+            false => aside(&format!("{FAILED}{}", plain(&error.to_string()))),
         }
         ExitCode::FAILURE
     })
@@ -118,10 +118,10 @@ fn misuse(problem: &str, json: bool, of: &str) -> ExitCode {
     match json {
         true => println!("{}", error_json("usage", problem)),
         // Not all of the usage, which would push this off the screen.
-        false => eprintln!(
+        false => aside(&format!(
             "{FAILED}{problem}\n`{} {of}-h` shows how it is used.",
             program()
-        ),
+        )),
     }
     ExitCode::from(2)
 }
