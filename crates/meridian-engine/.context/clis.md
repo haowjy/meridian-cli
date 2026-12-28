@@ -231,12 +231,36 @@ servers of the user or of a project that they trust, which run outside of the sa
 
 ### Protected files that aren't there
 
-On Linux the CLIs hold the place of a missing protected path with an empty file while a command runs. `git add -A` commits
-Codex's, a killed CLI leaves them, and git stops at an empty `.git/commondir`. So `start_cli` lays stand-ins of its own before
-(`MountPoints`): empty directories, which git doesn't see, an empty `config.worktree`, and a `commondir` that says `.`. It takes
-them away after the CLI, with what the CLI left. A cleanup does it for a program that died. **While one CLI still runs there they
-stay**: each start holds a shared lock on the directories. Meanwhile their owner sees them, and Claude warns of an `.mcp.json`
-that isn't a file.
+On Linux a missing path can only be protected by something that lies in its place, so the CLIs put an empty file there while a
+command runs, and remove it after. That removal also ends the protection of any other sandbox that uses the
+place. As tried with Codex 0.180.0 and Claude 2.1.358:
+
+- **Two CLIs of one vendor know of each other**, through a registry in `/tmp` (`codex-bwrap-synthetic-mount-targets-<uid>`,
+  `cc-daemon-<uid>/sandbox-mounts`). Whichever ends first, the other stays protected, also with another account or start directory.
+- **A Claude and a Codex don't.** Once the one that made the places ends its command, the other can write `.claude`, `.git`,
+  `.mcp.json` and all the rest, whichever of the two came first. `live_sandbox_holds_beside_another_vendors_cli` shows it.
+- **A CLI that is killed during a command leaves its places**, and its next run doesn't clear them. Git takes them for work, and
+  stops at an empty `.git/commondir`.
+
+So `start_cli` lays stand-ins of its own before the CLI runs (`MountPoints`), and a CLI that finds something there leaves it alone:
+empty directories, which git doesn't see, an empty `config.worktree`, and a `commondir` that says `.`. A CLI that starts there
+meanwhile reads its own project file, so that one is a file which sets nothing (`empty_project_file`): over a directory
+OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
+
+- **A stand-in is marked, by an extended attribute, before it gets its name.** Nothing without the mark is deleted but what a CLI
+  left, and that only if it was missing at the launch, as the attempt's record says, and is still empty.
+- **The mark lists the CLIs that need it**, by PID and birth, and the directory has such a list for what the CLIs leave. Whoever
+  ends a CLI, or cleans up after one, strikes it off with those that are dead, and removes what nobody needs. A directory's lock
+  covers only that change. So a program that is killed takes nothing from a CLI that lives.
+- **What has something in it by then is somebody's**: it loses the mark and stays.
+- **Git sees the project files**, so a block at the top of the `info/exclude` that all worktrees share names them. While it is
+  there, git doesn't show a new `.mcp.json` of the person's either, in any of them. A tracked file gets neither.
+- **What a killed Claude left itself stays, and git sees it, while another CLI runs in that directory**, since that one may use it.
+- **An agent can change the attributes of a directory that it may write in**, but not those of what its sandbox protects. So it can
+  shorten the life of what a CLI left, and not that of a stand-in.
+- **Nothing is written through a link**, since this runs outside of every sandbox and an agent may have put the link there. Where
+  `info/exclude` is one, the project files get no stand-ins, and `RunningCli::warning` says so.
+- **Where a file system has no such attributes, nothing is laid**, and `RunningCli::warning` says so.
 
 Claude leaves some empty directories in `.git` and `.claude/.cc-writes/` in any case. A new version may leave a name that `LEFT`
 in `claude/sandbox.rs` or `HELD` in `codex/sandbox.rs` doesn't have: `live_sandbox_leaves_nothing` finds it.

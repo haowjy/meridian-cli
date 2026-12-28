@@ -153,9 +153,9 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
   on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and a cleanup only while there is something left to kill.
-- **Stand-ins for protected files outlive the CLI's process, not its program's end alone** (`mount_points.rs`): whoever finds the
-  CLI gone takes them away, `end` or a cleanup, but only what is still as empty as it was laid and while no other start holds
-  its lock there.
+- **A stand-in for a protected file is there until the last CLI that needs it is gone** (`platform/mount_points.rs`). What is
+  Meridian's and who needs it is in extended attributes on the disk, never only in a program, a lock or the file's mode: a person's
+  own empty file looks the same, and a program can be killed. [Why there are any](.context/clis.md#protected-files-that-arent-there).
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - **On Linux a process whose first thread has exited reads as a zombie** while its other threads
   run. It is dead only when no other thread is left.
@@ -166,4 +166,5 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
 
 `tests/gate.rs` is the gate, run on all three systems by `rust.yml`. Its processes are
 modes of `tests/support/fake_cli.rs`, and each ends by itself within 30 seconds. The
-`MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only.
+`MERIDIAN_ENGINE_PAUSE_*` variables, which hold a launch still, work in debug builds only. So does
+`MERIDIAN_ENGINE_KILL_AT_STEP`, with which `tests/stand_ins.rs` kills a program after each change that it makes to the stand-ins.
