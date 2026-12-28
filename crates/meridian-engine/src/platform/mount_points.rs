@@ -2,8 +2,8 @@
 //!
 //! The ledger says what is laid, and which CLIs need it. It is outside of every repository, in a directory that no CLI with
 //! a policy may read, since whatever lies beside the agents' work they can change, lock or fake. It has each path before
-//! anything is laid there, and until that is gone. So a program that is killed leaves nothing that whoever opens the
-//! ledger next doesn't know of, and one of its CLIs that is dead counts for nothing.
+//! anything is laid there, and until that is gone. So a program that is killed leaves nothing that the attempt's cleanup,
+//! or the next launch in that directory, doesn't know of, and one of its CLIs that is dead counts for nothing.
 //!
 //! This runs outside of every sandbox, in directories that agents write in. So it follows no link on its way: each
 //! directory is opened as the policy spells it, and used by its descriptor.
@@ -97,36 +97,32 @@ impl Ledger {
         Ok(())
     }
 
-    /// Strike off `ended` and whichever CLI is dead, and take away what then nobody needs, in any repository.
-    fn settle(&mut self, ended: Option<&User>) -> io::Result<()> {
+    /// Strike off `ended` and whichever CLI is dead from these entries, and take away what then nobody needs. To save after.
+    /// No launch settles all: one directory may be on a disk that doesn't answer.
+    fn settle(&mut self, ended: Option<&User>, is_due: impl Fn(&Path, &Entry) -> bool) {
         let mut lives = BTreeMap::new();
         let mut is_needed_by = |user: &User| {
             // One that can't be looked at may live.
             let look = || is_running(user.pid, &user.birth).unwrap_or(true);
             Some(user) != ended && *lives.entry(user.clone()).or_insert_with(look)
         };
-        let mut is_changed = false;
-        for entry in self.entries.values_mut() {
-            let before = entry.needed_by.len();
-            entry.needed_by.retain(&mut is_needed_by);
-            is_changed |= entry.needed_by.len() != before;
-        }
+        let mut gone = Vec::new();
         // What is in a directory goes before it, and a file before the line that hides it from git.
-        let unneeded = self.entries.iter().rev();
-        let unneeded = unneeded.filter(|(_, entry)| entry.needed_by.is_empty());
-        let gone = unneeded.filter(|(path, entry)| take_away(path, &entry.text));
-        let gone: Vec<_> = gone.map(|(path, _)| path.clone()).collect();
-        is_changed |= !gone.is_empty();
+        for (path, entry) in self.entries.iter_mut().rev() {
+            if is_due(path, entry) {
+                entry.needed_by.retain(&mut is_needed_by);
+                if entry.needed_by.is_empty() && take_away(path, &entry.text) {
+                    gone.push(path.clone());
+                }
+            }
+        }
         let gone = gone.iter().filter_map(|path| self.entries.remove(path));
-        let hidden: Vec<_> = gone.filter_map(|entry| entry.hidden_by).collect();
-        for exclusion in hidden {
+        let hidden = gone.filter_map(|entry| entry.hidden_by);
+        let hidden: BTreeSet<_> = hidden.map(|it| it.git_directory).collect();
+        for git_directory in hidden {
             // One that can't be read has no block of ours.
-            let _ = self.hide(&exclusion.git_directory);
+            let _ = self.hide(&git_directory);
         }
-        if is_changed {
-            self.save()?;
-        }
-        Ok(())
     }
 
     /// Bring the block in a repository's `info/exclude` up to what the ledger says.
@@ -165,7 +161,10 @@ pub fn lay(planned: &MountPoints, record: &AttemptRecord) -> io::Result<Vec<Stri
     wanted.extend(litter.map(|path| (path, None, None)));
 
     let mut ledger = Ledger::open(&planned.ledger)?;
-    ledger.settle(None)?;
+    let directories: BTreeSet<_> = wanted.iter().filter_map(|it| it.0.parent()).collect();
+    ledger.settle(None, |path, _| {
+        path.parent().is_some_and(|it| directories.contains(it))
+    });
     wanted.retain(|(path, stand_in, hidden_by)| {
         let is_known = ledger.entries.contains_key(*path);
         let is_free = is_known
@@ -209,11 +208,14 @@ pub fn lay(planned: &MountPoints, record: &AttemptRecord) -> io::Result<Vec<Stri
     Ok(problems)
 }
 
-/// The recorded CLI has ended. What fails is left for whoever opens the ledger next.
+/// The recorded CLI has ended. What fails is left for the next launch there.
 pub fn sweep(record: &AttemptRecord) {
-    if let Some(directory) = &record.ledger {
-        let ledger = Ledger::open(directory);
-        let _ = ledger.and_then(|mut it| it.settle(Some(&User::of(record))));
+    let me = User::of(record);
+    if let Some(directory) = &record.ledger
+        && let Ok(mut ledger) = Ledger::open(directory)
+    {
+        ledger.settle(Some(&me), |_, entry| entry.needed_by.contains(&me));
+        let _ = ledger.save();
     }
 }
 
@@ -274,7 +276,8 @@ fn create(path: &Path, text: Option<&str>) -> io::Result<()> {
     Ok(())
 }
 
-/// If it is still as Meridian or a CLI made it, and not somebody's by now. Whether there is nothing left to do.
+/// If it is still as Meridian or a CLI made it, and not somebody's by now. Whether there is nothing left to do: where the
+/// path leads through a link by now, it is no longer the one that anything was laid at.
 fn take_away(path: &Path, text: &str) -> bool {
     let removed = Place::of(path).and_then(|place| {
         let found = fs::symlink_metadata(&place.path)?;
@@ -293,13 +296,20 @@ fn take_away(path: &Path, text: &str) -> bool {
     });
     at_step();
     use ErrorKind::{DirectoryNotEmpty, NotADirectory, NotFound};
-    let is_nothing =
-        |error: &io::Error| matches!(error.kind(), DirectoryNotEmpty | NotADirectory | NotFound);
+    let is_nothing = |error: &io::Error| {
+        matches!(error.kind(), DirectoryNotEmpty | NotADirectory | NotFound)
+            || error.raw_os_error() == Some(libc::ELOOP)
+    };
     removed.as_ref().err().is_none_or(is_nothing)
 }
 
 fn write_new(path: &Path, text: &[u8], permissions: Permissions) -> io::Result<()> {
-    let mut file = File::create_new(path)?;
+    // With its mode from the first moment on: one with another is somebody's.
+    let mut options = File::options();
+    let options = options.write(true).create_new(true);
+    let mut file = options.mode(permissions.mode()).open(path)?;
+    at_step();
+    // That was less whatever the umask takes.
     file.set_permissions(permissions)?;
     file.write_all(text)
 }

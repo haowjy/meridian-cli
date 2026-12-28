@@ -293,9 +293,12 @@ OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude
 - **A ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in the policy's `ledger`, a directory of
   the host's that `for_cli` closes to every CLI, for reading too. Whatever lay beside the agents' work they could change, lock or
   lead elsewhere. A launch whose ledger can't be written is refused.
-- **A path is in it before anything is laid there, and until that is gone.** Whoever opens it next, for any repository, strikes off
-  the CLIs that are dead and removes what nobody needs. So a program that is killed leaves only what the next one puts right, and
-  takes nothing from a CLI that lives.
+- **A path is in it before anything is laid there, and until that is gone.** The end of an attempt settles its own paths, and a
+  launch those in the directories that it needs: the CLIs that are dead are struck off, and what nobody needs is removed. So
+  a program that is killed leaves only what its cleanup or the next launch there puts right, and takes nothing from a CLI
+  that lives.
+- **One lock is for all launches**, so a disk that doesn't answer holds the others up while a launch or an end works on it.
+- **A path that leads through a link by then is forgotten**: what was laid is no longer there.
 - **What the CLIs leave themselves is in it too**, if it was missing at the launch, and goes the same way.
 - **What has something in it by then is somebody's**, and stays. So does whatever has a mode that neither Meridian nor a CLI gives.
 - **Git sees the project files**, so a block at the top of the `info/exclude` that all worktrees share names them. While it is

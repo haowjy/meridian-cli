@@ -441,6 +441,10 @@ fn nothing_is_touched_through_a_link() {
         end(running);
         assert_eq!(of_outside(&scene), before);
         assert!(!scene.at("repo/.codex").exists() && !scene.at("repo/.mcp.json").exists());
+        let ledger = fs::read_to_string(scene.at("ledger/stand-ins.json")).unwrap();
+        assert_eq!(ledger, "{}");
+        let exclude = fs::read_to_string(scene.at("repo/.git/info/exclude")).unwrap_or_default();
+        assert!(!exclude.contains("Meridian"), "{exclude}");
     }
 }
 
