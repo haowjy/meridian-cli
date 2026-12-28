@@ -28,6 +28,7 @@ const REFUSALS: [i64; 2] = [-32600, -32602];
 /// Our own requests' IDs. A message's request carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
 const CONFIG: &str = "engine:config";
+const PARENT: &str = "engine:parent";
 const THREAD: &str = "engine:thread";
 const INTERRUPT: &str = "engine:interrupt";
 
@@ -73,7 +74,7 @@ impl Harness for Codex {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_fork: true,
+            forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
             // A command that it left running may go on.
@@ -91,9 +92,6 @@ impl Harness for Codex {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        if matches!(request.mode, SessionMode::Fork(_)) && request.model.is_none() {
-            return Err(LaunchError::ForkWithoutModel { cli: self.name() });
-        }
         LaunchPlan::new(self, request, "codex", args(request), Some("CODEX_HOME"))
     }
 
@@ -104,6 +102,11 @@ impl Harness for Codex {
         };
         let session = Session::Own(Box::new(request.clone()));
         Box::new(CodexAdapter::new(session, Link::New, total))
+    }
+
+    /// Codex's key for the cache is the thread's ID, and a fork has a new one.
+    fn forks_cold(&self, _model: Option<&str>) -> bool {
+        true
     }
 }
 
@@ -214,6 +217,8 @@ struct CodexAdapter {
     /// The conversation's count so far, a fork's with its parent's. Unknown after a resume or a fork until
     /// Codex says it.
     total: Option<Usage>,
+    /// What a thread is to have of the user's, until it is opened.
+    mcp_servers: Map<String, Value>,
     permissions: BTreeMap<String, Permission>,
     phase: Phase,
     owed: Owed,
@@ -342,6 +347,7 @@ impl CodexAdapter {
             execution: None,
             told: Told::Unknown,
             total,
+            mcp_servers: Map::new(),
             permissions: BTreeMap::new(),
             phase: Phase::default(),
             owed: Owed::default(),
@@ -393,7 +399,7 @@ impl CodexAdapter {
                         let params = json!({ "cwd": request.cwd, "excludeOrigins": true });
                         self.call(CONFIG, "config/read", params, out);
                     }
-                    Session::Own(_) => self.open_thread(Map::new(), out),
+                    Session::Own(_) => self.find_thread(Map::new(), out),
                     Session::Shared(_) => self.subscribe(out),
                 }
             }
@@ -406,8 +412,9 @@ impl CodexAdapter {
                 }
                 let names = servers.as_object().into_iter().flat_map(Map::keys);
                 let off = names.map(|name| (name.clone(), json!({ "enabled": false })));
-                self.open_thread(off.collect(), out);
+                self.find_thread(off.collect(), out);
             }
+            PARENT => self.on_parent(result, error, out),
             THREAD => match self.session {
                 Session::Own(_) => self.on_thread(result, error, out),
                 Session::Shared(_) => self.on_subscribed(result, error, out),
@@ -423,7 +430,41 @@ impl CodexAdapter {
         }
     }
 
-    fn open_thread(&mut self, mcp_servers: Map<String, Value>, out: &mut AdapterStep) {
+    /// A fork would run on the configured model and effort, so its parent is asked for its own first.
+    fn find_thread(&mut self, mcp_servers: Map<String, Value>, out: &mut AdapterStep) {
+        self.mcp_servers = mcp_servers;
+        let Session::Own(request) = &self.session else {
+            return;
+        };
+        match &request.mode {
+            SessionMode::Fork(parent) => {
+                let params = json!({ "threadId": parent, "includeTurns": false });
+                self.call(PARENT, "thread/read", params, out);
+            }
+            _ => self.open_thread(out),
+        }
+    }
+
+    fn on_parent(&mut self, result: &Value, error: Option<&str>, out: &mut AdapterStep) {
+        let Session::Own(request) = &mut self.session else {
+            return;
+        };
+        if let Some(error) = error {
+            let failure = request.mode.failure();
+            return self.give_up(failure, error, out);
+        }
+        let of_parent = |name: &str| text(&result["thread"], name).map(str::to_owned);
+        request.model = of_parent("/model").or(request.model.take());
+        request.effort = of_parent("/reasoningEffort").or(request.effort.take());
+        if request.model.is_none() {
+            let problem = "thread/read without the model that the parent runs on";
+            return self.give_up("protocol_changed", problem, out);
+        }
+        self.open_thread(out);
+    }
+
+    fn open_thread(&mut self, out: &mut AdapterStep) {
+        let mcp_servers = std::mem::take(&mut self.mcp_servers);
         let Session::Own(request) = &self.session else {
             return;
         };

@@ -2,20 +2,22 @@
 
 use super::Daemon;
 use super::index::{SpawnListFilter, ThreadRow};
-use super::requests::invalid;
+use super::requests::{Asked, invalid};
 use super::settings::cache_ttl_ms;
 use crate::config::load::CompiledConfig;
 use crate::machine;
 use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The one project to list, or all of them.
 pub struct Scope {
-    id: Option<String>,
+    pub id: Option<String>,
+    /// It is the same on every machine.
+    pub shared: bool,
     name: Option<String>,
 }
 
@@ -36,12 +38,14 @@ impl Daemon {
     /// An ID names it, else a directory in it. Outside of any project all are listed.
     pub fn scope(
         &self,
+        asked: &Asked,
         project: Option<String>,
         directory: Option<PathBuf>,
         global: bool,
     ) -> io::Result<Scope> {
         let all = Scope {
             id: None,
+            shared: false,
             name: None,
         };
         if global {
@@ -53,18 +57,25 @@ impl Daemon {
         let Some(directory) = directory else {
             return Ok(all);
         };
-        let project = self.project_at(&directory)?;
+        let project = self.project_for(asked, &directory)?;
         Ok(match project.root {
             Some(root) => Scope {
                 id: Some(project.id),
+                shared: project.shared,
                 name: name_of(&root),
             },
             None => all,
         })
     }
 
-    pub fn list_live(&self, scope: Scope) -> io::Result<ThreadList> {
-        let rows = self.index.list_live(scope.id.as_deref())?;
+    /// Those on the machines that are wanted, by their IDs. This one has none.
+    pub fn list_live(
+        &self,
+        scope: &Scope,
+        is_wanted: impl Fn(Option<&str>) -> bool,
+    ) -> io::Result<ThreadList> {
+        let mut rows = self.index.list_live(scope.id.as_deref())?;
+        rows.retain(|it| is_wanted(it.machine.as_deref()));
         Ok(self.thread_list(scope, rows, None))
     }
 
@@ -107,14 +118,25 @@ impl Daemon {
             work: work.as_deref(),
             limit,
         })?;
-        Ok(self.thread_list(scope, rows, Some(count)))
+        Ok(self.thread_list(&scope, rows, Some(count)))
     }
 
-    fn thread_list(&self, scope: Scope, rows: Vec<ThreadRow>, count: Option<usize>) -> ThreadList {
+    fn said_seconds_ago(&self, handle: &str) -> Option<u64> {
+        let threads = self.threads.borrow();
+        let thread = threads.get(handle)?.borrow();
+        thread.said.as_ref().map(|it| it.at.elapsed().as_secs())
+    }
+
+    fn thread_list(&self, scope: &Scope, rows: Vec<ThreadRow>, count: Option<usize>) -> ThreadList {
         let now = now_ms();
         let configs = self.config.borrow();
         let mut known: HashMap<Option<String>, Option<&Arc<CompiledConfig>>> = HashMap::new();
         let count = count.unwrap_or(rows.len());
+        // Only its ID was given, by another machine.
+        let name = scope.name.clone().or_else(|| {
+            let root = rows.first()?.project_root.as_deref()?;
+            name_of(Path::new(root))
+        });
         let truncated = count > rows.len();
         let threads = rows.into_iter().map(|row| {
             // As last read: a list looks at no project's files.
@@ -126,13 +148,39 @@ impl Daemon {
             let ttl_ms = cache_ttl_ms(config, row.harness.as_deref().unwrap_or_default());
             summarize(row, ttl_ms, now)
         });
+        let mut threads: Vec<_> = threads.collect();
+        let mut names = HashMap::new();
+        let mut silences = BTreeMap::new();
+        for thread in &mut threads {
+            if let Some(id) = thread
+                .machine
+                .clone()
+                .filter(|_| thread.duration_secs.is_none())
+            {
+                thread.cache_age_seconds = self.said_seconds_ago(&thread.handle);
+                let silence = silences.entry(id);
+                let silence = silence.or_insert_with_key(|id| self.silence(id));
+                thread.unreachable = silence.is_some();
+            }
+            // The other ID is named for whoever asked (`name_threads`).
+            if let Some(id) = &mut thread.machine {
+                let name = names.entry(id.clone());
+                let name = name.or_insert_with(|| self.machine_name(id));
+                id.clone_from(name);
+            }
+        }
+        let mut problems: Vec<_> = silences.into_values().flatten().collect();
+        // That the hub can't be reached is one problem, however many machines are behind it.
+        problems.dedup();
         ThreadList {
-            threads: threads.collect(),
+            threads,
             machine: machine::name(&self.home),
-            project_id: scope.id,
-            project_name: scope.name,
+            project_name: name.filter(|_| scope.id.is_some()),
+            project_id: scope.id.clone(),
             total_count: truncated.then_some(count),
             truncated,
+            problems,
+            ..ThreadList::default()
         }
     }
 }
@@ -141,8 +189,10 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
     let seconds = |ms: u64| ms as f64 / 1000.0;
     let is_chat = row.kind == "chat";
     let took = |end: Option<u64>| Some(end?.saturating_sub(row.started_at?));
+    // Since when one elsewhere has nothing to do, its machine doesn't say.
     let is_at_rest = !row.waiting_permission
-        && (row.status == "waiting" || !row.open && !is_chat && row.ended_at.is_some());
+        && (row.machine.is_none() || !row.alive)
+        && (row.status == "waiting" || !row.alive && !is_chat && row.ended_at.is_some());
     let resting = is_at_rest.then(|| row.ended_at.unwrap_or(row.updated_at));
     let idle = row.idle_since_ms.or(resting).map(|since| {
         let until = row
@@ -183,7 +233,12 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         updated_at: utc(row.updated_at),
         handle: row.handle,
         status: row.status,
-        machine: None,
+        // Its ID, for whoever knows the names.
+        machine: row.machine,
+        started_for: row.started_for,
+        start: row.start,
+        unreachable: false,
         cache_age_seconds: None,
+        machine_presence: None,
     }
 }

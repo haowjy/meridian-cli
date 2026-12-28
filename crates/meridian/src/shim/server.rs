@@ -1,5 +1,24 @@
 //! The server behind a person's TUI, and what goes between the two. Everything passes unchanged; what it
 //! tells of the TUI's conversations is in the log before the TUI hears of it.
+//!
+//! **The process ends once both are gone**, the TUI and the server: the daemon closes the server after the TUI, never
+//! before. The server runs what the agent calls, so it gets the person's environment, and the TUI's own record is
+//! `<n>.tui.pid`.
+//!
+//! **A server's shim never leaves by itself** (no `ALONE_LIMIT`): the person's TUI would lose its conversation to a
+//! daemon that is away. A TUI that disconnects means nothing either, as it may come back.
+//!
+//! **The proxy writes down a conversation before the TUI hears of it**, and changes no message. The daemon reads that
+//! log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a call can't be
+//! earlier than its conversation. It passes on none of the TUI's headers: one of them turns on compression, and then
+//! the proxy could read nothing.
+//!
+//! **Every user of the machine can reach the proxy and the server behind it**, so both take only who has the
+//! process's proxy secret. Codex gets its hash as an argument, and the TUI the name of the variable that holds it.
+//!
+//! **The proxy secret is not the token, and only the TUI's own environment has it.** The token says who calls, and
+//! what the agent runs has to have it; Codex also writes the server's environment into its shell snapshots. With the
+//! secret, those could drive the person's TUI.
 
 use super::{Complaint, Event, Log, connect, environment, read_complaints};
 use crate::transport::{error, hash};
@@ -169,7 +188,7 @@ impl Server {
         let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
         let plan = plan_tui_server(harness, &hash(&secret), meridian, &variables);
         let plan = plan.ok_or_else(|| io::Error::other("this harness's TUI has no server"))?;
-        let env = environment(&mut self.launch, |name| {
+        let env = environment(std::mem::take(&mut self.launch.env), |name| {
             plan.env_remove.iter().any(|it| *name == **it)
         });
         let program = self.launch.program.clone();
@@ -376,6 +395,7 @@ mod tests {
             model: None,
             cwd: directory.path().to_owned(),
             resume: None,
+            fork: None,
             system_prompt_file: None,
             env: Vec::new(),
             shim_key: String::new(),

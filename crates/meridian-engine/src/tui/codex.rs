@@ -83,6 +83,35 @@ fn restricts(passed: &[String]) -> bool {
     false
 }
 
+/// What of a TUI's arguments the app-server of a headless run takes too, or can be told as a setting. The rest are for
+/// the screen, or for the TUI's first thread.
+pub(super) fn headless_args(passed: &[String]) -> Vec<String> {
+    let setting = |it: &str| ["-c".to_owned(), it.to_owned()];
+    let mut kept = Vec::new();
+    let mut args = passed.iter().take_while(|arg| *arg != "--");
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-c" | "--config" | "--enable" | "--disable" => {
+                kept.push(arg.clone());
+                kept.extend(args.next().cloned());
+            }
+            "--search" => kept.extend(setting(r#"web_search="live""#)),
+            "--dangerously-bypass-approvals-and-sandbox" => {
+                kept.extend(setting(r#"approval_policy="never""#));
+                kept.extend(setting(r#"sandbox_mode="danger-full-access""#));
+            }
+            _ if ["-c", "--config=", "--enable=", "--disable="]
+                .iter()
+                .any(|it| arg.starts_with(it)) =>
+            {
+                kept.push(arg.clone());
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
 /// The person's own arguments go after these.
 pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let is_remote = |arg: &String| arg.starts_with("--remote");

@@ -26,20 +26,28 @@ const SETTLED: Duration = Duration::from_millis(200);
 /// The nearest directory above with a `meridian.toml` or a `.git`. For a linked git worktree it is the
 /// main checkout, so the worktree's own `meridian.toml` never counts.
 pub fn resolve_project_root(cwd: &Path) -> Option<PathBuf> {
+    place_in_project(cwd).map(|(root, _)| root)
+}
+
+/// That root, and where the directory is below it. One in a linked worktree is where it would be in the main checkout.
+pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = fs::canonicalize(cwd).ok()?;
     let checkout = cwd.ancestors().find(|at| at.join(".git").exists());
     let configured = cwd.ancestors().find(|at| at.join(PROJECT_FILE).is_file());
     // The longer of two ancestors is the nearer one.
     let nearest = checkout.max(configured)?;
     let Some((worktree, main)) = checkout.and_then(|at| Some((at, main_checkout(at)?))) else {
-        return Some(nearest.to_owned());
+        return Some((
+            nearest.to_owned(),
+            cwd.strip_prefix(nearest).ok()?.to_owned(),
+        ));
     };
     // A project in a subdirectory is that subdirectory of the main checkout, if it is one there.
     let below = nearest.strip_prefix(worktree).ok()?;
     if below.as_os_str().is_empty() || !main.join(below).join(PROJECT_FILE).is_file() {
-        return Some(main);
+        return Some((main, cwd.strip_prefix(worktree).ok()?.to_owned()));
     }
-    Some(main.join(below))
+    Some((main.join(below), cwd.strip_prefix(nearest).ok()?.to_owned()))
 }
 
 /// Whose linked worktree this is. `None` for any other checkout, a submodule, and the worktree of a
@@ -49,6 +57,17 @@ fn main_checkout(checkout: &Path) -> Option<PathBuf> {
     let git_dir = checkout.join(link.strip_prefix("gitdir:")?.trim());
     let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
     let common = fs::canonicalize(git_dir.join(common.trim())).ok()?;
+    // The repository has to know it, too: anybody can write a `.git` file that names one. A worktree that was moved is
+    // known by where it was for a while.
+    let known = fs::canonicalize(&git_dir).ok()?;
+    let is_its_own = known.parent()? == common.join("worktrees");
+    let of = fs::read_to_string(known.join("gitdir")).unwrap_or_default();
+    let of = fs::canonicalize(known.join(of.trim()));
+    let is_anothers =
+        of.is_ok_and(|it| it.is_file() && Some(it) != fs::canonicalize(checkout.join(".git")).ok());
+    if !is_its_own || is_anothers {
+        return None;
+    }
     let settings = fs::read_to_string(common.join("config")).unwrap_or_default();
     let is_bare = settings.lines().any(|line| {
         let setting = line.split_once('=');

@@ -8,6 +8,7 @@ mod hook;
 mod hub_commands;
 mod listing;
 mod mcp;
+mod plain;
 
 use client::{Client, Preferences, code_of};
 use command::{
@@ -18,6 +19,7 @@ use meridian::transport::{FAILED, Home};
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
+use plain::plain;
 use serde_json::json;
 use std::io;
 use std::process::ExitCode;
@@ -34,7 +36,7 @@ usage:
       --continue <handle>          go on with an ended chat, in its directory
   meridian-next attach <handle>
       Watch a spawn. Each line typed is a message; /interrupt ends its reply, /allow <id> and /deny <id>
-      answer a permission request.
+      answer a permission request. One on another machine is <machine>/<handle>.
   meridian-next daemon stop [--json]
       Stop the daemon. Running spawns go on, and one of them soon starts it again, as the next command does.
       One that runs as a service also starts at your next login, but never just because it was stopped.
@@ -107,7 +109,7 @@ fn main() -> ExitCode {
     result.unwrap_or_else(|error| {
         match json {
             true => println!("{}", error_json(code_of(&error), &error.to_string())),
-            false => eprintln!("{FAILED}{error}"),
+            false => eprintln!("{FAILED}{}", plain(&error.to_string())),
         }
         ExitCode::FAILURE
     })
@@ -132,8 +134,13 @@ fn in_runtime(command: impl Future<Output = io::Result<ExitCode>>) -> io::Result
 
 enum Program {
     Chat(ChatStartRequest),
-    Attach(String),
-    StopDaemon { json: bool },
+    Attach {
+        handle: String,
+        machine: Option<String>,
+    },
+    StopDaemon {
+        json: bool,
+    },
     Command(Command),
 }
 
@@ -144,8 +151,10 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
         [option, ..] if option.starts_with("--") => Ok(Program::Chat(parse_chat(Args::new(args))?)),
         ["chat", ..] => Ok(Program::Chat(parse_chat(Args::new(args.split_off(1)))?)),
         ["attach", ..] => {
-            let [handle] = Args::new(args.split_off(1)).positional("one handle")?;
-            Ok(Program::Attach(handle))
+            let mut args = Args::new(args.split_off(1));
+            let machine = args.value("--machine")?;
+            let [handle] = args.positional("one handle")?;
+            Ok(Program::Attach { handle, machine })
         }
         ["daemon", "stop"] => {
             let mut args = Args::new(args.split_off(2));
@@ -159,13 +168,16 @@ fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Program, St
 
 impl Program {
     async fn run(self) -> io::Result<ExitCode> {
-        let client = Client::from_environment()?;
+        let mut client = Client::from_environment()?;
         match self {
             Self::Chat(request) => chat::chat(&client, request, environment()).await,
-            Self::Attach(handle) => attach::attach(&client, handle, environment()).await,
+            Self::Attach { handle, machine } => {
+                client.machine = machine;
+                attach::attach(client, handle, environment()).await
+            }
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {
-                let reply = command.perform(&client).await?;
+                let reply = command.perform(client).await?;
                 if !reply.text.is_empty() {
                     println!("{}", reply.text);
                 }
@@ -176,6 +188,11 @@ impl Program {
 }
 
 fn parse_chat(mut args: Args) -> Result<ChatStartRequest, String> {
+    if args.value("--machine")?.is_some() {
+        return Err(
+            "a chat runs in this terminal; start it on the other machine itself".to_owned(),
+        );
+    }
     let passed = args.values("--arg")?;
     let resume = args.value("--continue")?;
     let harness = parse_harness(&mut args)?;

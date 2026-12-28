@@ -1,9 +1,13 @@
 //! What a thread's journal adds up to, and what follows from it. No I/O: entries in, answers out, so
 //! a restarted daemon that reads the same journal and log decides the same.
+//!
+//! **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
+//! CLI died, and the lines just before it look like an ordinary failure.
 
-use crate::limits::Limits;
+use crate::limits::{Limits, Who};
 use crate::wire::{
-    CommandKind, LeftoverProcess, Permission, ShimCommand, Status, TerminalInfo, Undelivered,
+    CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status, TerminalInfo,
+    Undelivered,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{HarnessKind, capabilities};
@@ -69,6 +73,9 @@ pub struct Recipe {
     #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
     pub system_prompt_hash: Option<String>,
     pub resume: Option<String>,
+    /// Without one to resume: the native session that the thread begins as a copy of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
     #[serde(default)]
     pub mode: LaunchMode,
     /// Of a chat.
@@ -93,6 +100,14 @@ impl Recipe {
         self.harness_model.as_deref().or(self.model.as_deref())
     }
 
+    /// The model as last heard of. What its harness calls another one, nobody has said.
+    pub fn follow_model(&mut self, model: Option<String>) {
+        if self.model != model {
+            self.model = model;
+            self.harness_model = None;
+        }
+    }
+
     /// Everything else is left to the harness.
     pub fn new(harness: HarnessKind, mode: LaunchMode, cwd: PathBuf, limits: Limits) -> Self {
         Self {
@@ -106,6 +121,7 @@ impl Recipe {
             limits,
             system_prompt_hash: None,
             resume: None,
+            fork: None,
             mode,
             terminal: None,
             policy_hash: None,
@@ -115,6 +131,60 @@ impl Recipe {
             effort: None,
         }
     }
+}
+
+/// Where a process runs, and so who follows it.
+#[derive(Debug, Clone)]
+pub enum Runs {
+    /// Its CLI was started here, by this recipe.
+    Here(Box<Recipe>),
+    /// Another machine runs it, and this one has asked for it.
+    There(Box<Remote>),
+}
+
+/// How it stands with a process of another machine's.
+#[derive(Debug, Clone)]
+pub struct Remote {
+    pub asked: There,
+    /// What it is called there, once that machine has taken it.
+    pub handle: Option<String>,
+    /// What that machine said on taking it.
+    pub warnings: Vec<String>,
+    pub harness: Option<HarnessKind>,
+    /// Whoever waited was told that the machine can't be reached.
+    pub is_told: bool,
+    /// The file in `answers/` with what that machine said of it at its end.
+    pub report: Option<String>,
+    /// It was given up while it may have run, so that machine is still to be told to cancel it.
+    pub owes_cancel: bool,
+}
+
+impl Remote {
+    fn new(asked: There) -> Self {
+        Self {
+            harness: asked.start.spawn.harness,
+            asked,
+            handle: None,
+            warnings: Vec::new(),
+            is_told: false,
+            report: None,
+            owes_cancel: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct There {
+    /// The machine's ID, as its name can change.
+    pub machine: String,
+    /// Random, so that with this machine's ID it means this start and no other for good.
+    pub key: String,
+    /// Whom it is for. That machine is told so each time.
+    pub who: Who,
+    /// What it was given, as this machine has it.
+    pub limits: Limits,
+    /// All that machine is asked for, except for the prompt, which is the first message.
+    pub start: RemoteStart,
 }
 
 /// The first line of every journal.
@@ -225,6 +295,13 @@ pub enum Fact {
         attempt_id: String,
         recipe: Box<Recipe>,
     },
+    /// The same, of one that another machine is to run.
+    #[serde(rename = "process.asked")]
+    ProcessAsked {
+        proc_num: u32,
+        attempt_id: String,
+        there: Box<There>,
+    },
     /// From here on a CLI may be running.
     #[serde(rename = "cli.authorized")]
     CliAuthorized { build: String },
@@ -268,8 +345,36 @@ pub enum Fact {
         /// Spawns it had started that still ran.
         running: Vec<String>,
     },
+    /// The machine that asked for this assignment has its report.
+    #[serde(rename = "report.taken")]
+    ReportTaken { assignment: String },
+    /// It asked for the assignment again, so it may have lost the report.
+    #[serde(rename = "report.owed")]
+    ReportOwed { assignment: String },
     #[serde(rename = "process.ended")]
     ProcessEnded(ProcessEnd),
+    /// The other machine has it on disk, by this name.
+    #[serde(rename = "there.accepted")]
+    AcceptedThere {
+        handle: String,
+        #[serde(default)]
+        warnings: Vec<String>,
+    },
+    /// That machine couldn't be reached for so long that whoever waits is told, once.
+    #[serde(rename = "there.told")]
+    ToldThere,
+    /// How it went there, which is in this file.
+    #[serde(rename = "there.reported")]
+    ReportedThere {
+        file: String,
+        harness: Option<HarnessKind>,
+        model: Option<String>,
+    },
+    /// The process ends here, and may go on where it runs until that machine has taken the cancel.
+    #[serde(rename = "there.given_up")]
+    GivenUpThere,
+    #[serde(rename = "there.cancel_taken")]
+    CancelTakenThere,
     /// Covers these processes, this thread's and those below it.
     #[serde(rename = "cancel.requested")]
     CancelRequested { covers: Vec<(String, u32)> },
@@ -308,6 +413,9 @@ pub enum Outcome {
 pub struct ProcessEnd {
     /// Why it never got as far as starting its CLI.
     pub error: Option<String>,
+    /// The same for a program, when another machine never took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     pub cancelled: bool,
     pub leftovers: Vec<LeftoverProcess>,
     pub leftovers_may_be_incomplete: bool,
@@ -324,10 +432,26 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     pub may_join: bool,
+    /// The start on another machine that it came with, which gets the assignment's report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_to: Option<ReportTo>,
+    /// When it was journaled.
+    #[serde(skip)]
+    pub taken_ms: u64,
     #[serde(skip)]
     pub state: MessageState,
     #[serde(skip)]
     interrupt_asked: bool,
+}
+
+/// A start as the machine that asked for it knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportTo {
+    /// Its ID.
+    pub machine: String,
+    pub key: String,
+    /// What the spawn is called there.
+    pub handle: String,
 }
 
 impl Message {
@@ -346,6 +470,8 @@ impl Message {
             text,
             notice,
             may_join,
+            report_to: None,
+            taken_ms: 0,
             state: MessageState::Waiting,
             interrupt_asked: false,
         }
@@ -398,6 +524,22 @@ pub struct Assignment {
     pub declined: Vec<String>,
     pub outcome: Option<(Outcome, Option<String>)>,
     pub running: Vec<String>,
+    /// The process that it was opened in.
+    pub proc_num: u32,
+    /// The machine that asked for it has its report.
+    pub is_taken: bool,
+}
+
+impl Assignment {
+    /// The start on another machine that it answers.
+    pub fn report_to(&self) -> Option<&ReportTo> {
+        self.messages.first()?.report_to.as_ref()
+    }
+
+    /// To whom its report is still to go, once there is one.
+    pub fn untaken(&self) -> Option<&ReportTo> {
+        self.report_to().filter(|_| !self.is_taken)
+    }
 }
 
 #[derive(Debug)]
@@ -406,6 +548,8 @@ pub struct Execution {
     /// moves the journal's position past text that isn't saved yet.
     pub started: Position,
     pub said: ExecutionText,
+    /// The tool calls that run, by the harness's IDs.
+    pub tools: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -465,7 +609,8 @@ pub struct ProcessState {
     /// 0 stands for the TUI of another chat, in which this conversation began.
     pub proc_num: u32,
     pub attempt_id: String,
-    pub recipe: Option<Recipe>,
+    /// Absent before the first.
+    pub runs: Option<Runs>,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -508,25 +653,56 @@ pub fn first_message_id(attempt_id: &str) -> String {
 }
 
 impl ProcessState {
-    pub fn new(proc_num: u32, attempt_id: String, recipe: Recipe) -> Self {
+    pub fn new(proc_num: u32, attempt_id: String, runs: Runs) -> Self {
         Self {
             proc_num,
             attempt_id,
-            recipe: Some(recipe),
+            runs: Some(runs),
             last_seq: START,
             ..Self::default()
         }
     }
 
+    /// Of one that runs here.
+    pub fn recipe(&self) -> Option<&Recipe> {
+        match &self.runs {
+            Some(Runs::Here(recipe)) => Some(recipe),
+            _ => None,
+        }
+    }
+
+    /// Of one that another machine runs.
+    pub fn remote(&self) -> Option<&Remote> {
+        match &self.runs {
+            Some(Runs::There(remote)) => Some(remote),
+            _ => None,
+        }
+    }
+
+    fn on_remote(&mut self, change: impl FnOnce(&mut Remote)) {
+        if let Some(Runs::There(remote)) = &mut self.runs {
+            change(remote);
+        }
+    }
+
+    pub fn limits(&self) -> Option<&Limits> {
+        self.runs.as_ref().map(|runs| match runs {
+            Runs::Here(recipe) => &recipe.limits,
+            Runs::There(remote) => &remote.asked.limits,
+        })
+    }
+
     pub fn is_tui(&self) -> bool {
-        let recipe = self.recipe.as_ref();
-        recipe.is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
+        self.recipe()
+            .is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
     }
 
     /// Whether the TUI is a client of a server that a shim runs, so that there is a log.
     pub fn has_server(&self) -> bool {
-        let recipe = self.recipe.as_ref();
-        self.is_tui() && recipe.is_some_and(|it| capabilities(it.harness).tui_has_server)
+        self.is_tui()
+            && self
+                .recipe()
+                .is_some_and(|it| capabilities(it.harness).tui_has_server)
     }
 
     /// Whether it is known how it exited, or why it never ran.
@@ -589,7 +765,7 @@ impl State {
     pub fn running(&self) -> impl Iterator<Item = &ProcessState> {
         let last = std::iter::once(&self.process);
         let all = self.moved_on.iter().chain(last);
-        all.filter(|it| it.recipe.is_some() && it.ended.is_none())
+        all.filter(|it| it.runs.is_some() && it.ended.is_none())
     }
 
     pub fn running_process(&self, proc_num: u32) -> Option<&ProcessState> {
@@ -623,7 +799,7 @@ impl State {
                     self.follow_recipe(recipe);
                     self.process.ended = Some(ProcessEnd::default());
                 }
-                self.process.recipe = created.recipe;
+                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it)));
                 self.cwd = created.cwd.or(self.cwd.take());
                 self.agent = created.agent.or(self.agent.take());
             }
@@ -634,15 +810,15 @@ impl State {
                 recipe,
             } => {
                 self.follow_recipe(&recipe);
-                self.rebuild_recipe_on_next_start = false;
-                self.idle = None;
-                let mut started = ProcessState::new(proc_num, attempt_id, *recipe);
-                started.started_ms = Some(ts_ms);
-                let last = std::mem::replace(&mut self.process, started);
-                if last.recipe.is_some() && last.ended.is_none() {
-                    self.moved_on.push(last);
-                }
-                self.show_own();
+                self.start(proc_num, attempt_id, Runs::Here(recipe), ts_ms);
+            }
+            Fact::ProcessAsked {
+                proc_num,
+                attempt_id,
+                there,
+            } => {
+                let runs = Runs::There(Box::new(Remote::new(*there)));
+                self.start(proc_num, attempt_id, runs, ts_ms);
             }
             Fact::ProcessHeld(conversation) => self.process.hold(conversation),
             Fact::ProcessShown(conversation) => self.process.show(conversation),
@@ -652,7 +828,8 @@ impl State {
                 self.process.active.clear();
             }
             Fact::CliAuthorized { .. } => self.process.authorized = true,
-            Fact::Message(message) => {
+            Fact::Message(mut message) => {
+                message.taken_ms = ts_ms;
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),
@@ -675,6 +852,8 @@ impl State {
                         declined: Vec::new(),
                         outcome: None,
                         running: Vec::new(),
+                        proc_num: self.process.proc_num,
+                        is_taken: false,
                     }),
                 }
             }
@@ -718,6 +897,26 @@ impl State {
                 assignment.outcome = Some((outcome, reason));
                 assignment.running = running;
             }),
+            Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
+            Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
+            Fact::AcceptedThere { handle, warnings } => self.process.on_remote(|it| {
+                it.handle = Some(handle);
+                it.warnings = warnings;
+            }),
+            Fact::ToldThere => self.process.on_remote(|it| it.is_told = true),
+            Fact::ReportedThere {
+                file,
+                harness,
+                model,
+            } => {
+                self.model = model;
+                self.process.on_remote(|it| {
+                    it.report = Some(file);
+                    it.harness = harness;
+                });
+            }
+            Fact::GivenUpThere => self.process.on_remote(|it| it.owes_cancel = true),
+            Fact::CancelTakenThere => self.process.on_remote(|it| it.owes_cancel = false),
             Fact::ProcessEnded(end) => {
                 self.settle();
                 self.process.cancelling = false;
@@ -733,6 +932,18 @@ impl State {
             Fact::ModelChanged { model } => self.model = Some(model),
             Fact::IdleMarked(idle) => self.idle = Some(idle),
         }
+    }
+
+    fn start(&mut self, proc_num: u32, attempt_id: String, runs: Runs, ts_ms: u64) {
+        self.rebuild_recipe_on_next_start = false;
+        self.idle = None;
+        let mut started = ProcessState::new(proc_num, attempt_id, runs);
+        started.started_ms = Some(ts_ms);
+        let last = std::mem::replace(&mut self.process, started);
+        if last.runs.is_some() && last.ended.is_none() {
+            self.moved_on.push(last);
+        }
+        self.show_own();
     }
 
     fn follow_recipe(&mut self, recipe: &Recipe) {
@@ -789,6 +1000,7 @@ impl State {
                 self.process.execution = Some(Execution {
                     started: self.process.read,
                     said: ExecutionText::default(),
+                    tools: BTreeSet::new(),
                 });
                 self.set(&message_ids, &MessageState::InExecution);
             }
@@ -809,7 +1021,17 @@ impl State {
                     };
                 }
             }
-            HarnessEvent::ToolStart { .. } => self.process.worked = true,
+            HarnessEvent::ToolStart { id, .. } => {
+                self.process.worked = true;
+                if let Some(execution) = &mut self.process.execution {
+                    execution.tools.insert(id);
+                }
+            }
+            HarnessEvent::ToolEnd { id, .. } => {
+                if let Some(execution) = &mut self.process.execution {
+                    execution.tools.remove(&id);
+                }
+            }
             HarnessEvent::BackgroundChanged { running } => self.process.background = running,
             HarnessEvent::PermissionOpened { id, tool, detail } => {
                 self.process.permissions.push(Permission {
@@ -859,7 +1081,6 @@ impl State {
             | HarnessEvent::ConversationShown { .. }
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
-            | HarnessEvent::ToolEnd { .. }
             | HarnessEvent::ResponseCompleted { .. }
             | HarnessEvent::UnknownMessage { .. } => {}
         }
@@ -969,11 +1190,41 @@ impl State {
     }
 
     /// Whether anything about it may still change by itself.
-    pub fn is_open(&self) -> bool {
+    pub fn is_alive(&self) -> bool {
         self.process.ended.is_none()
             || !self.moved_on.is_empty()
             || self.open_assignment().is_some()
             || self.cancel.is_some()
+    }
+
+    /// Whether another machine is still to be told something of it, though it is over here.
+    pub fn owes(&self) -> bool {
+        let owes_cancel = self.process.remote().is_some_and(|it| it.owes_cancel);
+        owes_cancel || self.owed_reports().next().is_some()
+    }
+
+    fn report_is_taken(&mut self, assignment: &str, is_taken: bool) {
+        let mut assignments = self.assignments.iter_mut();
+        if let Some(it) = assignments.find(|it| it.id == assignment) {
+            it.is_taken = is_taken;
+        }
+    }
+
+    /// The machines that don't have the report yet of what has ended.
+    pub fn owed_reports(&self) -> impl Iterator<Item = &str> {
+        let ended = self.assignments.iter().filter(|it| it.outcome.is_some());
+        ended.filter_map(|it| Some(it.untaken()?.machine.as_str()))
+    }
+
+    /// The start on another machine that this process answers, until it is over.
+    pub fn runs_for(&self, proc_num: u32) -> Option<&ReportTo> {
+        let open = self.open_assignment();
+        open.filter(|it| it.proc_num == proc_num)?.report_to()
+    }
+
+    /// Whether the daemon has something to do for it, so that it stays in memory and the next daemon reads it.
+    pub fn is_open(&self) -> bool {
+        self.is_alive() || self.owes()
     }
 
     /// The ID of the next message to be journaled.
@@ -1127,12 +1378,15 @@ impl State {
     pub fn status(&self, assignment: &Assignment) -> Status {
         match assignment.outcome {
             // Its own CLI may be gone, and one below it not yet.
-            _ if self.cancel.is_some() => Status::Cancelling,
+            _ if self.cancel.is_some() && assignment.proc_num == self.process.proc_num => {
+                Status::Cancelling
+            }
             Some((Outcome::Ok, _)) => Status::Ok,
             Some((Outcome::Failed, _)) => Status::Failed,
             Some((Outcome::Cancelled, _)) => Status::Cancelled,
             None if self.process.cancelling => Status::Cancelling,
             None if self.process.execution.is_some() => Status::Running,
+            None if self.process.remote().is_some_and(|it| it.handle.is_some()) => Status::Running,
             None if assignment.messages.iter().all(|it| it.state.is_settled()) => Status::Waiting,
             None => Status::Starting,
         }

@@ -1,6 +1,9 @@
 //! What the journals add up to, in columns: for finding threads and requests without reading history.
 //! Never the only copy of anything that has to last: only `tool_calls` is nowhere else. When it can't be
 //! trusted, it is thrown away and built again.
+//!
+//! **`tool_calls` is the one thing only the index has.** A call is asked for once, right after its hook, or when the
+//! person has answered its permission prompt. Losing the table refuses that call and nothing else.
 
 use super::state::RequestRecord;
 use crate::platform;
@@ -13,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 5;
+const VERSION: u32 = 8;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -32,6 +35,9 @@ CREATE TABLE threads (
     project_root TEXT,
     task_dir TEXT,
     cwd TEXT,
+    -- It isn't over.
+    alive INTEGER NOT NULL DEFAULT 0,
+    -- The next daemon has to read its journal: it is alive, or owes another machine something.
     open INTEGER NOT NULL,
     journal_offset INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
@@ -42,22 +48,29 @@ CREATE TABLE threads (
     cache_deadline_ms INTEGER,
     native_id TEXT,
     waiting_permission INTEGER NOT NULL DEFAULT 0,
-    terminal_label TEXT
+    terminal_label TEXT,
+    -- The ID of the one that runs it, when that is another.
+    machine TEXT,
+    -- The ID of the one that has it run here, when that is another.
+    started_for TEXT,
+    -- The key of the start that one of these two is by.
+    start TEXT
 );
+CREATE INDEX threads_by_start ON threads (start) WHERE start IS NOT NULL;
 CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
 CREATE INDEX threads_by_project_updated ON threads (project, updated_at DESC);
 CREATE INDEX threads_by_updated ON threads (updated_at DESC);
-CREATE INDEX threads_live_updated ON threads (updated_at DESC) WHERE open;
-CREATE INDEX threads_live_project_updated ON threads (project, updated_at DESC) WHERE open;
+CREATE INDEX threads_live_updated ON threads (updated_at DESC) WHERE alive;
+CREATE INDEX threads_live_project_updated ON threads (project, updated_at DESC) WHERE alive;
 CREATE INDEX threads_spawns_updated ON threads (updated_at DESC)
     WHERE kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_project_spawns_updated ON threads (project, updated_at DESC)
     WHERE kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_active_spawns_updated ON threads (updated_at DESC)
-    WHERE open AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+    WHERE alive AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_project_active_spawns_updated ON threads (project, updated_at DESC)
-    WHERE open AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+    WHERE alive AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE TABLE thread_aliases (old_id TEXT PRIMARY KEY, handle TEXT NOT NULL) WITHOUT ROWID;
 -- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
 -- the chat's: that thread's journal says it, and may be indexed before the chat's own.
@@ -73,11 +86,12 @@ CREATE VIEW listed AS SELECT
     CASE
         WHEN kind = 'spawn' OR status = 'unreadable' THEN status
         WHEN handle IN (SELECT handle FROM screens) THEN 'running'
-        WHEN open THEN 'ok'
+        WHEN alive THEN 'ok'
         ELSE status
     END AS status,
-    harness, agent, model, work, description, project_root, task_dir, cwd, open, created_at,
-    updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label
+    harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
+    updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label,
+    machine, started_for, start
 -- Without a line in its journal there was never such a thread.
 FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
 CREATE TABLE requests (
@@ -146,6 +160,7 @@ pub struct Summary<'a> {
     pub project_root: Option<&'a Path>,
     pub task_dir: Option<&'a Path>,
     pub cwd: Option<&'a Path>,
+    pub alive: bool,
     pub open: bool,
     pub journal_offset: u64,
     pub created_ms: u64,
@@ -157,6 +172,12 @@ pub struct Summary<'a> {
     pub native_id: Option<&'a str>,
     pub waiting_permission: bool,
     pub terminal_label: Option<&'a str>,
+    /// The ID of the machine that runs it, when that is another.
+    pub runs_on: Option<&'a str>,
+    /// The ID of the machine that has it run here, when that is another.
+    pub started_for: Option<&'a str>,
+    /// The key of the start in either case.
+    pub start: Option<&'a str>,
     pub old_ids: &'a [String],
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
@@ -181,7 +202,7 @@ pub struct ThreadRow {
     pub project_root: Option<String>,
     pub task_dir: Option<String>,
     pub cwd: Option<String>,
-    pub open: bool,
+    pub alive: bool,
     pub created_at: u64,
     pub updated_at: u64,
     /// Of its last process.
@@ -191,6 +212,9 @@ pub struct ThreadRow {
     pub cache_deadline_ms: Option<u64>,
     pub waiting_permission: bool,
     pub terminal_label: Option<String>,
+    pub machine: Option<String>,
+    pub started_for: Option<String>,
+    pub start: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -338,6 +362,13 @@ impl Index {
         })
     }
 
+    /// Whether a thread here is by the start with this key, over or not.
+    pub fn has_start(&self, key: &str) -> io::Result<bool> {
+        let query = "SELECT EXISTS (SELECT 1 FROM threads WHERE start = ?)";
+        let found = self.database.query_row(query, [key], |row| row.get(0));
+        found.map_err(failed)
+    }
+
     pub fn find(&self, handle: &str) -> io::Result<Option<Found>> {
         let query = "SELECT handle, project, journal_offset, open FROM threads WHERE handle = ?";
         let found = self.database.query_row(query, [handle], Self::found);
@@ -459,10 +490,10 @@ impl Index {
         let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
         let statement = "INSERT OR REPLACE INTO threads
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
-             description, project_root, task_dir, cwd, open, journal_offset, created_at, updated_at,
+             description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
-             waiting_permission, terminal_label)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+             waiting_permission, terminal_label, machine, started_for, start)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -479,6 +510,7 @@ impl Index {
             text(thread.project_root),
             text(thread.task_dir),
             text(thread.cwd),
+            thread.alive,
             thread.open,
             thread.journal_offset,
             thread.created_ms,
@@ -490,6 +522,9 @@ impl Index {
             thread.native_id,
             thread.waiting_permission,
             thread.terminal_label,
+            thread.runs_on,
+            thread.started_for,
+            thread.start,
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
@@ -537,7 +572,7 @@ impl Index {
             project_root: row.get("project_root")?,
             task_dir: row.get("task_dir")?,
             cwd: row.get("cwd")?,
-            open: row.get("open")?,
+            alive: row.get("alive")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             started_at: row.get("started_at")?,
@@ -546,6 +581,9 @@ impl Index {
             cache_deadline_ms: row.get("cache_deadline_ms")?,
             waiting_permission: row.get("waiting_permission")?,
             terminal_label: row.get("terminal_label")?,
+            machine: row.get("machine")?,
+            started_for: row.get("started_for")?,
+            start: row.get("start")?,
         })
     }
 
@@ -581,7 +619,7 @@ impl Index {
         };
         let query = format!(
             "WITH live(handle) AS (
-                SELECT handle FROM threads WHERE open AND kind = 'spawn' {spawn_filter}
+                SELECT handle FROM threads WHERE alive AND kind = 'spawn' {spawn_filter}
                 UNION
                 SELECT handle FROM screens
              )
@@ -601,7 +639,7 @@ impl Index {
         let mut conditions = vec!["kind = 'spawn'"];
         let mut values: Vec<&dyn ToSql> = Vec::new();
         if filter.view == SpawnView::Active {
-            conditions.push("open");
+            conditions.push("alive");
         }
         let wanted = [
             ("project = ?", &filter.project),
@@ -637,9 +675,22 @@ impl Index {
         let warm_since = now_ms.saturating_sub(fallback_ttl_ms);
         let conditions = [
             "kind = 'spawn'",
-            "(open OR cache_deadline_ms > ? OR cache_deadline_ms IS NULL AND updated_at > ?)",
+            "(alive OR cache_deadline_ms > ? OR cache_deadline_ms IS NULL AND updated_at > ?)",
         ];
         self.list(&conditions, vec![&now_ms, &warm_since], None)
+    }
+
+    /// Where the project's threads on this machine have worked, the latest first.
+    pub fn roots_of(&self, project: &str) -> io::Result<Vec<PathBuf>> {
+        let query = "SELECT project_root FROM threads
+            WHERE project = ? AND project_shared AND project_root IS NOT NULL
+            GROUP BY project_root ORDER BY max(updated_at) DESC";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let rows = query.query_map([project], |row| row.get::<_, String>(0));
+        let rows = rows.map_err(failed)?;
+        rows.map(|it| it.map(PathBuf::from))
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     /// The thread that an ID means: its handle, or what Python Meridian called it.
@@ -671,6 +722,7 @@ mod tests {
             project_root: None,
             task_dir: None,
             cwd: None,
+            alive: open,
             open,
             journal_offset: offset,
             created_ms: 1,
@@ -682,6 +734,9 @@ mod tests {
             native_id: None,
             waiting_permission: false,
             terminal_label: None,
+            runs_on: None,
+            started_for: None,
+            start: None,
             old_ids: &[],
             shows: None,
         }
@@ -767,7 +822,7 @@ mod tests {
 
         let live_all = plan(
             "WITH live(handle) AS (
-                SELECT handle FROM threads WHERE open AND kind = 'spawn'
+                SELECT handle FROM threads WHERE alive AND kind = 'spawn'
                 UNION
                 SELECT handle FROM screens
              )
@@ -785,7 +840,7 @@ mod tests {
 
         let live_project = plan(
             "WITH live(handle) AS (
-                SELECT handle FROM threads WHERE open AND kind = 'spawn' AND project = 'proj'
+                SELECT handle FROM threads WHERE alive AND kind = 'spawn' AND project = 'proj'
                 UNION
                 SELECT handle FROM screens
              )
@@ -828,7 +883,7 @@ mod tests {
         );
 
         let spawns_active = plan(
-            "SELECT * FROM listed WHERE kind = 'spawn' AND open ORDER BY updated_at DESC LIMIT 20",
+            "SELECT * FROM listed WHERE kind = 'spawn' AND alive ORDER BY updated_at DESC LIMIT 20",
         );
         assert!(
             spawns_active

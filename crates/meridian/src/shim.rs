@@ -1,7 +1,14 @@
 //! Runs one CLI and writes what happens to its log. It outlives any daemon, as containerd's shim does
 //! for a container.
+//!
+//! **The shim is the engine's host** (`meridian-engine`'s `core::Engine`): all it adds is the log, the pipes and the
+//! connection. A step's events are in the log before its lines go to the CLI, and one step is one write. An event
+//! exists once, in the engine's `events.rs`; `LogEvent` adds only what a shim alone knows.
 
+mod fork;
 mod server;
+
+pub use fork::fork_attempt;
 
 use crate::ShimLock;
 use crate::transport::{Home, START_LIMIT, random_id};
@@ -9,7 +16,10 @@ use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
     ShimHello, ShimLaunch, now_ms,
 };
-use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, adapter, plan_launch};
+use fork::Forking;
+use meridian_engine::adapter::{
+    LaunchPlan, LaunchRequest, SessionMode, adapter, capabilities, plan_launch,
+};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
@@ -37,6 +47,8 @@ const TEXT_INTERVAL: Duration = Duration::from_millis(100);
 /// How much is kept of what the CLI wrote to stderr: its end.
 const LONGEST_COMPLAINT: usize = 4 << 10;
 
+const CLOSED_EARLY: &str = "closed before its CLI started";
+
 pub fn run() -> io::Result<()> {
     let launch: ShimLaunch = serde_json::from_reader(io::stdin().lock())?;
     let mut log = Log::create(&launch.log_path)?;
@@ -48,7 +60,7 @@ pub fn run() -> io::Result<()> {
     if launch.tui_server {
         return in_runtime(server::serve(launch, log));
     }
-    let (plan, engine) = match prepare(&launch) {
+    let (plan, engine) = match prepare(&launch, session_mode(&launch)) {
         Ok(prepared) => prepared,
         Err(error) => {
             log.append(vec![LogEvent::Harness(HarnessEvent::HarnessExited {
@@ -116,27 +128,47 @@ fn connect(launch: &ShimLaunch, commands: &[&str]) -> io::Result<Connected> {
 
 /// The environment the daemon handed over, without what the plan takes out.
 fn environment(
-    launch: &mut ShimLaunch,
+    given: Vec<(String, String)>,
     is_out: impl Fn(&OsString) -> bool,
 ) -> Vec<(OsString, OsString)> {
-    let given = std::mem::take(&mut launch.env).into_iter();
-    let given = given.map(|(name, value)| (name.into(), value.into()));
+    let given = given
+        .into_iter()
+        .map(|(name, value)| (name.into(), value.into()));
     given.filter(|(name, _)| !is_out(name)).collect()
 }
 
-fn prepare(launch: &ShimLaunch) -> io::Result<(LaunchPlan, Engine)> {
-    let mode = match &launch.resume {
-        Some(native_id) => SessionMode::Resume(native_id.clone()),
-        None => SessionMode::Fresh,
-    };
+fn planned_environment(
+    plan: &LaunchPlan,
+    given: Vec<(String, String)>,
+) -> Vec<(OsString, OsString)> {
+    let mut env = environment(given, |name| {
+        plan.env_remove.contains(name) || plan.env.iter().any(|(set, _)| set == name)
+    });
+    env.extend(plan.env.iter().cloned());
+    env
+}
+
+fn session_mode(launch: &ShimLaunch) -> SessionMode {
+    match (&launch.resume, &launch.fork) {
+        (Some(native_id), _) => SessionMode::Resume(native_id.clone()),
+        (None, Some(parent)) => SessionMode::Fork(parent.clone()),
+        (None, None) => SessionMode::Fresh,
+    }
+}
+
+fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
-    let request = LaunchRequest {
+    Ok(LaunchRequest {
         model: launch.model.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
         cli_path: launch.program.clone(),
         ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
-    };
+    })
+}
+
+fn prepare(launch: &ShimLaunch, mode: SessionMode) -> io::Result<(LaunchPlan, Engine)> {
+    let request = request(launch, mode)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
     let engine = Engine::new(adapter(&request), plan.cache_lifetime_secs);
     Ok((plan, engine))
@@ -193,11 +225,14 @@ enum Event {
     /// The same on stderr.
     Complaint(Vec<u8>),
     ComplaintsEnded,
+    /// The fork that its CLI makes apart is there, by this ID, or why it isn't.
+    Forked(Result<String, String>),
     Ended(Result<ExitOutcome, EngineError>),
 }
 
 enum Cli {
     NotStarted,
+    Forking(Forking),
     Running {
         cli: RunningCli,
         /// Lines for it.
@@ -309,6 +344,7 @@ impl Shim {
                     Next::Continue
                 }
                 Event::Command(command) => self.take(command),
+                Event::Forked(forked) => self.on_forked(forked),
                 Event::OutputEnded => {
                     self.open_streams -= 1;
                     self.close()
@@ -456,15 +492,13 @@ impl Shim {
         events.push(taken);
         self.record(events);
         let input = match command.kind {
-            CommandKind::Start => match self.start() {
-                Ok(running) => {
-                    self.cli = running;
-                    Input::Opened
-                }
-                Err(error) => {
-                    return self.leave_without_cli(format!("the CLI didn't start: {error}"));
-                }
-            },
+            CommandKind::Start => {
+                let is_fork = matches!(session_mode(&self.launch), SessionMode::Fork(_));
+                return match is_fork && capabilities(self.launch.harness).forks_apart {
+                    true => self.fork(),
+                    false => self.open(),
+                };
+            }
             CommandKind::Close => return self.close(),
             CommandKind::Message { text, may_join } => Input::Message { id, text, may_join },
             CommandKind::Answer {
@@ -486,6 +520,53 @@ impl Shim {
         Next::Continue
     }
 
+    fn open(&mut self) -> Next {
+        match self.start() {
+            Ok(running) => {
+                self.cli = running;
+                let step = self.engine.input(Input::Opened);
+                self.carry_out(step);
+                Next::Continue
+            }
+            Err(error) => self.leave_without_cli(format!("the CLI didn't start: {error}")),
+        }
+    }
+
+    /// Messages wait in the engine meanwhile.
+    fn fork(&mut self) -> Next {
+        let sender = self.sender.clone();
+        let tell = move |forked| {
+            let _ = sender.blocking_send(Event::Forked(forked));
+        };
+        match Forking::start(&self.launch, tell) {
+            Ok(forking) => {
+                self.cli = Cli::Forking(forking);
+                Next::Continue
+            }
+            Err(error) => self.leave_without_cli(format!("fork_failed: {error}")),
+        }
+    }
+
+    /// Go on as with any session to be resumed.
+    fn on_forked(&mut self, forked: Result<String, String>) -> Next {
+        if matches!(self.cli, Cli::Ending) {
+            return self.leave_without_cli(CLOSED_EARLY.to_owned());
+        }
+        let opened = forked.and_then(|native_id| {
+            self.launch.resume = Some(native_id);
+            let request = request(&self.launch, session_mode(&self.launch));
+            let request = request.map_err(|error| error.to_string())?;
+            self.plan = plan_launch(&request).map_err(|error| error.to_string())?;
+            let lifetime = self.plan.cache_lifetime_secs;
+            self.engine.replace_adapter(adapter(&request), lifetime);
+            Ok(())
+        });
+        match opened {
+            Ok(()) => self.open(),
+            Err(error) => self.leave_without_cli(format!("fork_failed: {error}")),
+        }
+    }
+
     fn leave_without_cli(&mut self, error: String) -> Next {
         let step = self.engine.exited(None, None, 0, Some(error));
         self.carry_out(step);
@@ -496,10 +577,7 @@ impl Shim {
         let plan = self.plan.clone();
         let own_args = std::mem::take(&mut self.launch.args);
         let own_args = own_args.into_iter().map(OsString::from);
-        let mut env = environment(&mut self.launch, |name| {
-            plan.env_remove.contains(name) || plan.env.iter().any(|(set, _)| set == name)
-        });
-        env.extend(plan.env);
+        let mut env = planned_environment(&plan, std::mem::take(&mut self.launch.env));
         let password = random_id()?;
         env.extend(plan.connection.variable(&password));
         let (cli, stdio) = start_cli(AttemptSpec {
@@ -530,7 +608,12 @@ impl Shim {
     /// The engine waits for the CLI on a thread of its own, since its output must be read meanwhile.
     fn close(&mut self) -> Next {
         match std::mem::replace(&mut self.cli, Cli::Ending) {
-            Cli::NotStarted => self.leave_without_cli("closed before its CLI started".to_owned()),
+            Cli::NotStarted => self.leave_without_cli(CLOSED_EARLY.to_owned()),
+            // It says when it is over.
+            Cli::Forking(forking) => {
+                forking.stop();
+                Next::Continue
+            }
             Cli::Ending => Next::Continue,
             Cli::Running {
                 mut cli,
@@ -551,17 +634,21 @@ impl Shim {
 }
 
 fn read_complaints(stream: File, sender: &mpsc::Sender<Event>) {
+    read_lines(stream, |line| {
+        sender.blocking_send(Event::Complaint(line)).is_ok()
+    });
+    let _ = sender.blocking_send(Event::ComplaintsEnded);
+}
+
+/// Until it ends or `take` wants no more.
+fn read_lines(stream: File, take: impl Fn(Vec<u8>) -> bool) {
     let mut stream = BufReader::new(stream);
     loop {
         let mut line = Vec::new();
-        if !matches!(stream.read_until(b'\n', &mut line), Ok(1..)) {
-            break;
-        }
-        if sender.blocking_send(Event::Complaint(line)).is_err() {
+        if !matches!(stream.read_until(b'\n', &mut line), Ok(1..)) || !take(line) {
             return;
         }
     }
-    let _ = sender.blocking_send(Event::ComplaintsEnded);
 }
 
 /// Reach a daemon, starting one if need be, and pass on its commands, again and again.

@@ -3,13 +3,14 @@
 #[path = "support/home.rs"]
 mod home;
 
-use home::{Home, LIMIT, kill, text};
+use home::{Home, LIMIT, kill, kill_all, text};
 use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
 use meridian::transport::{self, ClientStream, Connection};
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, Status, ThreadState,
+    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, NewSpawn, SpawnFrom, SpawnRequest,
+    Status, Task, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -88,13 +89,23 @@ impl Home {
 
     fn cancel(&self, handle: &str) {
         let handle = handle.to_owned();
-        let answer = self.ask(Claim::Owner, None, ClientRequest::Cancel { handle });
+        let answer = self.ask(
+            Claim::Owner,
+            None,
+            ClientRequest::Cancel {
+                handle,
+                give_up: false,
+            },
+        );
         assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
     }
 
     /// Only while no daemon runs. Returns where it was.
     fn delete_index(&self) -> PathBuf {
-        let index = self.state().join("index-v5.sqlite3");
+        let files = std::fs::read_dir(self.state()).unwrap();
+        let mut files = files.map(|it| it.unwrap().path());
+        let index = files.find(|it| it.extension().is_some_and(|it| it == "sqlite3"));
+        let index = index.expect("a daemon has run");
         for suffix in ["-wal", "-shm"] {
             let mut file = index.clone().into_os_string();
             file.push(suffix);
@@ -172,9 +183,7 @@ struct ShimByHand {
 impl ShimByHand {
     /// Kills the daemon and the real shim. It isn't connected yet.
     fn take_over(home: &Home, handle: &str, build: &str, commands: &[&str]) -> Self {
-        let real = home.shim(handle);
-        home.kill_daemon();
-        kill(real);
+        kill_all(&[home.daemon(), home.shim(handle)]);
         let log = home.log(handle);
         let start = Instant::now();
         let lock = loop {
@@ -578,19 +587,19 @@ fn a_repeated_request_does_nothing_more() {
     let home = Home::new();
     home.start("one", &[]);
     let request = |prompt: &str| {
-        ClientRequest::Spawn(meridian::wire::SpawnRequest {
-            prompt: prompt.to_owned(),
-            resume: None,
-            harness: Some(HarnessKind::Fake),
-            program: Some(AGENT.into()),
-            args: Vec::new(),
-            model: None,
-            system_prompt: Some("Be brief.".to_owned()),
-            cwd: home.work.path().into(),
+        ClientRequest::Spawn(SpawnRequest {
+            task: Task {
+                prompt: prompt.to_owned(),
+                ..Task::default()
+            },
+            from: SpawnFrom::New(NewSpawn {
+                harness: Some(HarnessKind::Fake),
+                program: Some(AGENT.into()),
+                system_prompt: Some("Be brief.".to_owned()),
+                cwd: home.work.path().into(),
+                ..NewSpawn::default()
+            }),
             env: vec![("PATH".to_owned(), String::new())],
-            agent: None,
-            work: None,
-            description: None,
         })
     };
     let handle = |response| match response {
@@ -674,9 +683,7 @@ fn an_interrupt_ends_the_reply_and_what_waits_runs_next() {
 fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_an_execution() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "20000", &[]);
-    let shim = home.shim(&handle);
-    home.kill_daemon();
-    kill(shim);
+    kill_all(&[home.daemon(), home.shim(&handle)]);
     // What a newer shim would have written on.
     let written = std::fs::read_to_string(home.log(&handle)).unwrap();
     let mut log = std::fs::OpenOptions::new();
@@ -734,9 +741,7 @@ fn an_install_mid_execution_replaces_the_daemon_and_nothing_else() {
 fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "20000", &[]);
-    let shim = home.shim(&handle);
-    home.kill_daemon();
-    kill(shim);
+    kill_all(&[home.daemon(), home.shim(&handle)]);
     for file in [home.log(&handle), home.journal(&handle)] {
         let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
         file.write_all(br#"{"line":99,"ts_ms":1,"ev"#).unwrap();

@@ -3,10 +3,12 @@
 
 use crate::client::{Client, Preferences, unexpected};
 use crate::listing;
+use crate::plain::{aside, plain};
 use meridian::registry::describe as describe_operations;
+use meridian::transport::random_id;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, SpawnRequest, SpawnView, Status, ThreadState, WaitEnd,
-    refusal,
+    Accepted, ClientRequest, ClientResponse, Continued, ForkOf, LastMessage, NewSpawn, RunsOn,
+    SpawnFrom, SpawnRequest, SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -16,11 +18,16 @@ use std::time::{Duration, Instant};
 
 /// Of the commands here, which an agent can give through its `meridian` tool too.
 pub const USAGE: &str = "\
-  meridian-next spawn --agent <name> | --harness <name> --prompt <text> [options]
+  meridian-next spawn --agent <name> | --harness <name> | --fork [<handle>] --prompt <text> [options]
       Run an agent and print its report.
       --agent <name>               one of the project's agents, as Mars knows it: its instructions, model and
                                    harness. --harness and --model overrule the last two
       --harness <name>             claude, codex, agy, pi or opencode
+      --fork [<handle>]            a copy of this conversation, a spawn's or a chat's, or of your own: it knows all
+                                   that was said there, and the original goes on undisturbed. It runs just as that
+                                   does, so it takes no other agent, harness, model, instructions, directory or --arg.
+                                   With most harnesses it reads the conversation from the prompt cache; where it
+                                   can't, a warning says so. An agent forks itself and its own spawns
       --prompt-file <path>         read the prompt from a file, or from stdin with -
       --system-prompt-file <path>  give the agent these instructions
       --model <name>               which of the harness's models
@@ -32,24 +39,51 @@ pub const USAGE: &str = "\
       --bg                         return at once; `spawn wait` gets the report
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
+      --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
+                                   this project, which needs the same `project.id` there, and with the environment
+                                   of that user's login shell. It is one of your spawns here, by its handle here.
+                                   Its files stay there. When it asks for a permission, this and `spawn wait` return
+                                   with that, and `attach` answers it. --cwd with an absolute path names a directory
+                                   there; that and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
-  meridian-next live [--global] [--local] [--details]
-      What runs now: this project's spawns and open chats, or everyone's with --global and outside of any
-      project. --local leaves out other machines, of which none is listed yet.
+  meridian-next live [--global] [--local | --machine <machine>] [--refresh] [--details]
+      What runs now: this project's spawns and open chats, here and on the other machines that you trust
+      (`hub list`). A project is the same one there when both have the same `[project] id` in meridian.toml.
+      HEARD says how long ago a machine told of a row. Each machine is asked when you look, and one that
+      takes longer than a moment is shown as last heard: --refresh waits for it. A note says why nothing new comes
+      from one. [for <machine>] marks a spawn that runs here for another.
+      Outside of any project it lists every project, of this machine alone.
+      --global                     every project, on every machine
+      --local                      only what runs on this machine
+      --machine <machine>          only what runs on that machine
+      A spawn that you started here and that another machine runs is in the list by its handle here, with that
+      machine under MACHINE. It is left out by --local. `spawn show <handle>` says where it runs, too.
+      --refresh                    wait until the others have answered, up to 10 seconds
+      --details                    more about each
   meridian-next spawn show <handle>
       How it stands: its report, or its text so far, and what it waits for.
   meridian-next spawn wait <handle> [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. It
-      also returns when the spawn asks for permission. It cancels nothing and can be repeated.
+      also returns when the spawn asks for permission, both with exit code 3. It cancels nothing and can be
+      repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
+      with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
+      the spawn isn't over then, and `spawn show` says why and what to do.
   meridian-next message <handle> <text> [--may-join=false]
       Tell it something. A working spawn reads it in its running execution, or after that with
-      --may-join=false. An ended one starts again.
-  meridian-next spawn cancel <handle>
-      End it and every spawn below it, and wait until they are gone.
+      --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
+      command there. While it runs there, a message from here reaches it, by either of its names.
+  meridian-next spawn cancel <handle> [--give-up]
+      End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
+      once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
+
+  Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
+  spawns are <machine>/<handle>, such as desk/p42, as `live` lists them,
+  for spawn show, wait, cancel and done, message and attach. While it runs a spawn that you started from here,
+  its name there means that spawn; once that has ended, it means what that machine has by it.
 
   meridian-next work list [--done]
       This project's work items, or with --done those that are finished.
@@ -92,6 +126,7 @@ const WITH_VALUE: &[&str] = &[
     "--kind",
     "--limit",
     "--listen",
+    "--machine",
     "--may-join",
     "--model",
     "--program",
@@ -109,6 +144,9 @@ const WITH_VALUE: &[&str] = &[
     "--view",
     "--work",
 ];
+
+/// The same, unless another option follows. `--name=value` works for both.
+const MAY_HAVE_VALUE: &[&str] = &["--fork"];
 
 pub fn asks_for_help(args: &[String]) -> bool {
     let mut args = Args::new(args.to_vec());
@@ -138,7 +176,7 @@ pub struct Args {
 
 impl Args {
     pub fn new(args: Vec<String>) -> Self {
-        let mut left = args.into_iter();
+        let mut left = args.into_iter().peekable();
         let mut args = Vec::new();
         while let Some(arg) = left.next() {
             if arg == "--" {
@@ -151,9 +189,12 @@ impl Args {
                     value: Some(value.to_owned()),
                 },
                 None => Arg::Option {
-                    value: match WITH_VALUE.contains(&arg.as_str()) {
-                        true => left.next(),
-                        false => None,
+                    value: match arg.as_str() {
+                        name if WITH_VALUE.contains(&name) => left.next(),
+                        name if MAY_HAVE_VALUE.contains(&name) => {
+                            left.next_if(|it| !it.starts_with('-'))
+                        }
+                        _ => None,
                     },
                     name: arg,
                 },
@@ -193,6 +234,21 @@ impl Args {
         value.transpose()
     }
 
+    /// Of one that means something without a value too.
+    fn optional_value(&mut self, name: &str) -> Option<Option<String>> {
+        debug_assert!(MAY_HAVE_VALUE.contains(&name), "{name}");
+        self.take(name)
+    }
+
+    /// Whichever of these is there.
+    fn any_of(&self, names: &[&'static str]) -> Option<&'static str> {
+        let is_there = |wanted: &&&str| {
+            let mut args = self.args.iter();
+            args.any(|arg| matches!(arg, Arg::Option { name, .. } if name == **wanted))
+        };
+        names.iter().find(is_there).copied()
+    }
+
     /// Of one that may be there more than once.
     pub fn values(&mut self, name: &str) -> Result<Vec<String>, String> {
         std::iter::from_fn(|| self.value(name).transpose()).collect()
@@ -227,7 +283,10 @@ pub enum Action {
         text: String,
         may_join: bool,
     },
-    Cancel(String),
+    Cancel {
+        handle: String,
+        give_up: bool,
+    },
     Done(String),
     /// Everything that is one question and one answer.
     Look {
@@ -239,6 +298,7 @@ pub enum Action {
 
 pub struct Command {
     action: Action,
+    machine: Option<String>,
     json: bool,
 }
 
@@ -246,6 +306,13 @@ pub struct Command {
 pub struct Reply {
     pub text: String,
     pub code: u8,
+}
+
+impl Reply {
+    pub fn new(text: String, json: bool, code: u8) -> Self {
+        let text = if json { text } else { plain(&text) };
+        Self { text, code }
+    }
 }
 
 impl Command {
@@ -275,8 +342,9 @@ impl Command {
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
         let json = args.flag("--json") || preferences.json;
+        let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
-            "spawn" => parse_spawn(args, may_read_stdin)?,
+            "spawn" => parse_spawn(args, may_read_stdin, machine.is_some())?,
             "wait" => {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
                 let timeout = timeout.transpose();
@@ -298,6 +366,11 @@ impl Command {
                     may_join,
                 }
             }
+            "schema" if machine.is_some() => {
+                return Err(
+                    "`schema` tells of this program; run it on the other machine".to_owned(),
+                );
+            }
             "schema" => {
                 let mut words = args.words()?;
                 let name = words.pop();
@@ -307,20 +380,30 @@ impl Command {
                 Action::Schema(name)
             }
             name @ ("list" | "live" | "standing" | "work list" | "config show" | "config get"
-            | "config reload") => parse_look(name, args)?,
+            | "config reload") => parse_look(name, args, &mut machine)?,
+            "cancel" => {
+                let give_up = args.flag("--give-up");
+                let [handle] = args.positional("one handle")?;
+                Action::Cancel { handle, give_up }
+            }
             other => {
                 let [handle] = args.positional("one handle")?;
                 match other {
                     "show" => Action::Show(handle),
-                    "cancel" => Action::Cancel(handle),
                     _ => Action::Done(handle),
                 }
             }
         };
-        Ok(Self { action, json })
+        Ok(Self {
+            action,
+            machine,
+            json,
+        })
     }
 
-    pub async fn perform(self, client: &Client) -> io::Result<Reply> {
+    pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
+        client.machine = self.machine;
+        let client = &mut client;
         let json = self.json;
         let mut code = DONE;
         let text = match self.action {
@@ -331,15 +414,20 @@ impl Command {
                 background,
             } => {
                 // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
-                if client.origin.from_mcp && request.program.is_some() {
+                let program = match &request.from {
+                    SpawnFrom::New(new) => new.program.as_ref(),
+                    SpawnFrom::Continued(continued) => continued.program.as_ref(),
+                    SpawnFrom::Fork(_) => None,
+                };
+                if client.origin.from_mcp && program.is_some() {
                     return Err(io::Error::other("--program is not allowed over MCP"));
                 }
                 return spawn(client, *request, background, json).await;
             }
             Action::Show(handle) => thread_text(&client.show(&handle, None).await?, json, None)?,
             Action::Wait { handle, timeout } => {
-                let assignment = client.show(&handle, None).await?.assignment;
-                let waited = wait(client, &handle, &assignment, Some(timeout), false).await?;
+                let it = client.settle_on(&handle).await?;
+                let waited = wait(client, &it.handle, &it.assignment, Some(timeout), false).await?;
                 return waited.reply(json);
             }
             Action::Message {
@@ -358,10 +446,13 @@ impl Command {
                 let warnings = say_warnings(client, &accepted.warnings, json);
                 warnings + &accepted_text(&accepted, may_join, json)
             }
-            Action::Cancel(handle) => {
-                let assignment = client.show(&handle, None).await?.assignment;
+            Action::Cancel { handle, give_up } => {
+                let ThreadState {
+                    handle, assignment, ..
+                } = client.settle_on(&handle).await?;
                 let request = ClientRequest::Cancel {
                     handle: handle.clone(),
+                    give_up,
                 };
                 done(client, request).await?;
                 let waited = wait(client, &handle, &assignment, Some(CANCEL_WAIT), true).await?;
@@ -371,6 +462,7 @@ impl Command {
                 thread_text(&waited.thread, json, Some(waited.reason))?
             }
             Action::Done(handle) => {
+                let handle = client.settle_on(&handle).await?.handle;
                 let request = ClientRequest::Done {
                     handle: handle.clone(),
                 };
@@ -378,7 +470,7 @@ impl Command {
                 thread_text(&client.show(&handle, None).await?, json, None)?
             }
         };
-        Ok(Reply { text, code })
+        Ok(Reply::new(text, json, code))
     }
 }
 
@@ -391,6 +483,15 @@ pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
         })
     });
     harness.transpose()
+}
+
+/// On whichever system the other machine has.
+fn is_absolute_anywhere(path: &str) -> bool {
+    let mut letters = path.chars();
+    let has_drive = letters.next().is_some_and(|it| it.is_ascii_alphabetic())
+        && letters.next() == Some(':')
+        && matches!(letters.next(), Some('\\' | '/'));
+    path.starts_with(['/', '\\']) || has_drive
 }
 
 /// The daemon has another working directory.
@@ -406,7 +507,41 @@ pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
+/// What a fork has from its parent, for good: it would miss the parent's prompt cache with anything else.
+const FIXED_IN_A_FORK: &[&str] = &[
+    "--agent",
+    "--harness",
+    "--model",
+    "--program",
+    "--arg",
+    "--cwd",
+    "--system-prompt-file",
+];
+
+/// `is_elsewhere` when it is to run on another machine.
+fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Result<Action, String> {
+    let fork = args.optional_value("--fork");
+    if fork.is_some() {
+        if is_elsewhere {
+            return Err(
+                "--fork can't take --machine: the conversation is here. `spawn --machine` without --fork starts a new \
+                 agent there"
+                    .to_owned(),
+            );
+        }
+        if args.any_of(&["--continue"]).is_some() {
+            return Err(
+                "give --fork, for a copy beside the original, or --continue, to go on with that itself"
+                    .to_owned(),
+            );
+        }
+        if let Some(fixed) = args.any_of(FIXED_IN_A_FORK) {
+            return Err(format!(
+                "--fork can't take {fixed}: a fork runs just as its parent does. `spawn {fixed}` without --fork starts \
+                 a new agent"
+            ));
+        }
+    }
     let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
@@ -433,7 +568,15 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
     if agent.is_some() && system_prompt.is_some() {
         return Err("an --agent brings its own instructions".to_owned());
     }
-    let program = parse_program(&mut args)?;
+    let program = match is_elsewhere {
+        true => args.value("--program")?.map(PathBuf::from),
+        false => parse_program(&mut args)?,
+    };
+    // One that is relative means this project's directory here, and that place in the project there.
+    let (cwd, cwd_there) = match cwd {
+        Some(cwd) if is_elsewhere && is_absolute_anywhere(&cwd) => (None, Some(cwd)),
+        cwd => (cwd, None),
+    };
     let model = args.value("--model")?;
     let prompt = match (args.value("--prompt")?, args.value("--prompt-file")?) {
         (Some(prompt), None) => prompt,
@@ -442,22 +585,36 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
         (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
     };
     let [] = args.positional("only options")?;
-    if harness.is_none() && agent.is_none() && resume.is_none() {
-        return Err("--agent or --harness is required".to_owned());
-    }
+    let from = match (fork, resume) {
+        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ForkOf::Caller, ForkOf::Thread)),
+        (None, Some(handle)) => SpawnFrom::Continued(Continued {
+            handle,
+            program,
+            args: passed,
+            model,
+        }),
+        (None, None) if harness.is_none() && agent.is_none() => {
+            return Err("--agent, --harness or --fork is required".to_owned());
+        }
+        (None, None) => SpawnFrom::New(NewSpawn {
+            harness,
+            program,
+            args: passed,
+            model,
+            system_prompt,
+            cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+            agent,
+            cwd_there,
+        }),
+    };
     let request = SpawnRequest {
-        prompt,
-        resume,
-        harness,
-        program,
-        args: passed,
-        model,
-        system_prompt,
-        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+        task: Task {
+            prompt,
+            work,
+            description,
+        },
+        from,
         env: environment(),
-        agent,
-        work,
-        description,
     };
     Ok(Action::Spawn {
         request: Box::new(request),
@@ -465,18 +622,23 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
     })
 }
 
-fn parse_look(name: &str, mut args: Args) -> Result<Action, String> {
+/// `live` takes the machine for itself: this one's daemon lists what it has heard of all.
+fn parse_look(name: &str, mut args: Args, machine: &mut Option<String>) -> Result<Action, String> {
     let project_root = Some(absolute(".")?);
     let mut details = false;
     let request = match name {
         "live" => {
             details = args.flag("--details");
+            let local = args.flag("--local");
+            if local && machine.is_some() {
+                return Err("give --local or --machine, not both".to_owned());
+            }
             ClientRequest::Live {
-                project: None,
                 project_root,
                 global: args.flag("--global"),
-                local: args.flag("--local"),
-                details,
+                machine: machine.take(),
+                local,
+                refresh: args.flag("--refresh"),
             }
         }
         "list" => {
@@ -579,7 +741,7 @@ fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {
         (true, true) => String::new(),
         (true, false) => text,
         (false, _) => {
-            eprint!("{text}");
+            eprint!("{}", plain(&text));
             String::new()
         }
     }
@@ -590,7 +752,9 @@ pub fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
         let Ok(value) = value.into_string() else {
-            eprintln!("meridian-next: {name} isn't UTF-8, so the agent runs without it");
+            aside(&format!(
+                "meridian-next: {name} isn't UTF-8, so the agent runs without it"
+            ));
             return None;
         };
         Some((name, value))
@@ -629,7 +793,8 @@ async fn wait(
             timeout_ms: left.map(|left| left.as_millis() as u64),
             through_permissions,
         };
-        match client.ask(request).await {
+        // Not `ask`, which would wait as long again.
+        match client.ask_once(request, &random_id()?).await {
             Ok(ClientResponse::Waited {
                 reason,
                 thread,
@@ -650,12 +815,14 @@ async fn wait(
 }
 
 async fn spawn(
-    client: &Client,
+    client: &mut Client,
     request: SpawnRequest,
     background: bool,
     json: bool,
 ) -> io::Result<Reply> {
     let accepted = accepted(client, ClientRequest::Spawn(request)).await?;
+    // Wherever it runs, it is a spawn of this machine's.
+    client.machine = None;
     let handle = &accepted.handle;
     let warnings = say_warnings(client, &accepted.warnings, json);
     if background {
@@ -663,10 +830,10 @@ async fn spawn(
             true => json!(accepted).to_string(),
             false => warnings + handle,
         };
-        return Ok(Reply { text, code: DONE });
+        return Ok(Reply::new(text, json, DONE));
     }
     let started = format!("{handle} started");
-    eprintln!("{started}");
+    aside(&started);
     let waited = wait(client, handle, &accepted.assignment, None, false).await?;
     let mut reply = waited.reply(json)?;
     // Nobody sees stderr there, and the agent may want to go on with it.
@@ -724,12 +891,24 @@ impl Waited {
             (WaitEnd::Finished, _) => FAILED,
             _ => UNFINISHED,
         };
-        Ok(Reply { text, code })
+        Ok(Reply::new(text, json, code))
     }
 }
 
 pub fn how_to_continue(handle: &str) -> String {
     format!("To continue with meridian:\nmeridian-next --continue {handle}")
+}
+
+/// Where a command about this thread has to be given that no other machine takes, and what it is called there.
+fn at_home(state: &ThreadState) -> (String, &str) {
+    let there = state.runs_on.as_ref().and_then(|it| it.handle.as_ref());
+    match (
+        &state.machine,
+        there.unwrap_or(&state.handle).split_once('/'),
+    ) {
+        (Some(machine), Some((_, handle))) => (format!("On {machine}: "), handle),
+        _ => (String::new(), &state.handle),
+    }
 }
 
 pub fn describe(state: &ThreadState) -> String {
@@ -740,6 +919,77 @@ pub fn describe(state: &ThreadState) -> String {
         text += &format!(": {reason}");
     }
     text
+}
+
+/// Of a spawn of this machine's on another one: how much of what is said of it is news, and why no more comes.
+fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>) -> Vec<String> {
+    let ran = if state.ended { "Ran" } else { "Runs" };
+    let RunsOn {
+        machine,
+        handle,
+        silence,
+        owes_cancel,
+        said_seconds_ago,
+    } = runs_on;
+    let own = &state.handle;
+    let mut lines = Vec::new();
+    lines.push(match handle {
+        Some(there) => {
+            format!("{ran} on {machine} as {there}. The files that it names are there")
+        }
+        None if state.ended => format!("It was for {machine}"),
+        None => format!("Asked for on {machine}, which hasn't answered yet"),
+    });
+    // The others last until a person does something about them.
+    let may_pass = silence
+        .as_ref()
+        .is_none_or(|it| ["machine_offline", "hub_not_connected"].contains(&it.code.as_str()));
+    if *owes_cancel && may_pass {
+        lines.push(format!(
+            "It may still run there, and is cancelled once {machine} can be reached"
+        ));
+    } else if *owes_cancel {
+        let there = handle.as_deref().and_then(|it| it.split_once('/'));
+        let how = there.map_or(String::new(), |(_, it)| {
+            format!(". To end it on {machine}: meridian-next spawn cancel {it}")
+        });
+        lines.push(format!(
+            "It may still run there, and {machine} can't be told to cancel it{how}"
+        ));
+    }
+    if let Some(why) = silence {
+        lines.push(format!("{}. {}", why.message, why.next_step));
+    } else if waited == Some(WaitEnd::Unreachable) {
+        lines.push(format!("{machine} doesn't answer"));
+    }
+    if state.ended {
+        return lines;
+    }
+    let ago = said_seconds_ago.filter(|it| *it >= 5).map(duration);
+    let is_silent = silence.is_some() || waited == Some(WaitEnd::Unreachable);
+    match ago {
+        Some(ago) if is_silent => lines.push(format!(
+            "How it stands now isn't known. This is as {machine} said {ago} ago"
+        )),
+        Some(ago) => lines.push(format!("As {machine} said {ago} ago")),
+        None if is_silent => lines.push("How it stands now isn't known".to_owned()),
+        None => {}
+    }
+    if !is_silent {
+        return lines;
+    }
+    let give_up =
+        format!("To end it here without waiting: meridian-next spawn cancel {own} --give-up");
+    match (state.status, may_pass) {
+        (Status::Cancelling, true) => lines.push(format!(
+            "It is cancelled once {machine} can be reached. {give_up}"
+        )),
+        (_, true) => lines.push(format!(
+            "It isn't over. To wait on: meridian-next spawn wait {own}"
+        )),
+        (_, false) => lines.push(format!("It isn't over. {give_up}")),
+    }
+    lines
 }
 
 /// The report alone when the spawn did well; what is wrong or missing is said first.
@@ -757,9 +1007,16 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.push(describe(state));
     }
     if waited.is_none()
-        && let Some(native) = &state.native_id
+        && let (Some(harness), Some(native)) = (state.harness, &state.native_id)
     {
-        lines.push(format!("{} session {native}", state.harness.name()));
+        lines.push(format!("{} session {native}", harness.name()));
+    }
+    match (&state.machine, &state.runs_on) {
+        (_, Some(runs_on)) => lines.extend(where_it_runs(state, runs_on, waited)),
+        (Some(machine), None) => {
+            lines.push(format!("On {machine}, as are the files that it names"));
+        }
+        (None, None) => {}
     }
     if waited.is_none() {
         let path = |it: &Option<PathBuf>| it.as_deref().map(listing::shown_path);
@@ -767,6 +1024,9 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         // Said only where it is another than what is said already.
         let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.cwd);
         let cwd = path(&state.cwd).filter(|_| state.cwd != state.project_root);
+        let last_message = state.last_message.as_ref();
+        let last_message =
+            last_message.map(|LastMessage { from, at }| format!("from {from} at {at}"));
         let about = [
             ("For", state.description.clone()),
             ("Agent", state.agent.clone()),
@@ -776,6 +1036,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             ("Project", project),
             ("Works in", cwd),
             ("Asked to work in", task_dir),
+            ("Last message", last_message),
         ];
         let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));
         lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
@@ -815,13 +1076,17 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     }
     let is_chat = state.assignment.is_empty();
     if is_chat && state.ended {
-        lines.push(how_to_continue(handle));
+        let (place, handle) = at_home(state);
+        lines.push(place + &how_to_continue(handle));
     } else if state.status == Status::Failed || !state.undelivered.is_empty() {
         lines.push(match state.native_id {
             Some(_) => {
-                format!("To go on with it: meridian-next spawn --continue {handle} --prompt <text>")
+                let (place, handle) = at_home(state);
+                format!(
+                    "{place}To go on with it: meridian-next spawn --continue {handle} --prompt <text>"
+                )
             }
-            None => "It never got as far as a conversation, so start a new spawn".to_owned(),
+            None => "There is no conversation to go on with, so start a new spawn".to_owned(),
         });
     }
     for process in &state.leftovers {
