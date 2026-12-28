@@ -214,7 +214,7 @@ fn unwrap_codex(command: ResolvedCommand) -> Result<ResolvedCommand, String> {
 /// Without the `\\?\` that Windows puts before a path it was asked to resolve. Not every program takes that:
 /// Pi makes a folder's name of it, and `cmd.exe` works in `C:\Windows` instead. A path that means something else
 /// without it, or nothing, keeps it.
-pub(crate) fn plain_path(path: &Path) -> PathBuf {
+pub fn plain_path(path: &Path) -> PathBuf {
     let plain = path.to_str().and_then(|text| {
         let rest = text.strip_prefix(r"\\?\")?;
         let (start, names) = match rest.strip_prefix(r"UNC\") {

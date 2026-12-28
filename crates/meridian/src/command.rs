@@ -762,7 +762,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.push(format!("{} session {native}", state.harness.name()));
     }
     if waited.is_none() {
-        let path = |it: &Option<PathBuf>| it.as_ref().map(|it| it.display().to_string());
+        let path = |it: &Option<PathBuf>| it.as_deref().map(listing::shown_path);
         let project = path(&state.project_root).map(|it| format!("{it} (ID {})", state.project));
         // Said only where it is another than what is said already.
         let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.cwd);

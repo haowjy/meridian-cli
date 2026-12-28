@@ -1,6 +1,7 @@
 //! Codex's TUI, the app-server behind it, and what goes between the two.
 
 use super::TuiRequest;
+use crate::codex::NO_LOGIN_SHELL;
 use crate::contract::text;
 use crate::events::HarnessEvent;
 use serde::Deserialize;
@@ -29,7 +30,8 @@ pub(super) fn server_args(secret_sha256: &str, meridian: &str, variables: &[&str
         "-c",
         &server,
     ];
-    args.map(str::to_owned).into()
+    let args = args.into_iter().chain(NO_LOGIN_SHELL);
+    args.map(str::to_owned).collect()
 }
 
 /// `  listening on: ws://127.0.0.1:38741`

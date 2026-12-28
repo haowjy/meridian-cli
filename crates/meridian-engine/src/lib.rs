@@ -27,7 +27,7 @@ mod tui;
 pub mod windows_process;
 
 pub use record::{AttemptFile, AttemptRecord, read as read_attempt};
-pub use resolve::{ResolvedCommand, resolve_executable};
+pub use resolve::{ResolvedCommand, plain_path, resolve_executable};
 
 use record::{ClaimRecord, PublishResult, publish_once};
 use serde::{Deserialize, Serialize};

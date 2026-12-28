@@ -5,6 +5,7 @@ use meridian::wire::{
     ThreadSummary, WorkItem, WorkList,
 };
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// Of a column whose text can be of any length.
 const WIDEST: usize = 72;
@@ -109,8 +110,7 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
         text += &format!("\n{}", lines.next().unwrap_or_default());
         for (thread, line) in list.threads.iter().zip(lines) {
             text += &format!("\n{line}");
-            let path =
-                |it: &Option<std::path::PathBuf>| it.as_ref().map(|it| it.display().to_string());
+            let path = |it: &Option<std::path::PathBuf>| it.as_deref().map(shown_path);
             let about = [
                 ("harness", thread.harness.clone()),
                 ("model", thread.model.clone()),
@@ -160,6 +160,11 @@ pub fn work(list: &WorkList) -> String {
     with_warnings(text + "\n", &list.warnings)
 }
 
+/// As a person writes it: Windows' `\\?\` is left out where the path works without.
+pub fn shown_path(path: &Path) -> String {
+    meridian_engine::plain_path(path).display().to_string()
+}
+
 pub fn standing(orders: &StandingOrders) -> String {
     let mut parts = Vec::new();
     for file in &orders.standing {
@@ -170,7 +175,7 @@ pub fn standing(orders: &StandingOrders) -> String {
         let text = file.text.trim();
         parts.push(format!(
             "Standing orders {of} ({}):\n{text}",
-            file.path.display()
+            shown_path(&file.path)
         ));
     }
     if parts.is_empty() {
@@ -184,7 +189,7 @@ pub fn standing(orders: &StandingOrders) -> String {
             .into_iter()
             .filter_map(|(what, it)| Some((what, it.as_ref()?)));
         lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
-        lines.push(format!("Directory: {}", work.work_dir.display()));
+        lines.push(format!("Directory: {}", shown_path(&work.work_dir)));
         parts.push(lines.join("\n"));
     }
     if orders.may_spawn == Some(false) {
@@ -227,10 +232,10 @@ pub fn config(shown: &ConfigShown) -> String {
     }
     if let Some(root) = &shown.project_root {
         let id = or_dash(shown.project_id.as_deref());
-        lines.push(format!("Project: {} (ID {id})", root.display()));
+        lines.push(format!("Project: {} (ID {id})", shown_path(root)));
     }
     if let Some(root) = &shown.mars_root {
-        lines.push(format!("Mars: {}", root.display()));
+        lines.push(format!("Mars: {}", shown_path(root)));
     }
     lines.push(format!("Generation: {}\n", shown.generation));
     lines.push(settings(shown.settings.iter()));
