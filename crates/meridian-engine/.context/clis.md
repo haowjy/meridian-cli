@@ -108,15 +108,33 @@ crate's `AGENTS.md`.
   `session.inbox.cancelled` or a look at the inbox and the transcript.
 - **A model that OpenCode won't have is known before the message goes out**, so the message fails without having been sent.
 - **OpenCode repeats no event after its stream was lost**, and a piece of text doesn't say where it belongs. The
-  adapter then holds what comes and reads how things stand (`Look`), and every event and every part of the transcript
-  is told by its ID, so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
+  adapter then holds what comes and reads how things stand (`Look`), and every part of the transcript is told by its ID,
+  so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
 - **A look counts only if no execution began or ended while it was taken**, by the events or by the transcript, which is
   read last. Its parts are of different moments, and only then do they fit together. Otherwise all of it is thrown away
   and taken again with the next tick, and so is one with a request that failed. Mending one with the endings that came
   meanwhile was tried: each order needed a rule of its own.
-- **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Its
-  IDs ascend within a server's process, and an ending's marker in the transcript has its event's ID with another
-  prefix. So all up to the last ending told is dropped by its ID.
+- **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Only the
+  session's log orders the two: `durable.seq` in an event, and the `log.synced` that ends
+  `GET /api/experimental/session/{id}/log?after=…`, which a look asks for first. An event up to there is old and dropped.
+  IDs begin with the machine's clock, which may go back, so they are compared only for being the same.
+- **Pieces of text, permission requests, forms and jobs aren't in that log.** A new request that comes before the events
+  have reached the last look's place may have ended with something that was dropped, so the adapter looks again and takes
+  it from the list. What the transcript has doesn't say its place either: an ending that a look finds counts once the
+  next look finds the same.
+- **What OpenCode does by itself passes through states that look like others**: a session is active for a moment before its
+  execution begins and after it ended, and idle with a result in the inbox before the execution that takes it. One look
+  can't tell these from an execution that runs, or from a result whose wake-up an interrupt took back. So the adapter
+  stays behind and looks again, and believes what two looks found.
+- **An OpenCode job ends in three steps**: its status, its result in the inbox, and the execution that takes that. The
+  event `experimental.job.updated` may come before or after the second. A job that ended is in the list until its result
+  is in the inbox, so the adapter counts it as background work until then. A job that somebody cancels may end without a
+  result, and only a look tells that.
+- **A form of an MCP server belongs to the place and not to a session** (`sessionID: "global"`), and no execution's end
+  closes it. A form or permission of a session ends with its execution, and a permission then without a word.
+- **OpenCode refuses a form's answer that leaves out a required field** (400), and the form waits on. The adapter says so in
+  `refused_answers`, and the engine denies it like a host would, after a look if the adapter is behind. A request counts as
+  closed once OpenCode took an answer: 409 or 404 mean that it was over before.
 - **An OpenCode event that can't be read is a gap like a lost stream**, and the adapter looks again. A second one, with
   nothing readable between, ends the process.
 - **A transcript entry with the ID of our message is that message**, whatever its type is called.
@@ -124,7 +142,8 @@ crate's `AGENTS.md`.
   come of it but beginnings. Its texts then start from nothing. The event may arrive after a look that told the new
   text already, so it only marks the parts, and the next whole text says whether it goes on or begins anew.
 - **An OpenCode interrupt names the session and no execution**, so one that is on its way as an execution ends may stop
-  the next. While it stops, it also takes back the wake-up of a message that just came: that one would lie in the inbox
+  the next. So one that OpenCode answered isn't sent again after a lost stream. `interrupted: false` says that nothing ran,
+  or that it was ending already. While it stops, it also takes back the wake-up of a message that just came: that one would lie in the inbox
   until something else wakes the session. The adapter withdraws it at the end of an execution that it was to interrupt,
   and the core sends it again.
 - **An OpenCode request that failed is never repeated by `http.rs`.** `unsent` means that the server can't have it all,

@@ -5,7 +5,8 @@
 //! the same one. Otherwise it is thrown away and taken again. The transcript goes through the same functions as the
 //! events, which tell everything by its ID, and so nothing twice.
 //!
-//! Events and replies come over two connections, so what is told is known by OpenCode's IDs and never by which came first.
+//! Events and replies come over two connections. Which came first is known by the session's log, whose numbers the events
+//! carry and a look asks for, and never by OpenCode's IDs: they begin with a clock.
 
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
@@ -22,7 +23,7 @@ use std::ffi::OsString;
 const REPLY_LIMIT_MS: u64 = 120_000;
 const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
-/// Our own requests' IDs. Those about a message end in its ID, and an answer's in its path.
+/// Our own requests' IDs. Those about a message end in its ID, and an answer's in the request's.
 const OPEN: &str = "open";
 const INSTRUCTIONS: &str = "open:instructions";
 const LEFTOVERS: &str = "open:leftovers";
@@ -32,7 +33,7 @@ const NEWEST: &str = "open:newest";
 const MODEL: &str = "model:";
 const PROMPT: &str = "prompt:";
 const ANSWER: &str = "answer:";
-const DISMISS: &str = "dismiss:";
+const INTERRUPT: &str = "interrupt:";
 const LOOK: &str = "look:";
 /// Of a request whose reply tells nothing: what it brings about is an event.
 const NOTED: &str = "noted:";
@@ -167,25 +168,35 @@ struct OpenCodeAdapter {
     execution: Option<Execution>,
     /// The newest of the transcript from before this process.
     before: Option<String>,
-    /// The end of the last execution that is told, by its event's ID without `evt_`. Those of one process ascend, and the
-    /// execution's own marker in the transcript has the same with `msg_`.
+    /// The end of the last execution that is told, by its ID in the transcript. Its event has the same with `evt_`.
     ended: Option<String>,
-    /// The newest event that arrived, or ending that the transcript had, by the same ID.
-    newest: Option<String>,
+    /// The newest ending that a look found which was thrown away.
+    found_ended: Option<String>,
+    /// How far the log had come when the last look began, whose transcript then has all of that.
+    looked: Option<u64>,
+    /// How far the events that arrived have come in it.
+    heard: Option<u64>,
     /// The last event couldn't be read.
     is_unreadable: bool,
     looks: u64,
     /// The sessions of its subagents, and theirs.
     subagents: BTreeSet<String>,
     asks: BTreeMap<String, Ask>,
-    answered: BTreeSet<String>,
+    /// The requests that are over. None opens again.
+    closed: BTreeSet<String>,
     /// Jobs of an earlier process, which read as running for good.
     stale_jobs: BTreeSet<String>,
     jobs: BTreeSet<String>,
-    /// Results of jobs that wait for an execution.
-    job_results: BTreeSet<String>,
+    /// What an execution is to come of: results in the inbox by their item there, and jobs that ended and whose result isn't
+    /// there yet.
+    results: BTreeSet<String>,
+    /// What the last look found that may only have been passing.
+    passing: Passing,
+    /// Those that lay there for two looks. An interrupt took their wake-up back, and only the next message moves them.
+    left: BTreeSet<String>,
     background_reported: bool,
     phase: Phase,
+    interrupts: u64,
     /// The requests without a reply.
     unanswered: BTreeSet<String>,
     owed: Owed,
@@ -251,7 +262,8 @@ enum Withdrawal {
 struct Execution {
     /// The core knows of it. Not before it is clear whether it carries the message being sent.
     announced: bool,
-    interrupting: bool,
+    /// The last request to interrupt it, and whether the server has it.
+    interrupt: Option<(String, bool)>,
     /// By assistant message, whether it is reasoning, and its place among the parts of that kind.
     parts: BTreeMap<(String, bool, u64), Part>,
     /// By assistant message and call.
@@ -282,13 +294,27 @@ struct Ask {
     session_id: String,
     /// Of a form, its fields.
     fields: Option<Vec<Value>>,
+    /// The answer that is on its way.
+    given: Option<bool>,
 }
 
-/// What a look asks for, in this order: an execution that isn't active any more has ended in the transcript read after.
-const LOOK_PARTS: [&str; 6] = [
-    "active",
-    "inbox",
+/// How the server is found between two of its own steps, or for good. The next look tells which.
+#[derive(Default)]
+struct Passing {
+    /// Our session was active without a sign of an execution: one ends or begins, or runs.
+    active: bool,
+    /// It was idle, and these waited: an execution is about to come of them, or never will.
+    results: BTreeSet<String>,
+}
+
+/// What a look asks for, in this order. All that the log had is in what is read after. A job's result goes from the jobs to
+/// the inbox and on to an execution, so none is missed on its way. And an execution that isn't active any more has ended in
+/// the transcript.
+const LOOK_PARTS: [&str; 7] = [
+    "log",
     "jobs",
+    "inbox",
+    "active",
     "permissions",
     "forms",
     "transcript",
@@ -296,13 +322,11 @@ const LOOK_PARTS: [&str; 6] = [
 
 /// How things stand, read piece by piece.
 struct Look {
-    /// The newest event at its start. An ending after that came meanwhile.
-    since: Option<String>,
-    /// Whether it can tell what became of the message being sent. Not while its request is under way.
-    settles: bool,
+    /// How far the log had come at its start.
+    since: Option<u64>,
     /// Our session is active.
     active: bool,
-    /// By part, but for the first. The transcript is newest first.
+    /// By part, but for those two. The transcript is newest first.
     found: BTreeMap<&'static str, Vec<Value>>,
     /// What came meanwhile. In one that counts, that is only of the running execution and its requests.
     held: Vec<Value>,
@@ -362,17 +386,22 @@ impl OpenCodeAdapter {
             execution: None,
             before: None,
             ended: None,
-            newest: None,
+            found_ended: None,
+            looked: None,
+            heard: None,
             is_unreadable: false,
             looks: 0,
             subagents: BTreeSet::new(),
             asks: BTreeMap::new(),
-            answered: BTreeSet::new(),
+            closed: BTreeSet::new(),
             stale_jobs: BTreeSet::new(),
             jobs: BTreeSet::new(),
-            job_results: BTreeSet::new(),
+            results: BTreeSet::new(),
+            passing: Passing::default(),
+            left: BTreeSet::new(),
             background_reported: false,
             phase: Phase::default(),
+            interrupts: 0,
             unanswered: BTreeSet::new(),
             owed: Owed::default(),
         }
@@ -432,8 +461,6 @@ impl OpenCodeAdapter {
                 }
             }
             HttpLine::Event { event } => {
-                let id = event_id(&event).map(str::to_owned);
-                self.newest = self.newest.take().max(id);
                 if text(&event, "/type") != Some("server.connected") {
                     self.is_unreadable = false;
                     return self.on_heard(event, out);
@@ -449,17 +476,24 @@ impl OpenCodeAdapter {
     }
 
     fn on_heard(&mut self, event: Value, out: &mut AdapterStep) {
-        let kind = text(&event, "/type").unwrap_or_default();
-        let of = text(&event, "/data/sessionID");
-        let is_turning = kind.starts_with("session.execution.")
-            && of.is_none_or(|of| of == self.session_id)
-            && !self.is_told(&event);
         match &mut self.stream {
-            Stream::Looks(_) if is_turning => self.look_again("an execution began or ended"),
             Stream::Looks(look) => look.held.push(event),
-            Stream::Missed(_) if kind != "session.created" => {}
+            Stream::Missed(_) if text(&event, "/type") != Some("session.created") => {
+                self.pass(&event);
+            }
             _ => self.on_event(&event, out),
         }
+    }
+
+    /// Where it is in the session's log. Not all events are in it, and a subagent's are in its own.
+    fn place(&self, event: &Value) -> Option<u64> {
+        let durable = &event["durable"];
+        let is_ours = text(durable, "/aggregateID") == Some(&self.session_id);
+        durable["seq"].as_u64().filter(|_| is_ours)
+    }
+
+    fn pass(&mut self, event: &Value) {
+        self.heard = self.place(event).or(self.heard);
     }
 
     /// Something of the stream is missing.
@@ -474,6 +508,11 @@ impl OpenCodeAdapter {
     /// Also instead of the look that is under way.
     fn look_again(&mut self, why: impl Into<String>) {
         self.miss();
+        if let Stream::Looks(look) = &mut self.stream {
+            for event in std::mem::take(&mut look.held) {
+                self.pass(&event);
+            }
+        }
         self.stream = Stream::Missed(why.into());
     }
 
@@ -527,19 +566,42 @@ impl OpenCodeAdapter {
         if let Some(looked) = id.strip_prefix(LOOK) {
             return self.on_looked(looked, reply, out);
         }
-        if let Some(path) = id.strip_prefix(ANSWER) {
-            // Only a form has answers that OpenCode finds wrong. It waits on until it gets one or is dismissed.
-            if path.contains("/form/") && matches!(reply, Reply::Status(400, _)) {
-                let path = path.trim_end_matches("/reply").to_owned();
-                return self.call(format!("{DISMISS}{path}"), "DELETE", path, None, out);
-            }
-        } else if !id.starts_with(DISMISS) {
-            return;
+        if let Some(asked) = id.strip_prefix(ANSWER) {
+            return self.on_answered(asked, reply, out);
         }
-        // It may be closed already.
-        if !matches!(reply, Reply::Status(200 | 204 | 404 | 409, body) if !body.is_string()) {
-            let why = format!("an answer wasn't taken: {}", reply.describe());
-            self.give_up("protocol_changed", &why, out);
+        if let Some(execution) = &mut self.execution
+            && let Some((request, is_taken)) = &mut execution.interrupt
+            && request == id
+        {
+            // Also where it says that it interrupted nothing: then the execution is ending already.
+            *is_taken = matches!(reply, Reply::Status(200, _));
+            if !*is_taken {
+                self.look(out);
+            }
+        }
+    }
+
+    fn on_answered(&mut self, id: &str, reply: &Reply, out: &mut AdapterStep) {
+        // An event may have told already that it is over.
+        let Some(ask) = self.asks.get_mut(id) else {
+            return;
+        };
+        match reply {
+            Reply::Status(200 | 204, body) if !body.is_string() => self.close_ask(id, out),
+            // Somebody else was first, or nothing waits for it any more.
+            Reply::Status(404 | 409, body) if !body.is_string() => {
+                ask.given = None;
+                self.close_ask(id, out);
+            }
+            // Only a form has answers that OpenCode finds wrong. It waits on until it gets one or is dismissed.
+            Reply::Status(400, _) if ask.fields.is_some() && ask.given == Some(true) => {
+                ask.given = None;
+                out.refused_answers.push(id.into());
+            }
+            _ => {
+                let why = format!("an answer wasn't taken: {}", reply.describe());
+                self.give_up("protocol_changed", &why, out);
+            }
         }
     }
 
@@ -686,6 +748,10 @@ impl OpenCodeAdapter {
             }
             _ => {
                 *stage = Stage::Doubtful;
+                // The server may have it only now, after a part of the look that is under way.
+                if let Stream::Looks(_) = self.stream {
+                    self.look_again("what became of a message isn't known");
+                }
                 self.look(out);
             }
         }
@@ -737,27 +803,21 @@ impl OpenCodeAdapter {
         session_id == self.session_id || self.subagents.contains(session_id)
     }
 
-    /// A look told the ending that came after it. A subagent may go on after that.
-    fn is_told(&self, event: &Value) -> bool {
-        let of = text(event, "/data/sessionID").or(text(event, "/data/form/sessionID"));
-        let id = event_id(event);
-        of.is_some_and(|of| of == self.session_id || of == "global")
-            && id.is_some()
-            && id <= self.ended.as_deref()
-    }
-
     fn on_event(&mut self, event: &Value, out: &mut AdapterStep) {
-        if self.is_told(event) {
+        self.pass(event);
+        if self.place(event).is_some_and(|it| Some(it) <= self.looked) {
             return;
         }
         let kind = text(event, "/type").unwrap_or("untyped");
         let data = &event["data"];
         match kind {
-            "permission.asked" => return self.on_ask(data, false, out),
-            "form.created" => return self.on_ask(&data["form"], true, out),
-            "permission.replied" => return self.withdraw_ask(text(data, "/requestID"), out),
-            "form.replied" | "form.cancelled" => return self.withdraw_ask(text(data, "/id"), out),
-            "experimental.job.updated" => return self.on_job(&data["info"]),
+            "permission.asked" => return self.on_asked(data, false, out),
+            "form.created" => return self.on_asked(&data["form"], true, out),
+            "permission.replied" | "form.replied" | "form.cancelled" => {
+                let id = text(data, "/requestID").or(text(data, "/id"));
+                return self.close_ask(id.unwrap_or_default(), out);
+            }
+            "experimental.job.updated" => return self.on_job(&data["info"], false),
             "session.created" => {
                 if let (Some(id), Some(parent)) =
                     (text(data, "/sessionID"), text(data, "/parentID"))
@@ -813,7 +873,7 @@ impl OpenCodeAdapter {
             "session.inbox.delivered" => self.on_delivered(text(data, "/inboxID"), out),
             "session.inbox.cancelled" => {
                 let id = text(data, "/inboxID").unwrap_or_default();
-                self.job_results.remove(id);
+                self.results.remove(id);
                 let withdraws = |it: &Sending| it.withdrawal.is_some();
                 if !self.is_sent_message(id) {
                     return;
@@ -923,7 +983,7 @@ impl OpenCodeAdapter {
         let Some(native_id) = native_id else {
             return self.give_up("protocol_changed", "a delivery without its message", out);
         };
-        self.job_results.remove(native_id);
+        self.results.remove(native_id);
         self.enter(out);
         if !self.is_sent_message(native_id) {
             return;
@@ -1020,18 +1080,18 @@ impl OpenCodeAdapter {
 
     /// `marker` is its ID in the transcript.
     fn on_end(&mut self, marker: Option<String>, outcome: Outcome, out: &mut AdapterStep) {
-        let Some(id) = marker.as_deref().and_then(|it| it.strip_prefix("msg_")) else {
+        if marker.is_none() {
             let why = "an ending without its ID";
             return self.give_up("protocol_changed", why, out);
-        };
-        self.ended = Some(id.into());
+        }
+        self.ended = marker;
         self.end_execution(outcome, out);
     }
 
     fn end_execution(&mut self, outcome: Outcome, out: &mut AdapterStep) {
         let execution = self.execution.take().filter(|it| it.announced);
         // An interrupt keeps OpenCode from starting what waits, also where the execution was about to succeed.
-        let is_interrupted = execution.as_ref().is_some_and(|it| it.interrupting);
+        let is_interrupted = execution.as_ref().is_some_and(|it| it.interrupt.is_some());
         if is_interrupted || !matches!(outcome, Outcome::Succeeded) {
             let why = match &outcome {
                 // It never got as far as taking the message.
@@ -1042,14 +1102,9 @@ impl OpenCodeAdapter {
                 _ => Withdrawal::SendAgain,
             };
             self.withdraw_sent(why, out);
-            // They stay in the inbox until the next message.
-            self.job_results.clear();
         }
         let session_id = self.session_id.clone();
-        self.withdraw_asks(
-            |_, ask| ask.session_id == session_id || ask.session_id == "global",
-            out,
-        );
+        self.withdraw_asks(|_, ask| ask.session_id == session_id, out);
         let Some(execution) = execution else {
             return;
         };
@@ -1075,11 +1130,17 @@ impl OpenCodeAdapter {
         if let (Some(id), Some("synthetic"), Some(words)) = (id, text(item, "/type"), words)
             && words.trim_start().starts_with(JOB_RESULT)
         {
-            self.job_results.insert(id.into());
+            // Its first tag names the job.
+            let tag = words.split('>').next().unwrap_or_default();
+            let is_other = |job: &String| !tag.contains(&format!("\"{job}\""));
+            self.jobs.retain(is_other);
+            self.results.retain(is_other);
+            self.results.insert(id.into());
         }
     }
 
-    fn on_job(&mut self, job: &Value) {
+    /// One in the list that has ended is there until its result is in the inbox.
+    fn on_job(&mut self, job: &Value, is_listed: bool) {
         let Some(id) = text(job, "/id") else {
             return;
         };
@@ -1092,10 +1153,23 @@ impl OpenCodeAdapter {
             self.subagents.insert(child.into());
         }
         if is_running(job) {
+            // A subagent may run again as the same.
+            self.results.remove(id);
+            self.left.remove(id);
             self.jobs.insert(id.into());
-        } else {
-            self.jobs.remove(id);
+        } else if self.jobs.remove(id) || is_listed {
+            self.results.insert(id.into());
         }
+    }
+
+    /// A request that an event tells of.
+    fn on_asked(&mut self, asked: &Value, is_form: bool, out: &mut AdapterStep) {
+        let is_known = |id| self.asks.contains_key(id) || self.closed.contains(id);
+        if self.heard < self.looked && !text(asked, "/id").is_some_and(is_known) {
+            // The end of what asks may be in what the last look had already. No number says so, but its list will.
+            return self.look(out);
+        }
+        self.on_ask(asked, is_form, out);
     }
 
     /// An MCP server's form belongs to no session.
@@ -1106,7 +1180,7 @@ impl OpenCodeAdapter {
         };
         if !(self.is_family(session_id) || session_id == "global")
             || self.asks.contains_key(id)
-            || self.answered.contains(id)
+            || self.closed.contains(id)
         {
             return;
         }
@@ -1123,26 +1197,31 @@ impl OpenCodeAdapter {
         let ask = Ask {
             session_id: session_id.into(),
             fields: is_form.then_some(fields),
+            given: None,
         };
         self.asks.insert(id.into(), ask);
     }
 
-    fn withdraw_ask(&mut self, id: Option<&str>, out: &mut AdapterStep) {
-        if let Some(id) = id
-            && self.asks.remove(id).is_some()
-        {
-            out.events.push(withdrawn(id));
+    /// It has its answer: ours, if one is on its way.
+    fn close_ask(&mut self, id: &str, out: &mut AdapterStep) {
+        self.closed.insert(id.into());
+        if let Some(ask) = self.asks.remove(id) {
+            out.events.push(match ask.given {
+                None => withdrawn(id),
+                Some(allow) => HarnessEvent::PermissionClosed {
+                    id: id.into(),
+                    decision: if allow { "allow" } else { "deny" }.into(),
+                },
+            });
         }
     }
 
     fn withdraw_asks(&mut self, gone: impl Fn(&str, &Ask) -> bool, out: &mut AdapterStep) {
-        self.asks.retain(|id, ask| {
-            let gone = gone(id, ask);
-            if gone {
-                out.events.push(withdrawn(id));
-            }
-            !gone
-        });
+        let gone = self.asks.extract_if(.., |id, ask| gone(id, ask));
+        for (id, _) in gone {
+            out.events.push(withdrawn(&id));
+            self.closed.insert(id);
+        }
     }
 
     fn jobs_path(&self) -> String {
@@ -1156,10 +1235,8 @@ impl OpenCodeAdapter {
             return;
         }
         self.looks += 1;
-        let sending = self.sending.as_ref();
         self.stream = Stream::Looks(Look {
-            since: self.newest.clone(),
-            settles: sending.is_none_or(|it| it.stage != Stage::Posted),
+            since: None,
             active: false,
             found: BTreeMap::new(),
             held: Vec::new(),
@@ -1170,6 +1247,12 @@ impl OpenCodeAdapter {
     fn look_at(&mut self, part: &str, cursor: Option<&str>, out: &mut AdapterStep) {
         let in_directory = format!("location%5Bdirectory%5D={}", encoded(&self.directory));
         let path = match part {
+            // After more than there can be, since it is only asked how far it is.
+            "log" => format!(
+                "/api/experimental/session/{}/log?after={}",
+                encoded(&self.session_id),
+                (1_u64 << 53) - 1
+            ),
             "active" => "/api/session/active".into(),
             "inbox" => self.path("/inbox"),
             "jobs" => self.jobs_path(),
@@ -1201,12 +1284,21 @@ impl OpenCodeAdapter {
         if let Reply::Failed(..) | Reply::Status(408 | 429 | 500..=599, _) = reply {
             return self.look_again(reply.describe());
         }
-        let items = match reply.data() {
-            Some(Value::Object(active)) if part == "active" => {
+        let synced = |events: &Vec<Value>| {
+            let mut synced = events.iter();
+            let synced = synced.find(|it| text(it, "/type") == Some("log.synced"));
+            synced.and_then(|it| it["seq"].as_u64())
+        };
+        let items = match (part, reply, reply.data()) {
+            ("log", Reply::Status(200, Value::Array(events)), _) if synced(events).is_some() => {
+                look.since = synced(events);
+                &Vec::new()
+            }
+            ("active", _, Some(Value::Object(active))) => {
                 look.active = active.contains_key(&self.session_id);
                 &Vec::new()
             }
-            Some(Value::Array(items)) if part != "active" => items,
+            (_, _, Some(Value::Array(items))) if part != "active" => items,
             _ => {
                 let why = format!("{part}: {}", reply.describe());
                 return self.give_up("protocol_changed", &why, out);
@@ -1232,8 +1324,7 @@ impl OpenCodeAdapter {
         let Stream::Looks(look) = &mut self.stream else {
             return;
         };
-        let ended = self.ended.as_ref().map(|id| format!("msg_{id}"));
-        let old = ended.as_deref().or(self.before.as_deref());
+        let old = self.ended.as_deref().or(self.before.as_deref());
         let is_old = |it: &Value| old.is_some() && text(it, "/id") == old;
         let new = page.iter().position(is_old);
         let is_all_new = new.is_none();
@@ -1255,21 +1346,32 @@ impl OpenCodeAdapter {
         let Stream::Looks(look) = std::mem::replace(&mut self.stream, Stream::Level) else {
             return;
         };
+        let before = std::mem::take(&mut self.passing);
         match self.is_outdated(&look) {
             true => self.look_again("an execution began or ended"),
-            false => self.settle(look, out),
+            false => self.settle(look, &before, out),
         }
     }
 
-    /// Whether the transcript shows that an execution began or ended during the look.
+    /// Whether an execution began or ended during the look, by the events or by the transcript.
     fn is_outdated(&mut self, look: &Look) -> bool {
+        let is_turn = |event: &Value| {
+            let kind = text(event, "/type").unwrap_or_default();
+            let of = text(event, "/data/sessionID");
+            kind.starts_with("session.execution.")
+                && of.is_none_or(|of| of == self.session_id)
+                && self.place(event).is_none_or(|it| Some(it) > look.since)
+        };
+        if look.held.iter().any(is_turn) {
+            return true;
+        }
         let is_ending = |it: &&Value| text(it, "/type") == Some("idle");
         let transcript = &look.found["transcript"];
         let ending = transcript.iter().find(is_ending);
-        let ending = ending.and_then(|it| text(it, "/id")?.strip_prefix("msg_"));
-        if ending > look.since.as_deref() {
-            // Its event may be the one that couldn't be read, and then nothing newer comes.
-            self.newest = ending.map(str::to_owned);
+        let ending = ending.and_then(|it| text(it, "/id")).map(str::to_owned);
+        if ending.is_some() && ending != self.found_ended {
+            // Nothing says when it was. If the next look finds the same, it was before that.
+            self.found_ended = ending;
             return true;
         }
         let mut since = transcript.iter().take_while(|it| !is_ending(it));
@@ -1287,25 +1389,22 @@ impl OpenCodeAdapter {
 
     /// Tell what a look found: first what became of the execution that is known, then the later ones, then what the last one
     /// asks for, and at the end what came meanwhile.
-    fn settle(&mut self, look: Look, out: &mut AdapterStep) {
-        self.job_results.clear();
-        for item in &look.found["inbox"] {
-            self.on_inbox_item(text(item, "/id"), text(item, "/payload/text"), item);
-        }
+    fn settle(&mut self, look: Look, before: &Passing, out: &mut AdapterStep) {
+        self.looked = look.since;
+        self.results.clear();
         self.jobs.clear();
         for job in &look.found["jobs"] {
-            self.on_job(job);
+            self.on_job(job, true);
+        }
+        for item in &look.found["inbox"] {
+            self.on_inbox_item(text(item, "/id"), text(item, "/payload/text"), item);
         }
         for message in look.found["transcript"].iter().rev() {
             self.on_transcript(message, out);
         }
-        if !look.active {
-            if self.execution.is_some() {
-                let detail = Some("OpenCode: an execution ended without a sign of it".into());
-                self.end_execution(Outcome::Failed("protocol_changed".into(), detail), out);
-            }
-            // In an idle session nothing takes them before the next message.
-            self.job_results.clear();
+        if !look.active && self.execution.is_some() {
+            let detail = Some("OpenCode: an execution ended without a sign of it".into());
+            self.end_execution(Outcome::Failed("protocol_changed".into(), detail), out);
         }
         let requests = [("permissions", false), ("forms", true)];
         let requests = requests.map(|(part, is_form)| (&look.found[part], is_form));
@@ -1325,14 +1424,28 @@ impl OpenCodeAdapter {
         if let Link::Broken(_) = self.link {
             return;
         }
-        if look.settles {
-            self.settle_sent(&look.found["inbox"], out);
-        } else if let Some(Sending {
-            stage: Stage::Doubtful,
-            ..
-        }) = self.sending
-        {
-            self.look(out);
+        self.settle_sent(&look.found["inbox"], out);
+        if self.is_level() {
+            self.settle_passing(look.active, before, out);
+        }
+    }
+
+    fn settle_passing(&mut self, active: bool, before: &Passing, out: &mut AdapterStep) {
+        if active && before.active {
+            self.enter(out);
+        }
+        if self.execution.is_some() {
+            return;
+        }
+        if !active {
+            self.left
+                .extend(self.results.intersection(&before.results).cloned());
+            self.results.retain(|it| !self.left.contains(it));
+        }
+        if active || !self.results.is_empty() {
+            let results = self.results.clone();
+            self.passing = Passing { active, results };
+            self.look_again("it is between two steps");
         }
     }
 
@@ -1430,13 +1543,13 @@ impl OpenCodeAdapter {
         }
         self.model = Model::Unset;
         self.jobs.clear();
-        self.job_results.clear();
+        self.results.clear();
         self.link = Link::Broken(broken);
         out.request_signal_interrupt = true;
     }
 
     fn has_background(&self) -> bool {
-        !self.jobs.is_empty() || !self.job_results.is_empty()
+        !self.jobs.is_empty() || !self.results.is_empty()
     }
 
     fn report_background(&mut self, out: &mut AdapterStep) {
@@ -1472,7 +1585,11 @@ impl OpenCodeAdapter {
                 owed.push((format!("the execution of message {id}"), REPLY_LIMIT_MS));
             }
         }
-        if self.execution.as_ref().is_some_and(|it| it.interrupting) {
+        if self
+            .execution
+            .as_ref()
+            .is_some_and(|it| it.interrupt.is_some())
+        {
             owed.push((
                 "the end of an interrupted execution".into(),
                 INTERRUPT_LIMIT_MS,
@@ -1482,6 +1599,10 @@ impl OpenCodeAdapter {
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        if self.sending.is_none() && self.execution.is_some() {
+            // Whether it carries that message was open only while there was one.
+            self.announce(&mut out);
+        }
         self.owed.update(self.owes());
         // Over only once the execution that a job's result starts has ended.
         if self.has_background() || self.execution.is_none() {
@@ -1568,14 +1689,14 @@ impl CliAdapter for OpenCodeAdapter {
         message: Option<&str>,
     ) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let Some(ask) = self.asks.remove(id) else {
+        let Some(ask) = self.asks.get_mut(id).filter(|it| it.given.is_none()) else {
             return out;
         };
-        self.answered.insert(id.into());
+        ask.given = Some(allow);
         // Without a message a refusal ends the whole execution.
         let refusal = message.unwrap_or("The request was declined.");
         let below = format!("/api/session/{}", encoded(&ask.session_id));
-        match (&ask.fields, allow) {
+        let (method, path, body) = match (&ask.fields, allow) {
             // Never the answer that holds for longer than this one request.
             (None, _) => {
                 let path = format!("{below}/permission/{}/reply", encoded(id));
@@ -1583,35 +1704,32 @@ impl CliAdapter for OpenCodeAdapter {
                     true => json!({ "decision": "once" }),
                     false => json!({ "decision": "reject", "message": refusal }),
                 };
-                let request = format!("{ANSWER}{path}");
-                self.call(request, "POST", path, Some(body), &mut out);
+                ("POST", path, Some(body))
             }
             (Some(fields), true) => {
                 let path = format!("{below}/form/{}/reply", encoded(id));
                 let body = json!({ "answer": form_answer(fields, message) });
-                let request = format!("{ANSWER}{path}");
-                self.call(request, "POST", path, Some(body), &mut out);
+                ("POST", path, Some(body))
             }
             (Some(_), false) => {
-                let path = format!("{below}/form/{}", encoded(id));
-                let request = format!("{DISMISS}{path}");
-                let path = format!("{path}?message={}", encoded(refusal));
-                self.call(request, "DELETE", path, None, &mut out);
+                let (id, refusal) = (encoded(id), encoded(refusal));
+                let path = format!("{below}/form/{id}?message={refusal}");
+                ("DELETE", path, None)
             }
-        }
-        out.events.push(HarnessEvent::PermissionClosed {
-            id: id.into(),
-            decision: if allow { "allow" } else { "deny" }.into(),
-        });
+        };
+        self.call(format!("{ANSWER}{id}"), method, path, body, &mut out);
         self.finish(out)
     }
 
     fn on_interrupt(&mut self) -> AdapterStep {
         let mut out = AdapterStep::default();
-        if let (Some(execution), Link::Ready) = (&mut self.execution, &self.link) {
-            execution.interrupting = true;
-            let path = self.path("/interrupt");
-            self.call(format!("{NOTED}interrupt"), "POST", path, None, &mut out);
+        if let (Some(execution), Link::Ready) = (&mut self.execution, &self.link)
+            && !matches!(execution.interrupt, Some((_, true)))
+        {
+            self.interrupts += 1;
+            let request = format!("{INTERRUPT}{}", self.interrupts);
+            execution.interrupt = Some((request.clone(), false));
+            self.call(request, "POST", self.path("/interrupt"), None, &mut out);
         }
         self.finish(out)
     }
@@ -1626,6 +1744,9 @@ impl CliAdapter for OpenCodeAdapter {
             };
             self.give_up("protocol_changed", &why, &mut out);
         } else if let Stream::Missed(_) = self.stream {
+            self.look(&mut out);
+        } else if self.execution.is_none() && !self.results.is_empty() {
+            // Mostly the execution begins before the next tick.
             self.look(&mut out);
         }
         self.finish(out)

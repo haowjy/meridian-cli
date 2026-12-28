@@ -15,7 +15,7 @@ the lines of `HttpLine` and `HttpRequest` in `contract.rs`, without the password
 | the other `codex/` files | codex-cli 0.180.0, `gpt-5.6-luna`, driven by this engine, 2026-12-25 |
 | `pi/conversation`, `resume`, `fork` | Pi 1.11.0, `deepseek/deepseek-flash`, driven by this engine (`tests/live_pi.rs`), 2026-12-27, with an extension that asks before each command. `resume` and `fork` go on from `conversation` |
 | `pi/retries`, `wakes`, `asks-at-start`, `ask-timeout` | Pi 1.11.0, driven by a probe, 2026-12-27: a rate limit from a made-up provider, and extensions that wake the model by themselves, ask before Pi reads its input, and stop waiting for an answer. The ID of `get_state` is changed to the engine's in `asks-at-start` |
-| `opencode/` | OpenCode 2.6.7, `opencode-go/deepseek-v4.1-flash` at `low`, driven by this engine, 2026-12-27. `lost-` had only their event stream cut. The messages' IDs are shortened to letters. A process opens `join-and-interrupt`, one opens its session again in `resume`, and one forks it in `fork` |
+| `opencode/` | OpenCode 2.6.7, `opencode-go/deepseek-v4.1-flash` at `low`, driven by this engine, 2026-12-27. `lost-` had only their event stream cut. The messages' IDs are shortened to letters. All but `resume`, `fork` and `bad-resume` are of 2026-12-28. A process opens `join-and-interrupt`, one opens its session again in `resume`, and one forks it in `fork` |
 
 Settings, tool and plugin lists, credential IDs, signatures, hook details, rate limits and home paths are cut out, and
 what `initialize` said of the account is replaced. Of Pi, the pieces of tool calls' arguments and the messages that

@@ -196,7 +196,7 @@ fn attached_counts_a_message_only_by_its_own_item() {
     run.input(message("a", false));
     run.feed(began("review"));
     run.feed(json!({ "id": "a", "error": { "code": -32600, "message": "takes no message" } }));
-    run.expect(&["sending a", "started ", "refused a"]);
+    run.expect(&["sending a", "refused a", "started "]);
     run.written();
     run.feed(ended("review", "completed"));
     run.expect(&["completed ", "sending a"]);

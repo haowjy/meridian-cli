@@ -1,7 +1,7 @@
 //! Codex's server with a thread that a person has open too, as it was seen (0.180.0). All it says to a client comes in
 //! one order, and it takes in one request at a time.
 
-use crate::host::{Checked, Host, Op, Outcome, Ran, compare, config, ops};
+use crate::host::{Checked, Host, Ledger, Op, Outcome, Ran, compare, config, ops};
 use meridian_engine::adapter::{HarnessKind, attach_to_tui};
 use meridian_engine::core::MessageState;
 use proptest::prelude::*;
@@ -72,6 +72,7 @@ enum Act {
 
 struct World {
     host: Host,
+    ledger: Ledger,
     clock: u64,
     turns: Vec<Turn>,
     running: Option<Running>,
@@ -86,7 +87,10 @@ struct World {
 
     is_lost: bool,
     subscribed: bool,
-    lines: VecDeque<Value>,
+    /// Once, by this connection or an earlier one.
+    was_subscribed: bool,
+    /// With the time of each.
+    lines: VecDeque<(u64, Value)>,
     /// Requests of the CLI that a new subscriber still gets.
     repeats: Vec<Value>,
     /// Replies to messages that take their time.
@@ -106,6 +110,7 @@ impl World {
     fn new() -> Self {
         Self {
             host: Host::new(attach_to_tui(HarnessKind::Codex, "th").unwrap()),
+            ledger: Ledger::default(),
             clock: 0,
             turns: Vec::new(),
             running: None,
@@ -117,6 +122,7 @@ impl World {
             taken: Vec::new(),
             is_lost: true,
             subscribed: false,
+            was_subscribed: false,
             lines: VecDeque::new(),
             repeats: Vec::new(),
             late: Vec::new(),
@@ -133,12 +139,16 @@ impl World {
         self.clock
     }
 
+    fn send(&mut self, line: Value) {
+        self.ledger.now += 1;
+        self.lines.push_back((self.ledger.now, line));
+    }
+
     /// To those who subscribed.
     fn say(&mut self, method: &str, mut params: Value) {
         if self.subscribed {
             params["threadId"] = json!("th");
-            self.lines
-                .push_back(json!({ "method": method, "params": params }));
+            self.send(json!({ "method": method, "params": params }));
         }
     }
 
@@ -146,8 +156,7 @@ impl World {
     fn say_status(&mut self) {
         if !self.is_lost {
             let params = json!({ "threadId": "th", "status": { "type": "active" } });
-            self.lines
-                .push_back(json!({ "method": "thread/status/changed", "params": params }));
+            self.send(json!({ "method": "thread/status/changed", "params": params }));
         }
     }
 
@@ -225,6 +234,32 @@ impl World {
     }
 
     fn act(&mut self, act: Act) {
+        let before = self.ledger.now;
+        self.do_act(act);
+        self.note(before);
+    }
+
+    /// To call after all that it does.
+    fn note(&mut self, before: u64) {
+        // What it did without a word nobody can know yet.
+        self.ledger.now += u64::from(self.ledger.now == before);
+        // Only a subscriber is told of a turn, and nobody can subscribe before the thread is saved.
+        if self.was_subscribed {
+            let runs = self.running.as_ref().is_some_and(|it| it.started);
+            self.ledger.note(self.open_asks(), runs);
+        }
+    }
+
+    /// Those of a person's turn are the person's.
+    fn open_asks(&self) -> BTreeSet<String> {
+        let ours = |ask: &&Ask| {
+            let turn = self.turns.iter().find(|it| it.id == ask.turn).unwrap();
+            !self.ran[turn.at].alone
+        };
+        self.asks.iter().filter(ours).map(Ask::key).collect()
+    }
+
+    fn do_act(&mut self, act: Act) {
         match act {
             Act::PersonBegins => self.begin(Some("x"), true),
             Act::PersonReviews => self.begin(None, false),
@@ -245,7 +280,11 @@ impl World {
                 self.say_status();
             }
             Act::Repeat => self.repeat(),
-            Act::ReplyLate => self.lines.extend(self.late.drain(..)),
+            Act::ReplyLate => {
+                for reply in std::mem::take(&mut self.late) {
+                    self.send(reply);
+                }
+            }
             Act::Start => {
                 self.running().started = true;
                 self.turn().status = "inProgress";
@@ -295,7 +334,7 @@ impl World {
                     let (rpc_id, turn) = (self.id(), self.turn().id.clone());
                     let ask = Ask { rpc_id, turn, tool };
                     if self.subscribed {
-                        self.lines.push_back(ask.shown());
+                        self.send(ask.shown());
                     }
                     self.asks.push(ask);
                 }
@@ -420,8 +459,11 @@ impl World {
 
     fn repeat(&mut self) {
         let repeats = std::mem::take(&mut self.repeats);
-        let open = |it: &Value| self.asks.iter().any(|ask| it["id"] == ask.rpc_id);
-        self.lines.extend(repeats.into_iter().filter(open));
+        for it in repeats {
+            if self.asks.iter().any(|ask| it["id"] == ask.rpc_id) {
+                self.send(it);
+            }
+        }
     }
 
     // ---- What it is asked ----
@@ -447,7 +489,7 @@ impl World {
                 if !self.is_saved {
                     return refused("no rollout found for thread id th");
                 }
-                self.subscribed = true;
+                (self.subscribed, self.was_subscribed) = (true, true);
                 self.repeats = self.asks.iter().map(Ask::shown).collect();
                 Ok(
                     json!({ "thread": { "id": "th" }, "initialTurnsPage": self.page(self.turns.len()) }),
@@ -517,6 +559,13 @@ impl World {
     }
 
     fn serve_next(&mut self, badly: Option<u8>) -> Checked {
+        let before = self.ledger.now;
+        self.do_serve_next(badly)?;
+        self.note(before);
+        Ok(())
+    }
+
+    fn do_serve_next(&mut self, badly: Option<u8>) -> Checked {
         if self.host.written.is_empty() {
             return Ok(());
         }
@@ -559,7 +608,7 @@ impl World {
             };
             match is_message && self.clock.is_multiple_of(4) {
                 true => self.late.push(reply),
-                false => self.lines.push_back(reply),
+                false => self.send(reply),
             }
         }
         Ok(())
@@ -568,7 +617,14 @@ impl World {
     // ---- What travels ----
 
     fn take(&mut self, step: meridian_engine::core::EngineStep) -> Checked {
-        self.host.take(step).map(drop)
+        for line in self.host.take(step)? {
+            let is_answer = line["method"].is_null();
+            if is_answer || line["method"] == "turn/interrupt" {
+                let is_level = self.is_level && !self.is_lost;
+                prop_assert!(is_level, "{} while it is behind", line);
+            }
+        }
+        Ok(())
     }
 
     fn feed(&mut self, line: Value) -> Checked {
@@ -583,9 +639,10 @@ impl World {
     }
 
     fn deliver(&mut self) -> Checked {
-        let Some(line) = self.lines.pop_front() else {
+        let Some((at, line)) = self.lines.pop_front() else {
             return Ok(());
         };
+        self.ledger.heard = at;
         if line["method"] == "turn/completed" && self.is_level {
             let id = &line["params"]["turn"]["id"];
             // With a later one told to its end, there is again one to read back to.
@@ -630,6 +687,13 @@ impl World {
                 self.doubtful.insert(id);
             }
         }
+        // Those whose answer didn't get there are asked again.
+        for id in self.open_asks() {
+            if !self.host.engine.core.permissions.contains(&id) {
+                self.host.answered.remove(&id);
+                self.host.opened.remove(&id);
+            }
+        }
         self.feed(json!({ "stream": "lost", "detail": "cut" }))
     }
 
@@ -640,7 +704,18 @@ impl World {
         self.host.check_deadlines()
     }
 
+    /// To call after every step.
+    fn check_step(&self) -> Checked {
+        // The engine tells its own as closed when it gives them.
+        self.ledger.check(&self.host, &self.host.answered)
+    }
+
     fn run(&mut self, op: &Op) -> Checked {
+        self.do_op(op)?;
+        self.check_step()
+    }
+
+    fn do_op(&mut self, op: &Op) -> Checked {
         match op {
             Op::Act(which) => {
                 let acts = self.acts();
@@ -666,6 +741,7 @@ impl World {
                 self.input(answer)?;
             }
             Op::Tick => self.tick(1)?,
+            Op::Replies => drop(self.pass_on()?),
             Op::Silence(tens) => {
                 self.may_give_up = true;
                 for _ in 0..*tens {
@@ -687,6 +763,7 @@ impl World {
             any = true;
             self.serve_next(None)?;
             self.deliver()?;
+            self.check_step()?;
         }
         Ok(any)
     }
@@ -719,14 +796,7 @@ impl World {
     }
 
     fn check_now(&mut self) -> Checked {
-        let ours = |ask: &&Ask| {
-            let turn = self.turns.iter().find(|it| it.id == ask.turn).unwrap();
-            !self.ran[turn.at].alone
-        };
-        let asks = self.asks.iter().filter(ours);
-        let asks: BTreeSet<_> = asks
-            .map(|it| format!("{}:{}", it.turn, it.rpc_id))
-            .collect();
+        let asks = self.open_asks();
         prop_assert_eq!(&self.host.engine.core.permissions, &asks, "open requests");
         prop_assert!(!self.host.wants_it_over(), "an interrupt never went out");
         Ok(())
@@ -826,6 +896,10 @@ fn play(runs: bool, ops: &[Op]) -> Checked {
 }
 
 impl Ask {
+    fn key(&self) -> String {
+        format!("{}:{}", self.turn, self.rpc_id)
+    }
+
     fn shown(&self) -> Value {
         let params = json!({ "threadId": "th", "turnId": self.turn, "itemId": self.tool });
         json!({ "id": self.rpc_id, "method": "item/commandExecution/requestApproval", "params": params })

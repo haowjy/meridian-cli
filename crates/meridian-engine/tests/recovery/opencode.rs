@@ -1,7 +1,7 @@
 //! OpenCode's server, as it was seen and as its source has it (2.6.7). Its events and its replies travel apart, and it
 //! takes in one request at a time, as `http.rs` gives them.
 
-use crate::host::{Checked, Host, Op, Outcome, Ran, compare, config, ops};
+use crate::host::{Checked, Host, Ledger, Op, Outcome, Ran, compare, config, ops};
 use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter};
 use meridian_engine::core::MessageState;
 use proptest::prelude::*;
@@ -10,14 +10,15 @@ use std::collections::{BTreeSet, VecDeque};
 
 struct Item {
     id: String,
-    ours: bool,
+    /// Of a result, whose.
+    job: Option<String>,
 }
 
 impl Item {
     fn row(&self) -> Value {
-        let (kind, text) = match self.ours {
-            true => ("user", "words"),
-            false => ("synthetic", "<background-result kind=\"shell\">"),
+        let (kind, text) = match &self.job {
+            None => ("user", "words".to_owned()),
+            Some(job) => ("synthetic", format!("<background-result id=\"{job}\">")),
         };
         json!({ "id": self.id, "type": kind, "payload": { "text": text } })
     }
@@ -51,16 +52,24 @@ struct Ask {
     id: String,
     session: String,
     is_form: bool,
+    /// It has to be filled in, which no answer of the host's does.
+    is_strict: bool,
     tool: Option<String>,
 }
 
 struct Job {
     id: String,
     child: Option<String>,
+    /// Its end, the word of it and its result come one by one, the last two in either order.
     runs: bool,
+    is_told: bool,
+    /// A result is still to come. Some are cancelled without one.
+    owes: bool,
+    /// It is in the list, for as long as it runs or owes.
+    is_listed: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Act {
     Begin,
     Start,
@@ -86,13 +95,31 @@ enum Act {
     Supersede,
     Release,
     EndJob,
+    TellJob,
+    Report,
+    /// The result is in the inbox, and so the job goes.
+    Unlist,
     ChildAsks,
+    /// An MCP server's, which belongs to the place.
+    PlaceAsks,
+    /// Its server gives it up.
+    CancelForm,
     AnswerElsewhere,
+    /// Another client interrupts a session in which nothing runs.
+    Silence,
+    /// The machine's clock goes back.
+    TurnBack,
 }
 
 struct World {
     host: Host,
+    ledger: Ledger,
+    /// IDs begin with it, and go on with what is only different.
     clock: u64,
+    ids: u64,
+    has_turned: bool,
+    /// Of what the session's log has.
+    seq: u64,
     rows: Vec<Value>,
     inbox: Vec<Item>,
     rung: bool,
@@ -100,6 +127,8 @@ struct World {
     /// The last one's end is written, and it still counts as active.
     settles: bool,
     asks: Vec<Ask>,
+    /// By subagent, all that it ever asked. Its end closes them without another word.
+    child_asks: Vec<(String, String)>,
     jobs: Vec<Job>,
     ran: Vec<Ran>,
     /// By message, how often an execution took it.
@@ -107,7 +136,8 @@ struct World {
 
     is_lost: bool,
     subscribed: bool,
-    events: VecDeque<Value>,
+    /// With the time of each.
+    events: VecDeque<(u64, Value)>,
     replies: VecDeque<Value>,
     garbled: bool,
 
@@ -115,9 +145,15 @@ struct World {
     hears: bool,
     /// A request of the look whose reply isn't here, or was no good.
     looks: Option<String>,
+    /// The number of the last look that the server heard of, and since when.
+    look: (String, u64),
+    /// What waited for the server itself when an earlier look asked for it. By the next, it has moved on.
+    waited: bool,
+    /// By each interrupt without its reply, and by those that were confirmed, which of the executions told it was for.
+    interrupts: VecDeque<usize>,
+    confirmed: BTreeSet<usize>,
     /// Requests that went wrong, or time that passed: it may give up.
     may_give_up: bool,
-    interrupt_went_wrong: bool,
     doubtful: BTreeSet<String>,
 }
 
@@ -128,13 +164,18 @@ impl World {
         let request = LaunchRequest::new(HarnessKind::OpenCode, SessionMode::Fresh, "/work".into());
         Self {
             host: Host::new(adapter(&request)),
+            ledger: Ledger::default(),
             clock: 0,
+            ids: 0,
+            has_turned: false,
+            seq: 0,
             rows: Vec::new(),
             inbox: Vec::new(),
             rung: false,
             execution: None,
             settles: false,
             asks: Vec::new(),
+            child_asks: Vec::new(),
             jobs: Vec::new(),
             ran: Vec::new(),
             taken: Vec::new(),
@@ -145,15 +186,19 @@ impl World {
             garbled: false,
             hears: false,
             looks: None,
+            look: (String::new(), 0),
+            waited: false,
+            interrupts: VecDeque::new(),
+            confirmed: BTreeSet::new(),
             may_give_up: false,
-            interrupt_went_wrong: false,
             doubtful: BTreeSet::new(),
         }
     }
 
     fn id(&mut self) -> String {
         self.clock += 1;
-        format!("{:08}", self.clock)
+        self.ids += 1;
+        format!("{:06}x{:06}", self.clock, self.ids)
     }
 
     /// Its ID, without a prefix.
@@ -162,9 +207,22 @@ impl World {
         if data["sessionID"].is_null() {
             data["sessionID"] = json!("s");
         }
+        self.ledger.now += 1;
+        let mut event = json!({ "id": format!("evt_{id}"), "type": kind, "data": data });
+        if kind.starts_with("session.") && !kind.ends_with(".delta") {
+            // A subagent has its own.
+            let seq = match event["data"]["sessionID"] == "s" {
+                true => {
+                    // Some of the log are never said.
+                    self.seq += 1 + u64::from(self.ids.is_multiple_of(7));
+                    self.seq
+                }
+                false => self.ids % 5,
+            };
+            event["durable"] = json!({ "aggregateID": event["data"]["sessionID"], "seq": seq });
+        }
         if self.subscribed {
-            let event = json!({ "id": format!("evt_{id}"), "type": kind, "data": data });
-            self.events.push_back(event);
+            self.events.push_back((self.ledger.now, event));
         }
         id
     }
@@ -173,12 +231,44 @@ impl World {
         self.rows.iter_mut().find(|it| it["id"] == id).unwrap()
     }
 
+    /// To call after all that it does.
+    fn note(&mut self, before: u64) {
+        // What it did without a word nobody can know yet.
+        self.ledger.now += u64::from(self.ledger.now == before);
+        let open = self.asks.iter().map(|it| it.id.clone()).collect();
+        self.ledger.note(open, self.is_busy());
+    }
+
+    /// Whether an execution runs or is to come, but for one of a message.
+    fn is_busy(&self) -> bool {
+        let running = self.execution.as_ref();
+        let wakes = self.rung || running.is_some_and(|it| !it.stopping);
+        running.is_some_and(|it| it.started)
+            || self.jobs.iter().any(|it| it.runs || it.owes)
+            || wakes && self.inbox.iter().any(|it| it.job.is_some())
+    }
+
     // ---- What the server does by itself ----
 
     fn acts(&self) -> Vec<Act> {
         let mut acts = Vec::new();
+        if !self.has_turned && self.ids > 12 {
+            acts.push(Act::TurnBack);
+        }
+        if self.jobs.iter().any(|it| !it.runs && !it.is_told) {
+            acts.push(Act::TellJob);
+        }
+        if self.jobs.iter().any(|it| !it.runs && it.owes) {
+            acts.push(Act::Report);
+        }
+        if self.jobs.iter().any(Job::is_done) {
+            acts.push(Act::Unlist);
+        }
+        if self.asks.iter().any(|it| it.session == "global") {
+            acts.push(Act::CancelForm);
+        }
         if self.jobs.iter().any(|it| it.runs) {
-            acts.push(Act::EndJob);
+            acts.extend([Act::EndJob, Act::PlaceAsks]);
             if self.jobs.iter().any(|it| it.runs && it.child.is_some()) {
                 acts.push(Act::ChildAsks);
             }
@@ -195,6 +285,9 @@ impl World {
                 acts.push(Act::Release);
             } else if self.rung && !self.inbox.is_empty() {
                 acts.push(Act::Begin);
+                if self.inbox.iter().all(|it| it.job.is_some()) {
+                    acts.push(Act::Silence);
+                }
             }
             return acts;
         };
@@ -223,6 +316,7 @@ impl World {
             }
             if !step.tools.is_empty() {
                 acts.extend([Act::Ask, Act::Ask, Act::StartJob, Act::StartChild]);
+                acts.push(Act::PlaceAsks);
                 if step.tools.iter().any(|it| !self.is_asked(it)) {
                     acts.push(Act::EndTool);
                 }
@@ -237,7 +331,8 @@ impl World {
             if execution.fed {
                 acts.push(Act::Step);
             }
-            if execution.steps > 0 {
+            // Or what it was to take is gone.
+            if execution.steps > 0 || !execution.fed && self.inbox.is_empty() {
                 acts.push(Act::Succeed);
             }
         }
@@ -255,6 +350,12 @@ impl World {
     }
 
     fn act(&mut self, act: Act) {
+        let before = self.ledger.now;
+        self.do_act(act);
+        self.note(before);
+    }
+
+    fn do_act(&mut self, act: Act) {
         match act {
             Act::Begin => {
                 self.rung = false;
@@ -358,7 +459,9 @@ impl World {
             Act::ChildAsks => {
                 let child = self.jobs.iter().filter(|it| it.runs);
                 let child = child.filter_map(|it| it.child.clone()).next().unwrap();
-                self.ask(child, None);
+                self.ask(child.clone(), None);
+                let id = self.asks.last().unwrap().id.clone();
+                self.child_asks.push((child, id));
             }
             Act::EndTool => {
                 let tools = self.step().tools.clone();
@@ -373,21 +476,43 @@ impl World {
                 self.start_job(Some(child));
             }
             Act::EndJob => {
+                // Every fourth is cancelled by who has no use for its result.
+                let owes = !self.ids.is_multiple_of(4);
                 let job = self.jobs.iter_mut().find(|it| it.runs).unwrap();
-                job.runs = false;
-                let (id, child) = (job.id.clone(), job.child.clone());
-                if let Some(child) = &child {
-                    self.asks.retain(|it| it.session != *child);
+                (job.runs, job.owes, job.is_listed) = (false, owes, owes);
+                if let Some(child) = job.child.clone() {
+                    self.asks.retain(|it| it.session != child);
                     let data = json!({ "sessionID": child, "reason": "user" });
                     self.say("session.execution.interrupted", data);
                 }
-                let item = Item {
-                    id: format!("msg_{}", self.id()),
-                    ours: false,
-                };
-                self.enqueue(item);
+            }
+            Act::TellJob => {
+                let mut ended = self.jobs.iter_mut().filter(|it| !it.runs && !it.is_told);
+                let job = ended.next().unwrap();
+                job.is_told = true;
+                let id = job.id.clone();
                 self.say_job(&id);
             }
+            Act::Report => {
+                let id = format!("msg_{}", self.id());
+                let mut ended = self.jobs.iter_mut().filter(|it| !it.runs && it.owes);
+                let job = ended.next().unwrap();
+                job.owes = false;
+                let job = Some(job.id.clone());
+                self.enqueue(Item { id, job });
+            }
+            Act::Unlist => {
+                let mut done = self.jobs.iter_mut().filter(|it| it.is_done());
+                done.next().unwrap().is_listed = false;
+            }
+            Act::PlaceAsks => self.ask("global".into(), None),
+            Act::CancelForm => {
+                let at = self.asks.iter().position(|it| it.session == "global");
+                let ask = self.asks.remove(at.unwrap());
+                self.say_closed(&ask, true);
+            }
+            Act::Silence => self.rung = false,
+            Act::TurnBack => (self.clock, self.has_turned) = (self.clock / 2, true),
             Act::EndStep => {
                 self.step_event(
                     "step.ended",
@@ -425,7 +550,7 @@ impl World {
             Act::Release => self.settles = false,
             Act::AnswerElsewhere => {
                 let ask = self.asks.remove(0);
-                self.say_answered(&ask);
+                self.say_closed(&ask, false);
             }
         }
     }
@@ -504,18 +629,16 @@ impl World {
     }
 
     fn ask(&mut self, session: String, tool: Option<String>) {
-        let number = self.id();
-        // Every third is a form.
-        let is_form = self.clock.is_multiple_of(3);
-        let id = format!("ask_{number}");
+        let id = format!("ask_{}", self.id());
         let ask = Ask {
             id,
+            is_form: session == "global" || self.ids.is_multiple_of(3),
+            is_strict: self.ids.is_multiple_of(2),
             session,
-            is_form,
             tool,
         };
         let asked = ask.shown();
-        match is_form {
+        match ask.is_form {
             true => {
                 let event = json!({ "form": asked, "sessionID": ask.session });
                 self.say("form.created", event)
@@ -525,21 +648,24 @@ impl World {
         self.asks.push(ask);
     }
 
-    fn say_answered(&mut self, ask: &Ask) {
-        let (kind, name) = match ask.is_form {
-            true => ("form.replied", "id"),
-            false => ("permission.replied", "requestID"),
+    fn say_closed(&mut self, ask: &Ask, is_cancelled: bool) {
+        let (kind, name) = match (ask.is_form, is_cancelled) {
+            (true, true) => ("form.cancelled", "id"),
+            (true, false) => ("form.replied", "id"),
+            (false, _) => ("permission.replied", "requestID"),
         };
         self.say(kind, json!({ "sessionID": ask.session, name: ask.id }));
     }
 
     fn start_job(&mut self, child: Option<String>) {
         let id = format!("job_{}", self.id());
-        let runs = true;
         self.jobs.push(Job {
             id: id.clone(),
             child,
-            runs,
+            runs: true,
+            is_told: false,
+            owes: true,
+            is_listed: true,
         });
         self.say_job(&id);
     }
@@ -559,15 +685,46 @@ impl World {
 
     // ---- What it is asked ----
 
+    /// What the server does by itself takes it less than an adapter needs from one look to the next.
+    fn on_look(&mut self, look: &str) {
+        if self.look.0 == look {
+            return;
+        }
+        if std::mem::take(&mut self.waited) {
+            while self.jobs.iter().any(|it| !it.runs && it.owes) {
+                self.act(Act::Report);
+            }
+            while self.jobs.iter().any(Job::is_done) {
+                self.act(Act::Unlist);
+            }
+            for act in [Act::Release, Act::Begin, Act::Start] {
+                if self.acts().contains(&act) {
+                    self.act(act);
+                }
+            }
+        }
+        self.look = (look.into(), self.ledger.now);
+    }
+
     /// Status and body.
     fn serve(&mut self, request: &Value) -> (u16, Value) {
-        let (method, path) = (
-            request["method"].as_str().unwrap(),
-            request["path"].as_str().unwrap(),
-        );
+        let part = |name: &str| request[name].as_str().unwrap();
+        let (id, method, path) = (part("id"), part("method"), part("path"));
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let parts: Vec<_> = path.split('/').skip(2).collect();
         let data = |data: Value| (200, json!({ "data": data }));
+        if let Some((look, _)) = id.strip_prefix("look:").and_then(|it| it.split_once(':')) {
+            self.on_look(look);
+            let results = self.inbox.iter().any(|it| it.job.is_some());
+            self.waited |= match parts.as_slice() {
+                ["experimental", "job"] => self.jobs.iter().any(|it| !it.runs && it.owes),
+                [.., "inbox"] => self.rung && results,
+                ["session", "active"] => {
+                    self.settles || self.execution.as_ref().is_some_and(|it| !it.started)
+                }
+                _ => false,
+            };
+        }
         match (method, parts.as_slice()) {
             ("POST", ["session"]) => data(json!({ "id": "s" })),
             ("GET", ["session", "active"]) => {
@@ -577,7 +734,14 @@ impl World {
                 })
             }
             ("GET", ["session", "s", "inbox"]) => data(self.inbox.iter().map(Item::row).collect()),
-            ("GET", ["experimental", "job"]) => data(self.jobs.iter().map(Job::shown).collect()),
+            ("GET", ["experimental", "job"]) => {
+                let listed = self.jobs.iter().filter(|it| it.is_listed);
+                data(listed.map(Job::shown).collect())
+            }
+            ("GET", ["experimental", "session", "s", "log"]) => {
+                let synced = json!({ "type": "log.synced", "aggregateID": "s", "seq": self.seq });
+                (200, json!([synced]))
+            }
             ("GET", ["permission", "request"] | ["form"]) => {
                 let asks = self
                     .asks
@@ -598,11 +762,8 @@ impl World {
                 let known = self.inbox.iter().any(|it| it.id == id)
                     || self.rows.iter().any(|it| it["id"] == id.as_str());
                 if !known {
-                    let ours = true;
-                    self.enqueue(Item {
-                        id: id.clone(),
-                        ours,
-                    });
+                    let (id, job) = (id.clone(), None);
+                    self.enqueue(Item { id, job });
                 }
                 data(json!({ "id": id }))
             }
@@ -620,13 +781,18 @@ impl World {
                 let stops = running.is_some_and(|it| !std::mem::replace(&mut it.stopping, true));
                 (200, json!({ "interrupted": stops }))
             }
-            (_, ["session", _, "permission" | "form", id, ..]) => {
+            (_, ["session", _, kind @ ("permission" | "form"), id, ..]) => {
                 let Some(at) = self.asks.iter().position(|it| it.id == *id) else {
-                    return (404, json!({ "_tag": "NotFound" }));
+                    let status = if *kind == "form" { 409 } else { 404 };
+                    return (status, json!({ "_tag": "Settled" }));
                 };
+                let is_cancelled = method == "DELETE";
+                if self.asks[at].is_form && self.asks[at].is_strict && !is_cancelled {
+                    return (400, json!({ "_tag": "FormInvalidAnswerError" }));
+                }
                 let ask = self.asks.remove(at);
-                self.say_answered(&ask);
-                let declined = method == "DELETE" || request["body"]["message"] == PERMITS;
+                self.say_closed(&ask, is_cancelled);
+                let declined = is_cancelled || request["body"]["message"] == PERMITS;
                 if let Some(tool) = ask.tool.filter(|_| declined) {
                     self.end_tool(&tool, "failed");
                 }
@@ -646,6 +812,11 @@ impl World {
             let addresses = path.ends_with("/interrupt")
                 || id.starts_with("answer:")
                 || id.starts_with("dismiss:");
+            if path.ends_with("/interrupt") {
+                let of = self.host.told.len();
+                prop_assert!(!self.confirmed.contains(&of), "it is interrupted again");
+                self.interrupts.push_back(of);
+            }
             if id.starts_with("look:") {
                 self.looks = Some(id.into());
             } else if addresses {
@@ -677,7 +848,6 @@ impl World {
         let badly = badly.filter(|_| id != "open").map(|it| it % 4);
         if badly.is_some() && !id.starts_with("look:") {
             self.may_give_up = true;
-            self.interrupt_went_wrong |= request["path"].as_str().unwrap().ends_with("/interrupt");
             if let Some(message) = id.strip_prefix("prompt:") {
                 self.doubtful.insert(message.into());
             }
@@ -687,7 +857,9 @@ impl World {
             Some(1) => failed("unanswered"),
             Some(2) => json!({ "reply": id, "status": 500, "body": { "message": "broke" } }),
             _ => {
+                let before = self.ledger.now;
                 let (status, body) = self.serve(&request);
+                self.note(before);
                 match badly {
                     Some(_) => failed("unanswered"),
                     None => json!({ "reply": id, "status": status, "body": body }),
@@ -704,13 +876,20 @@ impl World {
         if self.looks.as_deref() == reply["reply"].as_str() && reply["status"] == 200 {
             self.looks = None;
         }
+        if reply["reply"].as_str().unwrap().starts_with("interrupt:") {
+            let of = self.interrupts.pop_front().unwrap();
+            if reply["status"] == 200 {
+                self.confirmed.insert(of);
+            }
+        }
         self.feed(reply)
     }
 
     fn deliver_event(&mut self, garbled: bool) -> Checked {
-        let Some(event) = self.events.pop_front() else {
+        let Some((at, event)) = self.events.pop_front() else {
             return Ok(());
         };
+        self.ledger.heard = at;
         if event["type"] == "server.connected" {
             self.hears = true;
         } else if garbled {
@@ -739,7 +918,32 @@ impl World {
         self.host.check_deadlines()
     }
 
+    /// To call after every step.
+    fn check_step(&mut self) -> Checked {
+        if !self.host.is_behind() {
+            self.ledger.heard = self.ledger.heard.max(self.look.1);
+        }
+        // Nothing tells that one is closed already whose opening comes only now, but its closing is right behind.
+        let mut closings = BTreeSet::new();
+        for (_, event) in &self.events {
+            let ids = ["/data/requestID", "/data/id"].map(|it| event.pointer(it));
+            let ids = ids.into_iter().flatten().filter_map(Value::as_str);
+            closings.extend(ids.map(str::to_owned));
+            if event["type"] == "session.execution.interrupted" {
+                let of = self.child_asks.iter();
+                let of = of.filter(|(child, _)| event["data"]["sessionID"] == child.as_str());
+                closings.extend(of.map(|(_, id)| id.clone()));
+            }
+        }
+        self.ledger.check(&self.host, &closings)
+    }
+
     fn run(&mut self, op: &Op) -> Checked {
+        self.do_op(op)?;
+        self.check_step()
+    }
+
+    fn do_op(&mut self, op: &Op) -> Checked {
         match op {
             Op::Act(which) => {
                 let acts = self.acts();
@@ -773,6 +977,13 @@ impl World {
                 self.input(answer)?;
             }
             Op::Tick => self.tick(1)?,
+            Op::Replies => {
+                while !(self.host.written.is_empty() && self.replies.is_empty()) {
+                    self.serve_next(None);
+                    self.deliver_reply()?;
+                    self.check_step()?;
+                }
+            }
             Op::Silence(tens) => {
                 self.may_give_up = true;
                 for _ in 0..*tens {
@@ -794,7 +1005,9 @@ impl World {
             any = true;
             self.serve_next(None);
             self.deliver_event(false)?;
+            self.check_step()?;
             self.deliver_reply()?;
+            self.check_step()?;
         }
         Ok(any)
     }
@@ -819,6 +1032,7 @@ impl World {
                 quiet = 0;
             }
             self.tick(1)?;
+            self.check_step()?;
         }
         prop_assert!(false, "it never comes to rest");
         Ok(())
@@ -826,11 +1040,14 @@ impl World {
 
     fn check_now(&mut self) -> Checked {
         let asks: BTreeSet<_> = self.asks.iter().map(|it| it.id.clone()).collect();
-        prop_assert_eq!(&self.host.engine.core.permissions, &asks, "open requests");
+        let core = &self.host.engine.core;
+        prop_assert_eq!(&core.permissions, &asks, "open requests");
+        let is_told = self.jobs.iter().all(|it| it.is_told);
         prop_assert!(
-            self.interrupt_went_wrong || !self.host.wants_it_over(),
-            "an interrupt never went out"
+            self.execution.is_some() || self.is_busy() || !is_told || !core.background_running,
+            "it waits for what never comes"
         );
+        prop_assert!(!self.host.wants_it_over(), "an interrupt never went out");
         Ok(())
     }
 
@@ -850,6 +1067,9 @@ impl World {
                 Act::EndTool,
                 Act::EndStep,
                 Act::EndJob,
+                Act::TellJob,
+                Act::Report,
+                Act::Unlist,
                 Act::Succeed,
                 Act::Begin,
                 Act::StartText,
@@ -953,11 +1173,17 @@ fn play(runs: bool, ops: &[Op]) -> Checked {
 
 impl Ask {
     fn shown(&self) -> Value {
-        json!({ "id": self.id, "sessionID": self.session, "action": "shell", "fields": [] })
+        let field = json!({ "key": "q", "type": "string", "required": self.is_strict });
+        json!({ "id": self.id, "sessionID": self.session, "action": "shell", "fields": [field] })
     }
 }
 
 impl Job {
+    /// All of it is told, and it is still in the list.
+    fn is_done(&self) -> bool {
+        self.is_listed && !self.runs && !self.owes
+    }
+
     fn shown(&self) -> Value {
         let status = if self.runs { "running" } else { "completed" };
         json!({ "id": self.id, "sessionID": "s", "childSessionID": self.child, "status": status })

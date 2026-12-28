@@ -46,7 +46,12 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **While an adapter is behind on what the CLI did (`Readiness::Behind`), the core sends it nothing that addresses what
   runs.** That may be over already, and an interrupt would then stop what came after. The core keeps the interrupt and the
   answers, and sends those that still apply once the adapter is level. An adapter only says that it is behind: it needs no
-  care of its own in `on_interrupt` or `on_answer_permission`.
+  care of its own in `on_interrupt` or `on_answer_permission`, except that one that knows that the CLI took an interrupt
+  doesn't send it again.
+- **An execution isn't told while a message is on its way that it may carry**, and is as soon as there is none, whatever
+  became of it. Each adapter that waits so does that in its `finish`.
+- **An answer that the CLI refuses goes into `refused_answers`.** The engine then denies the request by the same rules as
+  any answer. An adapter that sends its own denial would send it while it is behind.
 - **An adapter that catches up settles first what became of the execution it knew**, which runs on, ended or is gone, and
   then tells the later ones, oldest first.
 - **An adapter waits for nothing without a time.** `owes` names from its state all that the CLI owes: a reply, an
@@ -96,7 +101,9 @@ core decides changes both and the model. `PROPTEST_CASES=20000` searches longer 
 orders made at random: what it does, takes in, sends, repeats and loses. **When you change how an adapter catches up, run
 it with `PROPTEST_CASES=200000` and `--release`**, a minute or two: the 500 of a plain run find a common mistake and may
 miss a rare one. If it fails, look for the rule that is wrong, and don't add a case for that order. Where a server may do
-a thing, the simulation lets it, so a new finding about a server belongs there too.
+a thing, the simulation lets it, so a new finding about a server belongs there too. It compares what is open and whether
+the server is done after every step, not only at the end. To see that a rule is needed, take it out and run it: a rule
+without which nothing fails is needless, or the simulation doesn't do what it is for.
 
 ## Beside a person's TUI
 

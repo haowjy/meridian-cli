@@ -494,9 +494,6 @@ impl CodexAdapter {
             return self.on_stir(out);
         }
         if let Some(error) = error {
-            if self.execution.is_some() {
-                self.announce(None, out);
-            }
             self.sending = None;
             // Codex took nothing: the execution just ended, or is of a kind that takes no message.
             out.events.push(match steers || self.execution.is_some() {
@@ -899,6 +896,10 @@ impl CodexAdapter {
     }
 
     fn finish(&mut self, mut out: AdapterStep) -> AdapterStep {
+        if self.sending.is_none() {
+            // Whether the turn carries that message was open only while there was one.
+            self.announce(None, &mut out);
+        }
         self.owed.update(self.owes());
         let asking = !self.permissions.is_empty();
         let runs = self.execution.as_ref().is_some_and(|it| it.announced);

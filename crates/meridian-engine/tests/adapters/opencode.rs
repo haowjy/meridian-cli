@@ -3,7 +3,7 @@ use meridian_engine::adapter::{Connection, HarnessKind, LaunchRequest, SessionMo
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn request(mode: SessionMode) -> LaunchRequest {
     let mut request = LaunchRequest::new(HarnessKind::OpenCode, mode, "/work".into());
@@ -46,7 +46,6 @@ fn working() -> Run {
     run
 }
 
-/// Its ID comes after those of all that happened while the stream was lost.
 fn connect(run: &mut Run) {
     run.feed(json!({ "event": { "id": "evt_7", "type": "server.connected" } }));
 }
@@ -69,50 +68,65 @@ fn accept(run: &mut Run, id: &str) {
     );
 }
 
-/// Under an ID that comes after all before, as OpenCode's do.
+/// The next number in the sessions' logs.
+static LOG: AtomicU64 = AtomicU64::new(1);
+
 fn event(run: &mut Run, kind: &str, data: Value) {
-    static LAST: AtomicU32 = AtomicU32::new(0);
-    let id = LAST.fetch_add(1, Ordering::Relaxed);
-    event_as(run, &format!("evt_5{id:07}"), kind, data);
+    let id = LOG.load(Ordering::Relaxed);
+    event_as(run, &format!("evt_e{id}"), kind, data);
 }
 
 fn event_as(run: &mut Run, id: &str, kind: &str, mut data: Value) {
     if data["sessionID"].is_null() {
         data["sessionID"] = json!("s");
     }
-    run.feed(json!({ "event": { "id": id, "type": kind, "data": data } }));
+    let mut event = json!({ "id": id, "type": kind, "data": data });
+    if kind.starts_with("session.") && !kind.ends_with(".delta") {
+        let seq = LOG.fetch_add(1, Ordering::Relaxed);
+        event["durable"] = json!({ "aggregateID": data["sessionID"], "seq": seq });
+    }
+    run.feed(json!({ "event": event }));
 }
 
-/// Answers a whole look, whichever it is. What `found` leaves out is empty.
+/// The look that was asked for last, if nothing of it is answered.
+fn asked_look(run: &Run) -> Option<String> {
+    let id = run.written.last()?["id"].as_str()?;
+    id.strip_suffix(":log").map(str::to_owned)
+}
+
+/// Answers a whole look, whichever it is, and those that it makes necessary, with the same. What `found` leaves out is
+/// empty, and the log is as far as it is now.
 fn look(run: &mut Run, active: bool, mut found: Value) {
-    let first = run.written().pop().unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let round = first.strip_suffix(":active").unwrap();
     found["active"] = if active {
         json!({ "s": {} })
     } else {
         json!({})
     };
-    for what in [
-        "active",
-        "inbox",
-        "jobs",
-        "permissions",
-        "forms",
-        "transcript",
-    ] {
-        let data = match &found[what] {
-            Value::Null => json!([]),
-            data => data.clone(),
-        };
-        reply(
-            run,
-            &format!("{round}:{what}"),
-            200,
-            json!({ "data": data }),
-        );
+    while let Some(round) = asked_look(run) {
+        run.written();
+        let log = found["log"].as_u64();
+        let log = log.unwrap_or_else(|| LOG.load(Ordering::Relaxed) - 1);
+        let synced = json!([{ "type": "log.synced", "aggregateID": "s", "seq": log }]);
+        reply(run, &format!("{round}:log"), 200, synced);
+        for what in [
+            "jobs",
+            "inbox",
+            "active",
+            "permissions",
+            "forms",
+            "transcript",
+        ] {
+            let data = match &found[what] {
+                Value::Null => json!([]),
+                data => data.clone(),
+            };
+            let id = format!("{round}:{what}");
+            run.written.retain(|it| it["id"] != id.as_str());
+            reply(run, &id, 200, json!({ "data": data }));
+        }
+        if run.written.is_empty() {
+            run.tick(0);
+        }
     }
 }
 
@@ -168,7 +182,7 @@ fn opencode_joins_and_takes_a_message_back_from_an_interrupted_execution() {
     // A joining message doesn't touch the model.
     assert_eq!(run.written().len(), 1);
     run.until("session.execution.succeeded");
-    assert_eq!(run.usage(), [(3526, 75), (168, 9)]);
+    assert_eq!(run.usage(), [(3614, 89), (142, 9)]);
     assert_eq!(tools(&run), ["shell ends, error false"]);
     run.expect(&["joined b", "completed pear\n\nGIRAFFE"]);
 
@@ -266,7 +280,7 @@ fn opencode_asks_and_takes_both_answers() {
     reply(&mut run, answer["id"].as_str().unwrap(), 400, wrong);
     let dismissal = paths(&mut run).remove(0);
     assert!(
-        dismissal.starts_with("DELETE") && dismissal.ends_with(&id),
+        dismissal.starts_with("DELETE") && dismissal.contains(&id),
         "{dismissal}"
     );
     run.rest();
@@ -300,6 +314,9 @@ fn opencode_tells_text_once_when_its_events_are_cut() {
 fn opencode_finds_an_ending_that_no_event_told() {
     let mut run = recorded(SessionMode::Fresh, "lost-over-end");
     run.input(message("a", true));
+    // The first look finds an ending, and the second that it is still the last.
+    run.until("\"look:1:transcript\"");
+    run.tick(0);
     run.rest();
     assert_eq!(tools(&run), ["shell starts", "shell ends, error false"]);
     assert_eq!(run.usage().len(), 2);
@@ -317,18 +334,12 @@ fn opencode_finds_an_ending_that_no_event_told() {
 fn opencode_finds_a_request_that_no_event_told() {
     let mut run = recorded(SessionMode::Fresh, "lost-permission");
     run.input(message("a", true));
-    run.until("\"lost\"");
-    // It was answered before the stream was back, so this one goes nowhere.
-    run.answer(true);
     run.until("\"look:1:transcript\"");
-    run.expect(&[
-        "bound",
-        "sending a",
-        "started a",
-        "asks shell",
-        "closed withdrawn",
-        "asks shell",
-    ]);
+    run.expect(&["bound", "sending a", "started a", "asks shell"]);
+    run.answer(true);
+    run.until("permission.asked");
+    // Closed once the server says that it took the answer.
+    run.expect(&["closed allow", "asks shell"]);
     run.answer(true);
     run.rest();
     run.expect(&["closed allow", "completed DONE"]);
@@ -376,6 +387,7 @@ fn opencode_joins_what_a_look_found_to_the_pieces_that_came_meanwhile() {
     piece(&mut run, "m", "delta", "one ");
     lose(&mut run);
     connect(&mut run);
+    let log = LOG.load(Ordering::Relaxed) - 1;
     piece(&mut run, "m", "delta", "three ");
     piece(&mut run, "m", "ended", "one two three ");
     step(&mut run, "n");
@@ -388,7 +400,8 @@ fn opencode_joins_what_a_look_found_to_the_pieces_that_came_meanwhile() {
     };
     let user = json!({ "id": "msg_meridian_a", "type": "user" });
     let transcript = json!([said("n", "four fi"), said("m", "one two three "), user]);
-    look(&mut run, true, json!({ "transcript": transcript }));
+    let found = json!({ "log": log, "transcript": transcript });
+    look(&mut run, true, found);
     assert_eq!(streamed(&run.events), "one two three four five ");
     piece(&mut run, "n", "delta", "six");
     piece(&mut run, "n", "ended", "four five six");
@@ -469,7 +482,7 @@ fn opencode_look_that_fails_is_taken_again_and_loses_nothing() {
     let mut run = working();
     lose(&mut run);
     connect(&mut run);
-    failed(&mut run, "look:1:active");
+    failed(&mut run, "look:1:log");
     event_as(&mut run, "evt_71", "session.execution.succeeded", json!({}));
     run.input(message("b", true));
     run.expect(&[]);
@@ -484,7 +497,7 @@ fn opencode_look_that_fails_is_taken_again_and_loses_nothing() {
     lose(&mut run);
     connect(&mut run);
     for at in 0..=120 {
-        failed(&mut run, &format!("look:{}:active", at + 1));
+        failed(&mut run, &format!("look:{}:log", at + 1));
         run.tick(at * 1000);
     }
     let why = failure(&run);
@@ -497,9 +510,9 @@ fn opencode_look_that_fails_is_taken_again_and_loses_nothing() {
 #[test]
 fn opencode_late_reply_to_an_old_look_moves_nothing() {
     for reply_to_old in [
-        json!({ "reply": "look:1:active", "status": 200, "body": { "data": {} } }),
-        json!({ "reply": "look:1:active", "status": 500, "body": "broke" }),
-        json!({ "reply": "look:1:active", "failed": "unanswered", "detail": "cut" }),
+        json!({ "reply": "look:1:log", "status": 200, "body": { "data": {} } }),
+        json!({ "reply": "look:1:log", "status": 500, "body": "broke" }),
+        json!({ "reply": "look:1:log", "failed": "unanswered", "detail": "cut" }),
     ] {
         let mut run = working();
         for _ in 0..2 {
@@ -507,7 +520,7 @@ fn opencode_late_reply_to_an_old_look_moves_nothing() {
             connect(&mut run);
         }
         let asked = run.written();
-        assert_eq!(asked.last().unwrap()["id"], "look:2:active");
+        assert_eq!(asked.last().unwrap()["id"], "look:2:log");
         run.feed(reply_to_old);
         assert_eq!(run.written(), [json!(null); 0]);
         run.tick(0);
@@ -577,14 +590,14 @@ fn opencode_look_closes_and_opens_requests_and_knows_its_jobs() {
     let ask = |id: &str| json!({ "id": id, "sessionID": "s", "action": "shell" });
     event(&mut run, "permission.asked", ask("1"));
     run.answer(true);
+    let answer = run.written().pop().unwrap();
+    reply(&mut run, answer["id"].as_str().unwrap(), 204, json!(null));
     event(&mut run, "permission.asked", ask("2"));
     run.events.clear();
 
     lose(&mut run);
     connect(&mut run);
-    // The first is answered, and OpenCode just hasn't taken it in.
-    let permissions = json!([ask("1"), ask("3")]);
-    let found = json!({ "permissions": permissions, "jobs": [job("old")] });
+    let found = json!({ "permissions": [ask("3")], "jobs": [job("old")] });
     look(&mut run, true, found);
     run.expect(&["closed withdrawn", "asks shell"]);
     let open: Vec<_> = run.engine.core.permissions.iter().collect();
@@ -877,7 +890,7 @@ fn opencode_change_that_matters_ends_the_execution() {
     let mut run = working();
     event(&mut run, "session.execution.finished", json!({}));
     let page = json!("<!doctype html>");
-    reply(&mut run, "look:1:active", 200, page);
+    reply(&mut run, "look:1:log", 200, page);
     assert!(failure(&run).starts_with("protocol_changed: "));
 
     let mut run = working();
@@ -917,12 +930,7 @@ fn opencode_never_waits_for_good() {
     // For an interrupt, for the stream to come back, and for a look.
     let mut run = working();
     run.input(interrupt(Some("a")));
-    reply(
-        &mut run,
-        "noted:interrupt",
-        200,
-        json!({ "interrupted": true }),
-    );
+    reply(&mut run, "interrupt:1", 200, json!({ "interrupted": true }));
     wait(&mut run);
     run.expect(&["error protocol_changed"]);
     let mut run = working();
@@ -971,7 +979,7 @@ fn opencode_never_waits_for_good() {
         json!({ "assistantMessageID": "m" }),
     );
     run.tick(120_000);
-    run.expect(&["asks shell", "closed allow", "error protocol_changed"]);
+    run.expect(&["asks shell", "closed withdrawn", "error protocol_changed"]);
 
     // An execution may take as long as it wants, with a message that waits for its next step.
     let mut run = working();

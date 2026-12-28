@@ -1,11 +1,12 @@
 //! The host of an engine: what it was told, what it asked for, and what has to be true of both whatever the server is.
 
-use meridian_engine::adapter::CliAdapter;
+use meridian_engine::adapter::{AdapterStep, CliAdapter, HarnessCapabilities, Readiness};
 use meridian_engine::core::{Engine, EngineStep, Input, MessageState};
 use meridian_engine::events::HarnessEvent as Event;
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 pub type Checked = Result<(), TestCaseError>;
 
@@ -39,6 +40,8 @@ pub enum Op {
     },
     /// A second.
     Tick,
+    /// All requests get their replies. Where events come over a connection of their own, they are slower.
+    Replies,
     /// Nothing happens for so many tens of seconds.
     Silence(u8),
 }
@@ -58,6 +61,7 @@ pub fn ops() -> impl Strategy<Value = Vec<Op>> {
         1 => Just(Op::InterruptLatest),
         3 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         4 => Just(Op::Tick),
+        6 => Just(Op::Replies),
         1 => (1..4_u8).prop_map(Op::Silence),
     ];
     prop::collection::vec(op, 1..120)
@@ -101,10 +105,114 @@ pub struct Host {
     pub answered: BTreeSet<String>,
     pub gave_up: Option<String>,
     pub exited: bool,
+    /// As the core last asked for it.
+    readiness: Arc<Mutex<Readiness>>,
+    /// The requests that were ever told as open. None opens twice.
+    pub opened: BTreeSet<String>,
+}
+
+/// An adapter whose readiness is known outside of the engine too.
+struct Watched {
+    adapter: Box<dyn CliAdapter>,
+    last: Arc<Mutex<Readiness>>,
+}
+
+impl CliAdapter for Watched {
+    fn capabilities(&self) -> HarnessCapabilities {
+        self.adapter.capabilities()
+    }
+    fn is_shared(&self) -> bool {
+        self.adapter.is_shared()
+    }
+    fn readiness(&self) -> Readiness {
+        let readiness = self.adapter.readiness();
+        *self.last.lock().unwrap() = readiness.clone();
+        readiness
+    }
+    fn on_message_waiting(&mut self, id: &str) -> AdapterStep {
+        self.adapter.on_message_waiting(id)
+    }
+    fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
+        self.adapter.on_stdout_line(line)
+    }
+    fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
+        self.adapter.on_send_message(id, text, join_active)
+    }
+    fn on_answer_permission(&mut self, id: &str, allow: bool, words: Option<&str>) -> AdapterStep {
+        self.adapter.on_answer_permission(id, allow, words)
+    }
+    fn on_interrupt(&mut self) -> AdapterStep {
+        self.adapter.on_interrupt()
+    }
+    fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
+        self.adapter.on_tick(now_ms)
+    }
+    fn on_process_exit(&mut self, code: Option<i32>, signal: Option<i32>) -> AdapterStep {
+        self.adapter.on_process_exit(code, signal)
+    }
+}
+
+/// What the server has open and still has to do, by its own time, to compare at every step with what the engine was told
+/// by then.
+#[derive(Default)]
+pub struct Ledger {
+    /// Moves with everything that the server says or does.
+    pub now: u64,
+    /// By request, when it opened and when it was over.
+    asks: BTreeMap<String, (u64, Option<u64>)>,
+    /// Since when it has something to do that ends in an execution, or runs one.
+    busy_since: Option<u64>,
+    /// What it says that is this old has arrived.
+    pub heard: u64,
+}
+
+impl Ledger {
+    /// How things stand after something that it did.
+    pub fn note(&mut self, open: BTreeSet<String>, is_busy: bool) {
+        for (id, (_, closed)) in &mut self.asks {
+            if closed.is_none() && !open.contains(id) {
+                *closed = Some(self.now);
+            }
+        }
+        for id in open {
+            self.asks.entry(id).or_insert((self.now, None));
+        }
+        self.busy_since = is_busy.then(|| self.busy_since.unwrap_or(self.now));
+    }
+
+    /// `closing` are those that are over for one of the two, and the word of it is on its way to the other.
+    pub fn check(&self, host: &Host, closing: &BTreeSet<String>) -> Checked {
+        if host.is_behind() || host.gave_up.is_some() {
+            return Ok(());
+        }
+        let core = &host.engine.core;
+        for id in &core.permissions {
+            let closed = self.asks.get(id).map(|it| it.1);
+            let is_known = matches!(closed, Some(Some(at)) if at <= self.heard);
+            let is_over = is_known && !closing.contains(id);
+            prop_assert!(closed.is_some() && !is_over, "{} is still open", id);
+        }
+        for (id, (opened, closed)) in &self.asks {
+            let is_known = *opened <= self.heard && closed.is_none() && !closing.contains(id);
+            let is_told = core.permissions.contains(id);
+            prop_assert!(is_told || !is_known, "{} isn't open any more", id);
+        }
+        let is_known = self.busy_since.is_some_and(|since| since <= self.heard);
+        prop_assert!(
+            !(is_known && core.is_idle()),
+            "idle, and the server isn't done"
+        );
+        Ok(())
+    }
 }
 
 impl Host {
     pub fn new(adapter: Box<dyn CliAdapter>) -> Self {
+        let readiness = Arc::new(Mutex::new(Readiness::NotYet));
+        let adapter = Box::new(Watched {
+            adapter,
+            last: readiness.clone(),
+        });
         let mut host = Self {
             engine: Engine::new(adapter, None),
             written: Vec::new(),
@@ -116,9 +224,15 @@ impl Host {
             answered: BTreeSet::new(),
             gave_up: None,
             exited: false,
+            readiness,
+            opened: BTreeSet::new(),
         };
         host.engine.input(Input::Opened);
         host
+    }
+
+    pub fn is_behind(&self) -> bool {
+        *self.readiness.lock().unwrap() == Readiness::Behind
     }
 
     pub fn running(&mut self) -> Option<&mut Ran> {
@@ -133,7 +247,8 @@ impl Host {
         let runs = self.running().is_some();
         prop_assert_eq!(runs, self.engine.core.execution.is_some());
         if step.request_signal_interrupt {
-            self.gave_up.get_or_insert_with(|| "a signal".into());
+            let why = format!("{:?}", self.readiness.lock().unwrap());
+            self.gave_up.get_or_insert(why);
         }
         let lines = step.lines_to_write.iter();
         let lines: Vec<Value> = lines.map(|it| serde_json::from_str(it).unwrap()).collect();
@@ -181,6 +296,9 @@ impl Host {
                 if let Some(running) = self.running() {
                     running.calls += 1;
                 }
+            }
+            Event::PermissionOpened { id, .. } => {
+                prop_assert!(self.opened.insert(id.clone()), "{} opens twice", id);
             }
             Event::ExecutionCompleted { text } => ends = Some((Outcome::Completed, text)),
             Event::ExecutionCancelled { .. } => ends = Some((Outcome::Cancelled, String::new())),
