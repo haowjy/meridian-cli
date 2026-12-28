@@ -12,7 +12,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
-use crate::plain::plain;
+use crate::plain::{aside, plain};
 use meridian::config::schema::{KEY_CATALOG, ReadBy};
 use meridian::ignore_interrupts;
 use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
@@ -59,7 +59,7 @@ pub async fn chat(
         other => return Err(unexpected(&other)),
     };
     for warning in &launch.warnings {
-        eprintln!("Warning: {}", plain(warning));
+        aside(&format!("Warning: {}", plain(warning)));
     }
     let (handle, proc_num) = (launch.handle.clone(), launch.proc_num);
     let exited = |code, signal| ClientRequest::ChatExited {
