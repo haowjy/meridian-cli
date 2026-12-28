@@ -102,7 +102,7 @@ fn end_cancelled(thread: &mut Thread) -> io::Result<()> {
 const FORGOTTEN: &str = "forgotten_there";
 
 /// What it is called there. A machine that has forgotten it may have given that name to something else.
-fn name_there(process: &ProcessState) -> Option<&String> {
+pub(super) fn name_there(process: &ProcessState) -> Option<&String> {
     let end = process.ended.as_ref();
     let is_forgotten = end.is_some_and(|it| it.code.as_deref() == Some(FORGOTTEN));
     let remote = process.remote().filter(|_| !is_forgotten)?;

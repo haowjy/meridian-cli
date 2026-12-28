@@ -6,6 +6,7 @@
 
 use super::Daemon;
 use super::requests::{Asked, Prepared, Source, invalid};
+use super::run_there::name_there;
 use super::state::Recipe;
 use crate::limits::{Caller, Limits, refused};
 use crate::wire::{ClientResponse, Task};
@@ -130,12 +131,17 @@ impl Daemon {
         let (handle, state) = (&parent.handle, &parent.state);
         if let Some(remote) = state.process.remote() {
             let name = self.machine_name(&remote.asked.machine);
-            let there = remote.handle.as_deref();
-            return Err(invalid(format!(
-                "{handle}'s conversation is on {name}, and can be forked only there. On {name}: meridian-next spawn \
-                 --fork {} --prompt <text>",
-                there.unwrap_or("<its handle there>")
-            )));
+            let there = name_there(&state.process);
+            return Err(invalid(match (there, &state.process.ended) {
+                (None, Some(_)) => {
+                    format!("{name} has nothing of {handle}, so there is nothing to fork")
+                }
+                _ => format!(
+                    "{handle}'s conversation is on {name}, and can be forked only there. On {name}: meridian-next \
+                     spawn --fork {} --prompt <text>",
+                    there.map_or("<its handle there>", String::as_str)
+                ),
+            }));
         }
         let native_id = state.native_id.clone().ok_or_else(|| {
             invalid(format!(
