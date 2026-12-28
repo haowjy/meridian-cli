@@ -20,8 +20,12 @@ when to open it.
 ## How a Skill Reaches an Agent
 
 - **`skills.load`** in a profile (or a flat `skills:` list) puts the full text in that
-  agent's system prompt on every launch and every harness, whatever its
-  `model-invocable`.
+  agent's system prompt on Claude, Codex, OpenCode, and Pi, whatever its
+  `model-invocable`. On `agy`, a headless spawn gets loaded skills in full in its first
+  user message; an interactive session, like a built plugin (`mars build plugin`, see
+  `publishing.md` in the docs folder `meridian mars -h` prints), gets an end-of-body
+  `"Load these skills before starting..."` line naming them (plus Claude's
+  subagent-only `skills:` preload in Claude plugin trees).
 - **`--skills NAME`** on a launch does the same for that run. A caller learns what it can
   attach from the agent's description.
 - **`skills.available`** lists the name under `# Available Skills`,
@@ -36,9 +40,10 @@ when to open it.
   skill off the harness's list when no agent needs it there. That list is shared by every
   agent in the harness, so an `available` entry, or a `load` in an agent that also has a
   native file there (`.claude/agents/`), keeps the skill on it for all of them.
-  OpenCode ignores the field.
-- **`user-invocable`** (default `true`) lets the human run `/NAME`; only Claude honors
-  `false`.
+  OpenCode and `agy` cannot hide a skill from the model (`model-invocable: false` is
+  dropped).
+- **`user-invocable`** (default `true`) lets the human run `/NAME`; Claude honors
+  `false` and `agy` lowers it to `disable-slash-command: true`.
 
 Every model-invocable skill costs its description on every turn of every session, so
 keep that pool small. The description is what an agent reads to decide whether to load
@@ -76,8 +81,10 @@ for the skill.
 - A project skill with a package skill's name replaces it, and sync warns that it
   shadows it. When two packages ship one name, Mars installs one and warns about the
   other; `rename` one to keep both, and agents' `skills:` references follow the rename.
-- Meridian's own `NAME__meridian` skills ship with the CLI. They reach agents through
-  Meridian's trigger list and `meridian skills NAME`, not through `skills:` or
-  `--skills`.
+- Meridian's own `NAME__meridian` skills ship with the CLI. Agents reach them through
+  Meridian's trigger list and `meridian skills NAME`, or directly via `skills.load` or
+  `--skills NAME` (declare `uses-providers = ["meridian"]` in `[package]`); don't put
+  them in `skills.available`, because Mars does not project provided skills into
+  harness skill directories.
 
 If a prompt-writing skill is available, load it for how to design the skill itself.

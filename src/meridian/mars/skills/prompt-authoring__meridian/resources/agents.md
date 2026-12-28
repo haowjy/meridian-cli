@@ -7,10 +7,12 @@ system prompt. Mars's agent profile reference (`config/agent-profiles.md` in the
 ## Where It Lives
 
 `meridian mars sync` compiles the source into `.mars/agents/NAME.md` with every field
-intact, and Meridian always launches from that copy. Harness-native agent files exist
-only where `[settings.native_agents]` asks for them, so don't expect a harness's
-own agent picker to list the agent; launch it with `meridian -a NAME` or
-`meridian spawn -a NAME`.
+intact, and Meridian launches Claude, Codex, OpenCode, and Pi from that copy.
+Plugin-hosted `agy` gets native `.agy/agents/NAME.md` files and runs with
+`--agent NAME` unless `harness.agy.custom_agent = false`. Other harness-native
+agent files exist only where `[settings.native_agents]` asks for them, so don't expect
+other harnesses' own agent pickers to list the agent; launch it with `meridian -a NAME`
+or `meridian spawn -a NAME`.
 
 To change a few fields of an installed package agent, write an overlay instead of
 copying the file: an `[agents.NAME]` table in `mars.toml` (or `mars.local.toml` for this
@@ -52,10 +54,12 @@ default view (`--all` shows it, marked) while `-a NAME` still launches it.
 
 ## What Meridian Adds
 
-Every launch gets Meridian's capabilities block (the work item's pointer, the task
-directory versus the work directory, the knowledge base and other context roots) and
-trigger lines for Meridian's own skills, read with `meridian skills NAME`; commands a
-skill covers, such as past sessions and notify, are named only in its trigger.
+Every launch gets Meridian's capabilities block (the task directory versus the work
+directory, the knowledge base and other context roots, plus the `meridian standing`
+pointer unless the profile sets `standing-context: false`, used for blind agents that
+should not see project standing orders or work goals) and trigger lines for Meridian's
+own skills, read with `meridian skills NAME`; commands a skill covers, such as past
+sessions and notify, are named only in its trigger.
 A spawn is told its final message is the report its caller reads, with a default list of
 what that holds; a primary is told it is talking to the user.
 
@@ -81,11 +85,12 @@ to its transcript. The spawn can read the work directory, the knowledge base, th
 directory, and past sessions. Nothing else from the caller's conversation reaches it, so
 the body can't assume the caller's context.
 
-A skill the profile loads is in the prompt in full under `# Skill: /NAME`, even when the
-harness's skill list omits it (`model-invocable: false`), so the body can tell the agent
-to follow `/NAME`. Under the experimental `experimental.skill_delivery = "named"` setting,
-Meridian instead gives one line per loaded skill naming `/NAME` and the path to its
-`SKILL.md`, under the same type headers.
+A skill the profile loads reaches Claude, Codex, OpenCode, and Pi in full under
+`# Skill: /NAME`, even when the harness's skill list omits it (`model-invocable:
+false`), so the body can tell the agent to follow `/NAME` (under
+`experimental.skill_delivery = "named"`, Meridian instead gives one line per loaded
+skill naming `/NAME` and the path to its `SKILL.md`). For how `agy` and built plugins
+deliver loaded skills, see `resources/skills.md`.
 
 ## Permissions
 
@@ -102,9 +107,10 @@ Meridian instead gives one line per loaded skill naming `/NAME` and the path to 
 - Only Claude and Codex enforce `sandbox` and `network`, each with gaps: on Linux,
   Claude's deny leaves the sandbox's own loopback reachable, Codex always leaves local
   services reachable, and Codex cannot put a `read-only` sandbox online. OpenCode and
-  Pi enforce neither.
+  Pi enforce neither. `agy` sandboxes shell commands only, so Meridian counts it as
+  unsandboxed and online when a sandboxed agent spawns on it.
 - A sandboxed agent cannot spawn a child with a weaker sandbox or wider network, and a
-  child counts by what its harness enforces, so one on OpenCode or Pi counts as
+  child counts by what its harness enforces, so one on OpenCode, Pi, or `agy` counts as
   unsandboxed. Give a sandboxed lead's children a boundary at least as tight as its
   own, on Claude or Codex.
 - Nobody can answer an `ask` rule in a spawn, so it is refused at once (Codex

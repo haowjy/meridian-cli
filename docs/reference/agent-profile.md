@@ -283,12 +283,12 @@ that does not reason gets no effort.
 ```yaml
 skills:
   load: [work__meridian, sessions__meridian]
-  available: [md-validation__meridian]
+  available: [review]
 ```
 
 | How the agent gets the skill | What reaches the agent |
 |---|---|
-| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts |
+| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts (on `agy`, a headless spawn receives loaded skills in full in its first user turn, while an interactive session gets end-of-body `/name` instructions) |
 | `--skills NAME` on `meridian spawn` or `meridian` | Same as `load`, for that launch |
 | `available` | The skill's name under `# Available Skills`, grouped by `metadata.type`. The agent loads it through the harness's own skill mechanism, such as Claude Code's Skill tool |
 
@@ -390,7 +390,8 @@ segment containing `.`, `=`, whitespace or quotes cannot be addressed by Codex's
 is reported as unsupported and ignored. `--dry-run` shows each applied or skipped key, for example
 `[native] native_config: some_key = true -> -c some_key=true`. Claude and Pi do not apply native
 config; their report lists the key names as `[unsupported] native_config: ... -> not applied for
-<Harness>`. OpenCode applies only `permission`: its denies and asks join the profile's tool rules
+<Harness>`. `agy` does not apply native config either (keys in `harness-overrides.agy` are
+ignored). OpenCode applies only `permission`: its denies and asks join the profile's tool rules
 and the strictest match wins; its allows are ignored, and an `ask` or `deny` under `*` raises
 every rule. A key named `native-config` inside the selected block is a literal root key and is
 flattened like any other.
@@ -750,7 +751,8 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   child is contained by every caller; otherwise child allows must stay within
   caller allows and child denies must preserve caller denies. A Codex spawn with `sandbox` unset
   counts as `read-only` and offline for its children. OpenCode and Pi enforce neither sandbox nor
-  network, so they count as `danger-full-access` and online; a child that a sandboxed caller is
+  network, and `agy` sandboxes shell commands only, so all three count as
+  `danger-full-access` and online; a child that a sandboxed caller is
   refused because of its harness gets a refusal naming it, and `--harness claude` or
   `--harness codex` (or a model that routes there) keeps such a child. Harness-native passthrough
   arguments after `--` are refused because they can override the resolved sandbox. A network

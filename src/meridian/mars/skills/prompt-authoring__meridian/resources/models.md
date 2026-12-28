@@ -84,8 +84,8 @@ family is not a harness: an Anthropic model may still run through an enabled Ope
 route.
 
 The harness decides what the profile's permissions are worth (`resources/agents.md`). A
-child that a sandboxed lead spawns on OpenCode or Pi is refused, because those harnesses
-enforce no sandbox.
+child that a sandboxed lead spawns on OpenCode, Pi, or `agy` is refused, because
+Meridian counts those harnesses as unsandboxed and online.
 
 Fallback chooses a route before launch. It does not promise credits, and it does not
 switch models after a runtime credit error.
