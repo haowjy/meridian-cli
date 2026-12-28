@@ -3,7 +3,8 @@
 //! about it, or by itself when a spawn that it runs for this one begins to wait for somebody or goes on.
 //!
 //! **What was said later counts**, by when it was asked for or came. A list that was asked for before a thread was heard
-//! of says nothing of that thread, however late it arrives.
+//! of says nothing of that thread, however late it arrives. That order is [`When`]'s, and never the wall clock's, which
+//! somebody can set back: each newer word would then be thrown away until it has caught up.
 //!
 //! **It is what was said, and settles nothing.** A spawn elsewhere is over here once its report is on disk here
 //! (`run_there.rs`). Lists are kept in `hub/cache.json`, for a daemon that starts while that machine is away; the state
@@ -29,10 +30,48 @@ use tokio::time::sleep;
 /// What was heard is written this long after, and with it what comes meanwhile.
 const SAVE_AFTER: Duration = Duration::from_secs(5);
 
+/// When something was said. In order as this daemon came to it, and what an earlier one kept is older than all of that.
+/// The wall clock is only for its age.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(from = "u64", into = "u64")]
+pub struct When {
+    order: Option<Instant>,
+    at_ms: u64,
+}
+
+impl When {
+    pub fn now() -> Self {
+        Self {
+            order: Some(Instant::now()),
+            at_ms: now_ms(),
+        }
+    }
+
+    fn is_after(self, other: Self) -> bool {
+        self.order > other.order
+    }
+
+    fn age_seconds(self) -> u64 {
+        now_ms().saturating_sub(self.at_ms) / 1000
+    }
+}
+
+impl From<u64> for When {
+    fn from(at_ms: u64) -> Self {
+        Self { order: None, at_ms }
+    }
+}
+
+impl From<When> for u64 {
+    fn from(when: When) -> Self {
+        when.at_ms
+    }
+}
+
 /// The last that was said of one thread, which is named as its machine names it.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Word {
-    at_ms: u64,
+    said: When,
     pub row: ThreadSummary,
     /// Where it was in the list.
     place: usize,
@@ -44,7 +83,7 @@ pub struct Word {
 
 impl Word {
     pub fn age_seconds(&self) -> u64 {
-        now_ms().saturating_sub(self.at_ms) / 1000
+        self.said.age_seconds()
     }
 
     /// With the requests that are still open by what was said since.
@@ -61,9 +100,9 @@ impl Word {
         self.row.waiting_permission && self.state.as_deref().is_some_and(asks)
     }
 
-    fn take(&mut self, at_ms: u64, state: &ThreadState) {
+    fn take(&mut self, said: When, state: &ThreadState) {
         let status = json!(state.status);
-        self.at_ms = at_ms;
+        self.said = said;
         self.is_over = state.status.is_over();
         self.row.status = status.as_str().unwrap_or_default().to_owned();
         self.row.waiting_permission = !state.permissions.is_empty();
@@ -78,7 +117,7 @@ pub struct Heard {
     /// Of the key that it proved. Another one's word doesn't count for it.
     fingerprint: Fingerprint,
     /// When it was last asked for all of its threads and told them.
-    listed_ms: Option<u64>,
+    listed: Option<When>,
     words: BTreeMap<String, Word>,
 }
 
@@ -86,13 +125,13 @@ impl Heard {
     fn new(fingerprint: Fingerprint) -> Self {
         Self {
             fingerprint,
-            listed_ms: None,
+            listed: None,
             words: BTreeMap::new(),
         }
     }
 
     pub fn listed_seconds_ago(&self) -> Option<u64> {
-        Some(now_ms().saturating_sub(self.listed_ms?) / 1000)
+        self.listed.map(When::age_seconds)
     }
 
     /// In the order of the list.
@@ -103,15 +142,15 @@ impl Heard {
     }
 
     /// All that runs there, as of when that was asked. `own` are the spawns of this machine's.
-    fn list(&mut self, at_ms: u64, rows: Vec<ThreadSummary>, own: &HashSet<String>) {
+    fn list(&mut self, said: When, rows: Vec<ThreadSummary>, own: &HashSet<String>) {
         let mut before = std::mem::take(&mut self.words);
-        self.listed_ms = Some(at_ms);
+        self.listed = Some(said);
         for (place, row) in rows.into_iter().enumerate() {
             let known = before.remove(&row.handle);
             let word = match known {
-                Some(word) if word.at_ms > at_ms => word,
+                Some(word) if word.said.is_after(said) => word,
                 known => Word {
-                    at_ms,
+                    said,
                     place,
                     is_over: false,
                     state: known.and_then(|it| it.state),
@@ -121,12 +160,12 @@ impl Heard {
             self.words.insert(word.row.handle.clone(), word);
         }
         // Of one that is this machine's the last words stand until its report is here.
-        before.retain(|handle, it| it.at_ms > at_ms || own.contains(handle));
+        before.retain(|handle, it| it.said.is_after(said) || own.contains(handle));
         self.words.append(&mut before);
     }
 
     /// One thread. Of others than this machine's own only what a list has is kept up to date.
-    fn say(&mut self, at_ms: u64, state: &ThreadState, is_own: bool, is_being_listed: bool) {
+    fn say(&mut self, said: When, state: &ThreadState, is_own: bool, is_being_listed: bool) {
         let handle = &state.handle;
         if !self.words.contains_key(handle) {
             if !is_own {
@@ -137,7 +176,7 @@ impl Heard {
                 ..ThreadSummary::default()
             };
             let word = Word {
-                at_ms,
+                said,
                 row,
                 place: 0,
                 is_over: false,
@@ -146,10 +185,10 @@ impl Heard {
             self.words.insert(handle.clone(), word);
         }
         let word = self.words.get_mut(handle).expect("it was just looked for");
-        if word.at_ms > at_ms {
+        if word.said.is_after(said) {
             return;
         }
-        word.take(at_ms, state);
+        word.take(said, state);
         word.state = is_own.then(|| Box::new(state.clone()));
         // A list that is under way may still have it.
         if word.is_over && !is_own && !is_being_listed {
@@ -157,11 +196,11 @@ impl Heard {
         }
     }
 
-    fn answer(&mut self, handle: &str, request_id: &str) {
+    fn answer(&mut self, said: When, handle: &str, request_id: &str) {
         let Some(word) = self.words.get_mut(handle) else {
             return;
         };
-        word.at_ms = now_ms();
+        word.said = said;
         let open = word.state.as_mut().map(|it| &mut it.permissions);
         word.row.waiting_permission = open.is_some_and(|open| {
             open.retain(|it| it.id != request_id);
@@ -253,8 +292,8 @@ impl Daemon {
         })
     }
 
-    /// `at_ms` is when it was asked for, or when it came if nobody had asked.
-    pub fn hear_of(self: &Rc<Self>, machine_id: &str, at_ms: u64, state: &ThreadState) {
+    /// `said` is when it was asked for, or when it came if nobody had asked.
+    pub fn hear_of(self: &Rc<Self>, machine_id: &str, said: When, state: &ThreadState) {
         let Some(trusted) = self.trusts(machine_id) else {
             return;
         };
@@ -262,7 +301,7 @@ impl Daemon {
         let own = self.started_there(machine_id).remove(&state.handle);
         let is_being_listed = other.turn.try_lock().is_err();
         let mut heard = other.heard.borrow_mut();
-        heard.say(at_ms, state, own.is_some(), is_being_listed);
+        heard.say(said, state, own.is_some(), is_being_listed);
         drop(heard);
         if let Some(own) = own
             && let Ok(thread) = self.thread(&own)
@@ -278,7 +317,10 @@ impl Daemon {
             return;
         };
         let other = self.other(machine_id, trusted.fingerprint);
-        other.heard.borrow_mut().answer(there, request_id);
+        other
+            .heard
+            .borrow_mut()
+            .answer(When::now(), there, request_id);
         self.save_heard_soon();
     }
 
@@ -286,11 +328,11 @@ impl Daemon {
         self: &Rc<Self>,
         peer: &TrustedPeer,
         other: &Other,
-        at_ms: u64,
+        said: When,
         rows: Vec<ThreadSummary>,
     ) {
         let own = self.started_there(&peer.machine_id).into_keys().collect();
-        other.heard.borrow_mut().list(at_ms, rows, &own);
+        other.heard.borrow_mut().list(said, rows, &own);
         self.save_heard_soon();
     }
 
@@ -299,7 +341,7 @@ impl Daemon {
         let own = self.started_there(&peer.machine_id);
         let mut heard = other.heard.borrow_mut();
         heard.words.retain(|handle, _| own.contains_key(handle));
-        heard.listed_ms = None;
+        heard.listed = None;
         drop(heard);
         self.save_heard_soon();
     }
@@ -360,14 +402,24 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::Heard;
+    use super::{Heard, When};
     use crate::hub::keys::Fingerprint;
     use crate::wire::{ThreadState, ThreadSummary};
     use serde_json::{Value, json};
     use std::collections::HashSet;
+    use std::time::{Duration, Instant};
 
     fn heard() -> Heard {
         Heard::new(Fingerprint::parse(&"0".repeat(64)).unwrap())
+    }
+
+    /// So many seconds on, while somebody sets the clock back.
+    fn times() -> impl Fn(u64) -> When {
+        let start = Instant::now();
+        move |after| When {
+            order: Some(start + Duration::from_secs(after)),
+            at_ms: 1_000_000 - after,
+        }
     }
 
     fn row(handle: &str) -> ThreadSummary {
@@ -400,42 +452,49 @@ mod tests {
     #[test]
     fn what_was_said_later_counts_in_whatever_order_it_comes() {
         let none = HashSet::new();
-        let mut heard = heard();
-        heard.list(10, vec![row("p1"), row("p2")], &none);
-        heard.say(20, &state("p1", "running", &["a"]), false, false);
+        let (at, mut heard) = (times(), heard());
+        heard.list(at(10), vec![row("p1"), row("p2")], &none);
+        heard.say(at(20), &state("p1", "running", &["a"]), false, false);
         assert_eq!(shown(&heard), [("p1", true), ("p2", false)]);
         // Asked before that and answered after.
-        heard.list(15, vec![row("p1"), row("p2")], &none);
+        heard.list(at(15), vec![row("p1"), row("p2")], &none);
         assert_eq!(shown(&heard), [("p1", true), ("p2", false)]);
-        heard.say(12, &state("p1", "running", &[]), false, false);
+        heard.say(at(12), &state("p1", "running", &[]), false, false);
         assert_eq!(shown(&heard), [("p1", true), ("p2", false)]);
-        heard.answer("p1", "a");
+        heard.answer(at(21), "p1", "a");
         assert_eq!(shown(&heard), [("p1", false), ("p2", false)]);
 
         // It ends while a list is under way that still has it.
-        heard.say(30, &state("p2", "ok", &[]), false, true);
-        heard.list(25, vec![row("p2")], &none);
+        heard.say(at(30), &state("p2", "ok", &[]), false, true);
+        heard.list(at(25), vec![row("p2")], &none);
         assert!(!shown(&heard).contains(&("p2", false)));
         // Somebody has started it again.
-        heard.list(u64::MAX, vec![row("p2")], &none);
+        heard.list(at(50), vec![row("p2")], &none);
         assert_eq!(shown(&heard), [("p2", false)]);
+
+        // What an earlier daemon kept is older than whatever this one hears.
+        let kept = serde_json::to_string(&heard).unwrap();
+        let mut heard: Heard = serde_json::from_str(&kept).unwrap();
+        heard.say(at(0), &state("p2", "running", &["a"]), false, false);
+        heard.list(at(1), vec![row("p2"), row("p3")], &none);
+        assert_eq!(shown(&heard), [("p2", false), ("p3", false)]);
     }
 
     #[test]
     fn of_its_own_spawn_a_machine_keeps_what_it_asks_for_until_that_is_answered() {
         let own = HashSet::from(["p7".to_owned()]);
-        let mut heard = heard();
-        heard.say(10, &state("p7", "running", &["a", "b"]), true, false);
+        let (at, mut heard) = (times(), heard());
+        heard.say(at(10), &state("p7", "running", &["a", "b"]), true, false);
         assert!(heard.words["p7"].is_asking());
-        heard.answer("p7", "a");
+        heard.answer(at(11), "p7", "a");
         let left = heard.words["p7"].state().unwrap().permissions;
         assert_eq!(left.iter().map(|it| &it.id).collect::<Vec<_>>(), ["b"]);
         // A list doesn't say what it asks, only that it doesn't any more.
-        heard.list(u64::MAX - 1, vec![row("p7")], &own);
+        heard.list(at(40), vec![row("p7")], &own);
         assert!(!heard.words["p7"].is_asking());
         assert!(heard.words["p7"].state().unwrap().permissions.is_empty());
         // Nor does one end what is this machine's to see the end of.
-        heard.list(u64::MAX, Vec::new(), &own);
+        heard.list(at(50), Vec::new(), &own);
         assert!(heard.words.contains_key("p7"));
         assert!(
             !serde_json::to_string(&heard)

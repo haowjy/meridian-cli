@@ -1,6 +1,7 @@
 //! Asking another machine for a client here. The request goes on as it is, but for who asks and what only this machine
 //! knows, and every answer comes back with the names that work here. The other side of it is `remote.rs`.
 
+use super::heard::When;
 use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
@@ -16,7 +17,7 @@ use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
     ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadSummary,
-    now_ms, refused_as, unix,
+    refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -206,7 +207,7 @@ impl Daemon {
         let Addressee { machine, spawn } = to;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         // Of a thread there, when it was asked for, and which question of it this answers.
-        let asked_ms = matches!(hello.request, ClientRequest::Show { .. }).then(now_ms);
+        let asked_at = matches!(hello.request, ClientRequest::Show { .. }).then(When::now);
         let answers = match &hello.request {
             ClientRequest::Answer {
                 handle, request_id, ..
@@ -250,7 +251,7 @@ impl Daemon {
                             ClientResponse::Thread(it) | ClientResponse::Waited { thread: it, .. },
                             _,
                         ) => {
-                            self.hear_of(id, asked_ms.unwrap_or_else(now_ms), it);
+                            self.hear_of(id, asked_at.unwrap_or_else(When::now), it);
                         }
                         (ClientResponse::Done, Some((there, request_id))) => {
                             self.hear_answered(id, there, request_id);

@@ -98,9 +98,9 @@
       "crates/meridian/src/daemon/run_there.rs#end_cancelled": "66df74d78af840ab28eb01536cd2b9849a0193b67634f397ad38c78d03c94c6a",
       "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "090fc55bb2a1c9796032d228917c9961f5ed97fc7569c555ae9eaaa892ddf1a5",
       "crates/meridian/src/daemon/run_there.rs#Daemon::supervise_there": "e03079e34fc46c80d890b2ead02f861b09a207e0fbe49cf08423b3eb4b812a0f",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "437895c099cc2cbb497a08b7b2ac468e4ec2f45fa795d32746645870efcec620",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "221b5e7825c649de62cd932eb8242429dd4c78dc40da8637dd800efa19fa7803",
       "crates/meridian/src/daemon/run_there.rs#Daemon::tell_at": "fa4e05ab01bf51f786bb695362af8f08eb9c8efc4940715a3bb8fe0b47a10301",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::take_report": "64712f41c7930ef83616d2b37672faeb6062fa0a47c01352caee6ff131448c5a",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::take_report": "44fc64abbe011b079132545f5afb29663d932b0abf4f3287f566dab7537ff833",
       "crates/meridian/src/daemon/run_there.rs#Daemon::give_up": "06fe82efe244431a50b1f83bc1247583fe3d379f507866ea52cd0ff47a4011d3",
       "crates/meridian/src/daemon/run_for.rs#is_final": "b67c55e65d8ec690d254f743c9cd35ce0f330b11991e7229cf08f9f2716db36d",
       "crates/meridian/src/daemon/run_for.rs#not_yet": "0d5003fceca68b245dd747b875129fafb5def09adab9922ac63ed3f35e651fd7",
@@ -130,7 +130,7 @@
       "crates/meridian/src/daemon/link.rs#Daemon::running": "2b789855f49ce0bf7f386c0c2c8bbdbd842de390393aa1f65c629d0eb5746b15",
       "crates/meridian/src/daemon/link.rs#Daemon::owes_reports": "1ca5a4fedd5c811c9f10e410fd5e2142e9ad5b745e56116fa959ffeb5e704c94"
     },
-    "fingerprint": "5609d5f7d0ea9bade413824d20c865d36cfe24163aefc15c786a27173b125757",
+    "fingerprint": "75c285933fa1c8a1ee87a7a9d0784d5e2dd63376907e3de84f9a8105cba22641",
     "specFingerprint": "03e92f7e1a9a6c5d59ec3f3005ae446d3ae1dd802be0fc451fb39916ee2f5b5e"
   }
 }

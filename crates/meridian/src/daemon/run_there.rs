@@ -11,7 +11,7 @@
 
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
-use super::heard::Word;
+use super::heard::{When, Word};
 use super::place::place_of;
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
@@ -23,7 +23,7 @@ use crate::machine::is_machine_id;
 use crate::transport::random_id;
 use crate::wire::{
     Accepted, ClientRequest, ClientResponse, NEVER_STARTED, PortableLimits, RemoteStart, RunsOn,
-    SpawnRequest, Status, ThreadState, now_ms, refusal,
+    SpawnRequest, Status, ThreadState, refusal,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -403,7 +403,7 @@ impl Daemon {
             (there.who.clone(), key, request)
         };
         let changed = thread.borrow().changed.clone();
-        let asked_ms = now_ms();
+        let asked_at = When::now();
         let asking = self.ask_machine(machine, &who, key, request, sent);
         tokio::pin!(asking);
         let answer = loop {
@@ -469,7 +469,7 @@ impl Daemon {
         }
         drop(thread);
         if let Some(state) = news {
-            self.hear_of(machine, asked_ms, &state);
+            self.hear_of(machine, asked_at, &state);
         }
         Ok(Told::Heard)
     }
@@ -507,7 +507,7 @@ impl Daemon {
         if self.index.find(handle)?.is_none() {
             return Ok(ClientResponse::Done);
         }
-        let came_ms = now_ms();
+        let came = When::now();
         let is_over = state.status.is_over();
         let thread = self.thread(handle)?;
         let is_known = {
@@ -532,7 +532,7 @@ impl Daemon {
         if let Some(machine) = from.filter(|_| is_known) {
             // It wouldn't ask this one if it didn't trust it.
             self.note_met(machine, None);
-            self.hear_of(machine, came_ms, state);
+            self.hear_of(machine, came, state);
         }
         if is_over {
             self.follow_up();
@@ -616,13 +616,13 @@ impl Daemon {
             handle: there,
             assignment: None,
         };
-        let (sent, asked_ms) = (Cell::new(false), now_ms());
+        let (sent, asked_at) = (Cell::new(false), When::now());
         let answer = timeout(
             LOOK_LIMIT,
             self.ask_machine(&machine, &who, None, request, &sent),
         );
         if let Ok(Ok(Some(ClientResponse::Thread(state)))) = answer.await {
-            self.hear_of(&machine, asked_ms, &state);
+            self.hear_of(&machine, asked_at, &state);
         }
         Ok(())
     }

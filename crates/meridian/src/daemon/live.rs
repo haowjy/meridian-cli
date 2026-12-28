@@ -10,7 +10,7 @@
 //! others do. Never wait for the hub or a machine there without that limit; only `--refresh` does.
 
 use super::Daemon;
-use super::heard::Other;
+use super::heard::{Other, When};
 use super::hub_problems::{failed, invalid, problem, told};
 use super::hub_trust::row;
 use super::link::Phase;
@@ -22,7 +22,7 @@ use crate::limits::{Origin, Who};
 use crate::transport::Connection;
 use crate::wire::{
     ClientRequest, ClientResponse, HubPresence, HubProblem, Opening, OtherMachine, ThreadList,
-    ThreadSummary, now_ms,
+    ThreadSummary,
 };
 use std::io;
 use std::rc::Rc;
@@ -192,7 +192,7 @@ impl Daemon {
             Err(failed(&problem("machine_late", what, "")))
         };
         let answer = timeout(LONGEST, self.what_runs_on(peer, who)).await;
-        let (at_ms, answer) = match answer.unwrap_or_else(late) {
+        let (said, answer) = match answer.unwrap_or_else(late) {
             Ok(answer) => answer,
             Err(error) => {
                 *other.problem.borrow_mut() = Some(problem_of(refusal(&error), ""));
@@ -201,7 +201,7 @@ impl Daemon {
         };
         let problem = match answer {
             ClientResponse::Threads(ThreadList { threads, .. }) => {
-                self.hear_list(peer, other, at_ms, threads);
+                self.hear_list(peer, other, said, threads);
                 None
             }
             refused => {
@@ -220,9 +220,9 @@ impl Daemon {
         &self,
         peer: &TrustedPeer,
         who: Who,
-    ) -> io::Result<(u64, ClientResponse)> {
+    ) -> io::Result<(When, ClientResponse)> {
         let mut asking = Connection::new(self.reach(&peer.machine_id).await?);
-        let at_ms = now_ms();
+        let said = When::now();
         let request = ClientRequest::ThreadListSummary;
         let opening = Opening::client(Origin::elsewhere(who), None, request);
         asking.send(&opening).await?;
@@ -238,7 +238,7 @@ impl Daemon {
         })?;
         spawn_local(finish(asking));
         let gone = || io::Error::other(format!("{} went away before it answered", peer.name));
-        Ok((at_ms, answer.ok_or_else(gone)?))
+        Ok((said, answer.ok_or_else(gone)?))
     }
 
     /// The one place where the threads of other machines come together with those of this one. A spawn that one of them
