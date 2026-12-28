@@ -203,6 +203,7 @@ fn spec(record: &Path, attempt: &str, program: PathBuf, args: &[OsString]) -> At
         cwd: None,
         env: env.collect(),
         mode: LaunchMode::Contained,
+        mount_points: Default::default(),
         stdin_piped: false,
         stdout_piped: false,
         stderr_piped: false,

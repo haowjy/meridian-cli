@@ -68,6 +68,7 @@ impl Person {
             cwd: Some(directory.clone()),
             env: live.environment(),
             mode: LaunchMode::Contained,
+            mount_points: Default::default(),
             stdin_piped: false,
             stdout_piped: false,
             stderr_piped: true,

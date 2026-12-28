@@ -1,6 +1,8 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
-use meridian_engine::adapter::{CliAdapter, HarnessKind, LaunchRequest, SessionMode, adapter};
+use meridian_engine::adapter::{
+    CliAdapter, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, adapter,
+};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::Value;
@@ -90,9 +92,9 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn new(kind: HarnessKind, mode: SessionMode, lockdown: bool, recording: &str) -> Self {
+    pub fn new(kind: HarnessKind, mode: SessionMode, asks_first: bool, recording: &str) -> Self {
         let mut request = LaunchRequest::new(kind, mode, "/work".into());
-        request.lockdown = lockdown;
+        request.sandbox = asks_first.then(SandboxPolicy::read_and_ask);
         Self::of(&request, recording)
     }
 

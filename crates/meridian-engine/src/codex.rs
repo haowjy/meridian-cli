@@ -4,6 +4,7 @@
 //! thread connects, and catches up after a connection was lost, is in `attached`.
 
 mod attached;
+mod sandbox;
 
 pub(crate) use attached::attach;
 
@@ -12,10 +13,16 @@ use crate::contract::{
     Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::UserSetup;
 use attached::Shared;
+use sandbox::Projection;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+/// Where Codex keeps its settings and sessions, instead of `~/.codex`.
+const HOME_VARIABLE: &str = "CODEX_HOME";
 
 /// How long Codex may take over a message, and to open a conversation. A long one takes seconds.
 const REPLY_LIMIT_MS: u64 = 120_000;
@@ -94,7 +101,39 @@ impl Harness for Codex {
         if matches!(request.mode, SessionMode::Fork(_)) && request.model.is_none() {
             return Err(LaunchError::ForkWithoutModel { cli: self.name() });
         }
-        LaunchPlan::new(self, request, "codex", args(request), Some("CODEX_HOME"))
+        let mut args = vec!["app-server", "--stdio"];
+        args.extend(NO_LOGIN_SHELL);
+        let mut args: Vec<_> = args.into_iter().map(OsString::from).collect();
+        let sandbox = projection(request);
+        let settings = sandbox.iter().flat_map(|it| &it.args);
+        args.extend(settings.map(OsString::from));
+        let mut plan = LaunchPlan::new(self, request, "codex", args, Some(HOME_VARIABLE))?;
+        if let Some(sandbox) = sandbox {
+            plan.enforcement = Some(sandbox.report);
+            plan.mount_points = sandbox.mount_points;
+        }
+        Ok(plan)
+    }
+
+    fn setup_files(
+        &self,
+        request: &LaunchRequest,
+        home: &Path,
+        variable: &dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Vec<PathBuf> {
+        let account = request
+            .account_dir
+            .clone()
+            .or_else(|| variable(HOME_VARIABLE));
+        vec![
+            account
+                .unwrap_or_else(|| home.join(".codex"))
+                .join("config.toml"),
+        ]
+    }
+
+    fn read_setup(&self, request: &LaunchRequest, files: &[String]) -> Result<UserSetup, String> {
+        sandbox::read_setup(request, &files.concat())
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -102,7 +141,7 @@ impl Harness for Codex {
             SessionMode::Fresh => Some(Usage::default()),
             SessionMode::Resume(_) | SessionMode::Fork(_) => None,
         };
-        let session = Session::Own(Box::new(request.clone()));
+        let session = Session::Own(Box::new(request.clone()), projection(request));
         Box::new(CodexAdapter::new(session, Link::New, total))
     }
 }
@@ -111,33 +150,15 @@ impl Harness for Codex {
 /// first on `PATH`, and `meridian` would be another build's.
 pub(crate) const NO_LOGIN_SHELL: [&str; 2] = ["-c", "allow_login_shell=false"];
 
-fn args(request: &LaunchRequest) -> Vec<OsString> {
-    let mut args = vec!["app-server", "--stdio"];
-    args.extend(NO_LOGIN_SHELL);
-    if request.lockdown {
-        // The user's hooks stay on, and one can approve: a host's own rules may be a hook too.
-        // An `allow` rule in the user's `rules/` also runs unasked. No setting stops it.
-        args.extend([
-            "-c",
-            r#"sandbox_mode="read-only""#,
-            "-c",
-            r#"approval_policy="on-request""#,
-            "-c",
-            r#"approvals_reviewer="user""#,
-            "-c",
-            r#"web_search="disabled""#,
-            // They carry a second web search, which doesn't ask.
-            "--disable",
-            "apps",
-        ]);
-    }
-    args.into_iter().map(OsString::from).collect()
+fn projection(request: &LaunchRequest) -> Option<Projection> {
+    let policy = request.sandbox.as_ref()?;
+    Some(sandbox::project(request, policy))
 }
 
 /// Whose thread it is.
 enum Session {
     /// Ours, in a process that the engine started.
-    Own(Box<LaunchRequest>),
+    Own(Box<LaunchRequest>, Option<Projection>),
     /// A person's too, who has it open in their TUI. Nothing of theirs may change by us.
     Shared(Shared),
 }
@@ -152,7 +173,7 @@ impl Session {
         out: &mut AdapterStep,
     ) {
         match self {
-            Self::Own(_) => {
+            Self::Own(..) => {
                 let error = json!({ "code": -32601, "message": "Method not found" });
                 out.write(json!({ "jsonrpc": "2.0", "id": rpc_id, "error": error }));
                 out.report(method, line);
@@ -164,15 +185,15 @@ impl Session {
     /// Whether the reply to `turn/start` proves that the turn it names carries the message. In a shared thread
     /// that turn may be the person's, and only the message's own item proves it.
     fn reply_is_proof(&self) -> bool {
-        matches!(self, Self::Own(_))
+        matches!(self, Self::Own(..))
     }
 
     /// What became of a permission request that we answered. A person may have been faster, and Codex doesn't
     /// say whose answer counted.
     fn decision(&self, allow: bool) -> &'static str {
         match self {
-            Self::Own(_) if allow => "allow",
-            Self::Own(_) => "deny",
+            Self::Own(..) if allow => "allow",
+            Self::Own(..) => "deny",
             Self::Shared(_) => "answered",
         }
     }
@@ -194,7 +215,7 @@ impl Session {
     /// The server isn't ours to signal, so there only the connection to it ends.
     fn end(&self, why: &str, out: &mut AdapterStep) {
         match self {
-            Self::Own(_) => out.request_signal_interrupt = true,
+            Self::Own(..) => out.request_signal_interrupt = true,
             Self::Shared(_) => out.events.push(HarnessEvent::HarnessExited {
                 code: None,
                 signal: None,
@@ -389,27 +410,19 @@ impl CodexAdapter {
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
                 match &self.session {
-                    Session::Own(request) if request.lockdown => {
-                        let params = json!({ "cwd": request.cwd, "excludeOrigins": true });
+                    Session::Own(request, Some(_)) => {
+                        let params = json!({
+                            "cwd": request.cwd, "excludeOrigins": true, "includeLayers": true,
+                        });
                         self.call(CONFIG, "config/read", params, out);
                     }
-                    Session::Own(_) => self.open_thread(Map::new(), out),
+                    Session::Own(..) => self.open_thread(Map::new(), out),
                     Session::Shared(_) => self.subscribe(out),
                 }
             }
-            CONFIG => {
-                // A server the user set to approve its own tools would never ask. Only the
-                // thread's own table can turn it off: it replaces the launch flags'.
-                let servers = &result["config"]["mcp_servers"];
-                if !result["config"].is_object() || !(servers.is_null() || servers.is_object()) {
-                    return self.give_up("protocol_changed", "config/read without config", out);
-                }
-                let names = servers.as_object().into_iter().flat_map(Map::keys);
-                let off = names.map(|name| (name.clone(), json!({ "enabled": false })));
-                self.open_thread(off.collect(), out);
-            }
+            CONFIG => self.on_config(result, out),
             THREAD => match self.session {
-                Session::Own(_) => self.on_thread(result, error, out),
+                Session::Own(..) => self.on_thread(result, error, out),
                 Session::Shared(_) => self.on_subscribed(result, error, out),
             },
             attached::HISTORY => self.on_history(result, error, out),
@@ -423,22 +436,51 @@ impl CodexAdapter {
         }
     }
 
+    /// What a policy needs to know of the user's configuration, before a thread is there.
+    fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
+        let Session::Own(_, Some(sandbox)) = &self.session else {
+            return;
+        };
+        let servers = &result["config"]["mcp_servers"];
+        if !result["config"].is_object() || !(servers.is_null() || servers.is_object()) {
+            return self.give_up("protocol_changed", "config/read without config", out);
+        }
+        if sandbox.needs_own_profile() {
+            let Some(layers) = result["layers"].as_array() else {
+                return self.give_up("protocol_changed", "config/read without layers", out);
+            };
+            if let Err(why) = sandbox::check_layers(layers) {
+                return self.give_up("sandbox_unsafe", &why, out);
+            }
+        }
+        // Only the thread's own table can turn one off: it replaces the launch flags'.
+        let names = servers.as_object().into_iter().flat_map(Map::keys);
+        let off = names
+            .filter(|_| sandbox.without_servers)
+            .map(|name| (name.clone(), json!({ "enabled": false })));
+        self.open_thread(off.collect(), out);
+    }
+
     fn open_thread(&mut self, mcp_servers: Map<String, Value>, out: &mut AdapterStep) {
-        let Session::Own(request) = &self.session else {
+        let Session::Own(request, sandbox) = &self.session else {
             return;
         };
         let mut params = json!({ "cwd": request.cwd });
         if let Some(model) = &request.model {
             params["model"] = json!(model);
         }
-        if request.lockdown {
-            // A thread with a history otherwise keeps what it was saved with.
-            params["sandbox"] = json!("read-only");
-            params["approvalPolicy"] = json!("on-request");
+        let mut config = Map::new();
+        if let Some(sandbox) = sandbox {
+            // A thread with a history otherwise keeps what it was saved with. Never `sandbox` too: it would undo these.
+            config.extend(sandbox.config.clone());
+            params["approvalPolicy"] = json!(sandbox.approval_policy);
             params["approvalsReviewer"] = json!("user");
         }
         if !mcp_servers.is_empty() {
-            params["config"] = json!({ "mcp_servers": mcp_servers });
+            config.insert("mcp_servers".into(), json!(mcp_servers));
+        }
+        if !config.is_empty() {
+            params["config"] = json!(config);
         }
         let method = match &request.mode {
             SessionMode::Fresh => {
@@ -459,7 +501,7 @@ impl CodexAdapter {
     }
 
     fn on_thread(&mut self, result: &Value, error: Option<&str>, out: &mut AdapterStep) {
-        let Session::Own(request) = &self.session else {
+        let Session::Own(request, sandbox) = &self.session else {
             return;
         };
         let mode = &request.mode;
@@ -472,6 +514,12 @@ impl CodexAdapter {
         };
         if let Some(why) = mode.rejects(id) {
             return self.give_up(failure, why, out);
+        }
+        if let Some(sandbox) = sandbox
+            && text(result, "/activePermissionProfile/id") != Some(sandbox.profile)
+        {
+            let why = "Codex didn't take the permissions of this launch";
+            return self.give_up("sandbox_unsafe", why, out);
         }
         self.link = Link::Ready(id.into());
         let native_id = id.into();
@@ -968,7 +1016,7 @@ impl CliAdapter for CodexAdapter {
             params["expectedTurnId"] = json!(execution.turn_id);
             "turn/steer"
         } else {
-            if let Session::Own(request) = &self.session
+            if let Session::Own(request, _) = &self.session
                 && let Some(effort) = &request.effort
             {
                 params["effort"] = json!(effort);

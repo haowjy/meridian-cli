@@ -5,6 +5,7 @@ use crate::contract::{
     Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::{Approvals, Axis, Enforcement, EnforcementReport};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -85,6 +86,8 @@ impl Harness for Pi {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let effort = request.effort.as_deref();
+        let policy = request.sandbox.as_ref();
+        let asks = policy.is_some_and(|it| it.approvals == Approvals::Confirm);
         for (setting, refused) in [
             (
                 "an effort other than off, minimal, low, medium, high, xhigh or max",
@@ -96,8 +99,8 @@ impl Harness for Pi {
                 request.system_prompt_file.is_some() && request.system_prompt.is_none(),
             ),
             (
-                "a lockdown without an extension that asks",
-                request.lockdown && request.extensions.is_empty(),
+                "a policy that asks the host, without an extension that asks",
+                asks && request.extensions.is_empty(),
             ),
         ] {
             if refused {
@@ -105,13 +108,19 @@ impl Harness for Pi {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
-        LaunchPlan::new(
-            self,
-            request,
-            "pi",
-            args(request),
-            Some("PI_CODING_AGENT_DIR"),
-        )
+        let account_variable = Some("PI_CODING_AGENT_DIR");
+        let mut plan = LaunchPlan::new(self, request, "pi", args(request), account_variable)?;
+        plan.enforcement = policy.map(|_| {
+            let why = "Pi has neither a sandbox nor permissions of its own";
+            let mut report = EnforcementReport::unsupported(why);
+            if asks {
+                let why = "only the extension of this launch asks, and nothing shows that it asks before every tool";
+                let partial = Enforcement::Partial(why.into());
+                report.axes.insert(Axis::Approvals, partial);
+            }
+            report
+        });
+        Ok(plan)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

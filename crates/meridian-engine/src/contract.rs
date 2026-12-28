@@ -2,12 +2,15 @@
 //! none of it does I/O.
 
 use crate::events::HarnessEvent;
+use crate::sandbox::{
+    Enforcement, EnforcementReport, MountPoints, SandboxPolicy, System, UserSetup,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// `adapter.rs` says which module each one is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,20 @@ pub trait Harness: Sync {
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
+    /// The user's files that say whether they trust the directory of this launch, and what they let the CLI do.
+    /// `variable` reads the environment that the CLI will have.
+    fn setup_files(
+        &self,
+        _request: &LaunchRequest,
+        _home: &Path,
+        _variable: &dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// What those say, in the same order. One that isn't there is empty. An error is for a person.
+    fn read_setup(&self, _request: &LaunchRequest, _files: &[String]) -> Result<UserSetup, String> {
+        Ok(UserSetup::default())
+    }
     /// Why a spawn's CLI can't be given this message, for whoever sends it. The adapter refuses it too.
     fn refuses_message(&self, _text: &str) -> Option<&'static str> {
         None
@@ -126,9 +143,13 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
-    /// The CLI is to ask the host, or to refuse, before it does more than read. A launch sets what it can for that,
-    /// and it is no guarantee: `.context/clis.md` says for each CLI what can still approve.
-    pub lockdown: bool,
+    /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
+    /// [`LaunchPlan::enforcement`].
+    pub sandbox: Option<SandboxPolicy>,
+    /// From [`crate::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
+    /// and nothing counts as enforced.
+    pub user: Option<UserSetup>,
+    pub system: System,
     pub account_dir: Option<PathBuf>,
     pub skills: Vec<PathBuf>,
     pub extensions: Vec<PathBuf>,
@@ -151,7 +172,9 @@ impl LaunchRequest {
             cwd,
             system_prompt: None,
             system_prompt_file: None,
-            lockdown: false,
+            sandbox: None,
+            user: None,
+            system: System::CURRENT,
             account_dir: None,
             skills: Vec::new(),
             extensions: Vec::new(),
@@ -160,6 +183,24 @@ impl LaunchRequest {
             acp: None,
             cli_version: None,
         }
+    }
+
+    /// A report to begin with: all is native on Linux and macOS from this version of the CLI on, which is the one
+    /// that the live tests ran.
+    pub(crate) fn report_from(&self, cli: &str, shown: &str) -> EnforcementReport {
+        let found = self.cli_version.as_deref().and_then(version);
+        EnforcementReport::all(match self.system {
+            System::Windows => {
+                Enforcement::Unsupported(format!("{cli} has no sandbox that holds on Windows"))
+            }
+            _ if found.is_none() => {
+                Enforcement::Partial(format!("the version of {cli} isn't known"))
+            }
+            _ if found < version(shown) => Enforcement::Partial(format!(
+                "Meridian has confirmed it only for {cli} {shown} and later"
+            )),
+            System::Linux | System::MacOs => Enforcement::Native,
+        })
     }
 }
 
@@ -173,6 +214,10 @@ pub struct LaunchPlan {
     pub cache_lifetime_secs: Option<u64>,
     /// What carries the engine's lines.
     pub connection: Connection,
+    /// Of a launch with a policy, how much of it holds.
+    pub enforcement: Option<EnforcementReport>,
+    /// For [`crate::AttemptSpec`].
+    pub mount_points: MountPoints,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +353,11 @@ impl LaunchPlan {
                 return Err(LaunchError::SettingUnsupported { cli, setting });
             }
         }
+        if let Some(policy) = &request.sandbox {
+            policy
+                .check()
+                .map_err(|reason| LaunchError::PolicyInvalid { reason })?;
+        }
         let program = match &request.cli_path {
             Some(given) => given.clone(),
             None if can.needs_program => return Err(LaunchError::ProgramNotGiven { cli }),
@@ -323,6 +373,11 @@ impl LaunchPlan {
             env_remove: vec![NESTED_VARIABLE.into()],
             cache_lifetime_secs: can.default_cache_lifetime_secs,
             connection: Connection::Stdio,
+            // For a CLI whose module says nothing.
+            enforcement: request.sandbox.as_ref().map(|_| {
+                EnforcementReport::unsupported(&format!("{cli} has nothing that confines it"))
+            }),
+            mount_points: MountPoints::default(),
         })
     }
 }
@@ -356,6 +411,9 @@ pub enum LaunchError {
         cli: &'static str,
         setting: &'static str,
     },
+    PolicyInvalid {
+        reason: String,
+    },
 }
 
 impl fmt::Display for LaunchError {
@@ -378,6 +436,7 @@ impl fmt::Display for LaunchError {
                 )
             }
             Self::SettingUnsupported { cli, setting } => write!(f, "{cli} can't take {setting}"),
+            Self::PolicyInvalid { reason } => write!(f, "the sandbox policy is invalid: {reason}"),
         }
     }
 }

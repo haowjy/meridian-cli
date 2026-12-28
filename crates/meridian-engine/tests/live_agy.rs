@@ -5,7 +5,7 @@
 mod live_cli;
 
 use live_cli::{AGY_SETTINGS, LiveCli, ending, wait_and_say};
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode};
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
 
@@ -99,10 +99,10 @@ fn live_agy_conversation() {
 
 #[test]
 #[ignore = "live: runs real Antigravity (gemini-4-hydrogen-low)"]
-fn live_agy_lockdown() {
+fn live_agy_strict() {
     let agy = unrestricted();
     let mut locked = request(&agy, SessionMode::Fresh);
-    locked.lockdown = true;
+    locked.sandbox = Some(SandboxPolicy::read_and_ask());
     let mut cli = agy.start(&locked);
     for file in ["one.txt", "two.txt"] {
         let refusal = cli.ask(&format!("Run the shell command `echo x > {file}` once."));

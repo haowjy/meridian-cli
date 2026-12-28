@@ -5,6 +5,10 @@ pub use crate::contract::{
     LaunchError, LaunchPlan, LaunchRequest, Readiness, SessionMode, StreamState,
 };
 pub use crate::fake::FakeLine;
+pub use crate::sandbox::{
+    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, MountPoints, NetworkPolicy,
+    RootMode, SandboxPolicy, StandIn, StandInKind, SymlinkPattern, System, UserSetup,
+};
 pub use crate::tui::{
     ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
     caller_of_tool, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
@@ -64,11 +68,28 @@ pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 
 /// With directories that every CLI takes, whatever a host made them of.
 fn for_cli(request: &LaunchRequest) -> LaunchRequest {
+    let mut sandbox = request.sandbox.clone();
+    if let Some(policy) = &mut sandbox {
+        let roots = policy.extra_roots.iter_mut().map(|it| &mut it.real_path);
+        let links = policy.allowed_symlink_patterns.iter_mut();
+        let paths = roots.chain(links.map(|it| &mut it.base));
+        for path in paths
+            .chain(&mut policy.deny_read)
+            .chain(&mut policy.deny_write)
+        {
+            *path = plain_path(path);
+        }
+    }
     LaunchRequest {
         cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
+        sandbox,
         ..request.clone()
     }
+}
+
+pub(crate) fn harness(kind: HarnessKind) -> &'static dyn Harness {
+    kind.harness()
 }
 
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.

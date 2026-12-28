@@ -1,6 +1,6 @@
 use crate::replay::*;
 use meridian_engine::adapter::{
-    AcpProgram, HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch,
+    AcpProgram, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, adapter, plan_launch,
 };
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
@@ -577,9 +577,12 @@ fn acp_launch_is_of_the_program_it_names() {
     assert_eq!(plan.program, std::path::Path::new("/bin/agent"));
     assert_eq!(plan.args, ["acp"]);
     assert_eq!(plan.env, [("AGENT_HOME".into(), "/accounts/work".into())]);
-    asked.lockdown = true;
-    assert_eq!(refusal(&asked), "acp can't take a lockdown");
-    asked.lockdown = false;
+    asked.sandbox = Some(SandboxPolicy::read_and_ask());
+    assert_eq!(
+        refusal(&asked),
+        "acp can't take a policy that asks the host"
+    );
+    asked.sandbox = None;
     asked.mode = SessionMode::Fork("parent".into());
     assert_eq!(refusal(&asked), "acp can't fork a session");
 }

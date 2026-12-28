@@ -510,6 +510,7 @@ impl Shim {
             cwd: Some(self.launch.cwd.clone()),
             env,
             mode: LaunchMode::Contained,
+            mount_points: plan.mount_points,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,

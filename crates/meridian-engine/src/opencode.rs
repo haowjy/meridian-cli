@@ -14,6 +14,7 @@ use crate::contract::{
     SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::{Approvals, Axis, Enforcement, EnforcementReport, SandboxPolicy};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -25,6 +26,7 @@ const INTERRUPT_LIMIT_MS: u64 = 30_000;
 
 /// Our own requests' IDs. Those about a message end in its ID, and an answer's in the request's.
 const OPEN: &str = "open";
+const CONFIG: &str = "open:config";
 const INSTRUCTIONS: &str = "open:instructions";
 const LEFTOVERS: &str = "open:leftovers";
 const LEFTOVERS_AGAIN: &str = "open:leftovers-again";
@@ -47,6 +49,8 @@ const JOB_RESULT: &str = "<background-result";
 const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
 const NO_PROJECT_CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_PROJECT_DISABLE";
 const PASSWORD_VARIABLE: &str = "OPENCODE_PASSWORD";
+
+const AUTO: &str = "experimental.tool.auto";
 
 /// Everything that would run unasked is asked, and what the user denies stays denied. Rules of the session's
 /// own would override those denials, and stay in it.
@@ -122,9 +126,12 @@ impl Harness for OpenCode {
         }
         let args = ["serve", "--stdio", "--port", "0"].map(OsString::from);
         let mut plan = LaunchPlan::new(self, request, "opencode", args.into(), None)?;
-        if request.lockdown {
+        if let Some(policy) = &request.sandbox {
+            plan.enforcement = Some(report(policy));
+        }
+        if asks_first(request) {
             if plan.env.iter().any(|(name, _)| name == CONFIG_VARIABLE) {
-                return unsupported("OPENCODE_CONFIG_CONTENT together with a lockdown");
+                return unsupported("OPENCODE_CONFIG_CONTENT together with a policy that asks");
             }
             plan.env.push((CONFIG_VARIABLE.into(), ASK_FIRST.into()));
             // Its policies would come before this one, and a repository could so allow itself everything.
@@ -150,6 +157,39 @@ impl Harness for OpenCode {
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(OpenCodeAdapter::new(request))
     }
+}
+
+fn asks_first(request: &LaunchRequest) -> bool {
+    let policy = request.sandbox.as_ref();
+    policy.is_some_and(|it| it.approvals == Approvals::Confirm)
+}
+
+fn report(policy: &SandboxPolicy) -> EnforcementReport {
+    let mut report = EnforcementReport::unsupported("OpenCode has no sandbox");
+    if policy.approvals == Approvals::Confirm {
+        let why = format!("OpenCode takes a policy with `{AUTO}` that the user adds while it runs");
+        report
+            .axes
+            .insert(Axis::Approvals, Enforcement::Partial(why));
+        report.checked_later.push(format!(
+            "that no configuration of OpenCode's allows `{AUTO}`"
+        ));
+    }
+    report
+}
+
+/// A configuration that lets tools run unasked. The first policy that matches counts, and ours is the last.
+fn allows_auto(documents: &[Value]) -> Option<&str> {
+    documents.iter().find_map(|document| {
+        let policies = document["info"]["policies"].as_array();
+        let mut policies = policies.into_iter().flatten();
+        let allows = policies.any(|policy| {
+            let action = text(policy, "/action").unwrap_or_default();
+            let is_meant = action == AUTO || action.contains('*');
+            is_meant && text(policy, "/effect") != Some("deny")
+        });
+        allows.then(|| text(document, "/path").unwrap_or("its configuration"))
+    })
 }
 
 fn provider_and_model(model: &str) -> Option<(&str, &str)> {
@@ -536,6 +576,30 @@ impl OpenCodeAdapter {
 
     fn open(&mut self, out: &mut AdapterStep) {
         self.link = Link::Opening;
+        if asks_first(&self.request) {
+            let directory = self.request.cwd.to_string_lossy();
+            let path = format!(
+                "/api/config?location%5Bdirectory%5D={}",
+                encoded(&directory)
+            );
+            return self.call(CONFIG, "GET", path, None, out);
+        }
+        self.open_session(out);
+    }
+
+    fn on_config(&mut self, reply: &Reply, out: &mut AdapterStep) {
+        let Reply::Status(200, Value::Array(documents)) = reply else {
+            let why = format!("its configuration: {}", reply.describe());
+            return self.give_up("handshake_failed", &why, out);
+        };
+        if let Some(path) = allows_auto(documents) {
+            let why = format!("a policy with `{AUTO}` in {path} lets tools run unasked");
+            return self.give_up("sandbox_unsafe", &why, out);
+        }
+        self.open_session(out);
+    }
+
+    fn open_session(&mut self, out: &mut AdapterStep) {
         // A `POST` for a session that isn't there would create it.
         let (method, path, body) = match &self.request.mode {
             SessionMode::Fresh => {
@@ -608,6 +672,9 @@ impl OpenCodeAdapter {
     fn on_opening(&mut self, id: &str, reply: &Reply, out: &mut AdapterStep) {
         if id == OPEN {
             return self.on_session(reply, out);
+        }
+        if id == CONFIG {
+            return self.on_config(reply, out);
         }
         if id == INSTRUCTIONS {
             return match reply {

@@ -49,6 +49,7 @@ fn publish(spec: &AttemptSpec, pid: u32, birth: String) -> Result<AttemptRecord,
         mode: spec.mode,
         pid,
         birth,
+        mount_points: spec.mount_points.clone(),
     };
     let published = publish_once(&spec.record_path, &AttemptFile::Started(record.clone()))
         .map_err(at("publish the CLI's record"))?;

@@ -691,6 +691,7 @@ fn end_shim(attempt_id: &str, log: &Path) -> io::Result<()> {
         mode: LaunchMode::Contained,
         pid,
         birth,
+        mount_points: Default::default(),
     };
     let ended = cleanup_record(&record, CLEANUP_WAIT).map_err(io::Error::other)?;
     process_end(ended).map(drop)

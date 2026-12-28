@@ -1,5 +1,7 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{
+    HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, adapter, plan_launch,
+};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -650,7 +652,7 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     request.system_prompt_file = Some("/prompt.md".into());
     request.skills = vec!["/a/skill".into()];
     request.extensions = vec!["/a/gate.ts".into()];
-    request.lockdown = true;
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
     let line = |request: &LaunchRequest| {
         let args = plan_launch(request).unwrap().args;
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
@@ -684,6 +686,6 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     );
     assert_eq!(
         refusal(&|it| it.extensions = Vec::<PathBuf>::new()),
-        "pi can't take a lockdown without an extension that asks"
+        "pi can't take a policy that asks the host, without an extension that asks"
     );
 }

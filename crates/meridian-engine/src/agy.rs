@@ -1,10 +1,13 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
+mod sandbox;
+
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
     Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::{Approvals, System};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -61,6 +64,8 @@ impl Harness for Agy {
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut plan = LaunchPlan::new(self, request, "agy", args(request), None)?;
+        let policy = request.sandbox.as_ref();
+        plan.enforcement = policy.map(|policy| sandbox::report(request, policy));
         // Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
         plan.env.push(("_MERIDIAN_AGY_RUNNER".into(), "1".into()));
         Ok(plan)
@@ -89,9 +94,12 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(effort) = &request.effort {
         flag("--effort", effort);
     }
-    if request.lockdown {
-        // Of its modes, only this one holds against the user's own allow rules. It denies without asking.
-        flag("--settings", r#"{"toolPermission":"strict"}"#);
+    if let Some(policy) = &request.sandbox {
+        let settings = sandbox::settings(request, policy);
+        flag("--settings", &settings.to_string());
+        if policy.approvals == Approvals::Deny && request.system != System::Windows {
+            args.push("--sandbox".into());
+        }
     }
     args
 }

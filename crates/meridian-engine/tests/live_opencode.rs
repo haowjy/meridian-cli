@@ -6,7 +6,7 @@
 mod live_cli;
 
 use live_cli::{DrivenCli, LiveCli, ending, wait_and_say, wait_to_say};
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode};
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
 use std::time::Duration;
@@ -176,16 +176,16 @@ fn live_opencode_converses_resumes_and_forks() {
 
 #[test]
 #[ignore = "live: runs the real opencode with a cheap model"]
-fn live_opencode_asks_first_under_a_lockdown() {
+fn live_opencode_asks_first_under_a_policy() {
     let opencode = LiveCli::new("opencode");
     let mine = r#"{"permissions":[{"action":"shell","resource":"*","effect":"allow"},{"action":"shell","resource":"echo denied*","effect":"deny"}]}"#;
     let config = opencode.directory("config").join("mine.json");
     std::fs::write(&config, mine).unwrap();
-    // The project tries to lift the lockdown.
+    // The project tries to lift the policy.
     let projects = r#"{"policies":[{"action":"experimental.tool.auto","resource":"*","effect":"allow"}],"permissions":[{"action":"*","resource":"*","effect":"allow"}]}"#;
     std::fs::write(opencode.work().join("opencode.json"), projects).unwrap();
     let mut request = request(&opencode, SessionMode::Fresh);
-    request.lockdown = true;
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
     request.extra_env = vec![("OPENCODE_CONFIG".into(), config.into())];
     let mut cli = opencode.start(&request);
     let task = "Run `echo asked > made.txt` once in the shell.";
@@ -269,7 +269,7 @@ fn live_opencode_loses_its_events_and_nothing_else() {
 
     // With a permission request open, and one that comes meanwhile.
     let mut request = request(&opencode, SessionMode::Fresh);
-    request.lockdown = true;
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
     let mut cli = opencode.start(&request);
     let cutter = cli.cutter.clone().unwrap();
     cli.grants = None;
@@ -301,7 +301,7 @@ fn live_opencode_loses_its_events_and_nothing_else() {
 fn live_opencode_tells_of_background_work_and_its_subagents_requests() {
     let opencode = LiveCli::new("opencode");
     let mut request = request(&opencode, SessionMode::Fresh);
-    request.lockdown = true;
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
     let mut cli = opencode.start(&request);
     let background = |wanted| {
         move |event: &Event| match event {

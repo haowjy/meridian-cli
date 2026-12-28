@@ -32,7 +32,7 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     assert_eq!(written[4]["id"], a);
     let thread = &written[3]["params"];
     assert_eq!(thread["approvalsReviewer"], "user");
-    assert_eq!(thread["sandbox"], "read-only");
+    assert_eq!(thread["config"]["default_permissions"], ":read-only");
     let servers = json!({ "theirs": { "enabled": false } });
     assert_eq!(thread["config"]["mcp_servers"], servers);
     run.answer(true);
@@ -100,7 +100,7 @@ fn codex_message_refused_at_an_executions_end_starts_the_next() {
 #[test]
 fn codex_usage_is_each_calls_own_even_after_a_resume() {
     let mut run = Run::codex("codex/join-and-interrupt.txt");
-    // Without the lockdown there is no `config/read`, and its recorded reply changes nothing.
+    // Without a policy there is no `config/read`, and its recorded reply changes nothing.
     run.input(message(CODEX_IDS[0], true));
     run.until("turn/completed");
     assert_eq!(run.usage(), [(9466, 126), (170, 40), (66, 55)]);

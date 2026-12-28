@@ -1,13 +1,17 @@
 //! Claude Code, as `claude -p` with stream-json both ways.
 
+mod sandbox;
+
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
     Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
+use crate::sandbox::UserSetup;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
@@ -79,13 +83,15 @@ impl Harness for Claude {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let mut plan = LaunchPlan::new(
-            self,
-            request,
-            "claude",
-            args(request),
-            Some(CONFIG_VARIABLE),
-        )?;
+        let mut args = args(request);
+        let policy = request.sandbox.as_ref();
+        let sandbox = policy.map(|policy| sandbox::project(request, policy));
+        args.extend(sandbox.iter().flat_map(|it| it.args.clone()));
+        let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
+        if let Some(sandbox) = sandbox {
+            plan.enforcement = Some(sandbox.report);
+            plan.mount_points = sandbox.mount_points;
+        }
         let mut asked = plan.env.iter().rev();
         if asked
             .find(|(name, _)| name == CACHE_VARIABLE)
@@ -98,6 +104,21 @@ impl Harness for Claude {
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(ClaudeAdapter::new(request))
+    }
+
+    fn setup_files(
+        &self,
+        request: &LaunchRequest,
+        home: &Path,
+        variable: &dyn Fn(&str) -> Option<PathBuf>,
+    ) -> Vec<PathBuf> {
+        let account = request.account_dir.clone();
+        let account = account.or_else(|| variable(CONFIG_VARIABLE));
+        sandbox::setup_files(request, home, account)
+    }
+
+    fn read_setup(&self, request: &LaunchRequest, files: &[String]) -> Result<UserSetup, String> {
+        sandbox::read_setup(request, files)
     }
 
     fn refuses_message(&self, text: &str) -> Option<&'static str> {
@@ -131,12 +152,6 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         (Some(file), _) => flag("--append-system-prompt-file", file.into()),
         (None, Some(prompt)) => flag("--append-system-prompt", prompt.into()),
         (None, None) => {}
-    }
-    if request.lockdown {
-        // The user's and the project's settings hold the allow rules and the hooks that approve.
-        flag("--permission-mode", "manual".into());
-        flag("--setting-sources", "".into());
-        args.push("--strict-mcp-config".into());
     }
     args
 }
