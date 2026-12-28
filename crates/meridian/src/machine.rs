@@ -2,10 +2,10 @@
 //! changes. The name is worked out once and kept, since a host's name can change by itself.
 
 use crate::platform;
-use crate::transport::{Home, error};
+use crate::transport::{Home, error, write_beside};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 const VERSION: u32 = 1;
@@ -110,17 +110,10 @@ fn create(path: &Path) -> io::Result<()> {
         name: default_name(&platform::login_name(), &platform::host_name()),
         was: Vec::new(),
     };
-    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&temporary);
-    let mut file = platform::create_private(&temporary)?;
-    file.write_all(&serde_json::to_vec(&machine)?)?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    let linked = fs::hard_link(&temporary, path);
-    let _ = fs::remove_file(&temporary);
-    match linked {
+    let mut json = serde_json::to_vec(&machine)?;
+    json.push(b'\n');
+    write_beside(path, &json, None, |it| match fs::hard_link(it, path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        Ok(()) => platform::sync_directory(path.parent().expect("it is in a home")),
-        Err(error) => Err(error),
-    }
+        linked => linked,
+    })
 }

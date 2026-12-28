@@ -268,19 +268,34 @@ pub fn replace(
     contents: &[u8],
     permissions: Option<fs::Permissions>,
 ) -> io::Result<()> {
+    write_beside(path, contents, permissions, |it| platform::rename(it, path))
+}
+
+/// Write a whole file beside this one, and have it put in its place. Its name is only this call's, as any other could
+/// be a file of the person's; so one is left when this program is killed right here.
+pub fn write_beside(
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+    put: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
+    temporary.push(format!(".{}.tmp", random_id()?));
     let temporary = PathBuf::from(temporary);
-    // One may be left from a program killed right here.
-    let _ = fs::remove_file(&temporary);
     let mut file = platform::create_private(&temporary)?;
-    file.write_all(contents)?;
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions)?;
-    }
-    file.sync_all()?;
-    drop(file);
-    platform::rename(&temporary, path)?;
+    let write = || {
+        file.write_all(contents)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()?;
+        drop(file);
+        put(&temporary)
+    };
+    let written = write();
+    // Once it has been renamed it isn't there.
+    let _ = fs::remove_file(&temporary);
+    written?;
     platform::sync_directory(path.parent().expect("a file is in a directory"))
 }
 

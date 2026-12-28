@@ -1,20 +1,42 @@
 //! Changes single keys of the user's `config.toml`, and leaves everything else in it as the person wrote it.
 
-use super::load::canonical;
 use crate::transport::{error, replace};
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
+/// The user's file itself, where a link leads if it is one. There may be none yet, but a link that leads nowhere
+/// is refused: writing in its place would undo what the person set up.
+pub fn user_file(home: &Path) -> io::Result<PathBuf> {
+    let path = home.join("config.toml");
+    let missing = match fs::canonicalize(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => error,
+        found => {
+            return found.map_err(|it| error(it.kind(), format!("{}: {it}", path.display())));
+        }
+    };
+    match fs::read_link(&path) {
+        Err(_) => Ok(path),
+        Ok(to) => {
+            let problem = format!(
+                "{} is a link to {}, and there is nothing. Make that file, or remove the link",
+                path.display(),
+                to.display()
+            );
+            Err(error(missing.kind(), problem))
+        }
+    }
+}
+
 /// Give the keys of one section these values, or take them out. `home` is Meridian's own. The file is written
-/// whole, where a link leads if it is one, and keeps its permissions.
+/// whole and keeps its permissions.
 pub fn edit_section(
     home: &Path,
     section: &str,
     changes: &[(&str, Option<&str>)],
 ) -> io::Result<()> {
-    let path = canonical(&home.join("config.toml"));
+    let path = user_file(home)?;
     let problem = |what: String| {
         let what = format!("{}: {what}", path.display());
         error(io::ErrorKind::InvalidData, what)
@@ -63,4 +85,36 @@ pub fn edit_section(
         return Ok(());
     }
     replace(&path, edited.as_bytes(), permissions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_touches_no_other_file_of_the_persons() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str| home.path().join(name);
+        let edit = || edit_section(home.path(), "hub", &[("url", Some("ws://here"))]);
+        fs::write(file("config.toml.tmp"), "a draft").unwrap();
+        edit().unwrap();
+        let draft = fs::read_to_string(file("config.toml.tmp")).unwrap();
+        assert_eq!(draft, "a draft");
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2);
+        #[cfg(unix)]
+        {
+            fs::remove_file(file("config.toml")).unwrap();
+            std::os::unix::fs::symlink("dotfiles.toml", file("config.toml")).unwrap();
+            let refused = edit().unwrap_err().to_string();
+            assert!(refused.contains("dotfiles.toml"), "{refused}");
+            fs::write(file("dotfiles.toml"), "").unwrap();
+            edit().unwrap();
+            assert!(
+                fs::read_to_string(file("dotfiles.toml"))
+                    .unwrap()
+                    .contains("ws://here")
+            );
+            assert!(fs::read_link(file("config.toml")).is_ok());
+        }
+    }
 }
