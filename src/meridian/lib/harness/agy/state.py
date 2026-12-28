@@ -266,9 +266,7 @@ def stopped_path(proc_dir: Path, conversation_id: str) -> Path:
     return proc_dir / "stopped" / conversation_id
 
 
-def mark_stopped(
-    proc_dir: Path, conversation_id: str, last_step: int | None = None
-) -> None:
+def mark_stopped(proc_dir: Path, conversation_id: str, last_step: int | None = None) -> None:
     atomic_write_text(
         stopped_path(proc_dir, conversation_id),
         "" if last_step is None else str(last_step),
