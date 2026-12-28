@@ -4,6 +4,7 @@
 #[path = "support/simulated_cli.rs"]
 mod simulated_cli;
 
+use meridian_engine::adapter::Readiness;
 use meridian_engine::core::{
     Action, CoreStep, EngineCore, Input, MessageState as Status, ProcessState,
 };
@@ -28,6 +29,7 @@ enum Op {
     Answer { allow: bool },
     AnswerNothing,
     Close,
+    Adapter(Readiness),
     Cli(Vec<Move>),
 }
 
@@ -38,18 +40,29 @@ fn conversation() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::InterruptLatest),
         1 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::AnswerNothing),
+        2 => Just(Op::Adapter(Readiness::NotYet)),
+        2 => Just(Op::Adapter(Readiness::Behind)),
+        6 => Just(Op::Adapter(Readiness::Ready)),
         20 => moment().prop_map(Op::Cli),
     ];
     let ops = prop::collection::vec(op, 1..60);
-    // It opens early. Most are never told to close.
-    let ends = (0..4_usize, prop::option::weighted(0.3, 5..60_usize));
-    (ops, ends).prop_map(|(mut ops, (open, close))| {
-        ops.insert(open.min(ops.len()), Op::Open);
-        if let Some(close) = close.filter(|at| *at < ops.len()) {
-            ops.insert(close, Op::Close);
-        }
-        ops
-    })
+    // It opens early, and its adapter is ready soon after. Most are never told to close, nor break.
+    let end = || prop::option::weighted(0.3, 5..60_usize);
+    (ops, 0..10_usize, 0..4_usize, end(), end()).prop_map(
+        |(mut ops, ready, open, close, breaks)| {
+            ops.insert(ready.min(ops.len()), Op::Adapter(Readiness::Ready));
+            ops.insert(open.min(ops.len()), Op::Open);
+            for (at, op) in [
+                (close, Op::Close),
+                (breaks, Op::Adapter(Readiness::Never("broken".into()))),
+            ] {
+                if let Some(at) = at.filter(|at| *at < ops.len()) {
+                    ops.insert(at, op);
+                }
+            }
+            ops
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -66,30 +79,40 @@ struct Mail {
 /// `Engine` in `shim_engine.qnt`, with the text and the IDs that it leaves out.
 struct Model {
     can_join: bool,
+    /// With a person. The Quint model doesn't know it yet.
+    is_shared: bool,
+    adapter: Readiness,
     process: ProcessState,
     mail: Vec<Mail>,
     active: bool,
     members: Vec<String>,
     began_alone: bool,
     interrupting: Option<String>,
+    interrupt_sent: bool,
     /// Of the execution's text. A tool ends one.
     paragraphs: Vec<String>,
     permissions: BTreeSet<String>,
+    /// Given and not sent, by the request.
+    answers: BTreeMap<String, Action>,
     background: bool,
 }
 
 impl Model {
-    fn new(can_join: bool) -> Self {
+    fn new(can_join: bool, is_shared: bool) -> Self {
         Self {
             can_join,
+            is_shared,
+            adapter: Readiness::NotYet,
             process: ProcessState::Starting,
             mail: Vec::new(),
             active: false,
             members: Vec::new(),
             began_alone: false,
             interrupting: None,
+            interrupt_sent: false,
             paragraphs: Vec::new(),
             permissions: BTreeSet::new(),
+            answers: BTreeMap::new(),
             background: false,
         }
     }
@@ -132,7 +155,7 @@ impl Model {
                 target_message_id: None,
             } => {
                 if self.began_alone {
-                    self.interrupt_execution(interrupt_id, &mut out);
+                    self.interrupt_execution(interrupt_id);
                 }
             }
             Input::Interrupt {
@@ -146,13 +169,15 @@ impl Model {
                 Some((Status::Sending, mail)) => {
                     mail.interrupted.get_or_insert(interrupt_id.clone());
                 }
-                Some((Status::Started, _)) => self.interrupt_execution(interrupt_id, &mut out),
+                Some((Status::Started, _)) => self.interrupt_execution(interrupt_id),
                 _ => {}
             },
             Input::Answer { id, allow, message } => {
                 if self.permissions.contains(id) {
-                    let (id, allow, message) = (id.clone(), *allow, message.clone());
-                    out.actions.push(Action::Answer { id, allow, message });
+                    let (request, allow, message) = (id.clone(), *allow, message.clone());
+                    let id = id.clone();
+                    let answer = Action::Answer { id, allow, message };
+                    self.answers.entry(request).or_insert(answer);
                 }
             }
             Input::Close => {
@@ -165,10 +190,32 @@ impl Model {
                 }
             }
         }
-        let offered = self.mail.iter().position(|it| self.can_offer(it));
-        if let Some(at) = offered {
-            self.mail[at].status = Status::Sending;
+        match self.adapter {
+            Readiness::Behind => self.interrupt_sent = false,
+            _ => {
+                out.actions
+                    .extend(std::mem::take(&mut self.answers).into_values());
+                if self.interrupting.is_some() && !self.interrupt_sent {
+                    self.interrupt_sent = true;
+                    out.actions.push(Action::Interrupt);
+                }
+            }
+        }
+        while let Some(at) = self.mail.iter().position(|it| self.can_offer(it)) {
             let id = self.mail[at].id.clone();
+            match self.adapter.clone() {
+                Readiness::Ready => {}
+                Readiness::NotYet | Readiness::Behind => {
+                    out.actions.push(Action::Prepare { id });
+                    break;
+                }
+                Readiness::Never(reason) => {
+                    self.mail[at].status = Status::Failed;
+                    out.events.push(Event::MessageFailed { id, reason });
+                    continue;
+                }
+            }
+            self.mail[at].status = Status::Sending;
             out.events.push(Event::MessageSending { id: id.clone() });
             out.actions.push(Action::Send {
                 text: text_of(&id),
@@ -179,15 +226,17 @@ impl Model {
         out
     }
 
-    fn interrupt_execution(&mut self, interrupt_id: &str, out: &mut CoreStep) {
-        if self.interrupting.is_none() {
+    fn interrupt_execution(&mut self, interrupt_id: &str) {
+        if self.interrupting.is_none() && !(self.is_shared && self.began_alone) {
             self.interrupting = Some(interrupt_id.to_owned());
-            out.actions.push(Action::Interrupt);
         }
     }
 
     fn event(&mut self, event: &Event, out: &mut CoreStep) {
+        let is_ours = self.active && !self.began_alone;
         match event {
+            Event::PermissionOpened { .. } if self.is_shared && !is_ours => return,
+            Event::PermissionClosed { id, .. } if !self.permissions.contains(id) => return,
             Event::HarnessExited { .. } => self.exit(out),
             Event::ExecutionCancelled { .. } => {
                 let (interrupt_id, text) = (self.interrupting.clone(), self.said());
@@ -220,7 +269,7 @@ impl Model {
                     let interrupted = mail.interrupted.clone();
                     self.members.push(id.clone());
                     if let Some(interrupt_id) = interrupted {
-                        self.interrupt_execution(&interrupt_id, out);
+                        self.interrupt_execution(&interrupt_id);
                     }
                 }
             }
@@ -259,6 +308,7 @@ impl Model {
             }
             Event::PermissionClosed { id, .. } => {
                 self.permissions.remove(id);
+                self.answers.remove(id);
             }
             Event::BackgroundChanged { running } => self.background = *running,
             _ => {}
@@ -280,11 +330,13 @@ impl Model {
         self.active = false;
         self.began_alone = false;
         self.interrupting = None;
+        self.interrupt_sent = false;
         self.paragraphs.clear();
     }
 
     /// As `finishMail` in `shim_protocol.qnt`, so that nothing stays open.
     fn exit(&mut self, out: &mut CoreStep) {
+        self.answers.clear();
         for id in std::mem::take(&mut self.permissions) {
             let decision = "withdrawn".into();
             out.events.push(Event::PermissionClosed { id, decision });
@@ -296,10 +348,16 @@ impl Model {
                     mail.status = Status::Unknown;
                     out.events.push(Event::MessageUnknown { id });
                 }
-                Status::Waiting => {
-                    mail.status = Status::Withdrawn;
-                    out.events.push(Event::MessageWithdrawn { id });
-                }
+                Status::Waiting => match self.adapter.clone() {
+                    Readiness::Never(reason) => {
+                        mail.status = Status::Failed;
+                        out.events.push(Event::MessageFailed { id, reason });
+                    }
+                    _ => {
+                        mail.status = Status::Withdrawn;
+                        out.events.push(Event::MessageWithdrawn { id });
+                    }
+                },
                 _ => {}
             }
         }
@@ -337,17 +395,22 @@ struct Conversation {
     /// Fed what the core reported and nothing else, as a reader of the log is.
     reader: EngineCore,
     cli: Cli,
+    /// The adapter was behind since the last interrupt went out.
+    was_behind: bool,
     /// So that every interrupt has an ID of its own, and an execution's end shows which one counted.
     inputs: u32,
 }
 
 impl Conversation {
-    fn new(can_join: bool, questions_end_with_execution: bool) -> Self {
+    fn new(can_join: bool, is_shared: bool, questions_end_with_execution: bool) -> Self {
+        let mut core = EngineCore::new(can_join, None);
+        core.is_shared = is_shared;
         Self {
-            core: EngineCore::new(can_join, None),
-            model: Model::new(can_join),
+            core,
+            model: Model::new(can_join, is_shared),
             reader: EngineCore::new(can_join, None),
             cli: Cli::new(questions_end_with_execution),
+            was_behind: false,
             inputs: 0,
         }
     }
@@ -389,6 +452,13 @@ impl Conversation {
                 message: None,
             },
             Op::Close => Input::Close,
+            Op::Adapter(readiness) => {
+                // One that broke stays so.
+                if !matches!(self.model.adapter, Readiness::Never(_)) {
+                    self.model.adapter = readiness;
+                }
+                Input::Events(Vec::new())
+            }
             Op::Cli(moves) => Input::Events(self.cli.act(&moves)),
         });
         while let Some(input) = next.take() {
@@ -409,15 +479,20 @@ impl Conversation {
         let expected = self.model.step(&input);
         if let Input::Message { .. } = input {
             // It never opens, so it sends nothing.
-            prop_assert_eq!(self.reader.step(input.clone()), CoreStep::default());
+            prop_assert_eq!(
+                self.reader.step(input.clone(), &Readiness::Ready),
+                CoreStep::default()
+            );
         }
-        let step = self.core.step(input);
+        let step = self.core.step(input, &self.model.adapter);
         prop_assert_eq!(&step, &expected);
         for event in &step.events {
             self.reader.apply(event);
         }
         self.check_state()?;
         self.check_actions(&step, interrupting_before)?;
+        self.was_behind &= !step.actions.contains(&Action::Interrupt);
+        self.was_behind |= self.model.adapter == Readiness::Behind;
         Ok(step)
     }
 
@@ -471,7 +546,16 @@ impl Conversation {
     }
 
     /// What may never be asked of a CLI, whatever the model says.
-    fn check_actions(&self, step: &CoreStep, interrupting: bool) -> Result<(), TestCaseError> {
+    fn check_actions(&self, step: &CoreStep, interrupted: bool) -> Result<(), TestCaseError> {
+        let ended = step.events.iter().any(|it| {
+            matches!(
+                it,
+                Event::ExecutionCompleted { .. }
+                    | Event::ExecutionCancelled { .. }
+                    | Event::ExecutionError { .. }
+            )
+        });
+        let is_behind = self.model.adapter == Readiness::Behind;
         for action in &step.actions {
             match action {
                 Action::Send {
@@ -480,23 +564,28 @@ impl Conversation {
                     let message = self.core.message(id).unwrap();
                     let execution = self.core.execution.as_ref();
                     prop_assert_eq!(self.core.process, ProcessState::Open);
+                    prop_assert_eq!(&self.model.adapter, &Readiness::Ready);
                     prop_assert_eq!(message.state, Status::Sending);
                     prop_assert!(execution.is_none_or(|it| !it.interrupting));
                     prop_assert_eq!(*join_active, execution.is_some());
                     prop_assert!(!join_active || (self.model.can_join && message.may_join));
                 }
                 Action::Interrupt => {
-                    let ended = step.events.iter().any(|it| {
-                        matches!(
-                            it,
-                            Event::ExecutionCompleted { .. }
-                                | Event::ExecutionCancelled { .. }
-                                | Event::ExecutionError { .. }
-                        )
+                    let execution = self.core.execution.as_ref();
+                    let is_wanted = execution.is_some_and(|it| {
+                        it.interrupting && !(self.model.is_shared && it.began_alone)
                     });
-                    prop_assert!(!interrupting || ended, "an execution was interrupted twice");
+                    prop_assert!(is_wanted, "an interrupt of nothing, or of a person's");
+                    prop_assert!(
+                        !interrupted || ended || self.was_behind,
+                        "an execution was interrupted twice"
+                    );
+                    prop_assert!(!is_behind, "an interrupt while the adapter is behind");
                 }
-                Action::Answer { .. } | Action::CloseStdin => {}
+                Action::Answer { .. } => {
+                    prop_assert!(!is_behind, "an answer while the adapter is behind");
+                }
+                Action::Prepare { .. } | Action::CloseStdin => {}
             }
         }
         Ok(())
@@ -512,10 +601,11 @@ proptest! {
     #[test]
     fn the_core_does_what_the_model_says(
         can_join in any::<bool>(),
+        is_shared in any::<bool>(),
         questions_end_with_execution in any::<bool>(),
         ops in conversation(),
     ) {
-        let mut conversation = Conversation::new(can_join, questions_end_with_execution);
+        let mut conversation = Conversation::new(can_join, is_shared, questions_end_with_execution);
         for op in ops {
             conversation.run(op)?;
             // A shim leaves then.
@@ -562,7 +652,7 @@ const QUESTION: &str = "the one open question";
 
 impl Replay {
     fn step(&mut self, input: Input) {
-        let step = self.core.step(input);
+        let step = self.core.step(input, &Readiness::Ready);
         for event in &step.events {
             self.reader.apply(event);
         }
@@ -652,7 +742,7 @@ impl Replay {
                     text: "text".into(),
                     may_join: value["mayJoin"].as_bool().unwrap(),
                 };
-                self.reader.step(input.clone());
+                self.reader.step(input.clone(), &Readiness::Ready);
                 input
             }
             // Its effect is an event of its own in the log.

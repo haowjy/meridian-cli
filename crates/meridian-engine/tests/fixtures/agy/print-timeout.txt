@@ -1,0 +1,8 @@
+> {"event": "user", "message": {"role": "user", "content": "Run the shell command `sleep 20` once, then reply: done."}}
+< {"event": "init", "conversation_id": "157a96bc-abc0-419a-8841-448e7d0c602f", "init": {"model": "gemini-4-hydrogen-low", "cwd": "/work", "tools": [], "permission_mode": "always-proceed"}}
+< {"event": "step_update", "step_update": {"conversation_id": "157a96bc-abc0-419a-8841-448e7d0c602f", "step_index": 0, "state": "DONE", "step_type": "user_input"}}
+< {"event": "step_update", "step_update": {"conversation_id": "157a96bc-abc0-419a-8841-448e7d0c602f", "step_index": 1, "state": "DONE", "step_type": "agent_response", "duration_seconds": 1.7814973649999999, "usage": {"input_tokens": 12308, "output_tokens": 172, "thinking_tokens": 120, "cache_read_tokens": 0, "total_tokens": 12480}}}
+< {"event": "step_update", "step_update": {"conversation_id": "157a96bc-abc0-419a-8841-448e7d0c602f", "step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "run_command", "tool_info": {"name": "run_command", "parameters": {"CommandLine": "sleep 20"}}}}
+< {"event": "result", "result": {"conversation_id": "157a96bc-abc0-419a-8841-448e7d0c602f", "status": "SUCCESS", "response": "", "duration_seconds": 1.826093308, "num_turns": 1, "usage": {"input_tokens": 12308, "output_tokens": 172, "thinking_tokens": 120, "cache_read_tokens": 0, "total_tokens": 12480}, "finished_reason": "print_timeout"}}
+!eof
+!exit Some(0)

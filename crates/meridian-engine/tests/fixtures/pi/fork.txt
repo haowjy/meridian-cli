@@ -1,0 +1,28 @@
+> {"id":"engine:state","type":"get_state"}
+< {"id":"engine:state","type":"response","command":"get_state","success":true,"data":{"model":{"id":"deepseek-flash","provider":"deepseek"},"thinkingLevel":"off","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionFile":"/scratch/pi/sessions/--work--/2026-12-27T22-51-40-256Z_01a2b9b3-d55f-75fe-899f-7b947b9ef458.jsonl","sessionId":"01a2b9b3-d55f-75fe-899f-7b947b9ef458","autoCompactionEnabled":true,"messageCount":26,"pendingMessageCount":0}}
+> {"id":"engine:commands","type":"get_commands"}
+< {"id":"engine:commands","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"skill:probe-skill","description":"Says what a probe is.","source":"skill","sourceInfo":{"path":"/skills/probe-skill/SKILL.md","source":"local","scope":"temporary","origin":"top-level"}}]}}
+> {"id":"63a56676-5d2e-4000-8000-000000000004","message":"What are both code words? Use no tool. Answer with them alone.","streamingBehavior":"steer","type":"prompt"}
+< {"id":"63a56676-5d2e-4000-8000-000000000004","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"What are both code words? Use no tool. Answer with them alone."}],"timestamp":1798411900324}}
+< {"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"What are both code words? Use no tool. Answer with them alone."}],"timestamp":1798411900324}}
+< {"type":"message_start","message":{"role":"assistant","content":[],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"pending","timestamp":1798411900341}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"HER"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ON"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"-"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"58"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":" W"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"AL"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"N"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"UT"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"-"}}
+< {"type":"message_update","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"7"}}
+< {"type":"message_update","usage":{"input":256,"output":10,"cacheRead":2048,"cacheWrite":0,"reasoning":0,"totalTokens":2314},"assistantMessageEvent":{"type":"text_end","contentIndex":0,"content":"HERON-58 WALNUT-7"}}
+< {"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"HERON-58 WALNUT-7"}],"api":"openai-completions","provider":"deepseek","model":"deepseek-flash","usage":{"input":256,"output":10,"cacheRead":2048,"cacheWrite":0,"reasoning":0,"totalTokens":2314},"stopReason":"stop","timestamp":1798411900341,"responseId":"cff015e1-814c-43af-8c0f-e661b91012d2","rawStopReason":"stop","durationMs":724,"thinkingLevel":"off"}}
+< {"type":"turn_end","message":{},"toolResults":[]}
+< {"type":"agent_end","messages":[],"willRetry":false}
+< {"type":"agent_settled","aborted":false}
+!exit 0

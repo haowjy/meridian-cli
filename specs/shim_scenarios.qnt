@@ -85,6 +85,14 @@ module shim_scenarios {
       .then(finishes(1, Completed)).then(member(1)).then(read(1)).then(finishes(1, Cancelled))
       .expect(at(1).view.mail.get(1).answered and not(at(1).view.mail.get(2).answered) and safety)
 
+  // While the core keeps the interrupt, or on the interrupt's way. The next execution isn't interrupted.
+  run executionCompletesBeforeItsInterruptTest =
+    openA(Codex, false).then(enqueue(1, Interrupt(1))).then(receive(1, 2))
+      .expect(at(1).engine.interrupting).then(finishes(1, Completed))
+      .then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 3)).then(starts(1, 3))
+      .expect(at(1).view.mail.get(1).answered and at(1).view.members == Set(3)
+        and not(at(1).engine.interrupting) and safety)
+
   run joinedMessagesAreInterruptedTogetherTest =
     openA(Codex, false).then(enqueue(1, Give(ordinary(Request)))).then(receive(1, 2))
       .then(starts(1, 2)).then(enqueue(1, Interrupt(2))).then(receive(1, 3))

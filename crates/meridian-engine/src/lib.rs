@@ -6,14 +6,23 @@
 //! Two promises: no CLI runs without a record of it, and no conversation is opened while an old CLI
 //! may still write to it.
 
+mod acp;
 pub mod adapter;
-pub mod claude;
-pub mod codex;
+mod agy;
+mod claude;
+mod codex;
+mod connection;
+mod contract;
 pub mod core;
 pub mod events;
+mod fake;
+pub mod http;
+mod opencode;
+mod pi;
 mod platform;
 mod record;
 mod resolve;
+mod tui;
 #[cfg(windows)]
 pub mod windows_process;
 
@@ -151,6 +160,7 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
     let command = resolve_executable(&spec.program, path.as_deref())?;
     spec.program = command.program;
     spec.args.splice(0..0, command.args);
+    spec.cwd = spec.cwd.as_deref().map(resolve::plain_path);
     // A CLI started from inside another attempt would otherwise carry both markers.
     spec.env
         .retain(|(name, _)| !same_variable(name, ATTEMPT_VARIABLE));
