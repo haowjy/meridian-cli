@@ -236,6 +236,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         // Its ID, for whoever knows the names.
         machine: row.machine,
         started_for: row.started_for,
+        start: row.start,
         unreachable: false,
         cache_age_seconds: None,
         machine_presence: None,

@@ -36,6 +36,14 @@ pub struct Said {
     pub state: Box<ThreadState>,
 }
 
+#[derive(PartialEq, Eq)]
+struct Unjournaled {
+    status: Status,
+    is_waiting: bool,
+    harness: Option<HarnessKind>,
+    model: Option<String>,
+}
+
 pub struct Thread {
     pub handle: String,
     directory: PathBuf,
@@ -55,6 +63,8 @@ pub struct Thread {
     rereading: Option<u64>,
     /// Of one that another machine runs, while it does.
     pub said: Option<Said>,
+    /// As the index has it.
+    indexed: Option<Unjournaled>,
 
     /// The processes whose shims aren't let in any more.
     /// With why, when that isn't in the journal.
@@ -80,6 +90,7 @@ impl Thread {
             stuck: false,
             rereading: None,
             said: None,
+            indexed: None,
             given_up: BTreeMap::new(),
             connections: BTreeMap::new(),
             changed: Rc::default(),
@@ -115,8 +126,8 @@ impl Thread {
             self.journal_length += line.len() as u64;
             self.state.apply(entry);
         }
-        // Looking at a thread writes nothing, unless the index has what another machine said to an earlier daemon. One that is only marked as open was left so by a daemon that
-        // was killed before it wrote the line it was about to.
+        // Looking at a thread writes nothing, unless the index has what another machine said to an earlier daemon. One
+        // that is only marked as open was left so by a daemon that was killed before it wrote the line it was about to.
         self.marked_open = self.is_open();
         let is_indexed =
             |it: &Found| it.offset == self.journal_length && it.open == self.marked_open;
@@ -255,9 +266,35 @@ impl Thread {
         self.show_anew();
     }
 
+    /// That machine has taken an answer to it. So nobody here is asked again, unless a later state says otherwise.
+    pub fn close_permission(&mut self, id: &str) {
+        if let Some(said) = &mut self.said {
+            said.state.permissions.retain(|it| it.id != id);
+            self.show_anew();
+        }
+    }
+
+    /// What lists show of it that its journal may not have.
+    fn unjournaled(&self) -> Unjournaled {
+        let said = self.said.as_ref().map(|it| &it.state);
+        let process = &self.state.process;
+        let own = process.recipe().map(|it| it.harness);
+        let there = process.remote().and_then(|it| it.harness);
+        Unjournaled {
+            status: self.status(self.state.assignments.last()),
+            is_waiting: !self.permissions().is_empty(),
+            harness: own.or(said.and_then(|it| it.harness)).or(there),
+            model: said
+                .and_then(|it| it.model.clone())
+                .or_else(|| self.state.model.clone()),
+        }
+    }
+
     /// After a change that isn't in its journal. Lists go by the index alone.
     pub fn show_anew(&mut self) {
-        if let Err(error) = self.summarize(&[]) {
+        if self.indexed.as_ref() != Some(&self.unjournaled())
+            && let Err(error) = self.summarize(&[])
+        {
             super::daemon_log!("can't index {}: {error}", self.handle);
         }
         self.wake();
@@ -279,11 +316,11 @@ impl Thread {
     fn summarize(&mut self, requests: &[RequestRecord]) -> io::Result<()> {
         let state = &self.state;
         let assignment = state.assignments.last();
-        let status = self.status(assignment);
-        let status = serde_json::json!(status);
+        let unjournaled = self.unjournaled();
+        let status = serde_json::json!(unjournaled.status);
         let recipe = state.process.recipe();
         let remote = state.process.remote();
-        let said = self.said.as_ref().map(|it| &it.state);
+        let started_for = assignment.and_then(Assignment::report_to);
         let open = self.is_open();
         let terminal = recipe.and_then(|it| it.terminal.as_ref());
         let shows = state.is_chat().then(|| {
@@ -299,15 +336,9 @@ impl Thread {
                 parent: state.parent.as_deref(),
                 forked_from: state.forked_from.as_deref(),
                 status: status.as_str().unwrap_or_default(),
-                harness: recipe
-                    .map(|it| it.harness)
-                    .or(said.and_then(|it| it.harness))
-                    .or(remote.and_then(|it| it.harness))
-                    .map(HarnessKind::name),
+                harness: unjournaled.harness.map(HarnessKind::name),
                 agent: state.agent.as_deref(),
-                model: said
-                    .and_then(|it| it.model.as_deref())
-                    .or(state.model.as_deref()),
+                model: unjournaled.model.as_deref(),
                 work: state.work.as_deref(),
                 description: state.description.as_deref(),
                 project_root: state.project_root.as_deref(),
@@ -323,10 +354,14 @@ impl Thread {
                 idle_since_ms: state.idle.as_ref().map(|it| it.idle_since_ms),
                 cache_deadline_ms: state.idle.as_ref().and_then(|it| it.cache_deadline_ms),
                 native_id: state.native_id.as_deref(),
-                waiting_permission: !self.permissions().is_empty(),
+                waiting_permission: unjournaled.is_waiting,
                 terminal_label: terminal.and_then(terminal_label),
                 runs_on: remote.map(|it| it.asked.machine.as_str()),
-                started_for: assignment.and_then(|it| Some(it.report_to()?.machine.as_str())),
+                started_for: started_for.map(|it| it.machine.as_str()),
+                start: started_for
+                    .map(|it| &it.key)
+                    .or(remote.map(|it| &it.asked.key))
+                    .map(String::as_str),
                 old_ids: &state.old_ids,
                 shows,
             },
@@ -337,6 +372,7 @@ impl Thread {
             return Err(error);
         }
         self.marked_open = open;
+        self.indexed = Some(unjournaled);
         Ok(())
     }
 
@@ -515,7 +551,6 @@ impl Thread {
             // The answer to its start was lost.
             facts.push(Fact::AcceptedThere {
                 handle: state.handle.clone(),
-                assignment: state.assignment.clone(),
                 warnings: Vec::new(),
             });
         }

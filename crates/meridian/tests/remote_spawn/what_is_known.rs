@@ -5,8 +5,8 @@ use super::LONG;
 use super::home::{Home, text};
 use super::machines::until;
 use super::one_side::{
-    Hand, K, accepted, answer_of, cancelled, ended, error, handle_of, hub, known, real, report,
-    running, said, started,
+    Hand, K, NEW, accepted, answer_of, cancelled, ended, error, handle_of, hub, known, real,
+    report, running, said, started,
 };
 use meridian::limits::Claim;
 use meridian::wire::{
@@ -37,14 +37,15 @@ fn is_waiting(laptop: &Home, handle: &str) -> bool {
     row.unwrap()["waiting_permission"] == true
 }
 
-/// As desk has it in its list.
-fn row(laptop: &Home, handle: &str, asks: bool, started_for: Option<&str>) -> Value {
+/// As desk has it in its list, perhaps by a start of laptop's with this key.
+fn row(laptop: &Home, handle: &str, asks: bool, start: Option<&str>) -> Value {
     let list = laptop.json(&["spawn", "list", "--view", "all"]);
     let mut row = list["spawns"].as_array().unwrap().last().unwrap().clone();
     (row["handle"], row["spawn_id"]) = (json!(handle), json!(handle));
     (row["status"], row["duration_secs"]) = (json!("running"), Value::Null);
     row["waiting_permission"] = json!(asks);
-    row["started_for"] = json!(started_for);
+    row["started_for"] = json!(start.map(|_| laptop.id()));
+    row["start"] = json!(start);
     row
 }
 
@@ -135,25 +136,24 @@ fn what_desk_said_later_counts_and_its_list_says_nothing_of_a_spawn_of_this_mach
     let hub = hub();
     let laptop = real(&hub, "laptop");
     let desk = Hand::start(&hub, "desk", &laptop);
-    let id = laptop.id();
     let key = begin(&laptop, &desk);
-    desk.hears_looks();
-    // The first answer is overtaken by a list that was asked for after it.
-    let shows = laptop.in_background(&["spawn", "show", "p2", "--json"]);
-    let looks = desk.next();
-    let live = laptop.in_background(&["live", "--refresh", "--json"]);
+    // Made before it is asked for: a list is waited for 8 seconds, and a command can take that on a slow machine.
+    let rows = [row(&laptop, "p7", true, Some(&key))];
+    // What desk says first is overtaken by a list that was asked for after it.
+    desk.vanish();
+    desk.come_back();
     let asked = desk.next();
-    asked.answer(list(&[row(&laptop, "p7", true, Some(&id))]));
+    assert_eq!(asked.known(), key);
+    let live = laptop.in_background(&["live", "--refresh", "--json"]);
+    desk.next().answer(list(&rows));
     answer_of(live);
-    looks.answer(ClientResponse::Thread(Box::new(said(5, &["old"]))));
-    assert_eq!(answer_of(shows)["permissions"][0]["id"], "old");
-    assert!(is_waiting(&laptop, "p2"));
+    asked.answer(ClientResponse::Thread(Box::new(said(5, &["old"]))));
+    until("what it said", || is_waiting(&laptop, "p2"));
 
     // It was closed, and no list opens it again, nor what was said before and comes late.
     tell(&desk, "p2", &key, &said(6, &[]));
     let live = laptop.in_background(&["live", "--refresh", "--json"]);
-    desk.next()
-        .answer(list(&[row(&laptop, "p7", true, Some(&id))]));
+    desk.next().answer(list(&rows));
     let live = answer_of(live);
     assert_eq!(live["spawns"].as_array().unwrap().len(), 1, "{live}");
     assert_eq!(live["spawns"][0]["waiting_permission"], false, "{live}");
@@ -171,12 +171,11 @@ fn what_desk_said_later_counts_and_its_list_says_nothing_of_a_spawn_of_this_mach
     std::thread::scope(|scope| {
         let sent = scope.spawn(|| laptop.ask(Claim::Owner, None, allow));
         desk.next().done();
-        // How it stands since.
-        desk.next()
-            .answer(ClientResponse::Thread(Box::new(said(8, &[]))));
         sent.join().unwrap();
     });
-    tell(&desk, "p2", &key, &said(7, &["new"]));
+    // At once, though desk hasn't said how it stands since. What it said before may still come.
+    assert!(!is_waiting(&laptop, "p2"));
+    tell(&desk, "p2", &key, &said(6, &["new"]));
     assert!(!is_waiting(&laptop, "p2"));
 
     // Set back to an older copy, desk counts from an earlier number.
@@ -193,22 +192,23 @@ fn a_list_from_before_the_report_brings_back_nothing() {
     let hub = hub();
     let laptop = real(&hub, "laptop");
     let desk = Hand::start(&hub, "desk", &laptop);
-    let id = laptop.id();
     let key = begin(&laptop, &desk);
+    let state = ended(&laptop, "all of it");
+    let rows = [
+        row(&laptop, "p7", true, Some(&key)),
+        row(&laptop, "p8", false, None),
+        // Of a start that this machine has forgotten, set back to an older copy. Nothing else tells of it.
+        row(&laptop, "p9", false, Some(NEW)),
+    ];
     let live = laptop.in_background(&["live", "--global", "--refresh", "--json"]);
     let asked = desk.next();
-    let rows = [
-        row(&laptop, "p7", true, Some(&id)),
-        row(&laptop, "p8", false, None),
-    ];
-    let state = ended(&laptop, "all of it");
     tell(&desk, "p2", &key, &state);
     asked.answer(list(&rows));
     let shown = |live: Value| -> Vec<Value> {
         let rows = live["spawns"].as_array().unwrap().clone();
         rows.into_iter().map(|it| it["handle"].clone()).collect()
     };
-    assert_eq!(shown(answer_of(live)), ["desk/p8"]);
+    assert_eq!(shown(answer_of(live)), ["desk/p8", "desk/p9"]);
     // The next daemon has it from the file.
     let cache = laptop.file("hub/cache.json");
     until("the file", || cache.exists());
@@ -216,7 +216,10 @@ fn a_list_from_before_the_report_brings_back_nothing() {
     assert!(kept.contains("p8") && !kept.contains("p7"), "{kept}");
     desk.vanish();
     laptop.kill_daemon();
-    assert_eq!(shown(laptop.json(&["live", "--global"])), ["desk/p8"]);
+    assert_eq!(
+        shown(laptop.json(&["live", "--global"])),
+        ["desk/p8", "desk/p9"]
+    );
 }
 
 #[test]
@@ -231,6 +234,56 @@ fn a_request_that_is_told_of_before_the_acceptance_is_known() {
     first.answer(accepted());
     answer_of(asked);
     assert!(is_waiting(&laptop, "p2"));
+
+    // By a daemon that is gone when the acceptance comes.
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    tell(&desk, "p3", &key, &running(&["ask-1"]));
+    laptop.kill_daemon();
+    drop(first);
+    // In whichever order it comes to its two spawns.
+    let mut known = Vec::new();
+    for _ in 0..3 {
+        let next = desk.next();
+        if matches!(next.request, ClientRequest::RemoteStart(_)) {
+            assert_eq!(next.start(), key);
+            next.answer(accepted());
+        } else {
+            known.push(next.known());
+            next.stands(&["ask-1"]);
+        }
+    }
+    assert!(known.contains(&key), "{known:?}");
+    answer_of(asked);
+    until("what it asks", || is_waiting(&laptop, "p3"));
+}
+
+/// What is said again and again costs no write.
+#[test]
+fn a_state_that_changes_nothing_in_a_list_leaves_the_index_alone() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let key = begin(&laptop, &desk);
+    tell(&desk, "p2", &key, &said(1, &["ask-1"]));
+    let written = || {
+        let files = std::fs::read_dir(laptop.state()).unwrap();
+        let files = files.map(|it| it.unwrap());
+        let files = files.filter(|it| it.file_name().to_string_lossy().ends_with("-wal"));
+        let when: Vec<_> = files
+            .map(|it| it.metadata().unwrap().modified().unwrap())
+            .collect();
+        assert_eq!(when.len(), 1);
+        when
+    };
+    let before = written();
+    for sequence in 2..6 {
+        let mut state = said(sequence, &["ask-1"]);
+        state.unfinished_text = format!("more, {sequence}");
+        tell(&desk, "p2", &key, &state);
+    }
+    assert_eq!(written(), before);
 }
 
 #[test]

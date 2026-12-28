@@ -5,10 +5,11 @@
 //! **"It never ran" needs an answer, or that nothing was ever sent.** A daemon that has only just started can't know
 //! the second, so it asks. No connection, a lost one and `not_trusted` say nothing, and it asks again.
 //!
-//! **What the other machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). It says so by
-//! itself when the spawn begins to wait for somebody or goes on, and in its answers to a look and to what is due. All of
-//! that is found by the key or the assignment of its start, never by what it is called there: a machine that was set back
-//! to an older copy gives a name again. Which of two states is the later, that machine says (`ThreadState::sequence`).
+//! **What the other machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). It says so
+//! by itself when the spawn begins to wait for somebody or goes on, and in its answers to a look and to what is due.
+//! All of that, and whatever is asked about it, names it by the random key of its start, never by what it is called
+//! there: a machine that was set back to an older copy gives a name again, and its owner may go on with the thread.
+//! Which of two states is the later, that machine says (`ThreadState::sequence`).
 //! The thread here is over only once its report is on disk here, whatever that machine has said.
 
 use super::courier::{Turns, until};
@@ -349,6 +350,7 @@ impl Daemon {
                 }
                 continue;
             };
+            let is_first = !sent.get();
             let told = match due {
                 Due::Cancel if !sent.get() => {
                     let ended = end_cancelled(&mut thread.borrow_mut());
@@ -359,7 +361,9 @@ impl Daemon {
             match told {
                 Ok(Told::Heard) => {
                     let settled = match due {
-                        Due::Start => Due::Known,
+                        // Of one that was sent before this doesn't say how it stands: that may have been told already,
+                        // to a daemon that is gone.
+                        Due::Start if is_first => Due::Known,
                         due => due,
                     };
                     heard = Some((settled, turns.changes()));
@@ -440,7 +444,6 @@ impl Daemon {
                 let warnings = accepted.warnings.iter().map(|it| with_names(it, &name));
                 thread.record(vec![Fact::AcceptedThere {
                     handle: accepted.handle,
-                    assignment: accepted.assignment,
                     warnings: warnings.collect(),
                 }])?;
             }
@@ -605,12 +608,12 @@ impl Daemon {
             let thread = thread.borrow();
             let process = &thread.state.process;
             let remote = process.remote().filter(|_| process.ended.is_none());
-            let Some((remote, there)) = remote.and_then(|it| Some((it, it.handle.clone()?))) else {
+            let Some(remote) = remote.filter(|it| it.handle.is_some()) else {
                 return Ok(());
             };
             let request = ClientRequest::Show {
-                handle: there,
-                assignment: Some(remote.assignment.clone()),
+                handle: remote.asked.key.clone(),
+                assignment: None,
             };
             (
                 remote.asked.machine.clone(),

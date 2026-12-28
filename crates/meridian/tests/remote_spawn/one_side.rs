@@ -9,7 +9,7 @@ use super::{AGENT, LONG, count, install_agent, start, until, zero};
 use meridian::hub::keys::Fingerprint;
 use meridian::hub::peer::{self, Trusted};
 use meridian::limits::{Claim, Origin, Sandbox, Who};
-use meridian::transport::Connection;
+use meridian::transport::{Connection, is_random_id};
 use meridian::wire::{
     Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, Opening, PortableLimits,
     RemoteStart, SpawnRequest, Status, ThreadList, ThreadState,
@@ -249,11 +249,24 @@ async fn work(
                             if let Some(opening) = opening {
                                 asking.send(&opening).await.ok()?;
                             }
-                            let answer = asking.receive().await.ok()?;
+                            // Of whoever is attached, all that comes.
+                            loop {
+                                let answer = asking.receive().await.ok()?;
+                                let goes_on = matches!(
+                                    answer,
+                                    Some(ClientResponse::Thread(_) | ClientResponse::Line { .. })
+                                );
+                                let _ = say.send(answer);
+                                if !goes_on {
+                                    break;
+                                }
+                            }
                             spawn_local(async move { asking.finish().await });
-                            answer
+                            Some(())
                         };
-                        let _ = say.send(answer.await);
+                        if answer.await.is_none() {
+                            let _ = say.send(None);
+                        }
                     });
                 }
                 Some(Command::Leave(done)) => {
@@ -284,7 +297,7 @@ async fn work(
                     };
                     let ClientHello { key, request, .. } = *hello;
                     // Whoever asks for a thread by its name alone has it answered.
-                    let is_look = matches!(&request, ClientRequest::Show { assignment: Some(_), .. });
+                    let is_look = matches!(&request, ClientRequest::Show { handle, .. } if is_random_id(handle));
                     if is_look && !takes_looks.load(Ordering::SeqCst) {
                         return;
                     }
@@ -880,6 +893,10 @@ fn it_is_over_at_once_only_while_nobody_can_have_heard_of_it() {
     assert_eq!(third.start(), key);
     third.answer(accepted());
     laptop.wait_for("p3", "\"p7\"");
+    // The start was sent before, so this doesn't say how it stands.
+    let known = desk.next();
+    assert_eq!(known.known(), key);
+    known.stands(&[]);
     // It has it, so nobody asks for it again.
     laptop.kill_daemon();
     assert_eq!(
@@ -956,9 +973,12 @@ fn nothing_that_is_said_too_late_is_believed() {
     first.answer(error("machine_draining"));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(laptop.status_of("p2"), Status::Cancelling);
-    // Still owed after both of these.
+    // Still owed after both of these. The daemon asks again before it is killed, so that nothing of it comes later.
     drop(second);
+    let again = desk.next();
+    assert_eq!(again.cancel(), key);
     laptop.kill_daemon();
+    drop(again);
     let third = desk.next();
     assert_eq!(third.cancel(), key);
     third.stands(&[]);
@@ -1198,7 +1218,6 @@ fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
     let sent = std::thread::scope(|scope| {
         let sent = scope.spawn(|| laptop.ask(Claim::Owner, None, allow));
         desk.next().done();
-        desk.next().stands(&[]);
         sent.join().unwrap()
     });
     assert!(matches!(sent, ClientResponse::Done), "{sent:?}");
@@ -1277,9 +1296,10 @@ fn a_message_that_is_cut_off_may_have_arrived() {
     let desk = Hand::start(&hub, "desk", &laptop);
     let asked = laptop.asks_desk();
     let first = desk.next();
+    let key = first.start();
     first.answer(accepted());
     answer_of(asked);
-    // By either name it is this machine's own, and desk is told its own name for it.
+    // By either name it is this machine's own, and desk is told the key of its start.
     for name in ["p2", "desk/p7"] {
         let sent = laptop.in_background(&["message", name, "more", "--json"]);
         let heard = desk.next();
@@ -1291,7 +1311,7 @@ fn a_message_that_is_cut_off_may_have_arrived() {
         };
         assert_eq!(
             (handle.as_str(), text.as_str(), env.len()),
-            ("p7", "more", 0)
+            (key.as_str(), "more", 0)
         );
         drop(heard);
         assert_eq!(answer_of(sent)["error"]["code"], "outcome_unknown");

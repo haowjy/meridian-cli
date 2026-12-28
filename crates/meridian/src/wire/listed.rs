@@ -115,6 +115,9 @@ pub struct ThreadSummary {
     /// The machine that it runs for, when that is another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_for: Option<String>,
+    /// Only between machines: the key of the start by which it runs for the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
     /// How long ago another machine said this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_age_seconds: Option<u64>,

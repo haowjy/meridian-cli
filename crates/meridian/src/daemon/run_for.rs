@@ -273,22 +273,20 @@ impl Daemon {
         self.takes_new_work()
     }
 
-    /// What this start began. An error when that is nothing, and then it never begins.
-    fn begun(&self, asked: &Asked, start: &str) -> io::Result<Result<Accepted, ClientResponse>> {
-        let machine = asked.caller.machine.as_ref();
+    /// What this start began. When that is nothing, the error has the code [`NEVER_STARTED`], and it never begins.
+    pub fn begun(&self, caller: &Caller, start: &str) -> io::Result<Accepted> {
+        let machine = caller.machine.as_ref();
         let machine = machine.ok_or_else(|| refused("only another machine asks for this"))?;
-        let begun = self.index.request(&asked.caller.key(), start);
+        let begun = self.index.request(&machine.machine_id, start);
         let Some((_, answer)) = begun.map_err(|why| not_yet(&why))? else {
             let guest = self.guests.get(&machine.machine_id);
             guest.has_room()?;
-            let never = ClientResponse::Error {
-                message: "it hadn't started here, and won't".to_owned(),
-                code: Some(NEVER_STARTED.to_owned()),
-            };
-            return Ok(Err(guest.settle(start.to_owned(), never)));
+            let never = refused_as(NEVER_STARTED, "it hadn't started here, and won't");
+            guest.settle(start.to_owned(), super::refusal(&never));
+            return Err(never);
         };
         match serde_json::from_str(&answer)? {
-            ClientResponse::Accepted(accepted) => Ok(Ok(accepted)),
+            ClientResponse::Accepted(accepted) => Ok(accepted),
             _ => Err(error(
                 io::ErrorKind::InvalidData,
                 "what the start was answered can't be read",
@@ -318,21 +316,14 @@ impl Daemon {
 
     /// Whether this start is known here, and how it stands. Its report then comes by itself.
     pub fn known_for(self: &Rc<Self>, asked: &Asked, start: &str) -> io::Result<ClientResponse> {
-        Ok(match self.begun(asked, start)? {
-            Ok(accepted) => {
-                self.owe_again(&accepted)?;
-                self.stands_for(&accepted)?
-            }
-            Err(never) => never,
-        })
+        let accepted = self.begun(&asked.caller, start)?;
+        self.owe_again(&accepted)?;
+        self.stands_for(&accepted)
     }
 
     /// End what that start began, and nothing that was asked of its thread since. One that hasn't come never begins.
     pub fn cancel_for(self: &Rc<Self>, asked: &Asked, start: &str) -> io::Result<ClientResponse> {
-        let accepted = match self.begun(asked, start)? {
-            Ok(accepted) => accepted,
-            Err(never) => return Ok(never),
-        };
+        let accepted = self.begun(&asked.caller, start)?;
         let runs = {
             let thread = self.thread(&accepted.handle)?;
             let thread = thread.borrow();

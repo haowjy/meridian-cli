@@ -199,7 +199,7 @@ module remote_spawn_scenarios {
 
   // It is asked once for each time that either side was away.
   run whatIsKnownIsNotAskedAgainTest =
-    running(Set()).expect(not(isDue(s, 1, Known))).then(restarts(Parent)).then(exchanged(1, Known))
+    running(Set()).then(exchanged(1, Known)).expect(not(isDue(s, 1, Known))).then(restarts(Parent)).then(exchanged(1, Known))
       .expect(not(isDue(s, 1, Known))).then(restarts(Target)).expect(isDue(s, 1, Known))
 
   // ---- without a rule ----

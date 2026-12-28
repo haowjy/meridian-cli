@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -52,8 +52,11 @@ CREATE TABLE threads (
     -- The ID of the one that runs it, when that is another.
     machine TEXT,
     -- The ID of the one that has it run here, when that is another.
-    started_for TEXT
+    started_for TEXT,
+    -- The key of the start that one of these two is by.
+    start TEXT
 );
+CREATE INDEX threads_by_start ON threads (start) WHERE start IS NOT NULL;
 CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
 CREATE INDEX threads_by_project_updated ON threads (project, updated_at DESC);
@@ -88,7 +91,7 @@ CREATE VIEW listed AS SELECT
     END AS status,
     harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
     updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label,
-    machine, started_for
+    machine, started_for, start
 -- Without a line in its journal there was never such a thread.
 FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
 CREATE TABLE requests (
@@ -173,6 +176,8 @@ pub struct Summary<'a> {
     pub runs_on: Option<&'a str>,
     /// The ID of the machine that has it run here, when that is another.
     pub started_for: Option<&'a str>,
+    /// The key of the start in either case.
+    pub start: Option<&'a str>,
     pub old_ids: &'a [String],
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
@@ -209,6 +214,7 @@ pub struct ThreadRow {
     pub terminal_label: Option<String>,
     pub machine: Option<String>,
     pub started_for: Option<String>,
+    pub start: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -356,6 +362,13 @@ impl Index {
         })
     }
 
+    /// Whether a thread here is by the start with this key, over or not.
+    pub fn has_start(&self, key: &str) -> io::Result<bool> {
+        let query = "SELECT EXISTS (SELECT 1 FROM threads WHERE start = ?)";
+        let found = self.database.query_row(query, [key], |row| row.get(0));
+        found.map_err(failed)
+    }
+
     pub fn find(&self, handle: &str) -> io::Result<Option<Found>> {
         let query = "SELECT handle, project, journal_offset, open FROM threads WHERE handle = ?";
         let found = self.database.query_row(query, [handle], Self::found);
@@ -479,8 +492,8 @@ impl Index {
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
-             waiting_permission, terminal_label, machine, started_for)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+             waiting_permission, terminal_label, machine, started_for, start)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -511,6 +524,7 @@ impl Index {
             thread.terminal_label,
             thread.runs_on,
             thread.started_for,
+            thread.start,
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
@@ -569,6 +583,7 @@ impl Index {
             terminal_label: row.get("terminal_label")?,
             machine: row.get("machine")?,
             started_for: row.get("started_for")?,
+            start: row.get("start")?,
         })
     }
 
@@ -721,6 +736,7 @@ mod tests {
             terminal_label: None,
             runs_on: None,
             started_for: None,
+            start: None,
             old_ids: &[],
             shows: None,
         }

@@ -136,7 +136,6 @@ pub struct Remote {
     pub asked: There,
     /// What it is called there, once that machine has taken it.
     pub handle: Option<String>,
-    pub assignment: String,
     /// What that machine said on taking it.
     pub warnings: Vec<String>,
     pub harness: Option<HarnessKind>,
@@ -154,7 +153,6 @@ impl Remote {
             harness: asked.start.spawn.harness,
             asked,
             handle: None,
-            assignment: String::new(),
             warnings: Vec::new(),
             is_told: false,
             report: None,
@@ -347,9 +345,6 @@ pub enum Fact {
     #[serde(rename = "there.accepted")]
     AcceptedThere {
         handle: String,
-        /// What the start began there, by which that machine tells it from what the thread does later.
-        #[serde(default)]
-        assignment: String,
         #[serde(default)]
         warnings: Vec<String>,
     },
@@ -890,13 +885,8 @@ impl State {
             }),
             Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
             Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
-            Fact::AcceptedThere {
-                handle,
-                assignment,
-                warnings,
-            } => self.process.on_remote(|it| {
+            Fact::AcceptedThere { handle, warnings } => self.process.on_remote(|it| {
                 it.handle = Some(handle);
-                it.assignment = assignment;
                 it.warnings = warnings;
             }),
             Fact::ToldThere => self.process.on_remote(|it| it.is_told = true),
