@@ -4,7 +4,7 @@
 //! in, which ends with its program. Whoever ends a CLI takes them away only if nobody else holds one.
 
 use crate::sandbox::{MountPoints, StandIn, StandInKind};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -63,24 +63,40 @@ fn directories(mount_points: &MountPoints) -> BTreeSet<&Path> {
     all.filter_map(|path| path.parent()).collect()
 }
 
-/// Take away what nobody has put anything into, once no CLI needs it.
+/// Take away what nobody has put anything into, once no CLI needs its directory.
 pub(crate) fn sweep(mount_points: &MountPoints) {
-    let mut locks = Vec::new();
-    for directory in directories(mount_points) {
-        match File::open(directory) {
-            Ok(directory) if directory.try_lock().is_ok() => locks.push(directory),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            _ => return,
+    let mut by_dir: BTreeMap<&Path, (Vec<&Path>, Vec<&StandIn>)> = BTreeMap::new();
+    for path in &mount_points.litter {
+        if let Some(dir) = path.parent() {
+            by_dir.entry(dir).or_default().0.push(path);
         }
     }
-    // A stand-in may have some of them in it.
-    for path in &mount_points.litter {
-        take_away(path, 0o700, b"");
-        take_away(path, 0o444, b"");
-    }
     for stand_in in &mount_points.stand_ins {
-        let (mode, text) = shape(stand_in.kind);
-        take_away(&stand_in.path, mode, text);
+        if let Some(dir) = stand_in.path.parent() {
+            by_dir.entry(dir).or_default().1.push(stand_in);
+        }
+    }
+    // Deepest first so a stand-in directory is emptied before its own parent is swept.
+    let mut dirs: Vec<_> = by_dir.into_iter().collect();
+    dirs.sort_by(|(a, _), (b, _)| b.components().count().cmp(&a.components().count()));
+    for (directory, (litter, stand_ins)) in dirs {
+        let Ok(lock) = File::open(directory) else {
+            continue;
+        };
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        // A stand-in may have some of them in it.
+        for path in litter {
+            take_away(path, true, 0o700, b"");
+            take_away(path, false, 0o444, b"");
+        }
+        for stand_in in stand_ins {
+            let (mode, text) = shape(stand_in.kind);
+            let is_dir = stand_in.kind == StandInKind::Directory;
+            take_away(&stand_in.path, is_dir, mode, text);
+        }
+        drop(lock);
     }
 }
 
@@ -94,7 +110,7 @@ fn shape(kind: StandInKind) -> (u32, &'static [u8]) {
 }
 
 #[cfg(unix)]
-fn take_away(path: &Path, mode: u32, text: &[u8]) {
+fn take_away(path: &Path, is_dir: bool, mode: u32, text: &[u8]) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(found) = fs::symlink_metadata(path) else {
         return;
@@ -102,10 +118,11 @@ fn take_away(path: &Path, mode: u32, text: &[u8]) {
     if found.permissions().mode() & 0o777 != mode {
         return;
     }
-    if found.is_dir() {
+    if is_dir && found.is_dir() {
         // It fails where something is in it: that is somebody's.
         let _ = fs::remove_dir(path);
-    } else if found.is_file()
+    } else if !is_dir
+        && found.is_file()
         && found.len() == text.len() as u64
         && fs::read(path).is_ok_and(|it| it == text)
     {
@@ -128,7 +145,7 @@ fn create(stand_in: &StandIn) -> io::Result<()> {
 
 /// Only Linux needs any.
 #[cfg(not(unix))]
-fn take_away(_: &Path, _: u32, _: &[u8]) {}
+fn take_away(_: &Path, _: bool, _: u32, _: &[u8]) {}
 
 #[cfg(not(unix))]
 fn create(_: &StandIn) -> io::Result<()> {

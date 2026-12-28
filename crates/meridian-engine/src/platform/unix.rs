@@ -6,6 +6,7 @@ mod os;
 mod os;
 
 use super::{KILL_WAIT, at, poll, publish};
+use crate::mount_points::Held;
 use crate::record::AttemptRecord;
 use crate::{
     ATTEMPT_VARIABLE, AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError,
@@ -98,7 +99,7 @@ const GO: u8 = b'G';
 
 pub fn launch(
     spec: &AttemptSpec,
-) -> Result<(AttemptRecord, Process, [Option<File>; 3]), EngineError> {
+) -> Result<(AttemptRecord, Process, [Option<File>; 3], Held), EngineError> {
     let child = Child::new(spec).map_err(at(STEPS[0]))?;
     let pointers = |strings: &[CString]| -> Vec<*const libc::c_char> {
         strings
@@ -156,7 +157,7 @@ pub fn launch(
             return Err(at(STEPS[0])(io::ErrorKind::BrokenPipe.into()));
         };
         let birth = format!("{}{}", os::birth_prefix()?, process.started);
-        let record = publish(spec, pid, birth)?;
+        let (record, held) = publish(spec, pid, birth)?;
         let sent = go.write_all(&[GO]);
         read_failure(&mut status)?;
         sent.map_err(at(STEPS[1]))?;
@@ -165,7 +166,7 @@ pub fn launch(
             started: process.started,
             contained: child.contained,
         };
-        Ok((record, process, ours))
+        Ok((record, process, ours, held))
     })();
     if started.is_err() {
         // SAFETY: it is this process's own child and wasn't collected, so the number is still its.

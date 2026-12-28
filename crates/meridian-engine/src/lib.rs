@@ -174,11 +174,7 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
         .retain(|(name, _)| !same_variable(name, ATTEMPT_VARIABLE));
     spec.env
         .push((ATTEMPT_VARIABLE.into(), spec.attempt_id.clone().into()));
-    let held = Held::lay(&spec.mount_points).map_err(|source| EngineError::Start {
-        step: "hold the place of a protected path",
-        source,
-    })?;
-    let (record, process, [stdin, stdout, stderr]) = platform::launch(&spec)?;
+    let (record, process, [stdin, stdout, stderr], held) = platform::launch(&spec)?;
     let cli = RunningCli {
         record,
         process,

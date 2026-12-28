@@ -11,6 +11,7 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::*;
 
+use crate::mount_points::Held;
 use crate::record::{AttemptFile, AttemptRecord, PublishResult, publish_once};
 use crate::{AttemptSpec, EngineError};
 use std::fs::File;
@@ -42,7 +43,13 @@ fn at(step: &'static str) -> impl FnOnce(io::Error) -> EngineError {
 
 /// Record a process that exists but is held before the CLI's own code. The caller lets it go only
 /// if this succeeds, and the process ends without running anything if the caller dies first.
-fn publish(spec: &AttemptSpec, pid: u32, birth: String) -> Result<AttemptRecord, EngineError> {
+/// Stand-ins are laid only after the record is published, so a kill before this never leaves any
+/// unrecorded on disk.
+fn publish(
+    spec: &AttemptSpec,
+    pid: u32,
+    birth: String,
+) -> Result<(AttemptRecord, Held), EngineError> {
     wait_while_paused("MERIDIAN_ENGINE_PAUSE_BEFORE_PUBLISH", pid)?;
     let record = AttemptRecord {
         attempt_id: spec.attempt_id.clone(),
@@ -56,8 +63,9 @@ fn publish(spec: &AttemptSpec, pid: u32, birth: String) -> Result<AttemptRecord,
     if let PublishResult::Lost(_) = published {
         return Err(EngineError::AttemptClaimed);
     }
+    let held = Held::lay(&spec.mount_points).map_err(at("hold the place of a protected path"))?;
     wait_while_paused("MERIDIAN_ENGINE_PAUSE_AFTER_PUBLISH", pid)?;
-    Ok(record)
+    Ok((record, held))
 }
 
 /// Where the gate holds a launch still: while the file this variable names exists. Debug builds only.
