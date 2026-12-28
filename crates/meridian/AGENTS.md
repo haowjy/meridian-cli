@@ -63,6 +63,13 @@ is said at its head: read that before you change it.
   the request's last `await` and before anything is journaled: a cancel, or a link that leads elsewhere, makes an
   earlier answer old. A bad token is refused, never taken for the owner. A Python session inside one of our processes
   shows its own identity and that process's token, and gets the narrower rights of the two.
+- **No token means the person only where the system doesn't show an agent behind the caller**
+  (`Daemon::must_show_token`, once for each connection, before anything else). A caller below one of our CLIs is refused
+  with the code `token_missing`, and so is a Python session there that shows only its own identity. Who works at a
+  terminal there is a person and passes, and so does what has detached itself, such as a tmux server that an agent
+  started. A new CLI's tools have to be looked at for this: one that opens terminals for them through a helper with a
+  session of its own would pass for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
+  environment.
 - **An operation is a variant of `ClientRequest` and a row in `registry.rs`.** The row says who may ask, also with
   `--force` and from another machine, and `Daemon::permit` holds the caller to it right before the operation acts:
   don't check that again in a handler, which adds only what follows from the limits of a running process. That is

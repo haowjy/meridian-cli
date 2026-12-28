@@ -13,6 +13,8 @@ pub fn birth_prefix() -> io::Result<String> {
 struct Stat {
     running: bool,
     ppid: u32,
+    session: u32,
+    terminal: Option<u32>,
     started: u64,
 }
 
@@ -24,13 +26,17 @@ fn parse_stat(stat: &[u8]) -> Option<Stat> {
         .split_ascii_whitespace();
     let state = fields.next()?;
     let ppid = fields.next()?.parse().ok()?;
-    let threads: u32 = fields.nth(15)?.parse().ok()?;
+    let session = fields.nth(1)?.parse().ok()?;
+    let terminal: i32 = fields.next()?.parse().ok()?;
+    let threads: u32 = fields.nth(12)?.parse().ok()?;
     let started = fields.nth(1)?.parse().ok()?;
     // The state is the first thread's alone. Once that has exited, the others still run.
     let running = !matches!(state, "Z" | "X") || threads > 1;
     Some(Stat {
         running,
         ppid,
+        session,
+        terminal: (terminal != 0).then_some(terminal as u32),
         started,
     })
 }
@@ -47,6 +53,8 @@ pub fn running(pid: u32) -> io::Result<Option<RunningProcess>> {
     Ok(stat.running.then_some(RunningProcess {
         pid,
         ppid: stat.ppid,
+        session: stat.session,
+        terminal: stat.terminal,
         started: stat.started,
     }))
 }
