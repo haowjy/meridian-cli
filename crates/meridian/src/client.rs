@@ -142,8 +142,8 @@ impl Client {
         }
     }
 
-    /// How it stands, for a command that goes on with it. `desk/p7` may name another thread before that has ended, as it
-    /// does once the spawn that this machine has there is over, so from here on the name in the answer is the one to ask for.
+    /// How it stands, for a command that goes on with it by the name in the answer. `desk/p7` may name another thread
+    /// before the command has ended, as it does once the spawn that this machine has there is over.
     pub async fn settle_on(&mut self, handle: &str) -> io::Result<ThreadState> {
         let state = self.show(handle, None).await?;
         self.machine = None;
