@@ -78,6 +78,12 @@ The parent is the machine that asks, the target the one that runs the spawn. **W
 until it is answered:** the parent for a start or a cancel, the target for a report, which it sends by itself.
 An answer is the acknowledgement, so there is no other.
 
+**Either machine can be set back to an older copy**, by a backup or a snapshot, and then neither would tell the other
+what it had said before. So the parent asks what became of a start that was accepted, by its key, once whenever its daemon
+starts or the target connects anew. The target either has it, and then owes its report again if that had been taken, or
+never runs it, and then the spawn ends as failed. The start itself is never sent again for that: it could run twice. A start
+or a cancel that comes again makes the report owed in the same way.
+
 | Who | Writes | Before | Only for these |
 |---|---|---|---|
 | parent | asked: the spawn's key, the machine's ID, the whole input | it sends the start | yes |
@@ -90,6 +96,7 @@ An answer is the acknowledgement, so there is no other.
 | target | cancel | it answers the cancel | no |
 | target | ended, with the report | it sends the report | no |
 | target | taken: the parent has answered | it counts as owing nothing, or forgets | yes |
+| target | owed again: the parent has asked after it | it answers that it has it | yes |
 
 A report is owed when there is an end and no `taken`, so that needs no record. Neither does a cancel that
 overtakes its spawn, nor a refusal. The target only remembers those: a request sent earlier can't outlive the
@@ -101,8 +108,10 @@ process it was sent to, and a later one isn't sent. That holds for as long as
   be on its way. So a target closes a connection whose request doesn't arrive in time (`REQUEST_LIMIT`).
 
 **Nothing forgets yet:** no code deletes threads or request keys, so `forgetAsked` and `forgetSpawn` have none. Whoever
-builds that has `KeepWhatIsOwed` and `ForgetInQuiet` to keep. The key is random, as a machine that is set back to an
-older copy gives its handles again.
+builds that has `KeepWhatIsOwed` and `ForgetInQuiet` to keep. It also has to
+keep a start's key for as long as an older copy of the parent may come back, or that one starts it a second time; the model
+leaves such histories out (`setBackAsked`, `forgetSpawn`). The key is random, as a machine that is set back to an older copy
+gives its handles again.
 
 The rest of the rules are the `Rule`s in the model. For each there is a scenario that leaves it out and shows
 which invariant breaks, so a rule can be dropped once its scenario no longer fails.
@@ -136,7 +145,10 @@ Coarser than the code, so not checked here:
 - Reading a request, checking it, writing and answering are one step, and so are writing and starting. In the
   code nothing may be awaited between the check and the write. Between accepting and starting the target makes the
   shim, so trust, `hub.remote_access` and drain are looked at again.
-- A record is written whole or not at all, and a disk never goes back to an older copy.
+- A record is written whole or not at all. One that is set back can become anything that it can have been before, whether it
+  was or not, and each spawn's is set back by itself. What is set back forgets, so the invariants count anew for it. A target
+  that is set back to between accepting and starting does start the CLI again: what the first run changed there is gone too,
+  except outside of the copy.
 - Time is absent: being unreachable, forgetting and giving up can happen at any moment.
 - From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).
 - Trust that is removed while a CLI runs doesn't end it. `hub.remote_access` and limits are left out.

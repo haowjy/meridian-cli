@@ -18,7 +18,7 @@ use meridian::wire::Status;
 use serde_json::{Value, json};
 use serving::Hub;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
@@ -557,6 +557,67 @@ fn whoever_ends_a_trust_hears_what_still_runs() {
     desk.trust(&laptop);
     assert_eq!(laptop.end(&handle).status, Status::Cancelled);
     desk.wait_for(&there, "report.taken");
+}
+
+impl Home {
+    /// What a backup has of it: everything that its daemon keeps.
+    fn backed_up(&self) -> tempfile::TempDir {
+        let copy = tempfile::tempdir().unwrap();
+        copy_into(&self.state(), &copy.path().join("state"));
+        copy
+    }
+
+    /// The daemon is killed, and the next one finds that instead.
+    fn set_back(&self, copy: &tempfile::TempDir) {
+        self.kill_daemon();
+        std::fs::remove_dir_all(self.state()).unwrap();
+        copy_into(&copy.path().join("state"), &self.state());
+    }
+}
+
+fn copy_into(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    std::fs::set_permissions(to, from.metadata().unwrap().permissions()).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let to = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_into(&entry.path(), &to),
+            false => drop(std::fs::copy(entry.path(), to).unwrap()),
+        }
+    }
+}
+
+#[test]
+fn a_machine_that_is_set_back_to_an_older_copy_leaves_nobody_waiting() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let before = desk.backed_up();
+    let [handle, there] = laptop.start_long(&desk);
+    let waiting = laptop.backed_up();
+    desk.output(&["spawn", "cancel", &there]);
+    assert_eq!(laptop.end(&handle).status, Status::Cancelled);
+    desk.wait_for(&there, "report.taken");
+
+    // The one that asked: it still waits, for a report that was taken.
+    laptop.set_back(&waiting);
+    assert!(!laptop.said(&handle).contains("there.reported"));
+    assert_eq!(laptop.end(&handle).status, Status::Cancelled);
+    until("it is taken again", || {
+        count(&desk.said(&there), "report.taken") == 2
+    });
+
+    // Both, and desk to before it had heard of it.
+    desk.set_back(&before);
+    laptop.set_back(&waiting);
+    assert_eq!(desk.spawns(), 1);
+    let ended = laptop.end(&handle);
+    let why = ended.reason.unwrap();
+    assert_eq!(ended.status, Status::Failed, "{why}");
+    assert!(
+        why.contains("may have been set back to an older copy"),
+        "{why}"
+    );
+    assert_eq!(desk.spawns(), 1, "it isn't started again");
 }
 
 /// What is killed while something is on its way.

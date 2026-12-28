@@ -333,6 +333,9 @@ pub enum Fact {
     /// The machine that asked for this assignment has its report.
     #[serde(rename = "report.taken")]
     ReportTaken { assignment: String },
+    /// It asked for the assignment again, so it may have lost the report.
+    #[serde(rename = "report.owed")]
+    ReportOwed { assignment: String },
     #[serde(rename = "process.ended")]
     ProcessEnded(ProcessEnd),
     /// The other machine has it on disk, by this name.
@@ -877,12 +880,8 @@ impl State {
                 assignment.outcome = Some((outcome, reason));
                 assignment.running = running;
             }),
-            Fact::ReportTaken { assignment } => {
-                let mut assignments = self.assignments.iter_mut();
-                if let Some(it) = assignments.find(|it| it.id == assignment) {
-                    it.is_taken = true;
-                }
-            }
+            Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
+            Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
             Fact::AcceptedThere { handle, warnings } => self.process.on_remote(|it| {
                 it.handle = Some(handle);
                 it.warnings = warnings;
@@ -1175,6 +1174,13 @@ impl State {
     pub fn owes(&self) -> bool {
         let owes_cancel = self.process.remote().is_some_and(|it| it.owes_cancel);
         owes_cancel || self.owed_reports().next().is_some()
+    }
+
+    fn report_is_taken(&mut self, assignment: &str, is_taken: bool) {
+        let mut assignments = self.assignments.iter_mut();
+        if let Some(it) = assignments.find(|it| it.id == assignment) {
+            it.is_taken = is_taken;
+        }
     }
 
     /// The machines that don't have the report yet of what has ended.

@@ -224,10 +224,16 @@ impl Link {
 
     /// Whether it can be reached, as far as the hub says.
     pub fn is_there(&self, machine_id: &str) -> bool {
+        self.connection_of(machine_id).is_some()
+    }
+
+    /// The same, and which of its connections that is.
+    pub fn connection_of(&self, machine_id: &str) -> Option<u64> {
         let view = self.view();
-        let known = view.known.get(machine_id);
-        matches!(view.phase, Phase::Connected { .. })
-            && matches!(known, Some(Known::Machine(it)) if it.online)
+        match (view.phase, view.known.get(machine_id)?) {
+            (Phase::Connected { .. }, Known::Machine(it)) => it.connection,
+            _ => None,
+        }
     }
 
     /// To reach other machines with.
@@ -593,7 +599,7 @@ impl Daemon {
                         name: peer.names.name,
                         kind,
                         fingerprint,
-                        online: peer.online,
+                        connection: peer.online.then_some(peer.connection.unwrap_or_default()),
                         last_seen: peer.seen_ago.map(|it| unix().saturating_sub(it)),
                         admission: peer.status.admission,
                         retire_at: peer.status.retires_in.map(|it| from_now(it, unix())),

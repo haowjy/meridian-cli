@@ -789,6 +789,7 @@ mod tests {
                 identity: identity.clone(),
                 names,
                 online: false,
+                connection: None,
                 seen_ago: Some(3600),
                 status,
             })),

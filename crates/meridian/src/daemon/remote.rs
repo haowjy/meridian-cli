@@ -242,7 +242,9 @@ fn readable(asked: Value) -> io::Result<ClientHello> {
     // They are kept here, so they are what every Meridian makes and nothing else.
     let named = match &hello.request {
         ClientRequest::RemoteStart(start) => is_handle(&start.handle),
-        ClientRequest::RemoteCancel { start } => is_random_id(start),
+        ClientRequest::RemoteCancel { start } | ClientRequest::RemoteKnown { start } => {
+            is_random_id(start)
+        }
         _ => true,
     };
     if !named || !hello.key.as_deref().is_none_or(is_random_id) {

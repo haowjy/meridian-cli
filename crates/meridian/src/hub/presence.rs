@@ -284,6 +284,10 @@ impl Machines {
                 was: record.was.clone(),
             },
             online,
+            connection: match link {
+                Link::Connected { conn, .. } => Some(*conn),
+                Link::Offline | Link::Lost { .. } => None,
+            },
             seen_ago: record
                 .last_seen
                 .filter(|_| !online)
@@ -444,7 +448,6 @@ impl Machines {
             return Err(Refusal::Duplicate);
         }
         let link = std::mem::replace(&mut machine.link, Link::Offline);
-        let was_online = link != Link::Offline;
         if let Link::Connected {
             conn: old,
             instance: other,
@@ -472,10 +475,9 @@ impl Machines {
         record.was = names.was;
         record.status = status;
         record.retire_at = retire_at;
-        if !is_same {
-            self.change(id);
-        } else if !was_online {
-            self.outcome.changed.insert(id.clone());
+        match is_same {
+            true => drop(self.outcome.changed.insert(id.clone())),
+            false => self.change(id),
         }
         Ok(Named {
             name,

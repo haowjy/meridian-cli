@@ -281,6 +281,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
+    internal("remote.known", "remote.known", &["done"])
+        .by(CallerPolicy::Machine)
+        .remotely(RemoteScope::Agreed)
+        .repeatable(),
     internal("remote.report", "remote.report", &["done"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
@@ -498,6 +502,7 @@ mod tests {
             {"op": "remote.start", "handle": "p1", "project": "x", "limits": null, "spawn":
                 {"prompt": "x", "args": [], "cwd": ".", "env": []}},
             {"op": "remote.cancel", "start": "x"},
+            {"op": "remote.known", "start": "x"},
             {"op": "remote.report", "handle": "p1", "start": "x", "state": {
                 "handle": "p2", "assignment": "x", "status": "ok", "report": "x", "unfinished_text": "", "ended": true,
                 "permissions": [], "waiting_for": [], "undelivered": [], "leftovers": [],

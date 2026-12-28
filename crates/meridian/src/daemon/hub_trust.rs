@@ -501,7 +501,7 @@ pub fn row(machine_id: &str, known: Option<&Known>, is_connected: bool) -> HubMa
             row.os = Some(it.os.clone());
             row.arch = Some(it.arch.clone());
             row.tags = it.tags.clone();
-            match it.online {
+            match it.connection.is_some() {
                 true => HubPresence::Online,
                 false => HubPresence::Offline,
             }

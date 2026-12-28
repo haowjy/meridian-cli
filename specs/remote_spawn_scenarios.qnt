@@ -2,7 +2,7 @@
 module remote_spawn_scenarios {
   import remote_spawn.* from "./remote_spawn"
 
-  action begin(without: Set[Rule]): bool = s' = nothingYet(Set(1, 2), without, { connections: 4, keys: 3 })
+  action begin(without: Set[Rule]): bool = s' = nothingYet(Set(1, 2), without, { connections: 4, keys: 3, returns: 2 })
   // Where one spawn has two connections of a kind, the first of them.
   def connection(i: int, k: Kind, isAnswered: bool): Set[Connection] = {
     val alike = s.net.filter(c => c.id == i and kind(c.request) == k and (c.answer != NoAnswer) == isAnswered)
@@ -27,6 +27,11 @@ module remote_spawn_scenarios {
   action running(without: Set[Rule]): bool = accepted(without).then(start(1))
   action ended(without: Set[Rule]): bool = running(without).then(finish(1))
   action restarts(side: Side): bool = kill(side).then(restart(side))
+  // It is killed, and what comes back is an older copy, in which the spawn stands like this.
+  action parentIsAgain(there: bool): bool = kill(Parent)
+    .then(setBackAsked(1, { ...noAsked, phase: Open, input: 1, there: there })).then(restart(Parent))
+  action targetIsAgain(phase: SpawnPhase): bool = kill(Target)
+    .then(setBackSpawn(1, if (phase == Unknown) noSpawn else { ...noSpawn, phase: phase, input: 1 })).then(restart(Target))
   def parentHas(i: int): AskedPhase = s.asked.get(i).phase
   def targetHas(i: int): SpawnPhase = s.spawns.get(i).phase
 
@@ -43,7 +48,8 @@ module remote_spawn_scenarios {
   run lateCopyOfASpawnStartsNothingTest =
     begin(Set()).then(ask(1, 1)).then(send(1, Start(1))).then(send(1, Start(1))).then(arrives(1, StartKind))
       .then(start(1)).then(finish(1)).then(exchanged(1, Report)).then(arrives(1, StartKind))
-      .expect(targetHas(1) == Taken and s.seen.get(1).started == 1 and safety)
+      // As if it came from a parent that was set back.
+      .then(exchanged(1, Report)).expect(targetHas(1) == Taken and s.seen.get(1).reports == 1 and s.seen.get(1).started == 1 and safety)
 
   run keyWithAnotherInputIsRefusedTest =
     begin(Set()).then(ask(1, 1)).expect(fits(s, 1, 1) and not(fits(s, 1, 2)))
@@ -160,7 +166,54 @@ module remote_spawn_scenarios {
       .then(distrust(Target)).expect(drained(s, Target) and not(canSend(s, 1, Report)) and safety)
       .then(trust(Target)).expect(not(drained(s, Target)))
 
+  // What is put back is an older copy of the parent, which still waits, though its report was taken.
+  run aParentThatIsSetBackGetsItsReportAgainTest =
+    ended(Set()).then(exchanged(1, Report)).then(parentIsAgain(true)).expect(parentHas(1) == Open and targetHas(1) == Taken and nobodyWaitsForEver)
+      .then(exchanged(1, Known)).expect(targetHas(1) == Ended)
+      .then(exchanged(1, Report)).expect(parentHas(1) == Reported and targetHas(1) == Taken and safety)
+
+  run aParentThatIsSetBackToBeforeTheAnswerAsksForTheStartAgainTest =
+    ended(Set()).then(exchanged(1, Report)).then(parentIsAgain(false)).then(exchanged(1, Start(1))).expect(targetHas(1) == Ended and s.seen.get(1).started == 1)
+      .then(exchanged(1, Report)).expect(parentHas(1) == Reported and safety)
+
+  run aCancelOfWhatIsOverBringsItsReportAgainTest =
+    ended(Set()).then(exchanged(1, Report)).then(parentIsAgain(true)).then(cancel(1)).then(exchanged(1, Cancel)).then(exchanged(1, Report))
+      .expect(parentHas(1) == Reported and targetHas(1) == Taken and safety)
+
+  run aTargetThatIsSetBackToBeforeTheStartSaysSoTest =
+    running(Set())
+      .then(targetIsAgain(Unknown))
+      .expect(not(isDue(s, 1, Start(1)))).then(exchanged(1, Known))
+      .expect(parentHas(1) == NeverRan and targetHas(1) == Never and s.seen.get(1).started == 0 and safety)
+
+  run aTargetThatIsSetBackReportsAgainTest =
+    ended(Set()).then(exchanged(1, Report))
+      .then(targetIsAgain(Running))
+      .then(finish(1)).then(exchanged(1, Report))
+      .expect(targetHas(1) == Taken and s.seen.get(1).reports == 1 and s.seen.get(1).ends == 1 and safety)
+
+  run aCancelIsSaidAgainToATargetThatIsSetBackTest =
+    running(Set()).then(cancel(1)).then(exchanged(1, Cancel))
+      .then(targetIsAgain(Running)).expect(not(s.spawns.get(1).cancelled)).then(exchanged(1, Cancel))
+      .expect(s.spawns.get(1).cancelled and safety)
+
+  // It is asked once for each time that either side was away.
+  run whatIsKnownIsNotAskedAgainTest =
+    running(Set()).expect(not(isDue(s, 1, Known))).then(restarts(Parent)).then(exchanged(1, Known))
+      .expect(not(isDue(s, 1, Known))).then(restarts(Target)).expect(isDue(s, 1, Known))
+
   // ---- without a rule ----
+
+  run withoutAskAfterReturnAParentThatIsSetBackWaitsTest =
+    ended(Set(AskAfterReturn)).then(exchanged(1, Report)).then(parentIsAgain(true))
+      .expect(not(nobodyWaitsForEver))
+
+  run withoutAskAfterReturnTheParentOfATargetThatIsSetBackWaitsTest =
+    running(Set(AskAfterReturn))
+      .then(targetIsAgain(Unknown)).expect(not(nobodyWaitsForEver))
+
+  run withoutOweAgainTest =
+    ended(Set(OweAgain)).then(exchanged(1, Report)).then(parentIsAgain(true)).then(exchanged(1, Known)).expect(not(nobodyWaitsForEver))
 
   run withoutAskedKeptTest =
     begin(Set(AskedKept)).then(ask(1, 1)).then(send(1, Start(1))).then(arrives(1, StartKind)).then(kill(Parent))
@@ -171,7 +224,7 @@ module remote_spawn_scenarios {
 
   run withoutEndKeptTest =
     ended(Set(EndKept)).then(send(1, Report)).then(arrives(1, ReportKind)).then(isHeard(1, ReportKind))
-      .then(kill(Parent)).expect(not(noReportLost) and not(nobodyWaitsForEver))
+      .then(kill(Parent)).expect(not(noReportLost))
 
   run withoutGiveUpKeptTest =
     ended(Set(GiveUpKept)).then(giveUp(1)).then(restarts(Parent)).then(exchanged(1, Report))
@@ -181,14 +234,14 @@ module remote_spawn_scenarios {
     running(Set(ToldKept)).then(tell(1)).then(restarts(Parent)).then(tell(1)).expect(not(toldOnce))
 
   run withoutAcceptedKeptTest =
-    accepted(Set(AcceptedKept)).then(kill(Target)).expect(not(nobodyWaitsForEver))
+    accepted(Set(AcceptedKept)).then(restarts(Target)).then(exchanged(1, Known)).expect(not(onlyAnOlderCopyForgets))
 
   run withoutStartedKeptTest =
     running(Set(StartedKept)).then(restarts(Target)).then(start(1)).expect(not(startsOnce))
 
-  run withoutCancelTakenKeptACancelledSpawnStartsTest =
+  run withoutCancelTakenKeptTest =
     accepted(Set(CancelTakenKept)).then(cancel(1)).then(exchanged(1, Cancel)).then(restarts(Target)).then(start(1))
-      .expect(not(nobodyWaitsForEver))
+      .expect(not(neverRanIsFinal))
 
   // As the design has it: a refusal is an answer and nothing more.
   run withoutRefusalRememberedARefusedSpawnStartsTest =
@@ -199,10 +252,6 @@ module remote_spawn_scenarios {
   run withoutRefusalRememberedACancelIsOvertakenTest =
     begin(Set(RefusalRemembered)).then(ask(1, 1)).then(send(1, Start(1))).then(cancel(1)).then(exchanged(1, Cancel))
       .then(arrives(1, StartKind)).then(start(1)).expect(not(neverRanIsFinal))
-
-  run withoutCancelTakenKeptTest =
-    running(Set(CancelTakenKept)).then(cancel(1)).then(exchanged(1, Cancel)).then(kill(Target))
-      .expect(not(nobodyWaitsForEver))
 
   run withoutTakenKeptTest =
     ended(Set(TakenKept)).then(exchanged(1, Report)).then(kill(Target)).expect(not(settledStaysSettled))

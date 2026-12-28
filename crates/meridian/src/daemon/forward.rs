@@ -490,7 +490,7 @@ impl Daemon {
             Phase::Dialing => true,
             Phase::Waiting { next_try } => next_try <= unix() + left.as_secs(),
             Phase::Connected { .. } => match view.known.get(machine_id) {
-                Some(Known::Machine(it)) => it.online,
+                Some(Known::Machine(it)) => it.connection.is_some(),
                 _ => false,
             },
         }

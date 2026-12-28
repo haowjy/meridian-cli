@@ -264,6 +264,9 @@ pub struct Peer {
     #[serde(flatten)]
     pub names: Names,
     pub online: bool,
+    /// Another one each time that it connects: it may have been away for less than [`LEASE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<u64>,
     /// How many seconds ago it was last online, unless it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen_ago: Option<u64>,
@@ -501,6 +504,7 @@ mod tests {
             identity,
             names,
             online: false,
+            connection: None,
             seen_ago: Some(u64::MAX),
             status,
         }));

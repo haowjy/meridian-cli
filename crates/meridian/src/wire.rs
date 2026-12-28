@@ -470,6 +470,14 @@ pub enum ClientRequest {
         /// The key of its start.
         start: String,
     },
+    /// What became of a start that was accepted, asked after either machine may have been set back to an older copy.
+    /// Answered with `done` when it is known: its report comes, again if need be. With an error of the code
+    /// [`NEVER_STARTED`] when it isn't, and then it never begins.
+    #[serde(rename = "remote.known")]
+    RemoteKnown {
+        /// Its key.
+        start: String,
+    },
     /// How a spawn went that the other machine asked for. Answered once that is on disk there.
     #[serde(rename = "remote.report")]
     RemoteReport {
@@ -556,6 +564,7 @@ impl ClientRequest {
             Self::HubCancelDrain => "hub.cancel_drain",
             Self::RemoteStart(_) => "remote.start",
             Self::RemoteCancel { .. } => "remote.cancel",
+            Self::RemoteKnown { .. } => "remote.known",
             Self::RemoteReport { .. } => "remote.report",
         }
     }

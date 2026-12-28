@@ -12,6 +12,8 @@ module remote_spawn {
     | FailOnlyUnsent | GiveUpCancels
     | TrustWhenDone | RecordsByMachine | DrainRefuses | DrainCountsAll | HubEndsNothing
     | KeepWhatIsOwed | ForgetInQuiet
+    // After either was set back to an older copy.
+    | AskAfterReturn | OweAgain
 
   type Machine = { up: bool, key: int, trusts: int, draining: bool } // `trusts`: a key of the other's, 0 for none
   // The parent's record of a spawn. `Reported`, `NeverRan` and `Gone` are ends, told to the agent that asked.
@@ -23,27 +25,30 @@ module remote_spawn {
   type SpawnPhase = Unknown | Never | Accepted | Running | Ended | Taken
   type Spawn = { phase: SpawnPhase, input: int, cancelled: bool }
 
-  type Request = Start(int) | Cancel | Report
-  type Kind = StartKind | CancelKind | ReportKind
+  // `Known`: what became of the start that you have accepted?
+  type Request = Start(int) | Known | Cancel | Report
+  type Kind = StartKind | KnownKind | CancelKind | ReportKind
   type Answer = NoAnswer | HaveIt | WontRun | GotIt
   type Connection = {
     n: int, id: int, request: Request, callerKey: int, calleeKey: int, answer: Answer,
-    waiting: bool // whether the caller still is there to hear the answer
+    waiting: bool, // whether the caller still is there to hear the answer
+    isOld: bool // the target has been away since it answered
   }
   type HubWord = SaysThere | SaysAway | SaysRevoked | SaysRemoved
-  // What happened, which no machine knows. Only invariants read it.
+  // What happened, which no machine knows. Only invariants read it. A side that is set back has forgotten, and so has
+  // everyone on it, so what is counted here for that side begins anew. `wontStart`: the parent was told that it doesn't from then on.
   type Seen = {
     asked: bool, input: int, started: int, ranWith: int, ends: int, reports: int, notices: int,
-    cancelled: bool, gaveUp: bool, toldNeverRan: bool, startedAfterThat: bool, settled: bool
+    cancelled: bool, gaveUp: bool, wontStart: bool, startedAfterThat: bool, settled: bool, forgotten: bool, setBack: Set[Side]
   }
-  type Bounds = { connections: int, keys: int } // of the search, not of the design
+  type Bounds = { connections: int, keys: int, returns: int } // of the search, not of the design
   type State = {
     parent: Machine, target: Machine, hub: HubWord,
     asked: int -> Asked, askedOnDisk: int -> Asked,
     spawns: int -> Spawn, spawnsOnDisk: int -> Spawn,
     unsent: Set[int], heard: Set[(int, Kind)], // memory of the parent
     net: Set[Connection], sent: Set[(int, Kind)],
-    seen: int -> Seen, wronged: bool, tookDraining: bool, without: Set[Rule], most: Bounds
+    seen: int -> Seen, wronged: bool, tookDraining: bool, returns: int, without: Set[Rule], most: Bounds
   }
   var s: State
 
@@ -51,7 +56,7 @@ module remote_spawn {
   pure val noSpawn: Spawn = { phase: Unknown, input: 0, cancelled: false }
   pure val nothingSeen: Seen = {
     asked: false, input: 0, started: 0, ranWith: 0, ends: 0, reports: 0, notices: 0,
-    cancelled: false, gaveUp: false, toldNeverRan: false, startedAfterThat: false, settled: false
+    cancelled: false, gaveUp: false, wontStart: false, startedAfterThat: false, settled: false, forgotten: false, setBack: Set()
   }
   pure def keeps(t: State, rule: Rule): bool = not(t.without.contains(rule))
   pure def machine(t: State, side: Side): Machine = match side { | Parent => t.parent | Target => t.target }
@@ -82,7 +87,7 @@ module remote_spawn {
   pure def withoutCancel(a: Asked): Asked =
     { ...a, cancel: if (a.cancel == CancelOwed) CancelDone else a.cancel }
 
-  pure def kind(r: Request): Kind = match r { | Start(_) => StartKind | Cancel => CancelKind | Report => ReportKind }
+  pure def kind(r: Request): Kind = match r { | Start(_) => StartKind | Known => KnownKind | Cancel => CancelKind | Report => ReportKind }
   pure def caller(r: Request): Side = match r { | Report => Target | _ => Parent }
   pure def owes(phase: SpawnPhase): bool = Set(Accepted, Running, Ended).contains(phase)
   pure def drained(t: State, side: Side): bool = and {
@@ -106,6 +111,7 @@ module remote_spawn {
     and {
       match r {
         | Start(v) => a.phase == Open and a.cancel == NoCancel and a.input == v and not(a.there)
+        | Known => a.phase == Open and a.cancel == NoCancel and a.there and keeps(t, AskAfterReturn)
         | Cancel => a.cancel == CancelOwed and Set(Open, Gone).contains(a.phase)
         | Report => t.spawns.get(i).phase == Ended
       },
@@ -124,7 +130,7 @@ module remote_spawn {
     val unused = 1.to(4).exclude(t.net.map(d => d.n))
     val c = {
       n: unused.fold(4, (x, y) => if (y < x) y else x), id: i, request: r, answer: NoAnswer,
-      callerKey: machine(t, caller(r)).key, calleeKey: machine(t, other(caller(r))).key, waiting: true
+      callerKey: machine(t, caller(r)).key, calleeKey: machine(t, other(caller(r))).key, waiting: true, isOld: false
     }
     // It listens to one connection for each spawn, the last. What it asked before may still arrive.
     pure def isEarlier(d: Connection): bool =
@@ -140,10 +146,15 @@ module remote_spawn {
     else u
   }
 
+  // Whoever asks after it hasn't got its report, or not any more.
+  pure def oweAgain(t: State, i: int): State =
+    if (t.spawns.get(i).phase == Taken and keeps(t, OweAgain))
+      note(keepSpawn(t, TakenKept, i, { ...t.spawns.get(i), phase: Ended }), i, x => { ...x, settled: false })
+    else t
   pure def takeStart(t: State, i: int, v: int): (State, Answer) = {
     val it = t.spawns.get(i)
     if (it.phase == Never) (t, WontRun)
-    else if (it.phase != Unknown) (t, HaveIt)
+    else if (it.phase != Unknown) (oweAgain(t, i), HaveIt)
     else if (t.target.draining and keeps(t, DrainRefuses)) (refuse(t, i), WontRun)
     else (keepSpawn({ ...t, tookDraining: t.tookDraining or t.target.draining },
       AcceptedKept, i, { ...it, phase: Accepted, input: v }), HaveIt)
@@ -154,8 +165,12 @@ module remote_spawn {
     // One that hasn't started yet never does. It ends as every other does, with a report.
     else if (Set(Accepted, Running).contains(it.phase))
       (keepSpawn(t, CancelTakenKept, i, { ...it, cancelled: true }), HaveIt)
-    else (t, HaveIt)
+    else (oweAgain(t, i), HaveIt)
   }
+  // It knows of it, or it never runs it.
+  pure def takeKnown(t: State, i: int): (State, Answer) =
+    if (Set(Unknown, Never).contains(t.spawns.get(i).phase)) (refuse(t, i), WontRun)
+    else (oweAgain(t, i), HaveIt)
   pure def takeReport(t: State, i: int): (State, Answer) = {
     val a = t.asked.get(i)
     val closed = withoutCancel(a)
@@ -174,7 +189,7 @@ module remote_spawn {
     val me = machine(t, other(caller(c.request)))
     val u = { ...t, wronged: t.wronged or me.trusts != c.callerKey }
     val done = match c.request {
-      | Start(v) => takeStart(u, c.id, v) | Cancel => takeCancel(u, c.id) | Report => takeReport(u, c.id)
+      | Start(v) => takeStart(u, c.id, v) | Known => takeKnown(u, c.id) | Cancel => takeCancel(u, c.id) | Report => takeReport(u, c.id)
     }
     { ...done._1, net: t.net.exclude(Set(c)).union(
       if (c.waiting) Set({ ...c, answer: done._2 }) else Set()) }
@@ -188,19 +203,21 @@ module remote_spawn {
     val a = t.asked.get(i)
     val u = { ...t, net: t.net.exclude(Set(c)),
       wronged: t.wronged or machine(t, caller(c.request)).trusts != c.calleeKey }
+    val heard = if (c.isOld) t.heard else t.heard.union(Set((i, if (kind(c.request) == StartKind) KnownKind else kind(c.request))))
     match c.answer {
       | HaveIt =>
           if (kind(c.request) == CancelKind) {
-            if (a.phase == Gone) keepAsked(u, EndKept, i, withoutCancel(a))
-            else { ...u, heard: u.heard.union(Set((i, CancelKind))) }
+            note(if (a.phase == Gone) keepAsked(u, EndKept, i, withoutCancel(a))
+              else { ...u, heard: heard }, i, x => { ...x, wontStart: true })
           } else if (a.phase == Open and a.cancel == NoCancel) {
             pure def has(it: Asked): Asked = { ...it, there: true }
-            { ...u, asked: u.asked.setBy(i, has), askedOnDisk: u.askedOnDisk.setBy(i, has) }
+            { ...u, heard: heard, asked: u.asked.setBy(i, has), askedOnDisk: u.askedOnDisk.setBy(i, has) }
           } else u // too late: the cancel is what counts
       | WontRun => {
           val closed = withoutCancel(a)
           if (a.phase == Open)
-            note(end(u, EndKept, i, { ...closed, phase: NeverRan }), i, x => { ...x, toldNeverRan: true })
+            note(end(u, EndKept, i, { ...closed, phase: NeverRan }), i, x =>
+              { ...x, wontStart: true, forgotten: x.forgotten or kind(c.request) == KnownKind })
           else if (a.phase == Gone) keepAsked(u, EndKept, i, closed)
           else u
         }
@@ -241,7 +258,7 @@ module remote_spawn {
   action failFast(i: int): bool = all {
     s.parent.up, s.asked.get(i).phase == Open, s.unsent.contains(i) or not(keeps(s, FailOnlyUnsent)),
     s' = note(end(s, EndKept, i, { ...withoutCancel(s.asked.get(i)), phase: NeverRan }), i,
-      x => { ...x, toldNeverRan: true })
+      x => { ...x, wontStart: true })
   }
   // The target couldn't be reached for `timeouts.remote_unreachable_seconds`. Here it may come at any time.
   action tell(i: int): bool = all {
@@ -274,7 +291,7 @@ module remote_spawn {
     s' = note({ ...keepSpawn(s, StartedKept, i, { ...s.spawns.get(i), phase: Running }),
         wronged: s.wronged or s.target.trusts == 0 },
       i, x => { ...x, started: x.started + 1, ranWith: s.spawns.get(i).input,
-        startedAfterThat: x.startedAfterThat or x.toldNeverRan })
+        startedAfterThat: x.startedAfterThat or x.wontStart })
   }
   // It ran to its end, was cancelled or died, or it couldn't be started. The report is saved with it.
   pure def finishNow(t: State, i: int): State =
@@ -289,6 +306,7 @@ module remote_spawn {
     Set(Never, Taken).contains(phase) or (phase == Ended and not(keeps(s, KeepWhatIsOwed))),
     // No request about it is still on its way: it was last asked about longer ago than one may take.
     not(keeps(s, ForgetInQuiet)) or s.net.forall(c => c.id != i or c.answer != NoAnswer),
+    not(s.seen.get(i).setBack.contains(Parent)),
     s' = { ...s, spawns: s.spawns.set(i, noSpawn), spawnsOnDisk: s.spawnsOnDisk.set(i, noSpawn) }
   }
 
@@ -306,7 +324,46 @@ module remote_spawn {
     }
   }
   action restart(side: Side): bool = all {
-    not(machine(s, side).up), s' = setMachine(s, side, { ...machine(s, side), up: true })
+    not(machine(s, side).up),
+    val t = setMachine(s, side, { ...machine(s, side), up: true })
+    // The parent finds the target anew, and then asks again what it had been told.
+    s' = if (side == Target) { ...t, heard: Set(), net: t.net.map(c =>
+        if (caller(c.request) == Parent and c.answer != NoAnswer) { ...c, isOld: true } else c) }
+      else t
+  }
+  // A backup or a snapshot is put back. Everything that the record can have been before, whether it was or not.
+  pure def olderAsked(a: Asked): Set[Asked] = {
+    val cancels = if (a.cancel == NoCancel) Set(NoCancel) else Set(NoCancel, CancelOwed)
+    Set(noAsked).union(tuples(cancels, Set(false, a.there)).map(((cancel, there)) =>
+      { phase: Open, input: a.input, cancel: cancel, told: false, there: there }))
+  }
+  pure def olderSpawn(it: Spawn, hasRun: bool): Set[Spawn] = {
+    val phases = Set(Accepted).union(if (hasRun) Set(Running) else Set())
+      .union(if (it.phase == Taken) Set(Ended) else Set())
+    Set(noSpawn).union(tuples(phases, Set(false, it.cancelled)).map(((phase, cancelled)) =>
+      { ...it, phase: phase, cancelled: cancelled }))
+  }
+  // What is on its way meanwhile is lost or has come: to the other side it is the same whether that was before or after.
+  pure def isQuiet(t: State, i: int): bool = t.net.forall(c => c.id != i)
+  action setBackAsked(i: int, a: Asked): bool = all {
+    not(s.parent.up), s.returns < s.most.returns, isQuiet(s, i), olderAsked(s.asked.get(i)).contains(a),
+    // The target forgets nothing for as long as this may still come, nor after it: it would run the same start again.
+    s.spawns.get(i).phase != Unknown or (s.seen.get(i).started == 0 and not(s.seen.get(i).settled)),
+    s' = note({ ...s, asked: s.asked.set(i, a), askedOnDisk: s.askedOnDisk.set(i, a), returns: s.returns + 1 },
+      i, x => { ...x, ends: 0, reports: 0, notices: 0, cancelled: a.cancel != NoCancel, gaveUp: false,
+        wontStart: false, setBack: x.setBack.union(Set(Parent)) })
+  }
+  action setBackSpawn(i: int, it: Spawn): bool = all {
+    not(s.target.up), s.returns < s.most.returns, isQuiet(s, i),
+    olderSpawn(s.spawns.get(i), s.seen.get(i).started > 0).contains(it),
+    s' = note({ ...s, spawns: s.spawns.set(i, it), spawnsOnDisk: s.spawnsOnDisk.set(i, it), returns: s.returns + 1 },
+      i, x => { ...x, started: if (Set(Unknown, Accepted).contains(it.phase)) 0 else x.started,
+        settled: false, wontStart: false, setBack: x.setBack.union(Set(Target)) })
+  }
+  action setBack(i: int): bool = any {
+    all { s.asked.get(i).phase != NotAsked, nondet a = olderAsked(s.asked.get(i)).oneOf() setBackAsked(i, a) },
+    all { s.spawns.get(i).phase != Unknown,
+      nondet it = olderSpawn(s.spawns.get(i), s.seen.get(i).started > 0).oneOf() setBackSpawn(i, it) }
   }
   action trust(side: Side): bool = all {
     machine(s, side).trusts != machine(s, other(side)).key,
@@ -335,18 +392,19 @@ module remote_spawn {
     asked: ids.mapBy(_ => noAsked), askedOnDisk: ids.mapBy(_ => noAsked),
     spawns: ids.mapBy(_ => noSpawn), spawnsOnDisk: ids.mapBy(_ => noSpawn),
     unsent: Set(), heard: Set(), net: Set(), sent: Set(),
-    seen: ids.mapBy(_ => nothingSeen), wronged: false, tookDraining: false, without: without, most: most
+    seen: ids.mapBy(_ => nothingSeen), wronged: false, tookDraining: false, returns: 0, without: without, most: most
   }
-  action init = s' = nothingYet(Set(1, 2), Set(), { connections: 4, keys: 3 })
+  action init = s' = nothingYet(Set(1, 2), Set(), { connections: 4, keys: 3, returns: 2 })
 
   action goesOn(i: int, v: int, side: Side): bool = any {
-    ask(i, v), send(i, Start(v)), send(i, Cancel), send(i, Report), start(i), finish(i),
+    ask(i, v), send(i, Start(v)), send(i, Known), send(i, Cancel), send(i, Report), start(i), finish(i),
     all { s.net != Set(), nondet c = s.net.oneOf() any { take(c), hear(c) } },
     restart(side), trust(side), drain(side, false)
   }
   action isDecided(i: int): bool =
     any { cancel(i), failFast(i), tell(i), giveUp(i), forgetAsked(i), forgetSpawn(i) }
-  action goesWrong(side: Side): bool = any {
+  action goesWrong(i: int, side: Side): bool = any {
+    setBack(i),
     all { s.net != Set(), nondet c = s.net.oneOf() lose(c) },
     kill(side), distrust(side), enrollAgain(side), drain(side, true),
     { nondet word = Set(SaysThere, SaysAway, SaysRevoked, SaysRemoved).oneOf() hubSays(word) }
@@ -357,13 +415,13 @@ module remote_spawn {
     nondet v = Set(1, 2).oneOf()
     nondet side = Set(Parent, Target).oneOf()
     nondet rare = 1.to(12).oneOf()
-    any { goesOn(i, v, side), all { rare <= 2, isDecided(i) }, all { rare >= 11, goesWrong(side) } }
+    any { goesOn(i, v, side), all { rare <= 2, isDecided(i) }, all { rare >= 11, goesWrong(i, side) } }
   }
   // For TLC, which visits every state that one spawn can get into.
-  action initSmall = s' = nothingYet(Set(1), Set(), { connections: 2, keys: 2 })
+  action initSmall = s' = nothingYet(Set(1), Set(), { connections: 2, keys: 2, returns: 1 })
   action stepSmall = {
     nondet side = Set(Parent, Target).oneOf()
-    any { goesOn(1, 1, side), isDecided(1), goesWrong(side) }
+    any { goesOn(1, 1, side), isDecided(1), goesWrong(1, side) }
   }
 
   // ---- what must hold ----
@@ -373,15 +431,16 @@ module remote_spawn {
 
   val startsOnce = each((a, it, x) => x.started <= 1)
   val runsWhatWasAsked = each((a, it, x) => x.started > 0 implies x.ranWith == x.input)
-  // Cancelled, refused or never sent.
+  // Cancelled, refused, unknown or never sent.
   val neverRanIsFinal = each((a, it, x) => not(x.startedAfterThat))
   val endsOnce = each((a, it, x) => x.ends <= 1 and x.reports <= x.ends)
-  // The target is done with a report only once the parent has it, or its owner has given up.
+  // The target is done with a report only once the parent has it, or its owner has given up. A parent that was set back
+  // has to ask for it, which `nobodyWaitsForEver` looks at.
   val noReportLost = each((a, it, x) =>
     (it.phase == Taken or (it.phase == Unknown and x.started > 0))
-      implies (a.phase != Open and (x.reports == 1 or x.gaveUp)))
+      implies (x.setBack.contains(Parent) or (a.phase != Open and (x.reports == 1 or x.gaveUp))))
   val settledStaysSettled = each((a, it, x) => x.settled implies it.phase != Ended)
-  val nothingRunsUnknown = each((a, it, x) => (a.phase == NotAsked and owes(it.phase)) implies x.ends > 0)
+  val nothingRunsUnknown = each((a, it, x) => (a.phase == NotAsked and owes(it.phase)) implies (x.ends > 0 or x.setBack.contains(Parent)))
   val toldOnce = each((a, it, x) => x.notices <= 1)
   val onlyTrusted = not(s.wronged)
   val drainTakesNothing = not(s.tookDraining)
@@ -390,6 +449,8 @@ module remote_spawn {
       not(owes(it.phase)) or (it.phase == Ended and s.target.trusts == 0)),
     drained(s, Parent) implies each((a, it, x) => a.phase != Open)
   }
+  // That the target doesn't know what it had accepted.
+  val onlyAnOlderCopyForgets = each((a, it, x) => x.forgotten implies x.setBack != Set())
   val onlyTheOwnerGivesUp = each((a, it, x) => a.phase == Gone implies x.gaveUp)
 
   // Both run, trust each other's keys, and nothing is lost any more: only what is due is sent, once.
@@ -401,23 +462,26 @@ module remote_spawn {
       hearNow(taken, taken.net.getOnlyElement())
     }
   pure def talk(t: State): State = t.asked.keys().fold(t, (u, i) => {
-    val told = exchange(exchange(u, i, Start(u.asked.get(i).input)), i, Cancel)
+    val known = exchange(exchange(u, i, Start(u.asked.get(i).input)), i, Known)
+    val told = exchange(known, i, Cancel)
     val it = told.spawns.get(i)
     exchange(if (owes(it.phase) and it.phase != Ended and it.cancelled) finishNow(told, i) else told, i, Report)
   })
   pure def together(t: State): State = {
     ...t, net: Set(), parent: { ...t.parent, up: true, trusts: t.target.key },
-    target: { ...t.target, up: true, trusts: t.parent.key }
+    target: { ...t.target, up: true, trusts: t.parent.key }, heard: if (t.target.up) t.heard else Set()
   }
   pure def runOut(t: State): State = t.asked.keys().fold(t, (u, i) =>
     if (Set(Accepted, Running).contains(u.spawns.get(i).phase)) finishNow(u, i) else u)
-  // From every state: what was cancelled ends by itself, and once the rest has too, nobody waits.
+  // From every state: what was cancelled ends by itself, and once the rest has too, nobody waits. What is over for the
+  // parent it cancels no more, so a target that is set back may run that to its end again.
   val nobodyWaitsForEver = {
     val talked = talk(together(s))
     val over = talk(runOut(talked))
     s.asked.keys().forall(i => and {
       (s.seen.get(i).cancelled and s.asked.get(i).phase != NotAsked) implies and {
-        talked.asked.get(i).phase != Open, not(owes(talked.spawns.get(i).phase))
+        talked.asked.get(i).phase != Open,
+        not(owes(talked.spawns.get(i).phase)) or (s.asked.get(i).phase != Open and s.seen.get(i).setBack.contains(Target))
       },
       over.asked.get(i).phase != Open, over.asked.get(i).cancel != CancelOwed,
       not(owes(over.spawns.get(i).phase))
@@ -427,6 +491,6 @@ module remote_spawn {
   val safety = and {
     startsOnce, runsWhatWasAsked, neverRanIsFinal, endsOnce, noReportLost, settledStaysSettled,
     nothingRunsUnknown, toldOnce, onlyTrusted, drainTakesNothing, drainedOwesNothing,
-    onlyTheOwnerGivesUp, nobodyWaitsForEver
+    onlyAnOlderCopyForgets, onlyTheOwnerGivesUp, nobodyWaitsForEver
   }
 }

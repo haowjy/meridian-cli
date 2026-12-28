@@ -15,7 +15,8 @@ use crate::limits::{Authority, Caller, Limits, Who, refused};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
-    ClientRequest, ClientResponse, NEVER_STARTED, NOT_NOW, RemoteScope, RemoteStart, refused_as,
+    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NOT_NOW, RemoteScope, RemoteStart,
+    refused_as,
 };
 use std::cell::Cell;
 use std::io;
@@ -68,11 +69,14 @@ impl Daemon {
 
     /// That it runs or ran, or that it was refused or cancelled before it could.
     fn known_start(
-        &self,
+        self: &Rc<Self>,
         asked: &Asked,
         id: &(String, String),
     ) -> io::Result<Option<ClientResponse>> {
         let answer = self.repeated(asked).map_err(|why| not_yet(&why))?;
+        if let Some(ClientResponse::Accepted(accepted)) = &answer {
+            self.owe_again(accepted).map_err(|why| not_yet(&why))?;
+        }
         Ok(answer.or_else(|| self.guests.get(&id.0).settled(&id.1)))
     }
 
@@ -187,11 +191,11 @@ impl Daemon {
         self.takes_new_work()
     }
 
-    /// End what that start began, and nothing that was asked of its thread since. One that hasn't come never begins.
-    pub fn cancel_for(&self, asked: &Asked, start: String) -> io::Result<ClientResponse> {
+    /// What this start began. An error when that is nothing, and then it never begins.
+    fn begun(&self, asked: &Asked, start: &str) -> io::Result<Result<Accepted, ClientResponse>> {
         let machine = asked.caller.machine.as_ref();
         let machine = machine.ok_or_else(|| refused("only another machine asks for this"))?;
-        let begun = self.index.request(&asked.caller.key(), &start);
+        let begun = self.index.request(&asked.caller.key(), start);
         let Some((_, answer)) = begun.map_err(|why| not_yet(&why))? else {
             let guest = self.guests.get(&machine.machine_id);
             guest.has_room()?;
@@ -199,13 +203,47 @@ impl Daemon {
                 message: "it hadn't started here, and won't".to_owned(),
                 code: Some(NEVER_STARTED.to_owned()),
             };
-            return Ok(guest.settle(start, never));
+            return Ok(Err(guest.settle(start.to_owned(), never)));
         };
-        let ClientResponse::Accepted(accepted) = serde_json::from_str(&answer)? else {
-            return Err(error(
+        match serde_json::from_str(&answer)? {
+            ClientResponse::Accepted(accepted) => Ok(Ok(accepted)),
+            _ => Err(error(
                 io::ErrorKind::InvalidData,
                 "what the start was answered can't be read",
-            ));
+            )),
+        }
+    }
+
+    /// Whoever asks after a start doesn't have its report. If it had it once, it was set back to an older copy since.
+    fn owe_again(self: &Rc<Self>, accepted: &Accepted) -> io::Result<()> {
+        let thread = self.thread(&accepted.handle)?;
+        let assignment = accepted.assignment.clone();
+        if thread.borrow().assignment(&assignment)?.is_taken {
+            let fact = Fact::ReportOwed {
+                assignment: assignment.clone(),
+            };
+            thread.borrow_mut().record(vec![fact])?;
+            spawn_local(self.clone().deliver_report(thread, assignment));
+        }
+        Ok(())
+    }
+
+    /// Whether this start is known here. Its report then comes by itself.
+    pub fn known_for(self: &Rc<Self>, asked: &Asked, start: &str) -> io::Result<ClientResponse> {
+        Ok(match self.begun(asked, start)? {
+            Ok(accepted) => {
+                self.owe_again(&accepted)?;
+                ClientResponse::Done
+            }
+            Err(never) => never,
+        })
+    }
+
+    /// End what that start began, and nothing that was asked of its thread since. One that hasn't come never begins.
+    pub fn cancel_for(self: &Rc<Self>, asked: &Asked, start: &str) -> io::Result<ClientResponse> {
+        let accepted = match self.begun(asked, start)? {
+            Ok(accepted) => accepted,
+            Err(never) => return Ok(never),
         };
         let runs = {
             let thread = self.thread(&accepted.handle)?;
@@ -214,8 +252,9 @@ impl Daemon {
             let open = thread.state.runs_for(process.proc_num);
             process.ended.is_none() && open.is_some_and(|it| it.key == start)
         };
-        if runs {
-            self.cancel(&accepted.handle, None)?;
+        match runs {
+            true => drop(self.cancel(&accepted.handle, None)?),
+            false => self.owe_again(&accepted)?,
         }
         Ok(ClientResponse::Done)
     }

@@ -37,17 +37,25 @@ const LONGEST_START: usize = 7 << 19;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Due {
     Start,
+    /// To say what became of the start that it has accepted. Either machine may have been set back to an older copy
+    /// since, and then neither would ever tell the other.
+    Known,
     Cancel,
 }
 
-fn due(process: &ProcessState, is_cancel_heard: bool) -> Option<Due> {
+/// `heard` is what that machine has answered since it was last found to be there again.
+fn due(process: &ProcessState, heard: Option<Due>) -> Option<Due> {
     let remote = process.remote()?;
-    let runs = process.ended.is_none();
-    if remote.owes_cancel || (runs && process.cancelling && !is_cancel_heard) {
+    if remote.owes_cancel {
         return Some(Due::Cancel);
     }
-    let is_open = runs && !process.cancelling && remote.handle.is_none();
-    is_open.then_some(Due::Start)
+    let due = match &remote.handle {
+        _ if process.ended.is_some() => return None,
+        _ if process.cancelling => Due::Cancel,
+        None => Due::Start,
+        Some(_) => Due::Known,
+    };
+    Some(due).filter(|it| Some(*it) != heard)
 }
 
 /// It never got as far as running there.
@@ -72,6 +80,9 @@ fn end_cancelled(thread: &mut Thread) -> io::Result<()> {
     let why = Some("cancelled".to_owned());
     thread.end_remote(Vec::new(), end, Outcome::Cancelled, why, None)
 }
+
+/// The code of a spawn that the machine which had it doesn't know any more.
+const FORGOTTEN: &str = "forgotten_there";
 
 /// What came of asking.
 enum Told {
@@ -269,7 +280,8 @@ impl Daemon {
             return;
         };
         let sent = Cell::new(!is_new);
-        let mut is_cancel_heard = false;
+        // And how often that machine had been found anew by then.
+        let mut heard = None;
         let mut turns = Turns::default();
         // Since when nothing was heard of that machine.
         let mut away = None;
@@ -277,15 +289,17 @@ impl Daemon {
         loop {
             let change = changed.notified();
             let news = self.link.news.notified();
+            let turn = self.next_turn(&mut turns, &machine);
             let (due, runs) = {
+                let heard = heard.filter(|(_, changes)| *changes == turns.changes());
                 let thread = thread.borrow();
                 let process = &thread.state.process;
-                (due(process, is_cancel_heard), process.ended.is_none())
+                let due = due(process, heard.map(|(due, _)| due));
+                (due, process.ended.is_none())
             };
             if due.is_none() && !runs {
                 break;
             }
-            let turn = self.next_turn(&mut turns, &machine);
             if turn.is_none() {
                 away.get_or_insert_with(Instant::now);
             } else if due.is_none() {
@@ -323,8 +337,13 @@ impl Daemon {
             };
             match told {
                 Ok(Told::Heard) => {
-                    is_cancel_heard |= due == Due::Cancel;
-                    (turns, away) = (Turns::default(), None);
+                    let settled = match due {
+                        Due::Start => Due::Known,
+                        due => due,
+                    };
+                    heard = Some((settled, turns.changes()));
+                    turns.answered();
+                    away = None;
                     self.follow_up();
                 }
                 Ok(Told::Dropped) => {}
@@ -360,6 +379,7 @@ impl Daemon {
             let start = there.key.clone();
             let (key, request) = match due {
                 Due::Cancel => (None, ClientRequest::RemoteCancel { start }),
+                Due::Known => (None, ClientRequest::RemoteKnown { start }),
                 Due::Start => {
                     let mut asked = there.start.clone();
                     let first = state.assignments.last().and_then(|it| it.messages.first());
@@ -374,7 +394,7 @@ impl Daemon {
         tokio::pin!(asking);
         let answer = loop {
             let change = changed.notified();
-            if self::due(&thread.borrow().state.process, false) != Some(due) {
+            if self::due(&thread.borrow().state.process, None) != Some(due) {
                 return Ok(Told::Dropped);
             }
             tokio::select! {
@@ -408,6 +428,15 @@ impl Daemon {
                     false => message,
                 };
                 end_unstarted(&mut thread, why, code)?;
+            }
+            (Due::Known, ClientResponse::Done) => {}
+            (Due::Known, ClientResponse::Error { code, .. })
+                if code.as_deref() == Some(NEVER_STARTED) =>
+            {
+                let why = format!(
+                    "{name} has no memory of it, so that machine may have been set back to an older copy"
+                );
+                end_unstarted(&mut thread, why, Some(FORGOTTEN.to_owned()))?;
             }
             (Due::Cancel, ClientResponse::Done) => {
                 if thread.state.process.ended.is_some() {

@@ -66,6 +66,13 @@ impl Heard {
         }
     }
 
+    fn known(&self) -> String {
+        match &self.request {
+            ClientRequest::RemoteKnown { start } => start.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn cancel(&self) -> String {
         match &self.request {
             ClientRequest::RemoteCancel { start } => start.clone(),
@@ -312,6 +319,12 @@ fn cancelled(key: &str) -> ClientRequest {
     }
 }
 
+fn known(key: &str) -> ClientRequest {
+    ClientRequest::RemoteKnown {
+        start: key.to_owned(),
+    }
+}
+
 fn handle_of(answer: ClientResponse) -> String {
     match answer {
         ClientResponse::Accepted(accepted) => accepted.handle,
@@ -436,6 +449,47 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(desk.show(&there).status, Status::Running);
     desk.output(&["spawn", "cancel", &there]);
+    // Whoever cancels what is over hasn't got its report. The owner's own is none of its business.
+    let again = laptop.next();
+    let report = again.report();
+    assert!(!report.report.contains("for me"), "{report:?}");
+    assert_eq!(report.status, Status::Cancelled);
+    again.done();
+    laptop.hears_nothing();
+}
+
+/// `OweAgain`: the other machine was set back to before it had the report, or before it had the answer to its start.
+#[test]
+fn whoever_asks_after_a_start_gets_the_report_that_it_had() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let there = handle_of(laptop.ask(Some(K), started(&[])));
+    laptop.next().done();
+    desk.wait_for(&there, "report.taken");
+    let is_done = |answer| assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+    for asks in [
+        &(|| is_done(laptop.ask(None, known(K)))) as &dyn Fn(),
+        &|| is_done(laptop.ask(None, cancelled(K))),
+        &|| assert_eq!(handle_of(laptop.ask(Some(K), started(&[]))), there),
+    ] {
+        asks();
+        let again = laptop.next();
+        let ClientRequest::RemoteReport { start, .. } = &again.request else {
+            panic!("{:?}", again.request);
+        };
+        assert_eq!(start, K);
+        assert_eq!(again.report().status, Status::Ok);
+        again.done();
+        let taken = count(&desk.said(&there), "report.owed") + 1;
+        until("it is taken", || {
+            count(&desk.said(&there), "report.taken") == taken
+        });
+    }
+    assert_eq!(count(&desk.said(&there), "cli.authorized"), 1);
+    // And what isn't known never begins.
+    assert_eq!(code_of(laptop.ask(None, known(L))), NEVER_STARTED);
+    assert_eq!(code_of(laptop.ask(Some(L), started(&[]))), NEVER_STARTED);
     laptop.hears_nothing();
 }
 
@@ -775,12 +829,15 @@ fn it_is_over_at_once_only_while_nobody_can_have_heard_of_it() {
     assert_eq!(third.start(), key);
     third.answer(accepted());
     laptop.wait_for("p3", "\"p7\"");
-    // It has it, so nobody asks again.
+    // It has it, so nobody asks for it again.
     laptop.kill_daemon();
     assert_eq!(
         laptop.show("p3").runs_on.unwrap().handle.unwrap(),
         "desk/p7"
     );
+    let known = desk.next();
+    assert_eq!(known.known(), key);
+    known.done();
     desk.hears_nothing();
     let state = ended(&laptop, "all of it");
     for _ in 0..2 {
@@ -798,6 +855,39 @@ fn it_is_over_at_once_only_while_nobody_can_have_heard_of_it() {
         "the text has a file"
     );
     assert_eq!(count(&laptop.said("p3"), "assignment.ended"), 1);
+}
+
+/// `AskAfterReturn`. Desk could have been set back while it was away, and this machine while it was.
+#[test]
+fn what_was_accepted_is_asked_after_once_whenever_either_machine_comes_back() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    desk.hears_nothing();
+    laptop.kill_daemon();
+    laptop.show("p2");
+    // Until it is answered.
+    drop(desk.next());
+    let again = desk.next();
+    assert_eq!(again.known(), key);
+    again.done();
+    desk.hears_nothing();
+    // So soon that the hub never said that it was away.
+    desk.vanish();
+    desk.come_back();
+    let again = desk.next();
+    assert_eq!(again.known(), key);
+    again.answer(error(NEVER_STARTED));
+    let ended = laptop.end("p2");
+    assert_eq!(ended.status, Status::Failed);
+    let why = ended.reason.unwrap();
+    assert!(why.contains("desk has no memory of it"), "{why}");
+    desk.hears_nothing();
 }
 
 /// `LatestIsHeard` and `CancelKept`.

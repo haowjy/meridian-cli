@@ -554,7 +554,8 @@ impl Daemon {
             ClientRequest::HubDistrust { machine } => self.distrust(&machine),
             ClientRequest::HubDrain { retire_at } => self.drain(retire_at),
             ClientRequest::HubCancelDrain => self.cancel_drain(),
-            ClientRequest::RemoteCancel { start } => self.cancel_for(asked, start),
+            ClientRequest::RemoteCancel { start } => self.cancel_for(asked, &start),
+            ClientRequest::RemoteKnown { start } => self.known_for(asked, &start),
             ClientRequest::RemoteReport {
                 handle,
                 start,

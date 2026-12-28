@@ -686,6 +686,7 @@ fn peer(identity: Identity, name: &str) -> HubFrame {
             was: Vec::new(),
         },
         online: true,
+        connection: None,
         seen_ago: None,
         status: Status::default(),
     }))

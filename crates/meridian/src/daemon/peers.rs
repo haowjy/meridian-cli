@@ -52,7 +52,8 @@ pub struct KnownMachine {
     pub name: String,
     pub kind: Kind,
     pub fingerprint: Fingerprint,
-    pub online: bool,
+    /// The one that it has now. An older hub doesn't tell them apart, and then it is 0.
+    pub connection: Option<u64>,
     pub last_seen: Option<u64>,
     pub admission: Admission,
     pub retire_at: Option<u64>,
@@ -239,7 +240,7 @@ mod tests {
             name: name.to_owned(),
             kind: identity.kind,
             fingerprint: identity.fingerprint(),
-            online: true,
+            connection: Some(1),
             last_seen: None,
             admission: Admission::Accepting,
             retire_at: None,

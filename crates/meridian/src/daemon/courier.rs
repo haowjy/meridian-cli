@@ -20,7 +20,7 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(120);
 /// How it stands with another machine, as far as asking it goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Standing {
-    is_there: bool,
+    connection: Option<u64>,
     trusted: Option<Trusted>,
 }
 
@@ -28,6 +28,8 @@ struct Standing {
 #[derive(Default)]
 pub struct Turns {
     standing: Option<Standing>,
+    /// How often it was found to have changed: its machine may be another one since, set back to an older copy.
+    changes: u32,
     failures: u32,
     next: Option<Instant>,
 }
@@ -39,6 +41,15 @@ impl Turns {
     /// Whether it is there or not.
     pub fn again(&self) -> Instant {
         self.next.unwrap_or_else(Instant::now)
+    }
+
+    /// Says nothing twice while this stays the same.
+    pub fn changes(&self) -> u32 {
+        self.changes
+    }
+
+    pub fn answered(&mut self) {
+        (self.failures, self.next) = (0, None);
     }
 
     pub fn failed(&mut self) {
@@ -59,13 +70,14 @@ impl Daemon {
     /// From when the machine can be asked. `None` until there is news of it.
     pub fn next_turn(&self, turns: &mut Turns, machine_id: &str) -> Option<Instant> {
         let standing = Standing {
-            is_there: self.link.is_there(machine_id),
+            connection: self.link.connection_of(machine_id),
             trusted: self.trusts(machine_id),
         };
-        let is_there = standing.is_there;
+        let is_there = standing.connection.is_some();
         if turns.standing.as_ref() != Some(&standing) {
             *turns = Turns {
                 standing: Some(standing),
+                changes: turns.changes + 1,
                 ..Turns::default()
             };
         }
