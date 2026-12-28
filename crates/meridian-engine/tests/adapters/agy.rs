@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -134,7 +134,7 @@ fn agy_gets_the_system_prompt_with_a_new_conversations_first_message() {
     let sent = |mode: SessionMode| {
         let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
         request.system_prompt = Some("Be brief.".into());
-        let mut engine = Engine::new(adapter(&request), None);
+        let mut engine = Engine::new(&request, None);
         engine.input(Input::Opened);
         engine.stdout_line(&init().to_string());
         let mut contents = Vec::new();

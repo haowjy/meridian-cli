@@ -1,12 +1,11 @@
 //! The host of an engine: what it was told, what it asked for, and what has to be true of both whatever the server is.
 
-use meridian_engine::adapter::{AdapterStep, CliAdapter, HarnessCapabilities, Readiness};
+use meridian_engine::adapter::Readiness;
 use meridian_engine::core::{Engine, EngineStep, Input, MessageState};
 use meridian_engine::events::HarnessEvent as Event;
 use proptest::prelude::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
 
 pub type Checked = Result<(), TestCaseError>;
 
@@ -105,51 +104,8 @@ pub struct Host {
     pub answered: BTreeSet<String>,
     pub gave_up: Option<String>,
     pub exited: bool,
-    /// As the core last asked for it.
-    readiness: Arc<Mutex<Readiness>>,
     /// The requests that were ever told as open. None opens twice.
     pub opened: BTreeSet<String>,
-}
-
-/// An adapter whose readiness is known outside of the engine too.
-struct Watched {
-    adapter: Box<dyn CliAdapter>,
-    last: Arc<Mutex<Readiness>>,
-}
-
-impl CliAdapter for Watched {
-    fn capabilities(&self) -> HarnessCapabilities {
-        self.adapter.capabilities()
-    }
-    fn is_shared(&self) -> bool {
-        self.adapter.is_shared()
-    }
-    fn readiness(&self) -> Readiness {
-        let readiness = self.adapter.readiness();
-        *self.last.lock().unwrap() = readiness.clone();
-        readiness
-    }
-    fn on_message_waiting(&mut self, id: &str) -> AdapterStep {
-        self.adapter.on_message_waiting(id)
-    }
-    fn on_stdout_line(&mut self, line: &str) -> AdapterStep {
-        self.adapter.on_stdout_line(line)
-    }
-    fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep {
-        self.adapter.on_send_message(id, text, join_active)
-    }
-    fn on_answer_permission(&mut self, id: &str, allow: bool, words: Option<&str>) -> AdapterStep {
-        self.adapter.on_answer_permission(id, allow, words)
-    }
-    fn on_interrupt(&mut self) -> AdapterStep {
-        self.adapter.on_interrupt()
-    }
-    fn on_tick(&mut self, now_ms: u64) -> AdapterStep {
-        self.adapter.on_tick(now_ms)
-    }
-    fn on_process_exit(&mut self, code: Option<i32>, signal: Option<i32>) -> AdapterStep {
-        self.adapter.on_process_exit(code, signal)
-    }
 }
 
 /// What the server has open and still has to do, by its own time, to compare at every step with what the engine was told
@@ -207,14 +163,9 @@ impl Ledger {
 }
 
 impl Host {
-    pub fn new(adapter: Box<dyn CliAdapter>) -> Self {
-        let readiness = Arc::new(Mutex::new(Readiness::NotYet));
-        let adapter = Box::new(Watched {
-            adapter,
-            last: readiness.clone(),
-        });
+    pub fn new(engine: Engine) -> Self {
         let mut host = Self {
-            engine: Engine::new(adapter, None),
+            engine,
             written: Vec::new(),
             told: Vec::new(),
             now_ms: 0,
@@ -224,7 +175,6 @@ impl Host {
             answered: BTreeSet::new(),
             gave_up: None,
             exited: false,
-            readiness,
             opened: BTreeSet::new(),
         };
         host.engine.input(Input::Opened);
@@ -232,7 +182,7 @@ impl Host {
     }
 
     pub fn is_behind(&self) -> bool {
-        *self.readiness.lock().unwrap() == Readiness::Behind
+        self.engine.readiness() == Readiness::Behind
     }
 
     pub fn running(&mut self) -> Option<&mut Ran> {
@@ -247,7 +197,7 @@ impl Host {
         let runs = self.running().is_some();
         prop_assert_eq!(runs, self.engine.core.execution.is_some());
         if step.request_signal_interrupt {
-            let why = format!("{:?}", self.readiness.lock().unwrap());
+            let why = format!("{:?}", self.engine.readiness());
             self.gave_up.get_or_insert(why);
         }
         let lines = step.lines_to_write.iter();

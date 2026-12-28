@@ -4,8 +4,9 @@ use crate::replay::asks_first;
 use meridian_engine::adapter::{
     AcpProgram, Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest,
     NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, System, UserSetup,
-    adapter, plan_launch,
+    plan_launch,
 };
+use meridian_engine::core::{Engine, Input};
 use meridian_engine::setup::read_user_setup;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -146,16 +147,26 @@ fn claude_gets_a_policy_for_its_shell_and_for_its_tools() {
     }
 }
 
+/// With a message for it.
+fn opened(asked: &LaunchRequest) -> Engine {
+    let mut engine = Engine::new(asked, None);
+    engine.input(Input::Opened);
+    engine.input(Input::Message {
+        id: "a".into(),
+        text: "go".into(),
+        may_join: true,
+    });
+    engine
+}
+
 /// What it would write to open a thread.
 fn codex_thread(asked: &LaunchRequest) -> Value {
-    let mut codex = adapter(asked);
-    codex.on_message_waiting("a");
-    codex.on_stdout_line(&json!({ "id": "engine:initialize", "result": {} }).to_string());
+    let mut codex = opened(asked);
+    codex.stdout_line(&json!({ "id": "engine:initialize", "result": {} }).to_string());
     let result = json!({ "requirements": null });
-    codex.on_stdout_line(&json!({ "id": "engine:requirements", "result": result }).to_string());
+    codex.stdout_line(&json!({ "id": "engine:requirements", "result": result }).to_string());
     let result = json!({ "config": {}, "layers": [] });
-    let step =
-        codex.on_stdout_line(&json!({ "id": "engine:config", "result": result }).to_string());
+    let step = codex.stdout_line(&json!({ "id": "engine:config", "result": result }).to_string());
     let [line] = &step.lines_to_write[..] else {
         panic!("{step:?}");
     };
@@ -302,19 +313,16 @@ fn opencode_opens_no_session_where_a_policy_lets_tools_run_unasked() {
     ] } });
     for (documents, is_safe) in [(json!([own]), true), (json!([users, own]), false)] {
         let policy = asks_first();
-        let mut opencode = adapter(&request(HarnessKind::OpenCode, System::Linux, policy));
-        opencode.on_message_waiting("a");
-        opencode.on_stdout_line(r#"{"stream":"open"}"#);
+        let mut opencode = opened(&request(HarnessKind::OpenCode, System::Linux, policy));
+        opencode.stdout_line(r#"{"stream":"open"}"#);
         let connected = json!({ "event": { "id": "evt_7", "type": "server.connected" } });
-        let asked = opencode
-            .on_stdout_line(&connected.to_string())
-            .lines_to_write;
+        let asked = opencode.stdout_line(&connected.to_string()).lines_to_write;
         assert!(
             asked.len() == 1 && asked[0].contains("/api/config?"),
             "{asked:?}"
         );
         let reply = json!({ "reply": "open:config", "status": 200, "body": documents });
-        let step = opencode.on_stdout_line(&reply.to_string());
+        let step = opencode.stdout_line(&reply.to_string());
         let opens = step
             .lines_to_write
             .iter()

@@ -23,14 +23,16 @@ person's TUI needs, which a CLI without one leaves alone.
 (`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
 **To end a CLI that runs, the host gives `Input::Close` and goes on until a step says `close_stdin`.** The adapter may have a
-last thing to say to it (`on_close`). It holds the end up for seconds at most, so `on_tick` has to come meanwhile.
+last thing to say to it (`on_close`). It holds the end up for seconds at most, so `on_tick` has to come meanwhile. **Of a CLI that
+ended by itself the host says `Input::Ended`** before it ends what is left, or the engine goes on sending to it.
 
 **What a launch may touch is `LaunchRequest::sandbox`** (`sandbox.rs`), and each CLI's module turns it into its settings and an
 `EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`), so that the report can't say more
 than the settings do. The host gives the facts it depends on: the version, and what `setup::read_user_setup` finds in the
 user's files. It decides by the report before the launch, and an adapter checks the rest (`checked_later`) before it opens
 a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
-itself**, for all CLIs (`Engine::denies_requests`), so a host makes its engine with `Engine::of`. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
+itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a CLI that it starts only with `Engine::new`, which takes
+the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
 on that system and from that version on; for anything else say why not, to a person. What holds and why the settings are
 as they are: "What a sandbox policy holds" in [.context/clis.md](.context/clis.md). A person's TUI takes no policy yet.
 
@@ -79,7 +81,7 @@ it) and `pure_files` (no I/O). A policy that it can't hold is `Unsupported` by i
   execution's end: Claude starts the message as its next execution, and Codex may refuse it only after
   `turn/completed`. After a refusal the core sends it again.
 - **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
-  exception is a conversation shared with a person's TUI (`tui::attach_to_tui`): there the first answer wins, so one
+  exception is a conversation shared with a person's TUI (`Engine::attached`): there the first answer wins, so one
   that isn't ours is left to the TUI.
 - **What a CLI doesn't say proves nothing.** A message was refused, taken, or nobody knows. Only an error that is known to
   mean that nothing was taken is a refusal, after which the core sends it again. After any other it stays sent until
@@ -125,7 +127,7 @@ without which nothing fails is needless, or the simulation doesn't do what it is
 
 ## Beside a person's TUI
 
-`tui::attach_to_tui` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
+`Engine::attached` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
 connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
 settings and executions are the person's. An execution goes through the same functions as in a process of our own, so
 the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Reply::Lost`,

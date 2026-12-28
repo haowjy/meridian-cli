@@ -10,7 +10,7 @@ use crate::wire::{
     ShimHello, ShimLaunch, now_ms,
 };
 use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, plan_launch};
-use meridian_engine::core::{Engine, EngineStep, Input, ProcessState};
+use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
     AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli, own_birth,
@@ -138,7 +138,7 @@ fn prepare(launch: &ShimLaunch) -> io::Result<(LaunchPlan, Engine)> {
         ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
     };
     let plan = plan_launch(&request).map_err(io::Error::other)?;
-    let engine = Engine::of(&request, &plan);
+    let engine = Engine::new(&request, plan.cache_lifetime_secs);
     Ok((plan, engine))
 }
 
@@ -311,7 +311,7 @@ impl Shim {
                 Event::Command(command) => self.take(command),
                 Event::OutputEnded => {
                     self.open_streams -= 1;
-                    self.end_cli();
+                    self.on_cli_ended();
                     Next::Continue
                 }
                 Event::Ended(outcome) => {
@@ -441,7 +441,7 @@ impl Shim {
             .alone_since
             .is_some_and(|since| since.elapsed() >= ALONE_LIMIT);
         if exited {
-            self.end_cli();
+            self.on_cli_ended();
         } else if alone {
             return self.close();
         }
@@ -551,6 +551,13 @@ impl Shim {
         Next::Continue
     }
 
+    /// By itself, or it closed its output.
+    fn on_cli_ended(&mut self) {
+        let step = self.engine.input(Input::Ended);
+        self.carry_out(step);
+        self.end_cli();
+    }
+
     /// It is waited for on a thread of its own, since its output must be read meanwhile.
     fn end_cli(&mut self) {
         if let Cli::Running {
@@ -559,8 +566,6 @@ impl Shim {
             stdin,
         } = std::mem::replace(&mut self.cli, Cli::Ending)
         {
-            // Of one that ended by itself the engine doesn't know yet, and would go on sending.
-            self.engine.core.process = ProcessState::Closing;
             drop(input);
             let sender = self.sender.clone();
             thread::spawn(move || {

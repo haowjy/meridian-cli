@@ -1,8 +1,6 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
-use meridian_engine::adapter::{
-    CliAdapter, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System, adapter,
-};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::Value;
@@ -111,10 +109,10 @@ impl Run {
     }
 
     pub fn of(request: &LaunchRequest, recording: &str) -> Self {
-        Self::with(adapter(request), recording)
+        Self::with(Engine::new(request, None), recording)
     }
 
-    pub fn with(adapter: Box<dyn CliAdapter>, recording: &str) -> Self {
+    pub fn with(engine: Engine, recording: &str) -> Self {
         let recorded = match recording {
             "" => Vec::new(),
             name => lines(name),
@@ -122,7 +120,7 @@ impl Run {
         let read = recorded.iter().filter_map(|line| line.strip_prefix("< "));
         let lines: Vec<_> = read.map(str::to_owned).collect();
         let mut run = Self {
-            engine: Engine::new(adapter, None),
+            engine,
             recording: lines.into_iter(),
             events: Vec::new(),
             written: Vec::new(),

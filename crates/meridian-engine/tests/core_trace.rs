@@ -23,12 +23,19 @@ const IDS: u8 = 12;
 #[derive(Debug, Clone)]
 enum Op {
     Open,
-    Message { id: u8, may_join: bool },
+    Message {
+        id: u8,
+        may_join: bool,
+    },
     Interrupt(Option<u8>),
     InterruptLatest,
-    Answer { allow: bool },
+    Answer {
+        allow: bool,
+    },
     AnswerNothing,
     Close,
+    /// The CLI ended by itself, and what it wrote is still coming.
+    Ended,
     Adapter(Readiness),
     Cli(Vec<Move>),
 }
@@ -48,12 +55,13 @@ fn conversation() -> impl Strategy<Value = Vec<Op>> {
     let ops = prop::collection::vec(op, 1..60);
     // It opens early, and its adapter is ready soon after. Most are never told to close, nor break.
     let end = || prop::option::weighted(0.3, 5..60_usize);
-    (ops, 0..10_usize, 0..4_usize, end(), end()).prop_map(
-        |(mut ops, ready, open, close, breaks)| {
+    (ops, 0..10_usize, 0..4_usize, end(), end(), end()).prop_map(
+        |(mut ops, ready, open, close, ended, breaks)| {
             ops.insert(ready.min(ops.len()), Op::Adapter(Readiness::Ready));
             ops.insert(open.min(ops.len()), Op::Open);
             for (at, op) in [
                 (close, Op::Close),
+                (ended, Op::Ended),
                 (breaks, Op::Adapter(Readiness::Never("broken".into()))),
             ] {
                 if let Some(at) = at.filter(|at| *at < ops.len()) {
@@ -180,9 +188,13 @@ impl Model {
                     self.answers.entry(request).or_insert(answer);
                 }
             }
-            Input::Close => {
-                self.process = ProcessState::Closing;
-                out.actions.push(Action::CloseStdin);
+            Input::Close | Input::Ended => {
+                if [ProcessState::Starting, ProcessState::Open].contains(&self.process) {
+                    self.process = ProcessState::Closing;
+                    if *input == Input::Close {
+                        out.actions.push(Action::CloseStdin);
+                    }
+                }
             }
             Input::Events(events) => {
                 for event in events {
@@ -452,6 +464,7 @@ impl Conversation {
                 message: None,
             },
             Op::Close => Input::Close,
+            Op::Ended => Input::Ended,
             Op::Adapter(readiness) => {
                 // One that broke stays so.
                 if !matches!(self.model.adapter, Readiness::Never(_)) {

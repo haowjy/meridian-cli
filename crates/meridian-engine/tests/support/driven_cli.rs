@@ -63,7 +63,7 @@ impl DrivenCli {
     }
 
     pub fn start_plan(request: &LaunchRequest, plan: LaunchPlan, record_path: &Path) -> Self {
-        let engine = Engine::of(request, &plan);
+        let engine = Engine::new(request, plan.cache_lifetime_secs);
         let mut env: Vec<_> = std::env::vars_os()
             .filter(|(name, _)| !plan.env_remove.contains(name))
             .filter(|(name, _)| !plan.env.iter().any(|(set, _)| set == name))

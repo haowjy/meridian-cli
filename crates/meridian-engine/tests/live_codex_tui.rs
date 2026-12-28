@@ -9,7 +9,7 @@
 mod live_cli;
 
 use live_cli::LiveCli;
-use meridian_engine::adapter::{HarnessKind, StreamState, attach_to_tui, tui_server_port};
+use meridian_engine::adapter::{HarnessKind, StreamState, tui_server_port};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::{AttemptSpec, LaunchMode, RunningCli, start_cli};
@@ -261,11 +261,10 @@ struct Attached<'a> {
 
 impl<'a> Attached<'a> {
     fn new(person: &'a Person, thread: &str) -> Self {
-        let adapter = attach_to_tui(HarnessKind::Codex, thread).unwrap();
         let mut attached = Self {
             person,
             thread: thread.into(),
-            engine: Engine::new(adapter, None),
+            engine: Engine::attached(HarnessKind::Codex, thread).unwrap(),
             socket: None,
             started: Instant::now(),
             events: Vec::new(),

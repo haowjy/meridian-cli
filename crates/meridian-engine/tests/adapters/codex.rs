@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -296,7 +296,7 @@ fn codex_gets_instructions_only_where_it_reads_them() {
         request.effort = Some("low".into());
         request.system_prompt = Some("Be brief.".into());
         let mut run = Run::codex("");
-        run.engine = Engine::new(adapter(&request), None);
+        run.engine = Engine::new(&request, None);
         run.input(Input::Opened);
         run.input(message("a", true));
         run.feed(json!({ "id": "engine:initialize", "result": {} }));

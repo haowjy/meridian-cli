@@ -1,8 +1,8 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, AdapterStep, CliAdapter, Connection, HarnessCapabilities, HarnessKind, HttpServer,
-    LaunchError, LaunchPlan, LaunchRequest, Readiness, SessionMode, StreamState,
+    AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError, LaunchPlan,
+    LaunchRequest, Readiness, SessionMode, StreamState,
 };
 pub use crate::fake::FakeLine;
 pub use crate::sandbox::{
@@ -10,11 +10,11 @@ pub use crate::sandbox::{
     RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
 pub use crate::tui::{
-    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
-    caller_of_tool, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
+    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, caller_of_tool,
+    is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
 };
 
-use crate::contract::Harness;
+use crate::contract::{CliAdapter, Harness};
 use crate::resolve::plain_path;
 
 /// One list for both, or a CLI could be driven and not be found by its name.
@@ -77,7 +77,8 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     Ok(plan)
 }
 
-pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
+/// For [`crate::core::Engine`].
+pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
     request.kind.harness().adapter(&for_cli(request))
 }
 

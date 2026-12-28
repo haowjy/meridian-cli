@@ -1,7 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{
-    AcpProgram, HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch,
-};
+use meridian_engine::adapter::{AcpProgram, HarnessKind, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -12,7 +10,7 @@ fn request(mode: SessionMode) -> LaunchRequest {
 
 fn start(request: &LaunchRequest, recording: &str) -> Run {
     let mut run = Run::new(HarnessKind::Acp, SessionMode::Fresh, false, recording);
-    run.engine = Engine::new(adapter(request), None);
+    run.engine = Engine::new(request, None);
     run.input(Input::Opened);
     run
 }

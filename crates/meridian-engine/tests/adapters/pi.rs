@@ -1,5 +1,5 @@
 use crate::replay::*;
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
@@ -19,7 +19,7 @@ fn with_skill(mode: SessionMode, recording: &str) -> Run {
     let mut request = LaunchRequest::new(HarnessKind::Pi, mode, "/work".into());
     // Pi says it without the `..`.
     request.skills = vec!["/work/../skills/probe-skill".into()];
-    run.engine = Engine::new(adapter(&request), None);
+    run.engine = Engine::new(&request, None);
     run.input(Input::Opened);
     run
 }

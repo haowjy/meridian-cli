@@ -2,9 +2,10 @@
 //! one CLI.
 
 use crate::adapter::adapter;
-use crate::contract::{AdapterStep, CliAdapter, LaunchPlan, LaunchRequest, Readiness, withdrawn};
+use crate::contract::{AdapterStep, CliAdapter, HarnessKind, LaunchRequest, Readiness, withdrawn};
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
+use crate::tui::attach_to_tui;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum ProcessState {
     None,
     Starting,
     Open,
+    /// It is to end, or has ended by itself and its last output is still read. Nothing is sent any more.
     Closing,
 }
 
@@ -105,7 +107,11 @@ pub enum Input {
         allow: bool,
         message: Option<String>,
     },
+    /// The CLI is to end. The host ends it once a step says [`EngineStep::close_stdin`].
     Close,
+    /// The CLI ended by itself, or closed its output, and the host is about to end what is left of it. Without this the engine
+    /// would go on sending until [`Engine::exited`].
+    Ended,
     /// What happened at one moment. Nothing is sent before all of it is taken in.
     Events(Vec<HarnessEvent>),
 }
@@ -180,6 +186,10 @@ impl EngineCore {
             && !self.messages.iter().any(|it| pending.contains(&it.state))
     }
 
+    fn is_alive(&self) -> bool {
+        matches!(self.process, ProcessState::Starting | ProcessState::Open)
+    }
+
     /// `adapter` is how it stands with this input behind it.
     pub fn step(&mut self, input: Input, adapter: &Readiness) -> CoreStep {
         let mut out = CoreStep::default();
@@ -204,10 +214,12 @@ impl EngineCore {
                 self.answers.entry(id).or_insert((allow, message));
             }
             Input::Answer { .. } => {}
-            Input::Close => {
+            Input::Close if self.is_alive() => {
                 self.process = ProcessState::Closing;
                 out.actions.push(Action::CloseStdin);
             }
+            Input::Ended if self.is_alive() => self.process = ProcessState::Closing,
+            Input::Close | Input::Ended => {}
             Input::Events(events) => {
                 for event in events {
                     self.take(event, adapter, &mut out);
@@ -475,7 +487,7 @@ pub struct EngineStep {
     pub events: Vec<HarnessEvent>,
     pub lines_to_write: Vec<String>,
     pub request_signal_interrupt: bool,
-    /// Of an engine that was given [`Input::Close`]: end the CLI now. It may come a moment later than that, and again.
+    /// End the CLI now. It may come a moment after [`Input::Close`], and again.
     pub close_stdin: bool,
 }
 
@@ -483,31 +495,55 @@ pub struct EngineStep {
 pub struct Engine {
     pub core: EngineCore,
     adapter: Box<dyn CliAdapter>,
-    is_closing: bool,
     /// Under a policy that asks nobody. A CLI may ask all the same, as Claude does for a subagent of the user's that has a
     /// permission mode of its own. The answer is no then, and the host never hears of it.
     denies_requests: bool,
 }
 
 impl Engine {
-    /// For the process that this plan starts.
-    pub fn of(request: &LaunchRequest, plan: &LaunchPlan) -> Self {
-        let mut engine = Self::new(adapter(request), plan.cache_lifetime_secs);
+    /// For the process that the host starts for this request, with what [`LaunchPlan::cache_lifetime_secs`] says.
+    ///
+    /// [`LaunchPlan::cache_lifetime_secs`]: crate::adapter::LaunchPlan::cache_lifetime_secs
+    pub fn new(request: &LaunchRequest, cache_lifetime_secs: Option<u64>) -> Self {
         let policy = request.sandbox.as_ref();
-        engine.denies_requests = policy.is_some_and(|it| it.approvals == Approvals::Deny);
-        engine
+        Self {
+            denies_requests: policy.is_some_and(|it| it.approvals == Approvals::Deny),
+            ..Self::with(adapter(request), cache_lifetime_secs)
+        }
     }
 
-    pub fn new(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
+    /// Drives a conversation that a person has open in a TUI, over a connection of its own to the TUI's server. `None`
+    /// for a CLI whose TUI has no server.
+    ///
+    /// Nothing can be asked of it but that conversation, as every setting is the person's. The host connects, and
+    /// again whenever the connection is lost. It tells the engine of each with [`StreamState::line`], in order with
+    /// the server's messages, and gives those as lines. `harness.exited` then says that the adapter gave up, or, from
+    /// [`Engine::exited`], that the host did: the host closes its connection, and the TUI goes on.
+    ///
+    /// An execution that began without a message of the engine's is the person's (`Execution::began_alone`). An
+    /// interrupt of it does nothing, also where it names a message that joined, and what it asks for is left to the
+    /// person. One that began with a message of ours can be interrupted, also once the person has typed into it: the
+    /// CLI then drops what it hasn't taken of theirs. Whoever offers an interrupt here has to say so, or not offer it.
+    ///
+    /// [`StreamState::line`]: crate::contract::StreamState::line
+    pub fn attached(kind: HarnessKind, native_id: &str) -> Option<Self> {
+        Some(Self::with(attach_to_tui(kind, native_id)?, None))
+    }
+
+    fn with(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
         let can_join = adapter.capabilities().can_join_mid_execution;
         let mut core = EngineCore::new(can_join, cache_lifetime_secs);
         core.is_shared = adapter.is_shared();
         Self {
             core,
             adapter,
-            is_closing: false,
             denies_requests: false,
         }
+    }
+
+    /// How it stands with the adapter now.
+    pub fn readiness(&self) -> Readiness {
+        self.adapter.readiness()
     }
 
     pub fn input(&mut self, input: Input) -> EngineStep {
@@ -551,11 +587,7 @@ impl Engine {
                         self.adapter
                             .on_answer_permission(&id, allow, message.as_deref())
                     }
-                    Action::CloseStdin if self.is_closing => continue,
-                    Action::CloseStdin => {
-                        self.is_closing = true;
-                        self.adapter.on_close()
-                    }
+                    Action::CloseStdin => self.adapter.on_close(),
                 };
                 // Each step of the adapter's is a moment of its own, and a silent one tells the core nothing.
                 let silent = Input::Events(Vec::new());
@@ -564,7 +596,7 @@ impl Engine {
             follows.append(&mut inputs);
             inputs = follows;
         }
-        out.close_stdin = self.is_closing && !self.adapter.holds_open();
+        out.close_stdin = self.core.process == ProcessState::Closing && !self.adapter.holds_open();
     }
 
     pub fn stdout_line(&mut self, line: &str) -> EngineStep {
