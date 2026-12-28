@@ -312,7 +312,8 @@ fn live_opencode_tells_of_background_work_and_its_subagents_requests() {
     cli.send(&format!(
         "Use the shell tool with background set to true to run `{}`. Then reply STARTED at once. When you are told \
          that it finished, reply with its output.",
-        wait_and_say(6, "bg-done")
+        // Longer than a slow model takes to reply, or the end would come within the first execution.
+        wait_and_say(20, "bg-done")
     ));
     cli.until(0, background(false));
     let events = std::mem::take(&mut cli.events);
