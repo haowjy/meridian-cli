@@ -51,6 +51,7 @@ class _BillingFallback:
         """
 
         from meridian.lib.catalog.mars_cli import MarsAgentNotFoundError
+        from meridian.lib.harness.agy.content import close_open_fence
         from meridian.lib.harness.agy.context import PROFILE_HEADING
         from meridian.lib.ops.mars import mars_agent_view
 
@@ -63,7 +64,11 @@ class _BillingFallback:
         available = tuple(
             skill for skill in dict.fromkeys(skills.get("available", ())) if skill not in load
         )
-        texts = {skill: text for skill in load if (text := _installed_skill(cwd, skill))}
+        texts = {
+            skill: close_open_fence(text.replace("\r\n", "\n").replace("\r", "\n"))
+            for skill in load
+            if (text := _installed_skill(cwd, skill)) is not None
+        }
         to_load = tuple(skill for skill in load if skill not in texts)
         parts = [
             f"{PROFILE_HEADING}{name}",
@@ -88,6 +93,8 @@ class _BillingFallback:
             )
             parts += (
                 f"# Skill: /{skill} (loaded)\n\nFiles: `.agy/skills/{skill}/`\n\n{text}"
+                if text
+                else f"# Skill: /{skill} (loaded)\n\nFiles: `.agy/skills/{skill}/`"
                 for skill, text in texts.items()
             )
         return "\n\n".join(part for part in parts if part)
