@@ -1,5 +1,8 @@
 //! A Meridian home for one test, and commands run in it as a person at a shell runs them.
 
+#[path = "process.rs"]
+mod process;
+
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
@@ -155,8 +158,15 @@ impl Home {
         }
     }
 
+    /// Returns once it has closed its files, which Windows' `taskkill` doesn't wait for.
     pub fn kill_daemon(&self) {
-        kill(self.daemon());
+        let daemon = self.daemon();
+        kill(daemon);
+        let start = Instant::now();
+        while process::alive(daemon) {
+            assert!(start.elapsed() < LIMIT, "the daemon {daemon} won't end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

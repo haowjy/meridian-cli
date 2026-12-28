@@ -2,7 +2,11 @@
 //!
 //! `[GATE <system>]` lines say what happened; run with `--nocapture` to see them.
 
+#[path = "support/process.rs"]
+mod process;
+
 use meridian::{ShimLock, detach_daemon};
+use process::alive;
 use std::fs::{self, File};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -25,29 +29,6 @@ fn wait_for<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
         }
         assert!(start.elapsed() < LONG, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-#[cfg(unix)]
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only asks whether the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
-}
-
-#[cfg(windows)]
-fn alive(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
-    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
-    // SAFETY: a handle that was opened is used and closed here only.
-    unsafe {
-        let process = OpenProcess(SYNCHRONIZE, 0, pid);
-        if process.is_null() {
-            return false;
-        }
-        let running = WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
-        CloseHandle(process);
-        running
     }
 }
 
