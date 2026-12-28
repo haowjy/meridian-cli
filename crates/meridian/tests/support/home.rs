@@ -189,11 +189,19 @@ pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
 }
 
 pub fn kill(pid: u32) {
-    let pid = pid.to_string();
-    let killed = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).output()
-    } else {
-        Command::new("kill").args(["-9", &pid]).output()
-    };
-    assert!(killed.unwrap().status.success(), "{pid} is gone already");
+    kill_all(&[pid]);
+}
+
+/// With one command: a shim that is left without its daemon for a moment starts another.
+pub fn kill_all(pids: &[u32]) {
+    let mut command = Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
+    command.arg(if cfg!(windows) { "/F" } else { "-9" });
+    for pid in pids {
+        if cfg!(windows) {
+            command.arg("/PID");
+        }
+        command.arg(pid.to_string());
+    }
+    let killed = command.output().unwrap();
+    assert!(killed.status.success(), "one of {pids:?} is gone already");
 }

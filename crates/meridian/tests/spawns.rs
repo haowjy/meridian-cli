@@ -3,7 +3,7 @@
 #[path = "support/home.rs"]
 mod home;
 
-use home::{Home, LIMIT, kill, text};
+use home::{Home, LIMIT, kill, kill_all, text};
 use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
@@ -172,9 +172,7 @@ struct ShimByHand {
 impl ShimByHand {
     /// Kills the daemon and the real shim. It isn't connected yet.
     fn take_over(home: &Home, handle: &str, build: &str, commands: &[&str]) -> Self {
-        let real = home.shim(handle);
-        home.kill_daemon();
-        kill(real);
+        kill_all(&[home.daemon(), home.shim(handle)]);
         let log = home.log(handle);
         let start = Instant::now();
         let lock = loop {
@@ -674,9 +672,7 @@ fn an_interrupt_ends_the_reply_and_what_waits_runs_next() {
 fn an_event_from_a_newer_build_is_skipped_in_the_middle_of_an_execution() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "20000", &[]);
-    let shim = home.shim(&handle);
-    home.kill_daemon();
-    kill(shim);
+    kill_all(&[home.daemon(), home.shim(&handle)]);
     // What a newer shim would have written on.
     let written = std::fs::read_to_string(home.log(&handle)).unwrap();
     let mut log = std::fs::OpenOptions::new();
@@ -734,9 +730,7 @@ fn an_install_mid_execution_replaces_the_daemon_and_nothing_else() {
 fn half_a_line_in_the_log_and_in_the_journal_is_no_line() {
     let home = Home::new();
     let (handle, _) = home.start_execution("one", "20000", &[]);
-    let shim = home.shim(&handle);
-    home.kill_daemon();
-    kill(shim);
+    kill_all(&[home.daemon(), home.shim(&handle)]);
     for file in [home.log(&handle), home.journal(&handle)] {
         let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
         file.write_all(br#"{"line":99,"ts_ms":1,"ev"#).unwrap();
