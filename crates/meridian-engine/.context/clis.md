@@ -42,8 +42,11 @@ crate's `AGENTS.md`.
   turns as they stand, and the approvals follow it. The reply to a `thread/read` sent after it comes later than all
   of them: an approval that wasn't repeated by then was answered.
 - **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
+- **Every client gets each approval, and may answer for the person.** So one is opened only in a turn that began with a
+  message of ours, and only while that turn runs. The TUI asks for the rest.
 - **An interrupt stops the turn whoever began it**, and drops what the person typed meanwhile. So the core never
-  interrupts one that began without a message of ours.
+  interrupts one that began without a message of ours. It does interrupt ours after the person joined it, and what
+  Codex hadn't taken of theirs is then lost.
 
 ## Pi
 

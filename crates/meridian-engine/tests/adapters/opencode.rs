@@ -411,6 +411,28 @@ fn opencode_never_tells_an_execution_twice_that_ended_during_a_look() {
     run.expect(&["completed more"]);
 }
 
+/// What was wanted of the first execution, and is known only once the second runs.
+#[test]
+fn opencode_interrupt_never_reaches_a_later_execution() {
+    let mut run = ready();
+    accept(&mut run, "a");
+    run.input(interrupt(Some("a")));
+    lose(&mut run);
+    connect(&mut run);
+    let transcript = json!([
+        { "id": "msg_3", "type": "assistant", "content": [{ "type": "text", "text": "more" }] },
+        { "id": "msg_2", "type": "idle", "outcome": "succeeded" },
+        { "id": "msg_meridian_a", "type": "user" },
+    ]);
+    look(&mut run, true, json!({ "transcript": transcript }));
+    run.expect(&["started a", "completed ", "started "]);
+    let paths = paths(&mut run);
+    assert!(
+        !paths.iter().any(|it| it.contains("interrupt")),
+        "{paths:?}"
+    );
+}
+
 #[test]
 fn opencode_look_closes_and_opens_requests_and_knows_its_jobs() {
     let mode = SessionMode::Resume("s".into());

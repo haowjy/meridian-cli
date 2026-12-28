@@ -396,7 +396,8 @@ pub enum Readiness {
 /// After each of these but `capabilities` and `is_shared`, the core asks for the `readiness` again.
 pub trait CliAdapter: Send {
     fn capabilities(&self) -> HarnessCapabilities;
-    /// Whether a person has this conversation open too, so that an execution without a message of ours is theirs.
+    /// Whether a person has this conversation open too, so that an execution which began without a message of ours is
+    /// theirs, to interrupt and to answer.
     fn is_shared(&self) -> bool {
         false
     }

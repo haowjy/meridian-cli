@@ -140,7 +140,9 @@ pub fn plan_tui_server(
 /// `Engine::exited`, that the host did: the host closes its connection, and the TUI goes on.
 ///
 /// An execution that began without a message of the engine's is the person's (`Execution::began_alone`). An
-/// interrupt of it does nothing, also where it names a message that joined.
+/// interrupt of it does nothing, also where it names a message that joined, and what it asks for is left to the
+/// person. One that began with a message of ours can be interrupted, also once the person has typed into it: the
+/// CLI then drops what it hasn't taken of theirs. Whoever offers an interrupt here has to say so, or not offer it.
 ///
 /// [`StreamState::line`]: crate::contract::StreamState::line
 pub fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {

@@ -716,6 +716,12 @@ impl CodexAdapter {
             _ => return self.session.on_unknown_request(method, rpc_id, line, out),
         };
         // Codex counts from 0 in every process, so its ID alone would fit a later request too.
+        if self.is_of_the_running_turn(params) {
+            // Whatever asks comes after the message that its turn began with.
+            self.announce(None, out);
+        } else if self.is_shared() {
+            return;
+        }
         let within = text(params, "/turnId").or(text(params, "/threadId"));
         let id = format!("{}:{rpc_id}", within.unwrap_or_default());
         if let Some(known) = self.permissions.get_mut(&id) {
@@ -734,6 +740,14 @@ impl CodexAdapter {
             repeated: true,
         };
         self.permissions.insert(id, permission);
+    }
+
+    fn is_of_the_running_turn(&self, params: &Value) -> bool {
+        let (Link::Ready(thread_id), Some(execution)) = (&self.link, &self.execution) else {
+            return false;
+        };
+        text(params, "/threadId") == Some(thread_id)
+            && text(params, "/turnId") == Some(&execution.turn_id)
     }
 
     fn interrupt(&mut self, out: &mut AdapterStep) {

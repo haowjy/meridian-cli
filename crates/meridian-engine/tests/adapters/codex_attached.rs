@@ -255,6 +255,66 @@ fn attached_never_interrupts_what_a_person_began() {
 }
 
 #[test]
+fn attached_interrupt_never_reaches_a_later_turn() {
+    let mut run = idle();
+    run.input(message("a", false));
+    run.input(interrupt(Some("a")));
+    let old = || turn("old", "completed", json!([]));
+    let ours = turn("ours", "completed", json!([user("a")]));
+    let theirs = turn("theirs", "inProgress", json!([user("x")]));
+    reconnect(&mut run, json!([theirs, ours, old()]));
+    run.expect(&["sending a", "started a", "completed ", "started "]);
+    assert!(!methods(&mut run).contains(&"turn/interrupt".to_owned()));
+
+    // Where ours still runs, it does.
+    let mut run = idle();
+    run.input(message("a", false));
+    run.input(interrupt(Some("a")));
+    let ours = turn("ours", "inProgress", json!([user("a")]));
+    reconnect(&mut run, json!([ours, old()]));
+    let written = run.written();
+    let interrupts = written.iter().filter(|it| it["method"] == "turn/interrupt");
+    assert_eq!(
+        interrupts
+            .map(|it| &it["params"]["turnId"])
+            .collect::<Vec<_>>(),
+        ["ours"]
+    );
+}
+
+#[test]
+fn attached_leaves_a_request_in_the_persons_turn_to_them() {
+    let resolved = |id: u64| {
+        let params = json!({ "threadId": "th", "requestId": id });
+        json!({ "method": "serverRequest/resolved", "params": params })
+    };
+    let mut run = idle();
+    run.feed(began("theirs"));
+    run.feed(asks(33, "theirs"));
+    // Also once a message of ours has joined it, and after a lost connection.
+    run.input(message("a", true));
+    run.feed(item("theirs", user("a")));
+    run.feed(asks(34, "theirs"));
+    let now = json!([turn("theirs", "inProgress", json!([user("x"), user("a")]))]);
+    reconnect(&mut run, now);
+    run.feed(asks(34, "theirs"));
+    run.feed(settled());
+    assert!(run.engine.core.permissions.is_empty());
+    run.feed(resolved(34));
+    run.feed(ended("theirs", "completed"));
+    run.expect(&["started ", "sending a", "joined a", "completed "]);
+
+    // In ours, one of another turn or thread isn't ours.
+    let mut run = running();
+    run.feed(asks(35, "theirs"));
+    let mut elsewhere = asks(36, "t");
+    elsewhere["params"]["threadId"] = json!("another");
+    run.feed(elsewhere);
+    run.expect(&[]);
+    assert_eq!(methods(&mut run), [""; 0]);
+}
+
+#[test]
 fn attached_approval_claims_no_decision_that_may_be_the_persons() {
     let mut run = running();
     run.feed(asks(0, "t"));

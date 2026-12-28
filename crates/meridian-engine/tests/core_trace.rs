@@ -87,6 +87,7 @@ struct Model {
     members: Vec<String>,
     began_alone: bool,
     interrupting: Option<String>,
+    interrupt_sent: bool,
     /// Of the execution's text. A tool ends one.
     paragraphs: Vec<String>,
     permissions: BTreeSet<String>,
@@ -105,6 +106,7 @@ impl Model {
             members: Vec::new(),
             began_alone: false,
             interrupting: None,
+            interrupt_sent: false,
             paragraphs: Vec::new(),
             permissions: BTreeSet::new(),
             background: false,
@@ -149,7 +151,7 @@ impl Model {
                 target_message_id: None,
             } => {
                 if self.began_alone {
-                    self.interrupt_execution(interrupt_id, &mut out);
+                    self.interrupt_execution(interrupt_id);
                 }
             }
             Input::Interrupt {
@@ -163,7 +165,7 @@ impl Model {
                 Some((Status::Sending, mail)) => {
                     mail.interrupted.get_or_insert(interrupt_id.clone());
                 }
-                Some((Status::Started, _)) => self.interrupt_execution(interrupt_id, &mut out),
+                Some((Status::Started, _)) => self.interrupt_execution(interrupt_id),
                 _ => {}
             },
             Input::Answer { id, allow, message } => {
@@ -181,6 +183,10 @@ impl Model {
                     self.event(event, &mut out);
                 }
             }
+        }
+        if self.interrupting.is_some() && !self.interrupt_sent {
+            self.interrupt_sent = true;
+            out.actions.push(Action::Interrupt);
         }
         while let Some(at) = self.mail.iter().position(|it| self.can_offer(it)) {
             let id = self.mail[at].id.clone();
@@ -207,15 +213,17 @@ impl Model {
         out
     }
 
-    fn interrupt_execution(&mut self, interrupt_id: &str, out: &mut CoreStep) {
+    fn interrupt_execution(&mut self, interrupt_id: &str) {
         if self.interrupting.is_none() && !(self.is_shared && self.began_alone) {
             self.interrupting = Some(interrupt_id.to_owned());
-            out.actions.push(Action::Interrupt);
         }
     }
 
     fn event(&mut self, event: &Event, out: &mut CoreStep) {
+        let is_ours = self.active && !self.began_alone;
         match event {
+            Event::PermissionOpened { .. } if self.is_shared && !is_ours => return,
+            Event::PermissionClosed { id, .. } if !self.permissions.contains(id) => return,
             Event::HarnessExited { .. } => self.exit(out),
             Event::ExecutionCancelled { .. } => {
                 let (interrupt_id, text) = (self.interrupting.clone(), self.said());
@@ -248,7 +256,7 @@ impl Model {
                     let interrupted = mail.interrupted.clone();
                     self.members.push(id.clone());
                     if let Some(interrupt_id) = interrupted {
-                        self.interrupt_execution(&interrupt_id, out);
+                        self.interrupt_execution(&interrupt_id);
                     }
                 }
             }
@@ -308,6 +316,7 @@ impl Model {
         self.active = false;
         self.began_alone = false;
         self.interrupting = None;
+        self.interrupt_sent = false;
         self.paragraphs.clear();
     }
 
@@ -517,7 +526,15 @@ impl Conversation {
     }
 
     /// What may never be asked of a CLI, whatever the model says.
-    fn check_actions(&self, step: &CoreStep, interrupting: bool) -> Result<(), TestCaseError> {
+    fn check_actions(&self, step: &CoreStep, interrupted: bool) -> Result<(), TestCaseError> {
+        let ended = step.events.iter().any(|it| {
+            matches!(
+                it,
+                Event::ExecutionCompleted { .. }
+                    | Event::ExecutionCancelled { .. }
+                    | Event::ExecutionError { .. }
+            )
+        });
         for action in &step.actions {
             match action {
                 Action::Send {
@@ -533,15 +550,12 @@ impl Conversation {
                     prop_assert!(!join_active || (self.model.can_join && message.may_join));
                 }
                 Action::Interrupt => {
-                    let ended = step.events.iter().any(|it| {
-                        matches!(
-                            it,
-                            Event::ExecutionCompleted { .. }
-                                | Event::ExecutionCancelled { .. }
-                                | Event::ExecutionError { .. }
-                        )
+                    let execution = self.core.execution.as_ref();
+                    let is_wanted = execution.is_some_and(|it| {
+                        it.interrupting && !(self.model.is_shared && it.began_alone)
                     });
-                    prop_assert!(!interrupting || ended, "an execution was interrupted twice");
+                    prop_assert!(is_wanted, "an interrupt of nothing, or of a person's");
+                    prop_assert!(!interrupted || ended, "an execution was interrupted twice");
                 }
                 Action::Prepare { .. } | Action::Answer { .. } | Action::CloseStdin => {}
             }

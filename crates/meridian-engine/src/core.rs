@@ -3,7 +3,7 @@
 
 use crate::contract::{AdapterStep, CliAdapter, Readiness, withdrawn};
 use crate::events::HarnessEvent;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
@@ -76,8 +76,11 @@ pub struct Execution {
     /// since.
     pub began_alone: bool,
     pub said: ExecutionText,
+    /// It is to be interrupted, or was.
     pub interrupting: bool,
     pub interrupt_id: Option<String>,
+    /// The CLI was told of the interrupt.
+    interrupt_sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +209,12 @@ impl EngineCore {
                 }
             }
         }
+        if let Some(execution) = &mut self.execution
+            && execution.interrupting
+            && !std::mem::replace(&mut execution.interrupt_sent, true)
+        {
+            out.actions.push(Action::Interrupt);
+        }
         self.send_next(adapter, &mut out);
         out
     }
@@ -214,7 +223,7 @@ impl EngineCore {
         let Some(id) = target else {
             // Whoever asked may not have known yet of a message that joined it.
             if self.execution.as_ref().is_some_and(|it| it.began_alone) {
-                self.interrupt_execution(interrupt_id, out);
+                self.interrupt_execution(interrupt_id);
             }
             return;
         };
@@ -226,28 +235,33 @@ impl EngineCore {
             MessageState::Sending => {
                 message.interrupted_by.get_or_insert(interrupt_id);
             }
-            MessageState::Started => self.interrupt_execution(interrupt_id, out),
+            MessageState::Started => self.interrupt_execution(interrupt_id),
             _ => {}
         }
     }
 
-    /// Never one that a person began, even if a message joined it: it would stop their work, and drop what they
-    /// typed since.
-    fn interrupt_execution(&mut self, interrupt_id: String, out: &mut CoreStep) {
-        if let Some(execution) = self
-            .execution
-            .as_mut()
-            .filter(|it| !it.interrupting && !(self.is_shared && it.began_alone))
-        {
+    /// What runs is the person's, even once a message of ours joined it: an interrupt would stop their work and
+    /// drop what they typed since, and they answer its requests in their TUI.
+    fn is_the_persons(&self) -> bool {
+        self.is_shared && self.execution.as_ref().is_none_or(|it| it.began_alone)
+    }
+
+    /// Only intends it. More of the same moment may follow, and the execution be over by then.
+    fn interrupt_execution(&mut self, interrupt_id: String) {
+        if self.is_the_persons() {
+            return;
+        }
+        if let Some(execution) = self.execution.as_mut().filter(|it| !it.interrupting) {
             execution.interrupting = true;
             execution.interrupt_id = Some(interrupt_id);
-            out.actions.push(Action::Interrupt);
         }
     }
 
     /// Take in an adapter's event, with what follows from it.
     fn take(&mut self, mut event: HarnessEvent, adapter: &Readiness, out: &mut CoreStep) {
         match &mut event {
+            HarnessEvent::PermissionOpened { .. } if self.is_the_persons() => return,
+            HarnessEvent::PermissionClosed { id, .. } if !self.permissions.contains(id) => return,
             HarnessEvent::ExecutionCancelled { interrupt_id, text } => {
                 if let Some(execution) = &mut self.execution {
                     *interrupt_id = execution.interrupt_id.take();
@@ -273,7 +287,7 @@ impl EngineCore {
                     .iter()
                     .find_map(|id| self.message(id)?.interrupted_by.clone());
                 if let Some(interrupt_id) = interrupted {
-                    self.interrupt_execution(interrupt_id, out);
+                    self.interrupt_execution(interrupt_id);
                 }
             }
             HarnessEvent::MessageRefused { id }
@@ -460,10 +474,11 @@ impl Engine {
     }
 
     fn decide(&mut self, input: Input, out: &mut EngineStep) {
-        let mut inputs = VecDeque::from([input]);
-        while let Some(input) = inputs.pop_front() {
+        let mut next = Some(input);
+        while let Some(input) = next.take() {
             let decided = self.core.step(input, &self.adapter.readiness());
             out.events.extend(decided.events);
+            let mut events = Vec::new();
             for action in decided.actions {
                 let done = match action {
                     Action::Prepare { id } => self.adapter.on_message_waiting(&id),
@@ -482,11 +497,9 @@ impl Engine {
                         continue;
                     }
                 };
-                let events = out.absorb(done);
-                if !events.is_empty() {
-                    inputs.push_back(Input::Events(events));
-                }
+                events.extend(out.absorb(done));
             }
+            next = (!events.is_empty()).then_some(Input::Events(events));
         }
     }
 
