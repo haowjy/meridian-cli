@@ -23,7 +23,7 @@ use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, MutexGuard, Notify};
 use tokio::task::{AbortHandle, spawn_blocking, spawn_local};
 use tokio::time::{sleep, timeout};
 
@@ -146,8 +146,22 @@ pub struct Link {
     /// begun after them.
     wanted: Cell<u64>,
     served: Cell<u64>,
-    /// Held while the machine joins or leaves.
-    pub changing: Mutex<()>,
+    /// Held through [`Changing`].
+    changing: Mutex<()>,
+}
+
+/// While it is there, this machine joins or leaves, and nothing starts the link. Afterwards the link follows the
+/// configuration again, however that went.
+pub struct Changing<'a> {
+    daemon: &'a Rc<Daemon>,
+    turn: Option<MutexGuard<'a, ()>>,
+}
+
+impl Drop for Changing<'_> {
+    fn drop(&mut self) {
+        self.turn = None;
+        self.daemon.follow_hub();
+    }
 }
 
 /// Why no connection came about, or it ended.
@@ -292,9 +306,21 @@ impl Daemon {
         HubAddress::of(&self.hub_config()?)
     }
 
-    /// Connect to the hub that `[hub]` names now, or to none. Nothing happens when that is as it was.
+    /// For joining and leaving, one at a time.
+    pub async fn change_hub(self: &Rc<Self>) -> Changing<'_> {
+        Changing {
+            daemon: self,
+            turn: Some(self.link.changing.lock().await),
+        }
+    }
+
+    /// Connect to the hub that `[hub]` names now, or to none. Nothing happens when that is as it was, nor while this
+    /// machine joins or leaves: the link must not come back with the key that is being given up.
     pub fn follow_hub(self: &Rc<Self>) {
         let link = &self.link;
+        if link.changing.try_lock().is_err() {
+            return;
+        }
         let wanted = self.hub_address();
         let running = link.running.borrow().as_ref().map(|it| it.hub.clone());
         if let (Some(Ok(wanted)), Some(running)) = (&wanted, &running)

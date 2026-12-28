@@ -66,8 +66,9 @@ impl Daemon {
     }
 
     pub async fn reconnect(self: &Rc<Self>) -> io::Result<ClientResponse> {
+        let turn = self.change_hub().await;
         self.reread_user_configuration()?;
-        self.follow_hub();
+        drop(turn);
         match self.hub_address() {
             None => return Err(not_joined()),
             Some(Err(_)) => {}
@@ -104,12 +105,12 @@ impl Daemon {
     /// The key is on disk before the hub hears of it, and is gone again when the hub refuses it. The configuration names the hub only afterwards, in
     /// [`join`](Self::join). Cut off anywhere, the same two requests go on from there.
     pub async fn enroll(
-        &self,
+        self: &Rc<Self>,
         url: &str,
         token: &str,
         ca_cert: Option<PathBuf>,
     ) -> io::Result<ClientResponse> {
-        let _turn = self.link.changing.lock().await;
+        let _turn = self.change_hub().await;
         let address = Address::parse(url).map_err(invalid)?;
         let token = Token::parse(token).ok_or_else(|| {
             invalid(
@@ -176,13 +177,12 @@ impl Daemon {
         ca_cert: Option<PathBuf>,
     ) -> io::Result<ClientResponse> {
         {
-            let _turn = self.link.changing.lock().await;
+            let _turn = self.change_hub().await;
             let mut changes = vec![("url", Some(url)), ("hub_id", Some(hub_id))];
             let ca_cert = ca_cert.as_deref().and_then(Path::to_str);
             changes.extend(ca_cert.map(|it| ("ca_cert", Some(it))));
             edit_section(&self.home.root, "hub", &changes)?;
             self.reread_user_configuration()?;
-            self.follow_hub();
         }
         self.link.connect(DIAL_LIMIT).await;
         self.status()
@@ -223,7 +223,7 @@ impl Daemon {
     /// that key and would take no other for, then the hub, so that nobody dials it, and last the key: cut off anywhere,
     /// the same command still finds it, and in it what this machine was.
     pub async fn leave(self: &Rc<Self>) -> io::Result<ClientResponse> {
-        let _turn = self.link.changing.lock().await;
+        let _turn = self.change_hub().await;
         let config = &self.reread_user_configuration()?.user_config.hub;
         let files = self.hub_files();
         let was_joined = is_configured(config);
@@ -238,8 +238,8 @@ impl Daemon {
             // compare fingerprints anew, and no hub can use it: it hasn't the keys.
             trusted: files.trusted().ok().map(|it| it.len()),
         };
+        self.link.stop();
         if was_joined {
-            self.link.stop();
             left.hub_not_told = match self.hub_address() {
                 Some(Ok(hub)) => match timeout(TELL_LIMIT, self.tell_leaving(&hub)).await {
                     Ok(Ok(())) => None,
@@ -253,9 +253,8 @@ impl Daemon {
             };
         }
         if was_joined || has_key {
-            let forgotten = Machine::forget(&self.home).and_then(|()| self.forget_hub());
-            self.follow_hub();
-            forgotten?;
+            Machine::forget(&self.home)?;
+            self.forget_hub()?;
         }
         Ok(ClientResponse::HubLeft(left))
     }

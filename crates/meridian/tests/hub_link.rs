@@ -18,8 +18,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::task::{LocalSet, spawn_local};
 use tokio::time::sleep;
 
@@ -554,9 +556,26 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
 
 /// A hub that lets everyone in and tells them what it likes.
 fn lying_hub(frames: Vec<HubFrame>) -> (String, Token) {
+    let (url, token, _) = late_hub(frames);
+    (url, token)
+}
+
+/// Each machine that came to connect or to leave, and leave for the hub to answer one that leaves.
+struct Late {
+    came: Receiver<&'static str>,
+    may_answer: Arc<Semaphore>,
+}
+
+fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
+    let (say, came) = channel();
+    let may_answer = Arc::new(Semaphore::new(0));
+    let late = Late {
+        came,
+        may_answer: may_answer.clone(),
+    };
     let key = Arc::new(SigningKey::generate());
     let token = Token::generate(key.hub_id());
-    let (sender, receiver) = std::sync::mpsc::channel();
+    let (sender, receiver) = channel();
     std::thread::spawn(move || {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = runtime.enable_all().build().unwrap();
@@ -565,14 +584,20 @@ fn lying_hub(frames: Vec<HubFrame>) -> (String, Token) {
             sender.send(listener.local_addr().unwrap()).unwrap();
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
-                spawn_local(lie(tcp, key.clone(), frames.clone()));
+                let late = (say.clone(), may_answer.clone());
+                spawn_local(lie(tcp, key.clone(), frames.clone(), late));
             }
         });
     });
-    (format!("ws://{}", receiver.recv().unwrap()), token)
+    (format!("ws://{}", receiver.recv().unwrap()), token, late)
 }
 
-async fn lie(tcp: tokio::net::TcpStream, key: Arc<SigningKey>, frames: Vec<HubFrame>) {
+async fn lie(
+    tcp: tokio::net::TcpStream,
+    key: Arc<SigningKey>,
+    frames: Vec<HubFrame>,
+    (say, may_answer): (Sender<&'static str>, Arc<Semaphore>),
+) {
     let mut socket = socket::accept(tcp, None).await.unwrap();
     let Ok(MachineFrame::Open {
         protocol_version,
@@ -605,7 +630,15 @@ async fn lie(tcp: tokio::net::TcpStream, key: Arc<SigningKey>, frames: Vec<HubFr
             let enrolled = HubFrame::Enrolled(named(names));
             socket.sender.send(&enrolled).await.unwrap();
         }
+        Ok(MachineFrame::Leave { .. }) => {
+            // Nobody listens any more when the test doesn't care.
+            if say.send("leave").is_ok() {
+                may_answer.acquire().await.unwrap().forget();
+                socket.sender.send(&HubFrame::Left).await.unwrap();
+            }
+        }
         Ok(MachineFrame::Hello { names, .. }) => {
+            let _ = say.send("hello");
             let welcome = HubFrame::Welcome(named(names));
             socket.sender.send(&welcome).await.unwrap();
             for frame in &frames {
@@ -724,6 +757,50 @@ fn a_lying_hub_changes_no_name_and_no_key() {
         ["trusted_peers_unreadable"]
     );
     assert_eq!(std::fs::read(&path).unwrap(), &before[..before.len() / 2]);
+}
+
+/// Else a connection with the key that is being given up undoes the leaving at the hub.
+#[test]
+fn nothing_connects_a_machine_that_is_leaving() {
+    let home = machine("laptop");
+    let (url, token, late) = late_hub(vec![HubFrame::PeersEnd]);
+    home.join_with(&url, &token);
+    let config = home.file("config.toml");
+    let joined = std::fs::read_to_string(&config).unwrap();
+    let start = |args: &[&str]| {
+        let mut command = home.command(args);
+        let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    let next = || late.came.recv_timeout(LIMIT).unwrap();
+    assert_eq!(next(), "hello");
+    let id = home.id();
+    let leave = start(&["hub", "leave", "--json"]);
+    assert_eq!(next(), "leave");
+    let reconnect = start(&["hub", "reconnect"]);
+    // One hub less to go by, and later a file that leaving can't take the hub out of.
+    std::fs::write(&config, joined.replace("[hub]", "[hub]\ntags = [\"new\"]")).unwrap();
+    assert_eq!(home.status()["connection"], "not_joined");
+    std::fs::write(&config, format!("{joined}\n[")).unwrap();
+    assert_eq!(home.status()["connection"], "not_joined");
+    let came = late.came.recv_timeout(Duration::from_millis(500));
+    assert_eq!(came, Err(RecvTimeoutError::Timeout));
+    late.may_answer.add_permits(1);
+    assert!(!leave.wait_with_output().unwrap().status.success());
+    assert!(!reconnect.wait_with_output().unwrap().status.success());
+
+    // It goes by the configuration again, though not as another machine than the key's.
+    let status = home.until(&["status"], |it| it["connection"] == "waiting");
+    assert!(problem_codes(&status).contains(&"not_ready"), "{status}");
+    std::fs::write(&config, joined).unwrap();
+    late.may_answer.add_permits(1);
+    let left = home.hub(&["leave"]);
+    assert_eq!(
+        (&left["machine_id"], &left["hub_not_told"]),
+        (&json!(id), &Value::Null)
+    );
+    assert_eq!(home.status()["connection"], "not_joined");
+    assert_eq!(late.came.try_iter().collect::<Vec<_>>(), ["leave"]);
 }
 
 /// Else `trust --all` trusts only some of them, and says that this was all.

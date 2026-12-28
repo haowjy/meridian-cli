@@ -169,6 +169,10 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   from the last valid configuration, whenever `[hub]` in that has changed (`subscribe_hub`). A request that depends
   on what the file says at this moment calls `reread_user_configuration` first: the look at the files' times that
   serves everything else leaves out one that has only just changed.
+- **`follow_hub` alone starts the link, and does nothing while the machine joins or leaves.** Whatever changes the key or
+  `[hub]` holds what `Daemon::change_hub` returns, and once that is dropped the link follows the configuration again,
+  after a failure too. Else a mere `hub status` during `leave` connects with the key that is being given up, and the hub
+  takes that for a copy of the home and forgets that this one left.
 - **`config/edit.rs` is the one place that writes to the person's `config.toml`.** It changes single keys and
   keeps comments, line ends, permissions and a link. Never write the file from parsed settings.
 - **A private file is written whole by `transport::replace_private`** and nothing else, over a temporary file of a
