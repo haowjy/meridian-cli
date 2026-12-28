@@ -5,10 +5,11 @@
 //! **"It never ran" needs an answer, or that nothing was ever sent.** A daemon that has only just started can't know
 //! the second, so it asks. No connection, a lost one and `not_trusted` say nothing, and it asks again.
 //!
-//! **What the other machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). It says so by
-//! itself when the spawn begins to wait for somebody or goes on, and in its answers to a look and to what is due. All of
-//! that is found by the key or the assignment of its start, never by what it is called there: a machine that was set back
-//! to an older copy gives a name again. Which of two states is the later, that machine says (`ThreadState::sequence`).
+//! **What the other machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). It says so
+//! by itself when the spawn begins to wait for somebody or goes on, and in its answers to a look and to what is due.
+//! All of that, and whatever is asked about it, names it by the random key of its start, never by what it is called
+//! there: a machine that was set back to an older copy gives a name again, and its owner may go on with the thread.
+//! Which of two states is the later, that machine says (`ThreadState::sequence`).
 //! The thread here is over only once its report is on disk here, whatever that machine has said.
 
 use super::courier::{Turns, until};
@@ -34,6 +35,13 @@ use std::rc::Rc;
 use std::time::Duration;
 use tokio::task::spawn_local;
 use tokio::time::{Instant, timeout, timeout_at};
+
+/// The thread here of a spawn that another machine runs.
+pub struct StartedThere {
+    pub handle: String,
+    /// The key of its start.
+    pub start: String,
+}
 
 /// How long whoever starts one waits for that machine's first answer.
 const FIRST_ANSWER: Duration = Duration::from_secs(10);
@@ -349,6 +357,7 @@ impl Daemon {
                 }
                 continue;
             };
+            let is_first = !sent.get();
             let told = match due {
                 Due::Cancel if !sent.get() => {
                     let ended = end_cancelled(&mut thread.borrow_mut());
@@ -359,7 +368,9 @@ impl Daemon {
             match told {
                 Ok(Told::Heard) => {
                     let settled = match due {
-                        Due::Start => Due::Known,
+                        // Of one that was sent before this doesn't say how it stands: that may have been told already,
+                        // to a daemon that is gone.
+                        Due::Start if is_first => Due::Known,
                         due => due,
                     };
                     heard = Some((settled, turns.changes()));
@@ -440,7 +451,6 @@ impl Daemon {
                 let warnings = accepted.warnings.iter().map(|it| with_names(it, &name));
                 thread.record(vec![Fact::AcceptedThere {
                     handle: accepted.handle,
-                    assignment: accepted.assignment,
                     warnings: warnings.collect(),
                 }])?;
             }
@@ -580,18 +590,22 @@ impl Daemon {
 
     /// The threads here of all that a machine runs for this one now, by what they are called there. **This alone says when
     /// `desk/p7` means a thread here**: before and after, it is desk's own to speak of.
-    pub fn started_there(&self, machine_id: &str) -> HashMap<String, String> {
-        let mut started = HashMap::new();
+    pub fn started_there(&self, machine_id: &str) -> HashMap<String, StartedThere> {
+        let mut started: HashMap<_, StartedThere> = HashMap::new();
         for thread in self.in_memory() {
-            let own = thread.borrow().handle.clone();
-            if let Some((machine, Some(there))) = self.runs_there(&own)
-                && machine == machine_id
-            {
-                // A machine that was set back to an older copy gives a name again, and means the later one by it.
-                let is_later = |it: &String| (it.len(), it) > (own.len(), &own);
-                if !started.get(&there).is_some_and(is_later) {
-                    started.insert(there, own);
-                }
+            let thread = thread.borrow();
+            let process = &thread.state.process;
+            let remote = process.remote().filter(|_| process.ended.is_none());
+            let remote = remote.filter(|it| it.asked.machine == machine_id);
+            let Some((there, remote)) = remote.and_then(|it| Some((it.handle.clone()?, it))) else {
+                continue;
+            };
+            // A machine that was set back to an older copy gives a name again, and means the later one by it.
+            let own = &thread.handle;
+            let is_later = |it: &StartedThere| (it.handle.len(), &it.handle) > (own.len(), own);
+            if !started.get(&there).is_some_and(is_later) {
+                let (handle, start) = (own.clone(), remote.asked.key.clone());
+                started.insert(there, StartedThere { handle, start });
             }
         }
         started
@@ -605,12 +619,12 @@ impl Daemon {
             let thread = thread.borrow();
             let process = &thread.state.process;
             let remote = process.remote().filter(|_| process.ended.is_none());
-            let Some((remote, there)) = remote.and_then(|it| Some((it, it.handle.clone()?))) else {
+            let Some(remote) = remote.filter(|it| it.handle.is_some()) else {
                 return Ok(());
             };
             let request = ClientRequest::Show {
-                handle: there,
-                assignment: Some(remote.assignment.clone()),
+                handle: remote.asked.key.clone(),
+                assignment: None,
             };
             (
                 remote.asked.machine.clone(),

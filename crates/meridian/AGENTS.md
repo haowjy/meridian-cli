@@ -164,14 +164,21 @@ is said at its head: read that before you change it.
   have been set back to an older copy. `specs/remote_spawn.qnt` is the model of `run_there.rs` and `run_for.rs`:
   compare any change to them with it, as its scenarios show what each rule prevents.
 - **What another machine said of a spawn of ours belongs to its thread here** (`Thread::said`) and goes when that is
-  over. It is found by the key or the assignment of the start, never by `desk/p7`: a machine that was set back to an
-  older copy gives a name again. It is never journaled, since it settles nothing.
+  over. It is never journaled, since it settles nothing.
+- **Between two machines a spawn is called by the random key of its start, in both directions**, never by `desk/p7`: a
+  machine that was set back to an older copy gives a name again, and its owner may go on with the thread. A request
+  about a spawn that was started from elsewhere has that key as its target. `Daemon::find_start` alone turns it into a
+  thread, and `must_be_current` refuses it once the thread does something else.
+- **A command that asks more than once goes on with the name in the first answer** (`Client::settle_on`, `attach.rs`):
+  `desk/p7` is desk's own thread again as soon as the spawn there is over, also in the middle of a command.
 - **Which of two states is the later, the machine that runs it says** (`ThreadState::sequence`), never when they came.
   It counts anew after a restart or from an older copy, so on each new connection its next word counts
   (`Thread::hear_anew`).
-- **A machine's list says nothing of our spawns** (`daemon/heard.rs` leaves them out): it could come later than a
-  report that was asked for after it. Lists, waits and looks show a thread through `Thread::status` and
-  `Thread::permissions`. A change that isn't in the journal needs `show_anew`, since a list reads only the index.
+- **A machine's list says nothing of a spawn that has a thread here** (`daemon/heard.rs` leaves it out): it could come
+  later than a report that was asked for after it. A row is ours by its start alone, never by its handle
+  (`name_threads`), and one that is only called as ours is has no name here, so every list leaves it out. Lists, waits
+  and looks show a thread through `Thread::status` and `Thread::permissions`. A change that isn't in the journal needs
+  `show_anew`, since a list reads only the index. It writes only what a list shows otherwise.
 - **What is owed to another machine is of its own start, not of the thread.** Before this machine's owner goes on with
   that thread, `wake` writes down how the start stood (`Thread::leave_behind`), and from then on only that goes out. A new
   way to start another process in a spawn's thread has to do the same.

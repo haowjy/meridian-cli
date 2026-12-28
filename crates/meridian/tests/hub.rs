@@ -13,6 +13,7 @@ mod peer;
 mod serving;
 
 use by_hand::{Connected, Mine, address};
+use home::LIMIT;
 use meridian::hub::frame::{
     Capabilities, HubFrame, MachineFrame, PROTOCOL_VERSION, Peer, Refusal, Status,
 };
@@ -24,8 +25,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::task::{LocalSet, spawn_local};
 use tokio::time::{sleep, timeout};
-
-const LIMIT: Duration = Duration::from_secs(30);
 
 impl Mine {
     /// Ask to be enrolled, and hear no answer.
