@@ -4,14 +4,16 @@
 //! **Its recipe is its parent's whole**, since all that a harness makes the beginning of its prompt from is in there, and
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
-use super::requests::{Asked, invalid};
+use super::Daemon;
+use super::requests::{Asked, Prepared, Source, invalid};
 use super::state::Recipe;
-use super::{Daemon, Shared};
 use crate::limits::{Caller, Limits, refused};
+use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{forks_cold, headless_args};
 use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 /// What is taken over from the parent, as it stands when the fork begins.
 pub struct Copied {
@@ -32,7 +34,7 @@ enum Calling {
 
 impl Copied {
     /// For a process of the fork's own, held to what its parent was given as well.
-    pub fn recipe_in(&self, cwd: PathBuf, mut limits: Limits) -> io::Result<Recipe> {
+    pub fn recipe_in(&self, cwd: PathBuf, limits: Limits) -> io::Result<Recipe> {
         let parent = &self.recipe.limits;
         if limits.sandbox < parent.sandbox {
             let (own, wanted) = (&limits.sandbox, &parent.sandbox);
@@ -43,13 +45,8 @@ impl Copied {
                 self.parent
             )));
         }
-        // It works inside of both, so one of them is inside the other.
-        if parent.workspace.starts_with(&limits.workspace) {
-            limits.workspace.clone_from(&parent.workspace);
-        }
-        limits.may_spawn &= parent.may_spawn;
-        limits.remaining_depth = limits.remaining_depth.min(parent.remaining_depth);
-        let limits = limits.in_sandbox(parent.sandbox)?;
+        parent.still_holds(&cwd)?;
+        let limits = parent.and(&limits)?.in_sandbox(parent.sandbox)?;
         Ok(Recipe {
             cwd,
             limits,
@@ -102,34 +99,44 @@ impl Copied {
 }
 
 impl Daemon {
-    /// The thread to be copied, if the caller may have that. The fork works where it does.
-    pub fn to_copy(&self, asked: &Asked, parent: &str, cwd: &mut PathBuf) -> io::Result<Shared> {
-        let thread = self.thread(parent)?;
+    /// A spawn that begins as a copy of a thread, if the caller may have that. **Nothing is awaited between the request's
+    /// admission and the fork's journal**, so all of it is of one moment.
+    pub fn fork(
+        self: &Rc<Self>,
+        asked: &Asked,
+        task: Task,
+        parent: &str,
+        env: Vec<(String, String)>,
+    ) -> io::Result<ClientResponse> {
+        let copied = self.copied(asked, parent)?;
+        let project = self.project_of(&self.thread(parent)?)?;
+        let prepared = Prepared {
+            project: project.with_variables(&asked.caller, &env)?,
+            warnings: copied.warning().into_iter().collect(),
+            source: Source::Copy(Box::new(copied)),
+        };
+        self.begin(asked, task, env, prepared, None)
+    }
+
+    fn copied(&self, asked: &Asked, parent: &str) -> io::Result<Copied> {
         // A copy knows all that was said there.
         if asked.caller.handle() != Some(parent) && !self.is_own(&asked.caller, parent)? {
             return Err(refused(format!(
                 "{parent} isn't one of this session's spawns, and an agent forks only those and itself"
             )));
         }
-        {
-            let state = &thread.borrow().state;
-            if let Some(remote) = state.process.remote() {
-                let name = self.machine_name(&remote.asked.machine);
-                return Err(invalid(format!(
-                    "{parent}'s conversation is on {name}, and can be forked only there. On {name}: meridian-next spawn \
-                     --fork <its handle there> --prompt <text>"
-                )));
-            }
-            let recipe = state.process.recipe();
-            cwd.clone_from(&recipe.ok_or_else(|| invalid("no recipe"))?.cwd);
-        }
-        Ok(thread)
-    }
-
-    /// Nothing may be awaited between this and the fork's journal.
-    pub fn copied(&self, asked: &Asked, parent: &Shared) -> io::Result<Copied> {
+        let parent = self.thread(parent)?;
         let parent = parent.borrow();
         let (handle, state) = (&parent.handle, &parent.state);
+        if let Some(remote) = state.process.remote() {
+            let name = self.machine_name(&remote.asked.machine);
+            let there = remote.handle.as_deref();
+            return Err(invalid(format!(
+                "{handle}'s conversation is on {name}, and can be forked only there. On {name}: meridian-next spawn \
+                 --fork {} --prompt <text>",
+                there.unwrap_or("<its handle there>")
+            )));
+        }
         let native_id = state.native_id.clone().ok_or_else(|| {
             invalid(format!(
                 "{handle} hasn't got as far as a conversation, so there is nothing to fork"

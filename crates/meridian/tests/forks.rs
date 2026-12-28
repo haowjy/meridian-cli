@@ -180,6 +180,28 @@ fn what_a_fork_cannot_have_is_refused_with_the_way_out() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_fork_never_gets_a_workspace_that_its_parent_had_not() {
+    let home = Home::new();
+    let [own, outside] = ["own", "outside"].map(|name| home.work.path().join(name));
+    for project in [&own, &outside] {
+        std::fs::create_dir_all(project.join(".git")).unwrap();
+    }
+    let there = ["--cwd", own.to_str().unwrap()];
+    let parent = home.run(&[&spawn("fake", "one", &[])[..], &there].concat());
+    home.end(&parent);
+    std::fs::rename(&own, home.work.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&outside, &own).unwrap();
+    for how in ["--continue", "--fork"] {
+        let refused = home.refusal(&["spawn", how, &parent, "--prompt", "two"]);
+        assert!(
+            refused.contains("outside its workspace"),
+            "{how}: {refused}"
+        );
+    }
+}
+
 /// Runs its forks through a server of its own, as `agy` does.
 fn agy(home: &Home) -> ThreadState {
     let parent = home.run(&spawn("agy", "one", &[]));

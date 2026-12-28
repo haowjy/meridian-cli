@@ -27,8 +27,8 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
-    CommandKind, Cursor, ForkOf, OperationSchemas, RemoteScope, SpawnRequest, Status, ThreadState,
-    WaitEnd,
+    CommandKind, Cursor, ForkOf, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom, SpawnRequest,
+    Status, Task, ThreadState, WaitEnd,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -121,10 +121,14 @@ struct Takeover {
 /// What a new spawn is started by, as it was when it was asked for.
 pub struct Prepared {
     pub project: Project,
-    pub profile: Option<Profile>,
-    /// What it begins as a copy of. Its recipe then says all that a request or a profile otherwise would.
-    pub copied: Option<Copied>,
+    pub source: Source,
     pub warnings: Vec<String>,
+}
+
+/// Where its recipe comes from.
+pub enum Source {
+    New(NewSpawn, Option<Box<Profile>>),
+    Copy(Box<Copied>),
 }
 
 /// Of the request without its environment, which may be secret and may differ when it is repeated.
@@ -158,7 +162,7 @@ impl Daemon {
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
         if let ClientRequest::Spawn(SpawnRequest {
-            fork: Some(fork @ ForkOf::Caller),
+            from: SpawnFrom::Fork(fork @ ForkOf::Caller),
             ..
         }) = &mut hello.request
         {
@@ -389,7 +393,10 @@ impl Daemon {
             Some(answer) => return Ok(answer),
             None => {}
         }
-        if let ClientRequest::Spawn(SpawnRequest { prompt: text, .. })
+        if let ClientRequest::Spawn(SpawnRequest {
+            task: Task { prompt: text, .. },
+            ..
+        })
         | ClientRequest::Message { text, .. } = &request
             && serde_json::to_vec(text)?.len() > LONGEST_MESSAGE
         {
@@ -420,27 +427,35 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
-            ClientRequest::Spawn(request) => match (request.resume.clone(), &asked.runs_on) {
-                (None, None) => self.new_spawn(asked, request).await,
-                (None, Some(machine)) => {
-                    let accepted = self.begin_there(asked, machine, request)?;
-                    self.first_answer(accepted).await
+            ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
+                match (from, &asked.runs_on) {
+                    (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
+                    (SpawnFrom::New(new), Some(machine)) => {
+                        let accepted = self.begin_there(asked, machine, task, new, &env)?;
+                        self.first_answer(accepted).await
+                    }
+                    (SpawnFrom::Fork(ForkOf::Thread(parent)), _) => {
+                        self.fork(asked, task, &parent, env)
+                    }
+                    (SpawnFrom::Fork(ForkOf::Caller), _) => {
+                        unreachable!("`asked` names the caller's thread")
+                    }
+                    (SpawnFrom::Continued(continued), _) => {
+                        let delivery = Delivery {
+                            text: task.prompt,
+                            may_join: true,
+                            env,
+                            takeover: Some(Takeover {
+                                program: continued.program,
+                                args: continued.args,
+                                model: continued.model,
+                                work: task.work,
+                            }),
+                        };
+                        self.converse(asked, &continued.handle, delivery).await
+                    }
                 }
-                (Some(handle), _) => {
-                    let delivery = Delivery {
-                        text: request.prompt,
-                        may_join: true,
-                        env: request.env,
-                        takeover: Some(Takeover {
-                            program: request.program,
-                            args: request.args,
-                            model: request.model,
-                            work: request.work,
-                        }),
-                    };
-                    self.converse(asked, &handle, delivery).await
-                }
-            },
+            }
             ClientRequest::Message {
                 handle,
                 text,
@@ -712,28 +727,17 @@ impl Daemon {
     async fn new_spawn(
         self: &Rc<Self>,
         asked: &mut Asked,
-        mut request: SpawnRequest,
+        task: Task,
+        new: NewSpawn,
+        env: Vec<(String, String)>,
     ) -> io::Result<ClientResponse> {
-        let parent = match &request.fork {
-            Some(ForkOf::Thread(parent)) => Some(self.to_copy(asked, parent, &mut request.cwd)?),
-            _ => None,
-        };
-        let project = match &parent {
-            Some(parent) => self.project_of(parent)?,
-            None => self.project_for(asked, &request.cwd)?,
-        };
-        let prepared = self.prepare(&asked.caller, project, &mut request);
-        let mut prepared = prepared.await?;
+        let project = self.project_for(asked, &new.cwd)?;
+        let prepared = self.prepare(&asked.caller, project, new, &env).await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        if let Some(parent) = parent {
-            let copied = self.copied(asked, &parent)?;
-            prepared.warnings.extend(copied.warning());
-            prepared.copied = Some(copied);
-        }
-        self.begin(asked, request, prepared, None)
+        self.begin(asked, task, env, prepared, None)
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -741,35 +745,34 @@ impl Daemon {
         &self,
         caller: &Caller,
         project: Project,
-        request: &mut SpawnRequest,
+        mut new: NewSpawn,
+        env: &[(String, String)],
     ) -> io::Result<Prepared> {
-        let project = project.with_variables(caller, &request.env)?;
+        let project = project.with_variables(caller, env)?;
         // Before Mars runs anywhere.
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (cwd, _) = caller.child_limits(&request.cwd, max_depth)?;
-        let Some(agent) = request.agent.take() else {
+        let (cwd, _) = caller.child_limits(&new.cwd, max_depth)?;
+        let Some(agent) = new.agent.take() else {
             return Ok(Prepared {
                 project,
-                profile: None,
-                copied: None,
+                source: Source::New(new, None),
                 warnings: Vec::new(),
             });
         };
-        if request.system_prompt.is_some() {
+        if new.system_prompt.is_some() {
             return Err(invalid("an agent brings its own instructions"));
         }
         let wanted = Wanted {
             agent,
-            harness: request.harness,
-            model: request.model.take(),
+            harness: new.harness,
+            model: new.model.take(),
             mode: LaunchMode::Contained,
         };
-        let profile = self.profile(&project, &cwd, wanted, &request.env).await?;
+        let profile = self.profile(&project, &cwd, wanted, env).await?;
         Ok(Prepared {
             warnings: profile.warnings(),
             project,
-            profile: Some(profile),
-            copied: None,
+            source: Source::New(new, Some(Box::new(profile))),
         })
     }
 
@@ -778,49 +781,57 @@ impl Daemon {
     pub fn begin(
         self: &Rc<Self>,
         asked: &Asked,
-        request: SpawnRequest,
+        task: Task,
+        env: Vec<(String, String)>,
         Prepared {
             project,
-            profile,
-            copied,
+            source,
             warnings,
         }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
-        let named = copied.as_ref().map(|it| it.recipe.harness);
-        let named = named.or(profile.as_ref().map(|it| it.harness));
-        let harness = named.or(request.harness);
-        let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+        let (harness, cwd) = match &source {
+            Source::New(new, profile) => {
+                let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
+                let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
+                (harness, &new.cwd)
+            }
+            Source::Copy(copied) => (copied.recipe.harness, &copied.recipe.cwd),
+        };
         check_headless(config, harness)?;
-        must_be_takeable(harness, &request.prompt)?;
-        if let Some(text) = &request.description {
+        must_be_takeable(harness, &task.prompt)?;
+        if let Some(text) = &task.description {
             check_description(text)?;
         }
-        let work = self.work_of(asked, request.work)?;
-        let (cwd, limits) = asked
-            .caller
-            .child_limits(&request.cwd, config.spawn.max_depth)?;
-        let mut recipe = match &copied {
-            Some(copied) => copied.recipe_in(cwd, limits)?,
-            None => Recipe {
-                program: request.program,
-                args: request.args,
-                model: request.model,
-                ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
-            },
+        let work = self.work_of(asked, task.work)?;
+        let (cwd, limits) = asked.caller.child_limits(cwd, config.spawn.max_depth)?;
+        let (thread, recipe, copied) = match source {
+            Source::Copy(copied) => {
+                let recipe = copied.recipe_in(cwd, limits)?;
+                (self.next_thread(&project.id, 'p')?, recipe, Some(copied))
+            }
+            Source::New(new, profile) => {
+                let mut recipe = Recipe {
+                    program: new.program,
+                    args: new.args,
+                    model: new.model,
+                    ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+                };
+                if let Some(profile) = &profile {
+                    recipe.limits = profile.narrow(recipe.limits)?;
+                }
+                let thread = self.next_thread(&project.id, 'p')?;
+                if let Some(profile) = profile {
+                    profile.apply(&mut recipe, &thread)?;
+                }
+                if let Some(text) = new.system_prompt {
+                    recipe.system_prompt_hash = Some(thread.keep_input(&text)?);
+                }
+                (thread, recipe, None)
+            }
         };
-        if let Some(profile) = &profile {
-            recipe.limits = profile.narrow(recipe.limits)?;
-        }
-        let thread = self.next_thread(&project.id, 'p')?;
-        if let Some(profile) = profile {
-            profile.apply(&mut recipe, &thread)?;
-        }
-        if let Some(text) = request.system_prompt {
-            recipe.system_prompt_hash = Some(thread.keep_input(&text)?);
-        }
         let handle = thread.handle.clone();
         let thread = Rc::new(RefCell::new(thread));
         let attempt = self.next_attempt(&thread);
@@ -839,7 +850,7 @@ impl Daemon {
             cwd: Some(recipe.cwd.clone()),
             agent: recipe.agent.clone(),
             work,
-            description: request.description.filter(|it| !it.is_empty()),
+            description: task.description.filter(|it| !it.is_empty()),
             forked_from: copied.as_ref().map(|it| it.parent.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.clone())
@@ -848,7 +859,7 @@ impl Daemon {
             attempt.2.clone(),
             asked.caller.key(),
             !asked.caller.is_owner(),
-            request.prompt,
+            task.prompt,
             copied.map(|it| it.introduction(&handle, &asked.caller)),
             true,
         );
@@ -858,7 +869,7 @@ impl Daemon {
             recipe,
             message,
             request: asked.record(&response)?,
-            env: with_configured(request.env, project.env_for(&asked.caller)),
+            env: with_configured(env, project.env_for(&asked.caller)),
         };
         self.start_process(thread.clone(), attempt, start)?;
         self.threads.borrow_mut().insert(handle, thread);

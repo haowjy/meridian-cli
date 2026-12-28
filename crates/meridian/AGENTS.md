@@ -59,15 +59,18 @@ is said at its head: read that before you change it.
 
 ## Forks
 
-- **New, continued and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given
-  (`daemon/fork.rs`): its parent's recipe, `Recipe::fork`, and a note ahead of its task.
+- **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given
+  (`daemon/fork.rs`): its parent's recipe, `Recipe::fork`, and a note ahead of its task. What a client may choose for
+  each is a type of its own in `SpawnFrom`, so a request can't give a fork another recipe.
+- **A fork is held to its parent's limits by what `spawn --continue` uses** (`Limits::still_holds`, `Limits::and`). Work
+  out no right in `fork.rs` itself.
 - **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
   the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
   goes into its first message, and an option that would change the rest is refused (`FIXED_IN_A_FORK`).
 - **Until `Recipe::resume` is set, a fork has no conversation**, and its thread's native ID is empty: never put the
   parent's there. From the first `native.bound` on, `resume` wins over `fork`.
-- **The recipe is read after the last `await`** (`Daemon::copied`), as is whether the parent is in a tool call
-  (`Execution::tools`), or the note says what was true a moment ago.
+- **`Daemon::fork` awaits nothing**: who may copy the thread, its recipe, and whether it is in a tool call
+  (`Execution::tools`) are of the moment in which the fork is journaled.
 
 ## Who may do what
 

@@ -11,8 +11,8 @@ use meridian::hub::peer::{self, Trusted};
 use meridian::limits::{Claim, Origin, Sandbox, Who};
 use meridian::transport::{Connection, is_random_id};
 use meridian::wire::{
-    Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, Opening, PortableLimits,
-    RemoteStart, SpawnRequest, Status, ThreadList, ThreadState,
+    Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, Opening,
+    PortableLimits, RemoteStart, Status, Task, ThreadList, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -69,10 +69,7 @@ impl Heard {
     /// Its key, which has to be one of a start.
     pub fn start(&self) -> String {
         match &self.request {
-            ClientRequest::RemoteStart(start) => {
-                assert!(start.spawn.env.is_empty());
-                self.key.clone().unwrap()
-            }
+            ClientRequest::RemoteStart(_) => self.key.clone().unwrap(),
             other => panic!("{other:?}"),
         }
     }
@@ -349,12 +346,15 @@ pub fn asks_for(agent: &[&str]) -> RemoteStart {
     let args = [&["--fill", "3"], agent].concat();
     RemoteStart {
         handle: "p9".to_owned(),
-        spawn: SpawnRequest {
+        task: Task {
             prompt: "one".to_owned(),
+            ..Task::default()
+        },
+        spawn: NewSpawn {
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: args.iter().map(|it| (*it).to_owned()).collect(),
-            ..SpawnRequest::default()
+            ..NewSpawn::default()
         },
         project: Some("both".to_owned()),
         limits: None,

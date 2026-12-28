@@ -7,8 +7,8 @@ use crate::plain::plain;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::random_id;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, ForkOf, LastMessage, RunsOn, SpawnRequest, SpawnView,
-    Status, ThreadState, WaitEnd, duration, refusal,
+    Accepted, ClientRequest, ClientResponse, Continued, ForkOf, LastMessage, NewSpawn, RunsOn,
+    SpawnFrom, SpawnRequest, SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -414,7 +414,12 @@ impl Command {
                 background,
             } => {
                 // It is there for a person and for tests. The agent may be in a sandbox, and its tool isn't.
-                if client.origin.from_mcp && request.program.is_some() {
+                let program = match &request.from {
+                    SpawnFrom::New(new) => new.program.as_ref(),
+                    SpawnFrom::Continued(continued) => continued.program.as_ref(),
+                    SpawnFrom::Fork(_) => None,
+                };
+                if client.origin.from_mcp && program.is_some() {
                     return Err(io::Error::other("--program is not allowed over MCP"));
                 }
                 return spawn(client, *request, background, json).await;
@@ -537,7 +542,6 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
             ));
         }
     }
-    let fork = fork.map(|parent| parent.map_or(ForkOf::Caller, ForkOf::Thread));
     let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
@@ -581,24 +585,36 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
         (None, None) => return Err("--prompt or --prompt-file is required".to_owned()),
     };
     let [] = args.positional("only options")?;
-    if harness.is_none() && agent.is_none() && resume.is_none() && fork.is_none() {
-        return Err("--agent, --harness or --fork is required".to_owned());
-    }
+    let from = match (fork, resume) {
+        (Some(parent), _) => SpawnFrom::Fork(parent.map_or(ForkOf::Caller, ForkOf::Thread)),
+        (None, Some(handle)) => SpawnFrom::Continued(Continued {
+            handle,
+            program,
+            args: passed,
+            model,
+        }),
+        (None, None) if harness.is_none() && agent.is_none() => {
+            return Err("--agent, --harness or --fork is required".to_owned());
+        }
+        (None, None) => SpawnFrom::New(NewSpawn {
+            harness,
+            program,
+            args: passed,
+            model,
+            system_prompt,
+            cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+            agent,
+            cwd_there,
+        }),
+    };
     let request = SpawnRequest {
-        prompt,
-        resume,
-        fork,
-        harness,
-        program,
-        args: passed,
-        model,
-        system_prompt,
-        cwd: absolute(cwd.unwrap_or_else(|| ".".to_owned()))?,
+        task: Task {
+            prompt,
+            work,
+            description,
+        },
+        from,
         env: environment(),
-        agent,
-        work,
-        description,
-        cwd_there,
     };
     Ok(Action::Spawn {
         request: Box::new(request),

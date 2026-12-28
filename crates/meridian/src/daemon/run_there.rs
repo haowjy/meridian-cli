@@ -24,8 +24,8 @@ use crate::limits::{Limits, is_handle, refused};
 use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
-    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, PortableLimits, RemoteStart, RunsOn,
-    SpawnRequest, ThreadState, refusal,
+    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NewSpawn, PortableLimits, RemoteStart,
+    RunsOn, Task, ThreadState, refusal,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -135,7 +135,9 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &Asked,
         machine: &str,
-        mut request: SpawnRequest,
+        mut task: Task,
+        mut new: NewSpawn,
+        env: &[(String, String)],
     ) -> io::Result<Accepted> {
         self.takes_new_work()?;
         if self.trusts(machine).is_none() {
@@ -143,25 +145,25 @@ impl Daemon {
         }
         let caller = &asked.caller;
         let is_owner = caller.is_owner();
-        if !is_owner && (request.program.is_some() || request.cwd_there.is_some()) {
+        if !is_owner && (new.program.is_some() || new.cwd_there.is_some()) {
             return Err(refused(
                 "only a person names a program or a directory on another machine",
             ));
         }
-        if request.agent.is_none() && request.harness.is_none() {
+        if new.agent.is_none() && new.harness.is_none() {
             return Err(invalid("name an --agent or a --harness"));
         }
-        if let Some(text) = &request.description {
+        if let Some(text) = &task.description {
             super::launch::check_description(text)?;
         }
-        request.work = self.work_of(asked, request.work.take())?;
-        let project = self.project_for(asked, &request.cwd)?;
-        let project = project.with_variables(caller, &request.env)?;
+        task.work = self.work_of(asked, task.work.take())?;
+        let project = self.project_for(asked, &new.cwd)?;
+        let project = project.with_variables(caller, env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (cwd, limits) = caller.child_limits(&request.cwd, max_depth)?;
-        let asked_in = request.cwd_there.is_some() && project.shared;
+        let (cwd, limits) = caller.child_limits(&new.cwd, max_depth)?;
+        let asked_in = new.cwd_there.is_some() && project.shared;
         let asked_in = asked_in.then(|| project.id.clone());
-        let (project_id, root) = match (&request.cwd_there, &project.root) {
+        let (project_id, root) = match (&new.cwd_there, &project.root) {
             (Some(_), _) => (None, None),
             (None, Some(root)) if project.shared => (Some(project.id.clone()), Some(root)),
             (None, _) => {
@@ -174,9 +176,8 @@ impl Daemon {
         };
         let thread = self.next_thread(&project.id, 'p')?;
         let handle = thread.handle.clone();
-        let prompt = std::mem::take(&mut request.prompt);
-        request.env.clear();
-        request.cwd = match (request.cwd_there.take(), root) {
+        let prompt = std::mem::take(&mut task.prompt);
+        new.cwd = match (new.cwd_there.take(), root) {
             (Some(directory), _) => directory.into(),
             (None, Some(root)) => place_of(&cwd, root)?.into(),
             (None, None) => unreachable!("one of the two says where"),
@@ -187,7 +188,8 @@ impl Daemon {
             .transpose()?;
         let start = RemoteStart {
             handle: handle.clone(),
-            spawn: request,
+            task,
+            spawn: new,
             project: project_id,
             limits: portable,
             asked_in,
@@ -200,8 +202,8 @@ impl Daemon {
         let created = Created {
             parent: caller.parent_name(),
             agent: start.spawn.agent.clone(),
-            work: start.spawn.work.clone(),
-            description: start.spawn.description.clone().filter(|it| !it.is_empty()),
+            work: start.task.work.clone(),
+            description: start.task.description.clone().filter(|it| !it.is_empty()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), limits.clone())
         };
@@ -415,7 +417,7 @@ impl Daemon {
                 Due::Start => {
                     let mut asked = there.start.clone();
                     let first = state.assignments.last().and_then(|it| it.messages.first());
-                    asked.spawn.prompt = first.map_or(String::new(), |it| it.text.clone());
+                    asked.task.prompt = first.map_or(String::new(), |it| it.text.clone());
                     (Some(start), ClientRequest::RemoteStart(Box::new(asked)))
                 }
             };
