@@ -47,7 +47,10 @@ impl User {
 
 /// A path that was missing when the first of these CLIs was started. What is there is Meridian's stand-in, or the empty
 /// one that a CLI makes itself, or somebody's.
+///
+/// A field that a later build adds needs no value in an older one's ledger: one that can't be read stops every launch.
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Entry {
     /// What a file was laid with.
     text: String,

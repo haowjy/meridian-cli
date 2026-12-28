@@ -191,8 +191,9 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
     args
 }
 
-/// Codex takes the entry with the longer path too. One that denies reading is always there, the ledger's: without any, a
-/// command that an allow rule in the user's `rules/` names would run outside of the sandbox.
+/// Of two entries, Codex takes the one with the longer path, but for one that reads inside of one that denies reading: that
+/// stays closed. One that denies reading is always there, the ledger's: without any, a command that an allow rule in the
+/// user's `rules/` names would run outside of the sandbox.
 fn settings(policy: &SandboxPolicy) -> Value {
     let mut files = Map::new();
     let mut set =
@@ -249,6 +250,13 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
         );
         report.limit(Axis::ExtraRoots, Enforcement::Partial, &why);
         report.limit(Axis::DenyWrite, Enforcement::Partial, &why);
+    }
+    for root in policy.roots(RootMode::Ro) {
+        if let Some(around) = policy.deny_read.iter().find(|it| root.starts_with(it)) {
+            let (root, around) = (root.display(), around.display());
+            let why = format!("Codex can't read {root} while {around} around it is closed");
+            report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+        }
     }
     match &request.user {
         Some(user) => report.limit_by(user, policy),

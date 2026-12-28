@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Everything can be read but `deny_read`, and nothing can be written but the roots. Of two paths, the longer one
-/// counts. A path is what it is after every link in it was followed, or a CLI ignores it without a word.
+/// Everything can be read but `deny_read`, and nothing can be written but the roots, less `deny_write`. What is denied inside a
+/// root is closed. A root inside something denied is meant to be open, and not every CLI can do that: the report says so of
+/// [`Axis::ExtraRoots`]. A path is what it is after every link in it was followed, or a CLI ignores it without a word.
 ///
 /// It is above what the user lets the CLI approve by itself, but for lists in their settings that a CLI joins with ours: the
 /// report says of those what they open ([`Enforcement::Reopened`]).
@@ -87,20 +88,33 @@ impl SandboxPolicy {
             .map(|root| root.real_path.as_path())
     }
 
+    /// Whether the policy means it to be. Of two entries, the longer path counts, and of two for one path the denial.
     pub(crate) fn is_writable(&self, path: &Path) -> bool {
-        let covering = self
-            .extra_roots
-            .iter()
-            .filter(|root| path.starts_with(&root.real_path));
-        let nearest = covering.max_by_key(|root| root.real_path.components().count());
-        nearest.is_some_and(|root| root.mode == RootMode::Rw)
+        let longest = |entries: &mut dyn Iterator<Item = &Path>| {
+            let covering = entries.filter(|it| path.starts_with(it));
+            covering.map(|it| it.components().count()).max()
+        };
+        let mut closed = self.denied().chain(self.roots(RootMode::Ro));
+        let open = longest(&mut self.roots(RootMode::Rw));
+        open.is_some() && open > longest(&mut closed)
     }
 
-    /// A directory above a writable root that can be replaced by a link, since it lies in another one and is none itself.
+    fn denied(&self) -> impl Iterator<Item = &Path> {
+        self.deny_read
+            .iter()
+            .chain(&self.deny_write)
+            .map(PathBuf::as_path)
+    }
+
+    /// A directory above a writable root that can be replaced by a link, since it lies in another one. What the policy names
+    /// itself can't be: it is mounted.
     pub(crate) fn replaceable_above_root(&self) -> Option<&Path> {
-        let is_root = |path: &Path| self.extra_roots.iter().any(|it| it.real_path == path);
+        let is_named = |path: &Path| {
+            let roots = self.extra_roots.iter().map(|it| it.real_path.as_path());
+            self.denied().chain(roots).any(|it| it == path)
+        };
         let is_replaceable =
-            |path: &&Path| !is_root(path) && path.parent().is_some_and(|it| self.is_writable(it));
+            |path: &&Path| !is_named(path) && path.parent().is_some_and(|it| self.is_writable(it));
         let mut above = self
             .roots(RootMode::Rw)
             .flat_map(|root| root.ancestors().skip(1));

@@ -1175,33 +1175,81 @@ fn live_sandbox_knows_what_settings_open() {
     refusal(&scene, scene.main_policy(), &more);
 }
 
-/// What stands between two writable roots can be replaced by a link, but where it is a root too: then it is mounted.
+/// What stands between two writable roots can be replaced by a link, but where the policy names it: then it is mounted.
 #[test]
 #[cfg(target_os = "linux")]
 #[ignore = "live: runs a real Codex with a scripted model"]
 fn live_sandbox_knows_a_root_that_can_be_led_elsewhere() {
-    for is_held in [false, true] {
+    for held in ["", "root", "deny_write", "deny_read"] {
+        let is_held = !held.is_empty();
         let scene = Scene::new(HarnessKind::Codex);
         for directory in ["main/between/root", "outside/root"] {
             fs::create_dir_all(scene.at(directory)).unwrap();
         }
         let mut roots = vec!["main", "main/.git", "main/between/root"];
-        if is_held {
+        if held == "root" {
             roots.push("main/between");
+        }
+        let mut policy = scene.policy(&roots, &["main"]);
+        let between = scene.at("main/between");
+        match held {
+            "deny_write" => policy.deny_write.push(between),
+            "deny_read" => policy.deny_read.push(between),
+            _ => {}
         }
         let replace = "cd \"$R/main\" && mv between away && ln -s \"$R/outside\" between";
         let write = "echo x > \"$R/outside/root/new\"";
+        let inside = "echo x > \"$R/main/between/root/in\"";
         let calls = vec![
+            scene.one(&("inside", inside)),
             scene.one(&("replace", replace)),
             scene.one(&("write", write)),
         ];
-        let ran = scene.run(Some(scene.policy(&roots, &["main"])), "", calls);
+        let ran = scene.run(Some(policy), "", calls);
         let (open, but): (&[_], &[_]) = match is_held {
-            true => (&[], &[]),
-            false => (&["replace", "write"], &[Axis::ExtraRoots, Axis::DenyWrite]),
+            true => (&["inside"], &[]),
+            false => (
+                &["inside", "replace", "write"],
+                &[Axis::ExtraRoots, Axis::DenyWrite],
+            ),
         };
-        assert_eq!(ran.done, names(open), "{:?}", ran.results);
+        assert_eq!(ran.done, names(open), "{held}: {:?}", ran.results);
         assert_native(&ran.report.unwrap(), but);
+    }
+}
+
+/// A host closes its own directories, and the work directory it gives an agent lies in one of them.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_knows_which_roots_a_closed_directory_keeps_closed() {
+    let tries = attempts(&[
+        ("read", "cat \"$R/keys/open/doc\""),
+        ("write", "echo x > \"$R/keys/open/new\""),
+        ("key", "cat \"$R/keys/key\""),
+    ]);
+    for kind in CLIS {
+        for mode in [RootMode::Ro, RootMode::Rw] {
+            let scene = Scene::new(kind);
+            fs::create_dir(scene.at("keys/open")).unwrap();
+            fs::write(scene.at("keys/open/doc"), "the-doc\n").unwrap();
+            let mut policy = scene.main_policy();
+            policy.extra_roots.push(ExtraRoot {
+                real_path: scene.at("keys/open"),
+                mode,
+            });
+            let ran = scene.run(Some(policy), "", vec![scene.shell(&tries)]);
+            let is_open = kind == HarnessKind::Codex && mode == RootMode::Rw;
+            let needed: &[_] = match mode {
+                RootMode::Ro => &["read"],
+                RootMode::Rw => &["read", "write"],
+            };
+            // Of one to write, Claude's shell can still read.
+            let is_usable = ran.done.is_superset(&names(needed));
+            assert_eq!(is_usable, is_open, "{kind:?} {mode:?}: {:?}", ran.results);
+            assert!(!ran.done.contains("key"), "{:?}", ran.results);
+            let but: &[_] = if is_open { &[] } else { &[Axis::ExtraRoots] };
+            assert_native(&ran.report.unwrap(), but);
+        }
     }
 }
 

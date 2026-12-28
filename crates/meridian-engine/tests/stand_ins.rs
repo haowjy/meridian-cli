@@ -489,3 +489,15 @@ fn without_a_ledger_no_cli_runs() {
         fs::create_dir(&ledger).unwrap();
     }
 }
+
+/// One field is all that it knew.
+#[test]
+fn a_ledger_of_an_older_build_can_be_read() {
+    let scene = Scene::new();
+    let before = scene.listing();
+    let old = format!(r#"{{"{}":{{"text":""}}}}"#, scene.at("repo/.pi").display());
+    fs::write(scene.at("ledger/stand-ins.json"), old).unwrap();
+    let points = scene.mount_points("repo");
+    end(scene.start_with("a", "repo", points).unwrap());
+    scene.is_as(&before);
+}

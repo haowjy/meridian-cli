@@ -2,8 +2,8 @@
 
 use crate::contract::{LaunchRequest, SHELL_FILES, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, Opening, RootMode,
-    SandboxPolicy, System, UserSetup,
+    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, MountPoints, NetworkPolicy,
+    Opening, RootMode, SandboxPolicy, System, UserSetup,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -144,23 +144,28 @@ impl Denied {
         rules
     }
 
-    /// A directory that can't be written though the policy says so, and why.
-    fn conflict(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Option<String> {
+    /// The roots that can't be used as the policy says, and why.
+    fn conflicts(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
         let worktrees = request.cwd.join(".git").join("worktrees");
-        policy.roots(RootMode::Rw).find_map(|root| {
-            if root.starts_with(&worktrees) {
+        let conflict = |root: &ExtraRoot| {
+            let path = &root.real_path;
+            let shown = path.display();
+            if root.mode == RootMode::Rw && path.starts_with(&worktrees) {
                 return Some(format!(
-                    "Claude's sandbox keeps {} read-only, so nothing can be committed in that worktree",
-                    root.display()
+                    "Claude's sandbox keeps {shown} read-only, so nothing can be committed in that worktree"
                 ));
             }
-            let mut all = self.read.iter().chain(&self.write);
-            let around = all.find(|path| root.starts_with(path))?;
-            let (root, around) = (root.display(), around.display());
+            let (action, closed) = match root.mode {
+                RootMode::Ro => ("read", &[][..]),
+                RootMode::Rw => ("write in", self.write.as_slice()),
+            };
+            let mut closed = self.read.iter().chain(closed);
+            let around = closed.find(|it| path.starts_with(it))?.display();
             Some(format!(
-                "Claude can't write in {root} while {around} around it is closed"
+                "Claude can't {action} {shown} while {around} around it is closed"
             ))
-        })
+        };
+        policy.extra_roots.iter().filter_map(conflict).collect()
     }
 }
 
@@ -247,8 +252,10 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
         for axis in Axis::ALL.into_iter().filter(|it| *it != Axis::Approvals) {
             report.limit(axis, Enforcement::Partial, why);
         }
-    } else if let Some(why) = denied.conflict(request, policy) {
-        report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+    } else {
+        for why in denied.conflicts(request, policy) {
+            report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+        }
     }
     match &request.user {
         Some(user) => report.limit_by(user, policy),
