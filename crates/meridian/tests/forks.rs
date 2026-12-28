@@ -5,7 +5,7 @@
 mod home;
 
 use home::{Home, kill, text};
-use meridian::wire::{Accepted, LogEvent, LogLine, Status, ThreadState};
+use meridian::wire::{Accepted, Status, ThreadState};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -34,15 +34,6 @@ impl Home {
 
     fn process_file(&self, handle: &str, name: &str) -> PathBuf {
         self.threads().join(handle).join("procs").join(name)
-    }
-
-    fn shim(&self, handle: &str) -> u32 {
-        let log = std::fs::read_to_string(self.process_file(handle, "1.log")).unwrap();
-        let first: LogLine = serde_json::from_str(log.lines().next().unwrap()).unwrap();
-        match first.event {
-            LogEvent::ShimStarted { pid, .. } => pid,
-            event => panic!("the log begins with {event:?}"),
-        }
     }
 }
 

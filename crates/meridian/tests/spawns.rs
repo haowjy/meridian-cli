@@ -39,19 +39,6 @@ impl Home {
         serde_json::from_str(&self.run(&["message", handle, words, "--json"])).unwrap()
     }
 
-    fn log(&self, handle: &str) -> PathBuf {
-        self.threads().join(handle).join("procs").join("1.log")
-    }
-
-    fn shim(&self, handle: &str) -> u32 {
-        let log = std::fs::read_to_string(self.log(handle)).unwrap();
-        let first: LogLine = serde_json::from_str(log.lines().next().unwrap()).unwrap();
-        match first.event {
-            LogEvent::ShimStarted { pid, .. } => pid,
-            event => panic!("the log begins with {event:?}"),
-        }
-    }
-
     /// Once it has begun to work.
     fn begun(&self, handle: &str) -> ThreadState {
         wait_for(|| self.log(handle).exists());

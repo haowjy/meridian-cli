@@ -6,7 +6,9 @@ mod process;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
-use meridian::wire::{ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use meridian::wire::{
+    ClientHello, ClientRequest, ClientResponse, LogEvent, LogLine, Opening, ThreadState,
+};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -121,6 +123,24 @@ impl Home {
         self.threads().join(handle).join("journal.jsonl")
     }
 
+    #[allow(dead_code, reason = "not every test reads one")]
+    pub fn log(&self, handle: &str) -> PathBuf {
+        first_log(&self.threads().join(handle))
+    }
+
+    /// The directory of each, whichever project it is in.
+    pub fn every_thread(&self) -> Vec<PathBuf> {
+        let entries = |of: PathBuf| std::fs::read_dir(of).into_iter().flatten();
+        let projects = entries(self.state().join("projects"));
+        let threads = projects.flat_map(|it| entries(it.unwrap().path().join("threads")));
+        threads.map(|it| it.unwrap().path()).collect()
+    }
+
+    #[allow(dead_code, reason = "not every test needs one")]
+    pub fn shim(&self, handle: &str) -> u32 {
+        shim_of(&self.log(handle))
+    }
+
     pub fn ask(&self, claim: Claim, key: Option<&str>, request: ClientRequest) -> ClientResponse {
         let origin = Origin {
             claim,
@@ -172,8 +192,13 @@ impl Home {
 
     /// Returns once it has closed its files, which Windows' `taskkill` doesn't wait for.
     pub fn kill_daemon(&self) {
+        self.kill_daemon_with(&[]);
+    }
+
+    /// These shims go with it, before one can start another daemon.
+    pub fn kill_daemon_with(&self, shims: &[u32]) {
         let daemon = self.daemon();
-        kill(daemon);
+        kill_all(&[&[daemon], shims].concat());
         let start = Instant::now();
         while process::alive(daemon) {
             assert!(start.elapsed() < LIMIT, "the daemon {daemon} won't end");
@@ -185,11 +210,8 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         // A living shim, even one only just starting, would start the daemon again.
-        let entries = |of: PathBuf| std::fs::read_dir(of).into_iter().flatten();
-        let projects = entries(self.state().join("projects"));
-        let threads = projects.flat_map(|it| entries(it.unwrap().path().join("threads")));
-        for thread in threads {
-            let handle = thread.unwrap().file_name().into_string().unwrap();
+        for thread in self.every_thread() {
+            let handle = handle_in(&thread);
             // One that another machine runs isn't waited for.
             let gave_up = self.output(&["spawn", "cancel", &handle, "--give-up"]);
             if !gave_up.status.success() {
@@ -205,6 +227,27 @@ impl Drop for Home {
             }
         }
         let _ = self.output(&["daemon", "stop"]);
+    }
+}
+
+/// Of a thread's directory.
+pub fn handle_in(thread: &Path) -> String {
+    thread.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+/// The log of a thread's first process.
+pub fn first_log(thread: &Path) -> PathBuf {
+    thread.join("procs").join("1.log")
+}
+
+/// Whose log this is.
+#[allow(dead_code, reason = "not every test needs one")]
+pub fn shim_of(log: &Path) -> u32 {
+    let log = std::fs::read_to_string(log).unwrap();
+    let first: LogLine = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    match first.event {
+        LogEvent::ShimStarted { pid, .. } => pid,
+        event => panic!("the log begins with {event:?}"),
     }
 }
 

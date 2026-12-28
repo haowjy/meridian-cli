@@ -16,7 +16,7 @@ mod serving;
 #[path = "remote_spawn/what_is_known.rs"]
 mod what_is_known;
 
-use home::{Home, LIMIT, kill, text};
+use home::{Home, LIMIT, first_log, handle_in, kill, shim_of, text};
 use machines::{Relay, machine, trusting, until};
 use meridian::wire::Status;
 use serde_json::{Value, json};
@@ -700,9 +700,17 @@ impl Home {
         copy
     }
 
-    /// The daemon is killed, and the next one finds that instead.
+    /// All that runs is killed, as a machine that is set back starts anew, and the next daemon finds that instead.
     fn set_back(&self, copy: &tempfile::TempDir) {
-        self.kill_daemon();
+        let threads = self.every_thread().into_iter();
+        let running = threads.filter(|it| !self.show(&handle_in(it)).ended);
+        let logs = running.map(|it| first_log(&it));
+        // One that runs on the other machine has no shim here.
+        let shims: Vec<_> = logs
+            .filter(|it| it.exists())
+            .map(|it| shim_of(&it))
+            .collect();
+        self.kill_daemon_with(&shims);
         // Not the directory itself: Windows gives one that an administrator makes to all administrators.
         for entry in std::fs::read_dir(self.state()).unwrap() {
             let path = entry.unwrap().path();
