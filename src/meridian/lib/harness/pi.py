@@ -397,12 +397,15 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             pi_profile = run.pi_harness_profile
         else:
             pi_profile = resolve_pi_harness_profile(project_root=run.control_root)
+        prompt_mode = (
+            ("replace" if agent_name else "append") if run.appended_system_prompt else "none"
+        )
         meridian_entrypoints = resolve_pi_extension_entrypoints(
             PiExtensionLaunchProfile(
                 background_tasks_enabled=pi_profile.background_tasks_enabled(),
                 spawn_watch_enabled=pi_profile.spawn_watch.enabled,
                 interactive=run.interactive,
-                replaces_system_prompt=bool(agent_name and run.appended_system_prompt),
+                prompt_mode=prompt_mode,
             ),
         )
         extra_entrypoints: tuple[str, ...] = ()

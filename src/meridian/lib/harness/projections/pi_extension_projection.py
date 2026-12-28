@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from meridian.lib.harness.pi_paths import (
     resolve_meridian_pi_extension_root,
@@ -34,6 +34,9 @@ class PiExtensionProjectionError(RuntimeError):
     """Raised when required Pi extension artifacts cannot be projected."""
 
 
+PiPromptMode = Literal["replace", "append", "none"]
+
+
 @dataclass(frozen=True)
 class PiExtensionLaunchProfile:
     """Resolved extension toggles for one Pi launch."""
@@ -41,7 +44,7 @@ class PiExtensionLaunchProfile:
     background_tasks_enabled: bool
     spawn_watch_enabled: bool
     interactive: bool
-    replaces_system_prompt: bool
+    prompt_mode: PiPromptMode
     session_boundary_enabled: bool = True
 
 
@@ -85,9 +88,14 @@ def resolve_pi_extension_entrypoints(
         entrypoints.append(
             _resolve_bundle_entrypoint("session-boundary", "session-boundary/index.js")
         )
-    # Each one restores what Pi leaves out under the prompt flag this launch passes.
-    prompt_extension = "tool-rules" if profile.replaces_system_prompt else "user-append-prompt"
-    entrypoints.append(_resolve_bundle_entrypoint(prompt_extension, f"{prompt_extension}/index.js"))
+    # Each one restores what Pi leaves out under the prompt flag this launch passes;
+    # with no prompt flag Pi already discovers APPEND_SYSTEM.md and keeps its own rules.
+    if profile.prompt_mode == "replace":
+        entrypoints.append(_resolve_bundle_entrypoint("tool-rules", "tool-rules/index.js"))
+    elif profile.prompt_mode == "append":
+        entrypoints.append(
+            _resolve_bundle_entrypoint("user-append-prompt", "user-append-prompt/index.js")
+        )
     if profile.interactive:
         entrypoints.extend(resolve_pi_idle_entrypoint())
     return tuple(entrypoints)
@@ -153,6 +161,7 @@ def default_extra_extension_path() -> Path:
 __all__ = [
     "PiExtensionLaunchProfile",
     "PiExtensionProjectionError",
+    "PiPromptMode",
     "default_extra_extension_path",
     "discover_pi_extension_entrypoints_under",
     "resolve_extra_pi_extension_entrypoints",
