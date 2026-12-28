@@ -1,0 +1,314 @@
+//! What a process is started with beyond what its caller says: an agent's profile, which Mars works out, and
+//! the settings that say what may be started at all.
+
+use super::requests::{Asked, invalid};
+use super::settings::Project;
+use super::state::{CallerRecord, Recipe};
+use super::thread::Thread;
+use super::{Daemon, Shared};
+use crate::config::schema::{MeridianConfig, SkillDelivery};
+use crate::limits::{Claim, Limits, Sandbox, is_meridians, refused};
+use crate::mars::{
+    LaunchBundle, LaunchBundleArgs, MarsError, compose_system_prompt, harnesses_that,
+    models_equivalent, run_launch_bundle,
+};
+use crate::transport::error;
+use meridian_engine::LaunchMode;
+use meridian_engine::adapter::HarnessKind;
+use serde_json::json;
+use std::io;
+use std::path::Path;
+use tokio::task::spawn_blocking;
+
+const LONGEST_NAME: usize = 200;
+
+/// An agent by its profile, as Mars resolved it for one launch.
+pub struct Profile {
+    agent: String,
+    pub harness: HarnessKind,
+    model_override: Option<String>,
+    sandbox: Sandbox,
+    bundle: LaunchBundle,
+    system_prompt: String,
+}
+
+/// What to ask Mars for.
+pub struct Wanted {
+    pub agent: String,
+    pub harness: Option<HarnessKind>,
+    pub model: Option<String>,
+    pub mode: LaunchMode,
+}
+
+impl Profile {
+    /// The limits it is to have, also of what is continued later.
+    pub fn narrow(&self, limits: Limits) -> io::Result<Limits> {
+        limits.in_sandbox(self.sandbox)
+    }
+
+    /// Into the recipe, with its texts kept for as long as recipes name them.
+    pub fn apply(self, recipe: &mut Recipe, thread: &Thread) -> io::Result<()> {
+        let bundle = self.bundle;
+        let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
+        let name = |text: String| (!text.is_empty()).then_some(text);
+        recipe.policy_hash = Some(thread.keep_input(&policy.to_string())?);
+        let prompt = name(self.system_prompt);
+        recipe.system_prompt_hash = prompt.map(|it| thread.keep_input(&it)).transpose()?;
+        recipe.agent = Some(self.agent);
+        recipe.model = name(bundle.routing.model);
+        recipe.harness_model = name(bundle.routing.harness_model);
+        recipe.model_override = self.model_override;
+        recipe.effort = bundle.execution_policy.effort;
+        Ok(())
+    }
+
+    /// What Mars had to say, and what of the profile the agent isn't held to.
+    pub fn warnings(&self) -> Vec<String> {
+        let policy = &self.bundle.execution_policy;
+        let is_set = |it: &Option<String>| it.as_ref().is_some_and(|it| it != "default");
+        let tools = &self.bundle.tools;
+        let has_tool_rules = !tools.rules.is_empty()
+            || !tools.allowed.is_empty()
+            || !tools.disallowed.is_empty()
+            || !tools.mcp.is_empty();
+        let ignored = [
+            ("effort", is_set(&policy.effort)),
+            ("approval mode", is_set(&policy.approval)),
+            ("tool rules", has_tool_rules),
+            ("network rules", policy.network.mode.is_some()),
+            (
+                "compaction limit",
+                policy.autocompact.is_some() || policy.autocompact_pct.is_some(),
+            ),
+        ];
+        let ignored = ignored.into_iter().filter(|(_, is_ignored)| *is_ignored);
+        let ignored: Vec<_> = ignored.map(|(what, _)| what).collect();
+        let mut warnings = self.bundle.warnings.clone();
+        let notices = self.bundle.diagnostics.iter();
+        warnings.extend(notices.map(|it| it.message.clone()));
+        if !ignored.is_empty() {
+            warnings.push(format!(
+                "this build doesn't apply {}'s {} yet",
+                self.agent,
+                ignored.join(", ")
+            ));
+        }
+        warnings
+    }
+}
+
+/// Also a directory's name, or an argument to another program.
+fn check_name(what: &str, name: &str) -> io::Result<()> {
+    let is_plain = |it: char| !it.is_control() && !matches!(it, '/' | '\\');
+    if name.is_empty()
+        || name.len() > LONGEST_NAME
+        || name.starts_with(['-', '.'])
+        || !name.chars().all(is_plain)
+    {
+        return Err(invalid(format!("{name:?} can't be the name of {what}")));
+    }
+    Ok(())
+}
+
+pub fn check_work(name: &str) -> io::Result<()> {
+    check_name("a work item", name)
+}
+
+pub fn check_description(text: &str) -> io::Result<()> {
+    if text.chars().count() > LONGEST_NAME || text.chars().any(char::is_control) {
+        let problem = format!("a description is one line of {LONGEST_NAME} characters at most");
+        return Err(invalid(problem));
+    }
+    Ok(())
+}
+
+/// `spawn.deny_headless`: a harness that a person wants to be used in a terminal only.
+pub fn check_headless(config: &MeridianConfig, harness: HarnessKind) -> io::Result<()> {
+    match denies_headless(config, harness.name()) {
+        false => Ok(()),
+        true => Err(refused(format!(
+            "`spawn.deny_headless` rules out spawns with {}",
+            harness.name()
+        ))),
+    }
+}
+
+fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
+    let mut denied = config.spawn.deny_headless.iter();
+    denied.any(|it| it.eq_ignore_ascii_case(harness))
+}
+
+/// How an agent's instructions reach a TUI, which has no other way in: as arguments.
+pub fn tui_instructions(harness: HarnessKind, file: &Path) -> io::Result<Vec<String>> {
+    let file = file.to_str();
+    let file = file
+        .ok_or_else(|| invalid("a path isn't UTF-8"))?
+        .to_owned();
+    match harness {
+        HarnessKind::Claude => Ok(vec!["--append-system-prompt-file".to_owned(), file]),
+        other => Err(invalid(format!(
+            "this build can't give {}'s own screen an agent's instructions; start it as a spawn, or \
+             without --agent",
+            other.name()
+        ))),
+    }
+}
+
+fn mars_failed(problem: MarsError) -> io::Error {
+    let kind = match &problem {
+        MarsError::NotInstalled => io::ErrorKind::NotFound,
+        MarsError::Bundle(_) => io::ErrorKind::InvalidData,
+        MarsError::CommandFailed { .. } => io::ErrorKind::InvalidInput,
+        MarsError::Refused(_) | MarsError::Io(_) => io::ErrorKind::Other,
+    };
+    let hint = match &problem {
+        MarsError::NotInstalled => {
+            ". It works out what --agent means; without that, name a --harness"
+        }
+        _ => "",
+    };
+    error(kind, format!("{problem}{hint}"))
+}
+
+impl Daemon {
+    /// Ask Mars, in the caller's environment, for an agent of this project's. Its answer may take seconds, so
+    /// whoever calls this has to look again at who asks and at what it acts on.
+    pub async fn profile(
+        &self,
+        project: &Project,
+        directory: &Path,
+        wanted: Wanted,
+        env: &[(String, String)],
+    ) -> io::Result<Profile> {
+        // For nothing else is Mars asked, and it takes too long for an answer that is known already.
+        self.takes_new_work()?;
+        let config = &project.config.effective_config;
+        let Wanted {
+            agent,
+            harness,
+            model,
+            mode,
+        } = wanted;
+        check_name("an agent", &agent)?;
+        let is_here = |name: &str| HarnessKind::ALL.iter().any(|it| it.name() == name);
+        let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
+        let args = LaunchBundleArgs {
+            agent: agent.clone(),
+            model: model.clone(),
+            harness: harness.map(|it| it.name().to_owned()),
+            excluded_harnesses: harnesses_that(|name| !is_here(name) || is_denied(name)),
+        };
+        // Mars too belongs to the caller, and must not take this for a session of Python Meridian's.
+        let env = env.iter().filter(|(name, _)| !is_meridians(name)).cloned();
+        let mut env: Vec<_> = env.collect();
+        env.push(("MERIDIAN_MANAGED".to_owned(), "1".to_owned()));
+        let root = project.root.clone();
+        let root = root.unwrap_or_else(|| directory.to_owned());
+        let ask = move || run_launch_bundle(Path::new("mars"), &root, &args, &env);
+        let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
+        let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
+        let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
+        let mut known = HarnessKind::ALL.into_iter();
+        let routed = known.find(|it| it.name() == bundle.routing.harness);
+        let routed = routed.ok_or_else(|| {
+            invalid(format!(
+                "{agent} runs in {}, which this build can't start",
+                bundle.routing.harness
+            ))
+        })?;
+        if let Some(wanted) = harness.filter(|it| *it != routed) {
+            return Err(invalid(format!(
+                "Mars picked {} for {agent}, not {}",
+                routed.name(),
+                wanted.name()
+            )));
+        }
+        let sandbox = bundle
+            .execution_policy
+            .sandbox
+            .as_deref()
+            .unwrap_or("default");
+        let sandbox = serde_json::from_value(json!(sandbox)).map_err(|_| {
+            // Whatever it means, the agent couldn't be held to it.
+            refused(format!("{agent}'s sandbox is {sandbox}, which is unknown"))
+        })?;
+        Ok(Profile {
+            agent,
+            harness: routed,
+            model_override: model,
+            sandbox,
+            bundle,
+            system_prompt,
+        })
+    }
+
+    /// The profile that an ended thread's next process needs anew: after `config reload --force`, or for
+    /// another model. Everything else about it stays, above all its harness and conversation.
+    pub async fn profile_again(
+        &self,
+        thread: &Shared,
+        project: &Project,
+        model: Option<&str>,
+        env: &[(String, String)],
+    ) -> io::Result<Option<Profile>> {
+        let (recipe, is_due) = {
+            let thread = thread.borrow();
+            let state = &thread.state;
+            let Some(recipe) = state.process.recipe.clone() else {
+                return Ok(None);
+            };
+            let is_due = state.rebuild_recipe_on_next_start;
+            (recipe, is_due)
+        };
+        let recorded = recipe.clone();
+        let model = model.filter(|it| !is_model_of(&recipe, it));
+        let Some(agent) = recipe.agent.clone().filter(|_| is_due || model.is_some()) else {
+            return Ok(None);
+        };
+        let wanted = Wanted {
+            agent,
+            harness: Some(recipe.harness),
+            model: model.map(str::to_owned).or(recipe.model_override),
+            mode: recipe.mode,
+        };
+        let profile = self.profile(project, &recipe.cwd, wanted, env).await?;
+        // Another name for the model it has is no reason to give up its cache.
+        let is_same = !is_due && is_model_of(&recorded, &profile.bundle.routing.model);
+        Ok((!is_same).then_some(profile))
+    }
+
+    /// For a thread's journal. Only a token proves which one asks.
+    pub fn caller_record(&self, asked: &Asked) -> CallerRecord {
+        let token = match &asked.origin.claim {
+            Claim::Token(token) | Claim::PythonWithin { token, .. } => Some(token),
+            Claim::Owner | Claim::Python(_) => None,
+        };
+        match token.and_then(|it| self.token_process(it).ok()) {
+            Some((_, proc_num)) => CallerRecord::Thread {
+                handle: asked.caller.name.clone(),
+                proc_num,
+            },
+            None => CallerRecord::Local {
+                program: asked.caller.parent_name(),
+            },
+        }
+    }
+
+    /// The work item of a new thread: what is asked for, else its caller's.
+    pub fn work_of(&self, asked: &Asked, wanted: Option<String>) -> io::Result<Option<String>> {
+        if let Some(work) = &wanted {
+            check_work(work)?;
+            return Ok(wanted);
+        }
+        let threads = self.threads.borrow();
+        let caller = threads.get(&asked.caller.name);
+        Ok(caller.and_then(|it| it.borrow().state.work.clone()))
+    }
+}
+
+/// Whether going on with this model changes nothing, by any of the names that the thread's own has.
+pub fn is_model_of(recipe: &Recipe, model: &str) -> bool {
+    let own = [&recipe.model, &recipe.harness_model, &recipe.model_override];
+    let mut own = own.into_iter().flatten();
+    own.any(|it| models_equivalent(it, model))
+}

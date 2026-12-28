@@ -153,6 +153,7 @@ pub fn login_name() -> String {
     name.to_string_lossy().into_owned()
 }
 
+/// What the machine calls itself. Empty when it can't say.
 pub fn host_name() -> String {
     let mut name = [0_u8; 256];
     // SAFETY: it writes at most as many bytes as is said.

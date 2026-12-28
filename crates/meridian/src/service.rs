@@ -7,7 +7,7 @@
 use crate::limits::{Claim, Origin};
 use crate::platform;
 use crate::transport::{Home, error, replace_private};
-use crate::wire::{ClientRequest, ClientResponse, Opening};
+use crate::wire::{ClientRequest, ClientResponse, Opening, refusal};
 use serde::Serialize;
 use std::fs;
 use std::io;
@@ -102,7 +102,7 @@ pub async fn stop(home: &Home, origin: Origin) -> io::Result<bool> {
         // The daemon has judged whoever asked. Without one nobody has.
         if !was_running && !is_owner {
             let problem = "only a person may stop the daemon";
-            return Err(error(io::ErrorKind::PermissionDenied, problem));
+            return Err(refusal(problem.to_owned(), Some("refused".to_owned())));
         }
         // One that keeps failing answers nobody, and would be started again.
         let home = home.clone();
@@ -143,7 +143,7 @@ pub fn run(root: &Path) -> io::Result<()> {
         Path::new(&program),
         &["daemon".into(), "--service".into()],
         &home.environment(),
-        &home.run("daemon.log"),
+        &home.log_for_daemon(),
     )
 }
 
@@ -161,7 +161,9 @@ pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
         .send(&Opening::client(origin, None, ClientRequest::DaemonStop))
         .await?;
     match daemon.receive().await {
-        Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
+        Ok(Some(ClientResponse::Error { message, code })) => {
+            return Err(refusal(message, code));
+        }
         Ok(Some(ClientResponse::Stopping)) => {}
         Ok(Some(other)) => return Err(io::Error::other(format!("unexpected answer {other:?}"))),
         // It was just leaving by itself, its program having been replaced.

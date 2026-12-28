@@ -354,6 +354,7 @@ pub fn login_name() -> String {
     }
 }
 
+/// What the machine calls itself. Empty when it can't say.
 pub fn host_name() -> String {
     let mut name = [0_u16; 256];
     let mut length = name.len() as u32;
@@ -426,8 +427,17 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
 }
 
-/// Make `name` in the directory mean this program. One that runs can't be replaced: it stays.
+/// Make `name` in the directory mean this program. One that runs can't be replaced: it stays, and finds in
+/// `<name>.target` what it should be by now.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
+    // As it is named, since an install may change where a link in it leads.
+    let image_name = image.to_str().ok_or_else(|| {
+        let problem = format!("{} isn't Unicode", image.display());
+        io::Error::new(io::ErrorKind::InvalidInput, problem)
+    })?;
+    let written = directory.join(format!("{name}.target.tmp"));
+    std::fs::write(&written, image_name)?;
+    rename(&written, &directory.join(format!("{name}.target")))?;
     let link = directory.join(format!("{name}.exe"));
     let temporary = directory.join(format!("{name}.tmp"));
     let _ = std::fs::remove_file(&temporary);
@@ -435,8 +445,11 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
         std::fs::copy(image, &temporary)?;
     }
     match std::fs::rename(&temporary, &link) {
-        Err(_) if link.exists() => Ok(()),
-        renamed => renamed,
+        Err(problem) => {
+            let _ = std::fs::remove_file(&temporary);
+            if link.exists() { Ok(()) } else { Err(problem) }
+        }
+        Ok(()) => Ok(()),
     }
 }
 

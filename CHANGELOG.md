@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.6] - 2026-12-27
+
+### Added
+- `[idle] min_warm_tokens` (default 100,000; also per harness and by environment variable): Meridian no longer keeps the cache warm for a session with a smaller context. `meridian message` reaches it without `--wake` after its cache expires, whether it is idle or a finished spawn, and it gets no keepwarm pings or state reminder. Cancelled spawns and `wake = "never"` still hold. `0` restores the old behavior. If you set `compact_min_tokens` below 100,000, set `min_warm_tokens` as low, or sessions between the two get no reminder and so no offer to compact. See [Small sessions may go cold](https://github.com/haowjy/meridian-cli/blob/main/docs/notifications.md#small-sessions-may-go-cold).
+
+### Changed
+- When `meridian message` holds a message because the session's prompt cache has expired, the error gives the session's context size and the `min_warm_tokens` setting, or says the size is unknown.
+
+## [0.44.5] - 2026-12-27
+
+### Fixed
+- `agy` primary sessions no longer lose the tail of child-result deliveries or peer messages larger than 48 KiB: `PreInvocation` hook injections split into UTF-8-safe steps of at most 40 KiB, the `spawn ack` instruction (telling the model to acknowledge delivered child results via `mcp_meridian_meridian`) rides in its own step, and queued messages are confirmed by tail markers so a truncated step is never marked delivered.
+
 ## [0.44.4] - 2026-12-27
 
 ### Changed

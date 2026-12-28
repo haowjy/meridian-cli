@@ -32,6 +32,12 @@ class IdlePolicyConfig(BaseModel):
     keepwarm_pings: int
     state_reminder: bool
     compact_min_tokens: int
+    min_warm_tokens: int
+
+    def is_small(self, context_tokens: int | None) -> bool:
+        """Whether a context is too small to be worth a warm cache; an unknown size is not."""
+
+        return context_tokens is not None and context_tokens < self.min_warm_tokens
 
 
 def _idle_policy_options() -> dict[str, ConfigOptionDescriptor]:

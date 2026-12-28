@@ -27,8 +27,8 @@ table omits that common flag for readability.
 | `classic.Notification` with `notification_type = "permission_prompt"` | `meridian idle needs-permission --harness claude --message <text>` | Claude reports that a main-loop or background-subagent permission prompt is still unanswered. Meridian forwards one stateless `notify.needs_permission` notice; other notification types are ignored. |
 | `prompt.submit` or `command.run` with origin `composer` (or `bridge`, the user's phone) | `meridian idle return --harness claude --session <id> --user-prompt` | The user is back. Timers are cancelled first, synchronously. |
 | timer: push, warn | `meridian idle fire push\|warn …` | Core sends the notification itself and returns `prompt_action: "send"` when a state reminder or keepwarm ping is due. |
-| prompt due (`fire warn` or chained timer) | `meridian idle keepwarm claim --harness claude --session <id> --stretch <n> [--context-tokens <n>] --can-compact` then `$.prompt.submit` | After waiting for a quiet prompt box using local signals only, the mod reports context tokens and claims the slot from core, which decides `compact-now` eligibility, reserves the slot, and renders the prompt text. |
-| `session.compact` (main conversation, non-`precompute`) or cold deadline | `meridian idle keepwarm end --harness claude --session <id> --stretch <n> --reason=...` | Ends the stretch's prompts in core. |
+| prompt due (`fire warn` or chained timer) | `meridian idle keepwarm claim --harness claude --session <id> --stretch <n> [--context-tokens <n>] --can-compact` then `$.prompt.submit` | After waiting for a quiet prompt box using local signals only, the mod reports context tokens and claims the slot from core, which skips a context under `min_warm_tokens`, decides `compact-now` eligibility, reserves the slot, and renders the prompt text. |
+| `session.compact` (main conversation, non-`precompute`) | `meridian idle keepwarm end --harness claude --session <id> --stretch <n> --reason=...` | Ends the stretch's prompts in core. |
 | `/keepwarm [on\|off]` | `meridian idle keepwarm on\|off\|toggle --harness claude --session <id>` | Persists the session's keepwarm override in core. |
 | `turn.start`, `turn.complete`, `tool.check` (main loop) | none beyond the above | Recognize prompt turns by their `[meridian-idle ... <nonce>]` header (surviving hot reloads between submit and `turn.start`) and deny non-read-only tools while a ping runs. |
 | `prompt.edit`, `prompt.change`, `turn.complete` (main loop) | none | Remember when the prompt box was last touched or a turn last ended, so every injected prompt waits for a quiet box. |
@@ -66,7 +66,8 @@ update its work item's recorded state in place (`meridian work show`
 lists it), replacing what is stale and writing nothing if it is current or there is no work
 item, and end its turn. Without a work item the reminder still offers `compact-now`: the
 compaction summary then carries what resuming needs. Non-interactive and subagent sessions
-never reach it.
+never reach it, and core skips it, like a ping, while the context is under `min_warm_tokens`
+(100,000 by default).
 
 It is sent like a ping, with the same guards: a quiet prompt box, the cold-cache
 deadline, no running turn, no compaction, no user return (the quiet box, below,
@@ -144,8 +145,9 @@ cost a ping but never add one. Pings send no notification.
   the cache would expire: the stage's scheduled time plus `warn_minutes` (from
   `idle config`) minus 1 minute. The deadline does not move when the timer runs
   late, so a late timer has less time or none. A skipped prompt spends no slot.
-  When that deadline passes while a prompt waits, the stretch's prompts end too
-  (the deadline is the cold-cache check), so a later arm schedules none.
+  When that deadline passes while a prompt waits, the mod still claims: core ends the
+  stretch's prompts, so a later arm schedules none, or skips a context under
+  `min_warm_tokens` and leaves its prompt owed.
 - **Not the user.** The ping is a plugin prompt without `asUser`, so the model
   reads it as sent by the plugin, and the mod does not count it as a return.
 - **Its turn.** The text carries a nonce; the main-loop `turn.start` that

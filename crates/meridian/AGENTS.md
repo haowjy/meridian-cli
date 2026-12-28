@@ -69,7 +69,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   for a moment.
 - **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and
   relays nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only
-  that of a chat whose TUI has a server goes to the daemon, for the server's shim. A shell with job control takes the terminal back once `meridian-next` is dead, and
+  that of a chat whose TUI has a server goes to the daemon, for the server's shim. Of any other chat's, only the
+  `MERIDIAN_*` variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead, and
   Claude then exits: only a relay could prevent that.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`). The daemon waits for the process its
   record names (`follow_tui`) and never ends it. How it exited only `meridian-next` can say, being its
@@ -143,11 +144,14 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   first for the second keeps a machine away for five minutes whenever the hub restarts.
 - **`machine.json` is never made again when it is damaged.** The machine would get another ID.
 - **A home without a `hub.url` has no link**: no task, timer or socket. `Daemon::follow_hub` starts and ends it
-  from what the configuration says. Whatever changes `[hub]` writes the file, then calls that.
+  from the last valid configuration, whenever `[hub]` in that has changed (`subscribe_hub`). A request that depends
+  on what the file says at this moment calls `reread_user_configuration` first: the look at the files' times that
+  serves everything else leaves out one that has only just changed.
 - **`config/edit.rs` is the one place that writes to the person's `config.toml`.** It changes single keys and
   keeps comments, line ends, permissions and a link. Never write the file from parsed settings.
-- **A temporary file has a name of its own and is removed only by whoever made it** (`transport::write_beside`). A
-  fixed one beside a person's file could be the person's too.
+- **A private file is written whole by `transport::replace_private`** and nothing else, over a temporary file of a
+  fixed name, so that a killed program leaves one at most. Beside a file of the person's that name could be theirs too:
+  `replace` and `write_beside` use one that is only that call's.
 - **`join` writes the device key, then enrolls, then installs the service, then writes `[hub]`. `leave` tells the
   hub, then clears `[hub]`, then deletes the key, then removes the service.** Run again, either goes on from
   wherever it was killed. In another order the hub could know a key that nobody has.
@@ -170,12 +174,42 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
-- **Draining is checked where work begins** (`takes_new_work` in `spawn`, `start_chat` and `wake`), and
+- **Draining is checked where work begins** (`takes_new_work`): in `spawn`, `start_chat` and `wake`, right before
+  the process is journaled, and in `profile`, before Mars is asked. Whatever starts a process anew checks it too.
   `drained` is worked out, never stored. `--retire-at` is only told to others: nothing happens at that time.
-- **Only the owner changes anything about the hub** (`Daemon::hub`). An agent, the `meridian` tool included,
-  reads `status` and `list`. A new request there is the owner's unless it only looks. `token create`, `revoke` and
-  `unquarantine` go to the hub, which can't tell who asks, so the command line refuses an agent those.
-- **`command.rs` prints nothing**: it returns its answer, because the `meridian` tool's stdout is a protocol.
+- **Only the owner changes anything about the hub**, by the rows of `registry.rs`. An agent, the `meridian` tool
+  included, reads `status`, without the hub's address (`show_status`), and `list`. A new request there is the owner's
+  unless it only looks, and none has a `remote_scope`. `token create`, `revoke` and `unquarantine` go to the hub, which
+  can't tell who asks, so the command line refuses an agent those.
+- **`command.rs` prints no answer**: it returns it, because the `meridian` tool's stdout is a protocol.
+  `listing.rs` lays out the lists.
+- **An operation is a variant of `ClientRequest` and a row in `registry.rs`**, and its tests hold the two
+  together. The row says who may ask, also with `--force`, and whether the thread's log is read first, and `Daemon::permit` holds the caller to that right before the operation
+  acts: don't check it again in a handler, which adds only what follows from the limits of a running process.
+  Operations from before the registry keep their old `op` on the wire, since an older client knows no other.
+- **A refused request is journaled in the thread that asked** (`Daemon::note_refusal`), once and then each time
+  its count has doubled. For that its error has to be `PermissionDenied`, as `limits::refused` makes it.
+- **A list never reads a journal** (`daemon/views.rs`): what it shows has to be a column of the index first.
+- **Configuration comes from `Daemon::project_at`, for a directory, or `Daemon::project_of`, for a thread**, which
+  look at the files' times and give the last valid reading. A thread that began outside any project stays
+  outside, wherever its person is now. Take it once for each request, and never keep it across one: that is how a
+  setting applies live. The caller's `MERIDIAN_*` variables go on top with `Project::with_variables`, for that
+  request alone; an agent's never change what is the user's own to set. Where there never was a valid one, launches are refused, and `config show` still works.
+- **What only narrows (`[spawn]`) counts from the project's files for everyone**, and so do `[timeouts]`. A
+  sandboxed agent can edit those files, so its `[context]` and `[env]` come from the user's alone (`daemon/context.rs`, `Project::env_for`).
+- **Where a `[context.*]` path leads is decided by `schema::place_context`** and nowhere else. The user's own may
+  lead anywhere, a project's only to what is below its root, and one in a clone only to what is in that clone.
+- **`[env]` goes only into processes that are being started**, below what the caller has set, and never sets a
+  variable of Meridian's own. Like any environment, it isn't journaled.
+- **A setting that holds a secret says so in its row of `KEY_CATALOG`** (`secret`), or `config show` gives it to
+  every agent.
+- **Mars is asked only for a thread with an agent**, in the caller's environment and never the daemon's
+  (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked
+  for, again. What it answers is kept in `inputs/` and stays the same until the model changes or
+  `config reload --force` has asked for a new one, so that the prompt cache survives. The harness and the
+  conversation never change with it.
+- **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
+  profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.
 - **Whether a home has a service is said by its mark alone** (`run/service`, `Home::has_service`), never by what
   the system has. The service's daemon runs only for a home with the mark, so what a killed installation or

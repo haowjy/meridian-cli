@@ -144,13 +144,25 @@ impl Home {
         fs::read_to_string(self.service_mark()).is_ok_and(|name| name == self.service_name())
     }
 
+    /// Where a daemon that is about to start writes what goes wrong. One that has grown long is set aside first,
+    /// before the daemon has it open. Shims that still do go on writing to that.
+    pub fn log_for_daemon(&self) -> PathBuf {
+        const LONGEST: u64 = 5 << 20;
+        let log = self.run("daemon.log");
+        if fs::metadata(&log).is_ok_and(|it| it.len() > LONGEST) {
+            // It may be held, or another program was faster. Then it is moved some other time.
+            let _ = platform::rename(&log, &self.run("daemon.log.1"));
+        }
+        log
+    }
+
     /// Every daemon that something needs is started here. A home with a service gets that, and a daemon
     /// without it only when the service brings none, as before a login or when its program is gone: the
     /// service's own daemon takes over from that one once it comes. One daemon too many leaves by itself.
     pub async fn start_daemon(&self, image: &Path) -> io::Result<()> {
         let (home, image) = (self.clone(), image.to_owned());
         let start = move || {
-            let log = home.run("daemon.log");
+            let log = home.log_for_daemon();
             if home.has_service() {
                 let Err(error) = home.start_service() else {
                     return Ok(());
@@ -256,10 +268,15 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
     Ok(real.join(rest))
 }
 
-/// Put a file only this user can read in place, whole and to stay, whatever is cut off or crashes meanwhile.
-/// One writer at a time.
+/// Put a file only this user can read in place, whole and to stay, whatever is cut off or crashes meanwhile. It is one
+/// of Meridian's own, in a directory of Meridian's own, and has one writer at a time.
 pub fn replace_private(path: &Path, contents: &[u8]) -> io::Result<()> {
-    replace(path, contents, None)
+    let temporary = beside(path, ".tmp");
+    // One may be left from a program that was killed right here.
+    let _ = fs::remove_file(&temporary);
+    write_first(&temporary, path, contents, None, |it| {
+        platform::rename(it, path)
+    })
 }
 
 /// The same with these permissions, for a file that is the person's own.
@@ -271,18 +288,32 @@ pub fn replace(
     write_beside(path, contents, permissions, |it| platform::rename(it, path))
 }
 
-/// Write a whole file beside this one, and have it put in its place. Its name is only this call's, as any other could
-/// be a file of the person's; so one is left when this program is killed right here.
+/// Write a whole file beside this one, and have it put in its place. Its name is only this call's: any other could be a
+/// file of the person's, or another writer's. So one is left when this program is killed right here.
 pub fn write_beside(
     path: &Path,
     contents: &[u8],
     permissions: Option<fs::Permissions>,
     put: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(format!(".{}.tmp", random_id()?));
-    let temporary = PathBuf::from(temporary);
-    let mut file = platform::create_private(&temporary)?;
+    let temporary = beside(path, &format!(".{}.tmp", random_id()?));
+    write_first(&temporary, path, contents, permissions, put)
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+fn write_first(
+    temporary: &Path,
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+    put: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = platform::create_private(temporary)?;
     let write = || {
         file.write_all(contents)?;
         if let Some(permissions) = permissions {
@@ -290,11 +321,11 @@ pub fn write_beside(
         }
         file.sync_all()?;
         drop(file);
-        put(&temporary)
+        put(temporary)
     };
     let written = write();
     // Once it has been renamed it isn't there.
-    let _ = fs::remove_file(&temporary);
+    let _ = fs::remove_file(temporary);
     written?;
     platform::sync_directory(path.parent().expect("a file is in a directory"))
 }
@@ -303,11 +334,21 @@ pub fn write_beside(
 pub struct DaemonKey(Vec<u8>);
 
 impl DaemonKey {
-    /// Only for the holder of the daemon's lock.
-    pub fn load(home: &Home) -> io::Result<Self> {
+    /// Only for the holder of the daemon's lock. A missing one is made, but not while threads are open: their
+    /// shims and tokens go by the old one, and a new one would lock them all out.
+    pub fn load(home: &Home, open_threads: &[String]) -> io::Result<Self> {
         const LENGTH: usize = 32;
         let path = home.run("key");
-        if !path.exists() {
+        if !path.try_exists()? {
+            if !open_threads.is_empty() {
+                let problem = format!(
+                    "{} is missing, and without it Meridian can't tell what still runs in {} from other \
+                     programs. Put the file back",
+                    path.display(),
+                    open_threads.join(", ")
+                );
+                return Err(error(io::ErrorKind::NotFound, problem));
+            }
             let mut key = [0; LENGTH];
             getrandom::fill(&mut key)?;
             replace_private(&path, &key)?;

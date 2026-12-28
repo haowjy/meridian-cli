@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use mars_schema::agent::EffortRequest;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
@@ -51,6 +52,17 @@ pub enum ReadBy {
     Client,
     Launch,
     Daemon,
+}
+
+/// What of a key only a person is shown. Everyone else may be an agent, and so may whoever reads its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Secrecy {
+    Open,
+    /// It holds a secret, or whom to write to.
+    Value,
+    /// The key too: a URL in it may have a token in it.
+    Name,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +126,7 @@ pub struct ConfigKeyMeta {
     pub tier: ApplyTier,
     pub read_by: ReadBy,
     pub env_var: Option<&'static str>,
+    pub secrecy: Secrecy,
     /// When one file sets several, the first wins.
     pub deprecated_aliases: &'static [Alias],
 }
@@ -121,6 +134,11 @@ pub struct ConfigKeyMeta {
 impl ConfigKeyMeta {
     const fn env(mut self, variable: &'static str) -> Self {
         self.env_var = Some(variable);
+        self
+    }
+
+    const fn secret(mut self, secrecy: Secrecy) -> Self {
+        self.secrecy = secrecy;
         self
     }
 
@@ -152,6 +170,7 @@ const fn key(
         tier,
         read_by,
         env_var: None,
+        secrecy: Secrecy::Open,
         deprecated_aliases: &[],
     }
 }
@@ -283,6 +302,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("idle.keepwarm_pings", FlooredCount, number(3), Project, Live, Daemon),
     key("idle.state_reminder", Bool, TRUE, Project, Live, Daemon),
     key("idle.compact_min_tokens", COUNT, number(100_000), Project, Live, Daemon),
+    key("idle.min_warm_tokens", COUNT, number(100_000), Project, Live, Daemon),
     key("harness.<id>.idle.enabled", Bool, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.ttl_seconds", POSITIVE, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.wake", WAKE, UNSET, Project, Live, Daemon).merged(MergeByKey),
@@ -291,19 +311,20 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("harness.<id>.idle.keepwarm_pings", FlooredCount, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.state_reminder", Bool, UNSET, Project, Live, Daemon).merged(MergeByKey),
     key("harness.<id>.idle.compact_min_tokens", COUNT, UNSET, Project, Live, Daemon).merged(MergeByKey),
+    key("harness.<id>.idle.min_warm_tokens", COUNT, UNSET, Project, Live, Daemon).merged(MergeByKey),
     // Notifications and hooks.
     key("notify.push_backend", Text, text("ntfy"), UserOnly, Live, Daemon),
     key("notify.email_backend", Text, text("gmail"), UserOnly, Live, Daemon),
     key("notify.include_messages", Bool, TRUE, UserOnly, Live, Daemon),
-    key("notify.ntfy_server", Text, text("https://ntfy.sh"), UserOnly, Live, Daemon),
-    key("notify.ntfy_topic", Text, UNSET, UserOnly, Live, Daemon),
-    key("notify.email_to", Text, UNSET, UserOnly, Live, Daemon),
-    key("notify.email_from", Text, UNSET, UserOnly, Live, Daemon),
-    key("notify.smtp_user", Text, UNSET, UserOnly, Live, Daemon),
-    key("notify.smtp_host", Text, text("smtp.gmail.com"), UserOnly, Live, Daemon),
-    key("notify.smtp_port", Integer { min: 1, max: 65535 }, number(587), UserOnly, Live, Daemon),
-    key("notify.smtp_password_file", ValueKind::Path, UNSET, UserOnly, Live, Daemon),
-    key("hooks", ValueKind::Hooks, DefaultValue::NotifyHooks, UserOnly, Live, Daemon).merged(MergeByKey),
+    key("notify.ntfy_server", Text, text("https://ntfy.sh"), UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.ntfy_topic", Text, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.email_to", Text, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.email_from", Text, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.smtp_user", Text, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.smtp_host", Text, text("smtp.gmail.com"), UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.smtp_port", Integer { min: 1, max: 65535 }, number(587), UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("notify.smtp_password_file", ValueKind::Path, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
+    key("hooks", ValueKind::Hooks, DefaultValue::NotifyHooks, UserOnly, Live, Daemon).merged(MergeByKey).secret(Secrecy::Value),
     // Accounts and harnesses.
     key("accounts.<name>.harness", Text, UNSET, UserOnly, Restart, Launch).merged(MergeByKey),
     key("accounts.<name>.dir", ValueKind::Path, UNSET, UserOnly, Restart, Launch).merged(MergeByKey),
@@ -323,11 +344,11 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("state.retention_days", DAYS, number(30), UserOnly, Live, Daemon).aliases(&[same("retention_days")]),
     key("state.adhoc_retention_days", DAYS, number(30), UserOnly, Live, Daemon),
     key("environment.ignore_direnv", Bool, FALSE, UserOnly, Restart, Launch).env("MERIDIAN_IGNORE_DIRENV"),
-    key("env.<name>", RawText, UNSET, Project, Restart, Launch).merged(MergeByKey),
+    key("env.<name>", RawText, UNSET, Project, Restart, Launch).merged(MergeByKey).secret(Secrecy::Value),
     key("context.<name>.source", Choice(&["local", "git"]), UNSET, Project, Restart, Launch).merged(MergeByKey),
     key("context.<name>.path", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
     key("context.<name>.archive", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
-    key("context.<name>.remote", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
+    key("context.<name>.remote", Text, UNSET, Project, Restart, Launch).merged(MergeByKey).secret(Secrecy::Value),
     key("context.<name>.autosync", Bool, UNSET, Project, Live, Daemon).merged(MergeByKey),
     // Or a repository could make a directory writable that the user gave read-only.
     key("context.<name>.access", ACCESS, UNSET, Project, Restart, Launch).merged(Strictest),
@@ -338,9 +359,9 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("inbox.router.harness", Text, UNSET, UserOnly, NextSpawn, Launch).merged(MergeByKey),
     key("inbox.router.effort", EFFORT, UNSET, UserOnly, NextSpawn, Launch).merged(MergeByKey),
     key("statusline.segments", TextList, DefaultValue::List(&["model", "context", "quota", "cache", "agent", "meridian_id", "work", "branch"]), UserOnly, Live, Client),
-    key("git.<url>", ValueKind::Path, UNSET, UserOnly, Live, Daemon).merged(MergeByKey),
+    key("git.<url>", ValueKind::Path, UNSET, UserOnly, Live, Daemon).merged(MergeByKey).secret(Secrecy::Name),
     // The central hub.
-    key("hub.url", Text, UNSET, UserOnly, Live, Daemon),
+    key("hub.url", Text, UNSET, UserOnly, Live, Daemon).secret(Secrecy::Value),
     key("hub.hub_id", Text, UNSET, UserOnly, Live, Daemon),
     key("hub.ca_cert", ValueKind::Path, UNSET, UserOnly, Live, Daemon),
     key("hub.kind", Choice(&["machine", "sandbox"]), text("machine"), UserOnly, Restart, Daemon),
@@ -450,21 +471,10 @@ pub struct MeridianConfig {
 }
 
 impl MeridianConfig {
-    /// `[idle]` with what this harness has of its own.
-    pub fn idle_for(&self, harness: &str) -> IdleConfig {
-        let mut idle = self.idle.clone();
-        let Some(HarnessConfig { idle: own, .. }) = self.harness.get(harness) else {
-            return idle;
-        };
-        idle.enabled = own.enabled.unwrap_or(idle.enabled);
-        idle.ttl_seconds = own.ttl_seconds.or(idle.ttl_seconds);
-        idle.wake = own.wake.unwrap_or(idle.wake);
-        idle.warn_minutes = own.warn_minutes.unwrap_or(idle.warn_minutes);
-        idle.keepwarm = own.keepwarm.unwrap_or(idle.keepwarm);
-        idle.keepwarm_pings = own.keepwarm_pings.unwrap_or(idle.keepwarm_pings);
-        idle.state_reminder = own.state_reminder.unwrap_or(idle.state_reminder);
-        idle.compact_min_tokens = own.compact_min_tokens.unwrap_or(idle.compact_min_tokens);
-        idle
+    /// `[idle]` with what this harness has of its own, which `typed` has put together.
+    pub fn idle_for(&self, harness: &str) -> &IdleConfig {
+        let own = self.harness.get(harness);
+        own.map_or(&self.idle, |own| &own.idle)
     }
 }
 
@@ -552,6 +562,7 @@ pub struct IdleConfig {
     pub keepwarm_pings: u32,
     pub state_reminder: bool,
     pub compact_min_tokens: u64,
+    pub min_warm_tokens: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -560,20 +571,6 @@ pub enum WakePolicy {
     Warm,
     Always,
     Never,
-}
-
-/// Read it with `MeridianConfig::idle_for`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IdleOverrides {
-    pub enabled: Option<bool>,
-    pub ttl_seconds: Option<u64>,
-    pub wake: Option<WakePolicy>,
-    pub warn_minutes: Option<u64>,
-    pub keepwarm: Option<bool>,
-    pub keepwarm_pings: Option<u32>,
-    pub state_reminder: Option<bool>,
-    pub compact_min_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -638,11 +635,11 @@ pub struct AccountConfig {
 }
 
 /// The last four are set for the one harness that has them, and `None` for every other.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HarnessConfig {
-    #[serde(default)]
-    pub idle: IdleOverrides,
+    /// Complete: what it leaves out is as in `[idle]`. Read it with `MeridianConfig::idle_for`.
+    pub idle: IdleConfig,
     #[serde(default)]
     pub allow_native_subagents: bool,
     pub custom_agent: Option<bool>,
@@ -678,10 +675,7 @@ pub struct EnvironmentConfig {
     pub ignore_direnv: bool,
 }
 
-/// `path` and `archive` are as written: inside the clone for a git source with a remote, and from
-/// the project root otherwise. `{project}` stands for the project's ID and, in the user's own file
-/// alone, `{user_home}` for Meridian's home. A link made later can still lead out of the project, so
-/// check the real path again before giving access to it.
+/// `path` and `archive` are as written, and only `place_context` says where they lead.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContextConfig {
@@ -758,7 +752,7 @@ pub struct HubConfig {
     pub remote_sandbox_ceiling: Option<Sandbox>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum HubKind {
     Machine,
@@ -840,7 +834,8 @@ pub struct ConfigWarning {
     pub message: String,
 }
 
-/// Why a file can't be used. Never holds a value that isn't one of a few known words.
+/// Why a file can't be used. Whoever asks for something is told, so it never holds a value that isn't one of a
+/// few known words, nor a key that may be secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConfigProblem {
     /// Empty when it is about the whole file.
@@ -914,20 +909,12 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         }
     }
 
-    let mut table = Table::new();
-    for (path, setting) in &settings {
-        insert(&mut table, path, setting.value.clone());
-    }
-    let config = match table.try_into::<MeridianConfig>() {
+    let read = settings.iter().map(|(path, it)| (&path[..], &it.value));
+    let config = match typed(read) {
         Ok(config) => config,
-        Err(error) => {
-            // It shows no source line, as this table was never text.
+        Err(problem) => {
             if reader.problems.is_empty() {
-                reader.problems.push(ConfigProblem {
-                    key: String::new(),
-                    path: None,
-                    message: error.to_string().trim().replace('\n', " "),
-                });
+                reader.problems.push(problem);
             }
             return Err(reader.problems);
         }
@@ -960,6 +947,101 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
     })
 }
 
+/// Here alone a harness's `[idle]` gets what it leaves out.
+fn typed<'a>(
+    values: impl Iterator<Item = (&'a [String], &'a Value)>,
+) -> Result<MeridianConfig, ConfigProblem> {
+    let mut table = Table::new();
+    for (path, value) in values {
+        insert(&mut table, path, value.clone());
+    }
+    let shared = table.get("idle").and_then(Value::as_table).cloned();
+    let harnesses = table.get_mut("harness").and_then(Value::as_table_mut);
+    for (_, harness) in harnesses.into_iter().flatten() {
+        let own = harness.as_table_mut().map(|harness| {
+            let own = harness.entry("idle");
+            own.or_insert_with(|| Table::new().into())
+        });
+        let Some(Value::Table(own)) = own else {
+            continue;
+        };
+        for (field, value) in shared.iter().flatten() {
+            own.entry(field.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    table.try_into().map_err(|error| ConfigProblem {
+        key: String::new(),
+        path: None,
+        // It shows no source line, as this table was never text.
+        message: error.to_string().trim().replace('\n', " "),
+    })
+}
+
+/// By its key, such as `spawn.max_depth`.
+type Values = BTreeMap<String, Value>;
+
+/// The values with what `MERIDIAN_*` variables make of them, for the keys that this reader reads, or `None`
+/// when there is no such variable. An agent can set them too, so without `is_owner` those of the user's own
+/// keys don't count.
+pub fn with_variables(
+    values: &Values,
+    read_by: ReadBy,
+    is_owner: bool,
+    variable: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(MeridianConfig, Values)>, ConfigProblem> {
+    let is_read = |meta: &&ConfigKeyMeta| {
+        meta.read_by == read_by && (is_owner || meta.scope != ConfigScope::UserOnly)
+    };
+    let mut changed = None;
+    for meta in KEY_CATALOG.iter().filter(is_read) {
+        let Some((name, text)) = meta.env_var.and_then(|name| Some((name, variable(name)?))) else {
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let problem = |message| ConfigProblem {
+            key: name.to_owned(),
+            path: None,
+            message,
+        };
+        let value = from_variable(meta.kind, text.trim()).map_err(problem)?;
+        let values = changed.get_or_insert_with(|| values.clone());
+        let value = match values.get(meta.key) {
+            Some(lower) => merge_value(meta, lower, value),
+            None => value,
+        };
+        values.insert(meta.key.to_owned(), value);
+    }
+    let Some(values) = changed else {
+        return Ok(None);
+    };
+    let paths: Vec<_> = values.keys().filter_map(|key| parse_key(key)).collect();
+    let config = typed(paths.iter().map(Vec::as_slice).zip(values.values()))?;
+    Ok(Some((config, values)))
+}
+
+fn from_variable(kind: ValueKind, text: &str) -> Result<Value, String> {
+    let value = match kind {
+        Bool => match text.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => true.into(),
+            "false" | "0" | "no" | "off" => false.into(),
+            _ => return Err("expected true or false".into()),
+        },
+        Integer { .. } | FlooredCount => match text.parse::<i64>() {
+            Ok(number) => number.into(),
+            Err(_) => return Err("expected a whole number".into()),
+        },
+        TextList => {
+            let items = text.split(',').map(str::trim).filter(|it| !it.is_empty());
+            items.map(Value::from).collect::<Vec<_>>().into()
+        }
+        _ => text.into(),
+    };
+    // Of no kind that is about a file's place.
+    checked(kind, &value, |path| Ok(path.into()))
+}
+
 impl Setting {
     fn put(&mut self, value: Value, source: &FileSource) {
         let from_user = source.layer == Layer::User;
@@ -980,7 +1062,7 @@ impl Setting {
 }
 
 /// Both values are of the key's kind.
-pub fn merge_value(meta: &ConfigKeyMeta, lower: &Value, higher: Value) -> Value {
+fn merge_value(meta: &ConfigKeyMeta, lower: &Value, higher: Value) -> Value {
     match meta.merge {
         MergeOp::Replace | MergeOp::MergeByKey => higher,
         MergeOp::Min => Value::from(lower.as_integer().min(higher.as_integer()).unwrap_or(0)),
@@ -1136,8 +1218,12 @@ impl Reader<'_> {
     }
 
     fn problem(&mut self, path: &[String], source: &FileSource, message: impl Into<String>) {
+        let key = match find(path) {
+            Found::Key(meta, _) if meta.secrecy == Secrecy::Name => meta.key.to_owned(),
+            _ => render_key(path),
+        };
         self.problems.push(ConfigProblem {
-            key: render_key(path),
+            key,
             path: source.path.clone(),
             message: message.into(),
         });
@@ -1272,7 +1358,7 @@ impl Reader<'_> {
             if meta.kind == ValueKind::Hooks {
                 self.hooks(source, &value)
             } else {
-                self.checked(meta.kind, source, &value)
+                checked(meta.kind, &value, |path| self.absolute(source, path))
             }
         });
         match read {
@@ -1281,76 +1367,6 @@ impl Reader<'_> {
                 self.problem(written, source, message);
                 None
             }
-        }
-    }
-
-    fn checked(
-        &self,
-        kind: ValueKind,
-        source: &FileSource,
-        value: &Value,
-    ) -> Result<Value, String> {
-        let expected = |what: &str| Err(format!("expected {what}, got {}", value.type_str()));
-        let words = |value: &Value| {
-            let word = value
-                .as_str()
-                .map(str::trim)
-                .filter(|word| !word.is_empty());
-            word.map(str::to_owned)
-        };
-        match kind {
-            Bool if value.is_bool() => Ok(value.clone()),
-            Bool => expected("true or false"),
-            Integer { min, max } => match value.as_integer() {
-                Some(number) if (min..=max).contains(&number) => Ok(number.into()),
-                Some(number) => Err(format!("expected {min} to {max}, got {number}")),
-                None => expected("a whole number"),
-            },
-            FlooredCount => match value.as_integer() {
-                Some(number) => Ok(number.clamp(0, LONGEST).into()),
-                None => expected("a whole number"),
-            },
-            RawText if value.is_str() => Ok(value.clone()),
-            RawText => expected("text"),
-            Text => {
-                words(value).map_or_else(|| expected("text that isn't empty"), |s| Ok(s.into()))
-            }
-            Id => match words(value) {
-                Some(id) if is_file_name(&id) => Ok(id.into()),
-                _ => {
-                    Err("expected letters, digits, `-`, `_` and `.`, not starting with `.`".into())
-                }
-            },
-            Choice(known) => {
-                let word = words(value).unwrap_or_default();
-                let word = match word.as_str() {
-                    // As the design and as older builds spell them.
-                    "full-access" if known.contains(&"danger-full-access") => "danger-full-access",
-                    "yolo" if known.contains(&"never") && known.contains(&"confirm") => "never",
-                    word => word,
-                };
-                if known.contains(&word) {
-                    Ok(word.into())
-                } else {
-                    Err(format!("expected one of {}", known.join(", ")))
-                }
-            }
-            TextList | PathList => {
-                let items = value.as_array().map(|items| items.iter().map(words));
-                let Some(items) = items.and_then(|items| items.collect::<Option<Vec<_>>>()) else {
-                    return expected("a list of texts that aren't empty");
-                };
-                let items = items.into_iter().map(|item| match kind {
-                    PathList => self.absolute(source, &item),
-                    _ => Ok(item.into()),
-                });
-                items.collect::<Result<Vec<Value>, _>>().map(Value::Array)
-            }
-            ValueKind::Path => match words(value) {
-                Some(path) => self.absolute(source, &path),
-                None => expected("a path"),
-            },
-            ValueKind::Hooks => expected("rows of [[hooks]]"),
         }
     }
 
@@ -1396,6 +1412,71 @@ impl Reader<'_> {
             rows = merge_hooks(&rows, resolved);
         }
         Ok(rows)
+    }
+}
+
+fn checked(
+    kind: ValueKind,
+    value: &Value,
+    absolute: impl Fn(&str) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let expected = |what: &str| Err(format!("expected {what}, got {}", value.type_str()));
+    let words = |value: &Value| {
+        let word = value
+            .as_str()
+            .map(str::trim)
+            .filter(|word| !word.is_empty());
+        word.map(str::to_owned)
+    };
+    match kind {
+        Bool if value.is_bool() => Ok(value.clone()),
+        Bool => expected("true or false"),
+        Integer { min, max } => match value.as_integer() {
+            Some(number) if (min..=max).contains(&number) => Ok(number.into()),
+            Some(number) => Err(format!("expected {min} to {max}, got {number}")),
+            None => expected("a whole number"),
+        },
+        FlooredCount => match value.as_integer() {
+            Some(number) => Ok(number.clamp(0, LONGEST).into()),
+            None => expected("a whole number"),
+        },
+        RawText if value.is_str() => Ok(value.clone()),
+        RawText => expected("text"),
+        Text => words(value).map_or_else(|| expected("text that isn't empty"), |s| Ok(s.into())),
+        Id => match words(value) {
+            Some(id) if is_file_name(&id) => Ok(id.into()),
+            _ => Err("expected letters, digits, `-`, `_` and `.`, not starting with `.`".into()),
+        },
+        Choice(known) => {
+            let word = words(value).unwrap_or_default();
+            let word = match word.as_str() {
+                // As the design and as older builds spell them.
+                "full-access" if known.contains(&"danger-full-access") => "danger-full-access",
+                "yolo" if known.contains(&"never") && known.contains(&"confirm") => "never",
+                word => word,
+            };
+            if known.contains(&word) {
+                Ok(word.into())
+            } else {
+                Err(format!("expected one of {}", known.join(", ")))
+            }
+        }
+        TextList | PathList => {
+            let items = value.as_array().map(|items| items.iter().map(words));
+            let Some(items) = items.and_then(|items| items.collect::<Option<Vec<_>>>()) else {
+                return expected("a list of texts that aren't empty");
+            };
+            let items = items.into_iter().map(|item| match kind {
+                PathList => absolute(&item),
+                _ => Ok(item.into()),
+            });
+            items.collect::<Result<Vec<Value>, _>>().map(Value::Array)
+        }
+        ValueKind::Path => match words(value) {
+            Some(path) => absolute(&path),
+            None => expected("a path"),
+        },
+        ValueKind::Hooks => expected("rows of [[hooks]]"),
     }
 }
 
@@ -1543,23 +1624,107 @@ fn leads_outside(
         from_last.find_map(|(_, values)| values.get(&path)?.1.as_str())
     };
     let written = value.as_str().unwrap_or_default();
-    // Both are replaced by a directory later on.
-    if written.contains("{user_home}") || Path::new(written).starts_with("~") {
-        return true;
-    }
-    let is_in_clone = last("source") == Some("git") && last("remote").is_some();
-    if is_in_clone {
-        return Path::new(written).has_root() || normal(Path::new(written)).is_none();
-    }
-    let Some(root) = places.project_root else {
-        return true;
-    };
-    match normal(&root.join(written)) {
-        Some(path) => {
+    let is_in_clone = is_in_clone(last("source") == Some("git"), last("remote"));
+    let root = places.project_root;
+    match place_context(written, is_in_clone, false, root, &PathWords::default()) {
+        Ok(ContextPlace::InProject(path)) => {
             let real = (places.real_path)(&path);
-            !path.starts_with(root) || real.is_none_or(|real| !real.starts_with(root))
+            !root.is_some_and(|root| real.is_some_and(|real| real.starts_with(root)))
         }
-        None => true,
+        Ok(ContextPlace::InClone(_)) => false,
+        Ok(ContextPlace::Anywhere(_)) | Err(_) => true,
+    }
+}
+
+/// Without a remote there is no clone, and its paths are the project's after all.
+fn is_in_clone(is_git: bool, remote: Option<&str>) -> bool {
+    is_git && remote.is_some()
+}
+
+impl ContextConfig {
+    /// Of the clone that its paths are in.
+    pub fn clone_remote(&self) -> Option<&str> {
+        let remote = self.remote.as_deref();
+        remote.filter(|_| is_in_clone(self.source == ContextSource::Git, remote))
+    }
+}
+
+/// What the words in a context's path stand for: `{project}`, `{user_home}` and `~`. One that isn't known
+/// stays as it is.
+#[derive(Default)]
+pub struct PathWords<'a> {
+    pub project_id: Option<&'a str>,
+    pub meridian_home: Option<&'a Path>,
+    pub os_home: Option<&'a Path>,
+}
+
+/// Where a context's path leads, by its text alone. Links can lead elsewhere, so the real path has to be
+/// looked at again each time before anything there is read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ContextPlace {
+    /// Below the clone's own directory, and its real path has to be too.
+    InClone(PathBuf),
+    /// In the project, and its real path has to be too.
+    InProject(PathBuf),
+    /// The user wrote down that it is there.
+    Anywhere(PathBuf),
+}
+
+/// The one rule for where a context may be. Only the user's own file (`is_users`) may name a place outside of
+/// the project, and nobody one outside of a clone.
+pub fn place_context(
+    written: &str,
+    is_in_clone: bool,
+    is_users: bool,
+    project_root: Option<&Path>,
+    words: &PathWords,
+) -> Result<ContextPlace, String> {
+    if !is_users && (written.contains("{user_home}") || Path::new(written).starts_with("~")) {
+        return Err(format!(
+            "{written} is in your home, which only your own config may name"
+        ));
+    }
+    let mut path = written.to_owned();
+    if let Some(id) = words.project_id {
+        path = path.replace("{project}", id);
+    }
+    if let Some(home) = words.meridian_home {
+        let home = home.to_str();
+        let home = home.ok_or("Meridian's home has a name that isn't Unicode")?;
+        path = path.replace("{user_home}", home);
+    }
+    let path = match (Path::new(&path).strip_prefix("~"), words.os_home) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        (Ok(_), None) => return Err("starts with `~`, but there is no home directory".into()),
+        (Err(_), _) => PathBuf::from(path),
+    };
+    let path = normalize_verbatim_separators(path);
+    if is_in_clone {
+        let is_below = |path: &PathBuf| {
+            let mut parts = path.components();
+            parts.all(|part| matches!(part, Component::Normal(_)))
+        };
+        let below = normal(&path).filter(is_below);
+        let below = below.ok_or_else(|| format!("{written} leads out of its clone"))?;
+        return Ok(ContextPlace::InClone(below));
+    }
+    if is_users && path.has_root() {
+        return Ok(ContextPlace::Anywhere(path));
+    }
+    let root = project_root.ok_or("there is no project here")?;
+    match normal(&normalize_verbatim_separators(root.join(path))) {
+        Some(path) if path.starts_with(root) => Ok(ContextPlace::InProject(path)),
+        Some(path) if is_users => Ok(ContextPlace::Anywhere(path)),
+        _ => Err(format!("{written} leads out of {}", root.display())),
+    }
+}
+
+/// Windows verbatim paths (`\\?\...`) reject forward slashes (`os error 123`); normalize any `/`
+/// introduced by config strings (e.g. `{user_home}/context/{project}/work`) after expansion.
+fn normalize_verbatim_separators(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(s) if s.starts_with(r"\\?\") && s.contains('/') => PathBuf::from(s.replace('/', r"\")),
+        _ => path,
     }
 }
 
@@ -1658,8 +1823,7 @@ fn render_key(path: &[String]) -> String {
     parts.collect::<Vec<_>>().join(".")
 }
 
-/// What is known about a key as a person or a file writes it, and the name it has now.
-pub fn key_meta(written: &str) -> Option<(String, &'static ConfigKeyMeta)> {
+fn parse_key(written: &str) -> Option<KeyPath> {
     let mut path = Vec::new();
     let mut value = Value::Table(format!("{written} = 0").parse().ok()?);
     while let Value::Table(table) = value {
@@ -1671,6 +1835,12 @@ pub fn key_meta(written: &str) -> Option<(String, &'static ConfigKeyMeta)> {
         path.push(name);
         value = below;
     }
+    Some(path)
+}
+
+/// What is known about a key as a person or a file writes it, and the name it has now.
+pub fn key_meta(written: &str) -> Option<(String, &'static ConfigKeyMeta)> {
+    let path = parse_key(written)?;
     match find(&path) {
         Found::Key(meta, _) => Some((render_key(&canonical(meta, &path)), meta)),
         _ => None,

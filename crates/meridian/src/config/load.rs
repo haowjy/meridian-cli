@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -12,8 +13,9 @@ use toml::{Table, Value};
 
 use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
-    Places, ProjectIdentity, key_meta, merge,
+    Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
+use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
 const PROJECT_FILE: &str = "meridian.toml";
@@ -134,6 +136,33 @@ pub struct ConfigDiff {
 }
 
 impl CompiledConfig {
+    /// As if there were no file.
+    pub fn defaults() -> Self {
+        compile(&[], None, 0).expect("the defaults are valid")
+    }
+
+    /// With the `MERIDIAN_*` variables that whoever asks has set. Only for the one request: the daemon keeps
+    /// what the files say.
+    pub fn with_variables(
+        self: Arc<Self>,
+        read_by: ReadBy,
+        is_owner: bool,
+        variable: impl Fn(&str) -> Option<String>,
+    ) -> Result<Arc<Self>, ReloadError> {
+        let read = with_variables(&self.values, read_by, is_owner, variable);
+        let read = read.map_err(|problem| ReloadError {
+            problems: vec![problem],
+        })?;
+        Ok(match read {
+            None => self,
+            Some((effective_config, values)) => Arc::new(Self {
+                effective_config,
+                values,
+                ..Self::clone(&self)
+            }),
+        })
+    }
+
     pub fn diff(&self, newer: &Self) -> ConfigDiff {
         let mut diff = ConfigDiff::default();
         let keys: BTreeSet<_> = self.values.keys().chain(newer.values.keys()).collect();
@@ -157,15 +186,16 @@ impl CompiledConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileFingerprints(Vec<(PathBuf, Option<Fingerprint>)>);
 
-/// When the file changed, and its size.
-type Fingerprint = (SystemTime, u64);
+/// When the file changed, its size, and which one it is: an editor may put another of the same size in its
+/// place before the clock of the file system has moved on.
+type Fingerprint = (SystemTime, u64, Option<Identity>);
 
 impl FileFingerprints {
     /// Whether a file is another by now, and has been for long enough to be complete.
     pub fn have_changed(&self) -> bool {
         self.0.iter().any(|(path, before)| {
             let now = fs::metadata(path).ok();
-            if now.as_ref().and_then(fingerprint) == *before {
+            if now.as_ref().and_then(|it| fingerprint(path, it)) == *before {
                 return false;
             }
             // A file that is gone, perhaps only until its editor puts the new one there, went when
@@ -177,8 +207,8 @@ impl FileFingerprints {
     }
 }
 
-fn fingerprint(file: &fs::Metadata) -> Option<Fingerprint> {
-    Some((file.modified().ok()?, file.len()))
+fn fingerprint(path: &Path, file: &fs::Metadata) -> Option<Fingerprint> {
+    Some((file.modified().ok()?, file.len(), identity(path).ok()))
 }
 
 /// Read `config.toml` in Meridian's home, then the project's files, then the one `--config` names.
@@ -215,7 +245,7 @@ pub(super) fn load_with_files(
     for (layer, path) in files {
         // Looked at before it is read: a change in between is then seen later.
         let found = fs::metadata(&path);
-        let seen = found.as_ref().ok().and_then(fingerprint);
+        let seen = found.as_ref().ok().and_then(|it| fingerprint(&path, it));
         fingerprints.0.push((path.clone(), seen));
         match read(&path, found, layer == Layer::Request) {
             Ok(None) => {}

@@ -45,7 +45,7 @@ from meridian.lib.harness.codex_settings import (
     codex_mcp_registration_hint,
     codex_network_config_warnings,
 )
-from meridian.lib.harness.common import extract_codex_thread_id
+from meridian.lib.harness.common import extract_codex_thread_id, summed_tokens
 from meridian.lib.harness.connections.base import (
     PrimaryRuntimeEventSurface,
     PrimaryRuntimeRequestPolicy,
@@ -101,6 +101,8 @@ from meridian.lib.launch.launch_types import (
 )
 from meridian.lib.state.native_identity import LaunchIntent, NativeSessionEvidence, Operation
 from meridian.lib.state.paths import LaunchPaths
+from meridian.lib.utils.json_shapes import json_object
+from meridian.lib.utils.jsonl import reverse_json_objects
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +372,27 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             elif event_type == "world_state":
                 fallback = nested_str(payload, "payload", "state", "model") or fallback
         return last or fallback
+
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        _ = session_id
+        with native.open("rb") as handle:
+            for row in reverse_json_objects(handle):
+                if row.get("type") == "compacted":
+                    return None
+                payload = json_object(row.get("payload")) or {}
+                if payload.get("type") != "token_count":
+                    continue
+                info = json_object(payload.get("info")) or {}
+                usage = json_object(info.get("last_token_usage")) or {}
+                # Codex counts cached input inside `input_tokens`. The row it writes right
+                # after a compaction has its estimate of the new context in `total_tokens`
+                # and zeros elsewhere.
+                tokens = summed_tokens(usage, "input_tokens") or summed_tokens(
+                    usage, "total_tokens"
+                )
+                if tokens is not None:
+                    return tokens
+        return None
 
     def native_session_evidence(
         self, path: Path, *, recorded_session_id: str | None

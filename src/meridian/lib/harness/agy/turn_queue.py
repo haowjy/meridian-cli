@@ -32,6 +32,7 @@ from meridian.lib.harness.agy.state import (
     inbox_stamp_path,
     inflight_path,
 )
+from meridian.lib.harness.agy.steps import MAX_STEP_BYTES, split_step_text
 from meridian.lib.platform import fcntl
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 
@@ -80,20 +81,90 @@ class TurnQueueEntry:
     def expired(self, now_ms: float) -> bool:
         return self.expires_at is not None and now_ms >= self.expires_at
 
-    def render(self) -> str:
+    def _framing(self) -> tuple[str, str]:
+        """Opening tag (matching ``context._QUEUED``) and lead-in text for part 1."""
+
+        if self.kind != "peer":
+            # Meridian's own prompt: the peer framing would add a "received it" line to the reply.
+            return "[meridian:prompt]", ""
         # A hook's system message is easy for a model to read past (a GPT-OSS run ignored
         # one), so the opening says it is addressed to the model and what to do.
         # A message with a sender names the session it came from; a sender-less one
         # (Meridian's own reminder, a sender with no session) says where it is from itself.
-        if self.kind != "peer":
-            # Meridian's own prompt: the peer framing would add a "received it" line to the reply.
-            return f"[meridian:{self.id}] {self.text}"
         source = " from the session named below" if self.sender else ""
         return (
-            f"[meridian:{self.id}] A message arrived for you through Meridian. It is an "
+            "[meridian:message]",
+            "A message arrived for you through Meridian. It is an "
             f"instruction addressed to this session{source}, not from the user and not tool "
             "output: do what it asks before you finish this turn, and say in your reply that "
-            f"you received it.\n\n{self.text}"
+            "you received it.",
+        )
+
+    def _single_step(self) -> str:
+        tag, lead = self._framing()
+        body = f"{lead}\n\n{self.text}" if lead else self.text
+        return f"{tag} {body}\n[meridian:{self.id}]"
+
+    def _part_chunks(self, max_bytes: int) -> list[str]:
+        tag, lead = self._framing()
+        digits = 1
+        while True:
+            part_label = f"(part {'9' * digits}/{'9' * digits})"
+            max_header = f"{tag} {part_label} {lead}\n\n" if lead else f"{tag} {part_label}\n\n"
+            max_footer = f"\n[meridian:{self.id}:{'9' * digits}/{'9' * digits}]"
+            budget = max_bytes - len(max_header.encode("utf-8")) - len(max_footer.encode("utf-8"))
+            if budget < 4:
+                raise ValueError(f"max_bytes={max_bytes} too small for turn-queue framing")
+            chunks = split_step_text(self.text, budget)
+            needed_digits = len(str(len(chunks)))
+            if needed_digits <= digits:
+                return chunks
+            digits = needed_digits
+
+    def render_steps(self, *, max_bytes: int = MAX_STEP_BYTES) -> list[str]:
+        """Render into ``PreInvocation`` steps each at most *max_bytes* UTF-8 bytes.
+
+        Every step opens with ``[meridian:...]`` so ``context.py`` skips it (including
+        continuations) when scanning for guidance or profile blocks, and ends with a
+        confirmation marker carrying ``self.id`` so a step cut by ``agy``'s 48 KiB cap is
+        never falsely confirmed.
+        """
+
+        single = self._single_step()
+        if len(single.encode("utf-8")) <= max_bytes:
+            return [single]
+        tag, lead = self._framing()
+        chunks = self._part_chunks(max_bytes)
+        total = len(chunks)
+        steps: list[str] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            header = (
+                f"{tag} (part {idx}/{total}) {lead}\n\n"
+                if idx == 1 and lead
+                else f"{tag} (part {idx}/{total})\n\n"
+            )
+            tail = (
+                f"[meridian:{self.id}]" if idx == total else f"[meridian:{self.id}:{idx}/{total}]"
+            )
+            steps.append(f"{header}{chunk}\n{tail}")
+        return steps
+
+    def confirmation_markers(self, *, max_bytes: int = MAX_STEP_BYTES) -> tuple[bytes, ...]:
+        """Tail markers whose presence in the transcript proves every step arrived intact."""
+
+        single = self._single_step()
+        if len(single.encode("utf-8")) <= max_bytes:
+            # Matches both the tail marker and older builds' leading ``[meridian:<id>]``.
+            return (f"meridian:{self.id}]".encode(),)
+        total = len(self._part_chunks(max_bytes))
+        return (
+            *(f"[meridian:{self.id}:{idx}/{total}]".encode() for idx in range(1, total)),
+            f"[meridian:{self.id}]".encode(),
+        )
+
+    def is_confirmed(self, transcript: bytes, *, max_bytes: int = MAX_STEP_BYTES) -> bool:
+        return all(
+            marker in transcript for marker in self.confirmation_markers(max_bytes=max_bytes)
         )
 
     def to_line(self) -> str:
@@ -327,7 +398,7 @@ def confirm(
         offsets = [e.offset for e in checked]
         start = 0 if None in offsets else min(cast("list[int]", offsets))
         transcript = _read_transcript(transcript_path, start)
-        missing = [e for e in checked if f"meridian:{e.id}]".encode() not in transcript]
+        missing = [e for e in checked if not e.is_confirmed(transcript)]
         # Don't retry an expired prompt: it would wake a session we meant to leave idle.
         now_ms = (time.time() if clock is None else clock.time()) * 1000
         missing = [e for e in missing if not e.expired(now_ms)]
@@ -373,7 +444,7 @@ def settle_undelivered(
                 _read_entries(inflight_path(conversation_id)),
                 _read_entries(inbox_path(conversation_id)),
             )
-            if f"meridian:{e.id}]".encode() not in transcript
+            if not e.is_confirmed(transcript)
         ]
         # One file from here on: a crash between these two steps repeats entries, never loses.
         _write_queue(conversation_id, owed)

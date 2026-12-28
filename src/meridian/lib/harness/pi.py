@@ -33,6 +33,7 @@ from meridian.lib.harness.bundle import (
     ProcessPorts,
     register_harness,
 )
+from meridian.lib.harness.common import summed_tokens
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.connections.pi_rpc import BASE_COMMAND_PI, PiRpcConnection
 from meridian.lib.harness.extractors.pi import PI_EXTRACTOR
@@ -117,6 +118,8 @@ from meridian.lib.state.spawn_aggregate import mutate_published_spawn_artifact
 from meridian.lib.state.spawn_ownership import owned_parent_ids
 from meridian.lib.state.spawn_status import read_derived
 from meridian.lib.streaming.control_socket import control_socket_path
+from meridian.lib.utils.json_shapes import json_object
+from meridian.lib.utils.jsonl import reverse_json_objects
 
 logger = structlog.get_logger(__name__)
 
@@ -336,6 +339,20 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                     or fallback
                 )
         return last or fallback
+
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        _ = session_id
+        with native.open("rb") as handle:
+            for row in reverse_json_objects(handle):
+                # Pi records only the size before a compaction.
+                if row.get("type") == "compaction":
+                    return None
+                message = json_object(row.get("message")) or {}
+                usage = json_object(message.get("usage")) or {}
+                tokens = summed_tokens(usage, "input", "cacheRead", "cacheWrite")
+                if message.get("role") == "assistant" and tokens is not None:
+                    return tokens
+        return None
 
     def native_session_evidence(
         self, path: Path, *, recorded_session_id: str | None

@@ -43,7 +43,7 @@ from meridian.lib.harness.agy.state import (
 )
 from meridian.lib.harness.agy.state import native_store as _native_store
 from meridian.lib.harness.agy.terminal import Terminal, TerminalUnavailable
-from meridian.lib.harness.agy.transcript import AgyTranscriptParser, transcript_path
+from meridian.lib.harness.agy.transcript import AgyTranscriptParser, context_tokens, transcript_path
 from meridian.lib.harness.agy.watch import watcher_running
 from meridian.lib.harness.connections.base import RawHarnessEvent
 from meridian.lib.harness.idle_types import (
@@ -103,28 +103,6 @@ def detect_ttl(
         return CacheTtl(_DEFAULT_TTL_SECONDS, estimated=True)
     store = native_store if native_store is not None else _native_store()
     return _ttl_for_model(_latest_model(transcript_path(store, session_id)))
-
-
-def _context_tokens(transcript: Path) -> int | None:
-    try:
-        with transcript.open("rb") as handle:
-            for step in reverse_json_objects(handle):
-                if step.get("type") == "CHECKPOINT":
-                    return None
-                if step.get("type") == "PLANNER_RESPONSE":
-                    uncached = step.get("input_tokens")
-                    cached = step.get("cache_read_tokens")
-                    if (
-                        type(uncached) is int
-                        and type(cached) is int
-                        and uncached >= 0
-                        and cached >= 0
-                    ):
-                        return uncached + cached
-                    return None
-    except OSError:
-        pass
-    return None
 
 
 def _varint(blob: bytes, pos: int) -> tuple[int, int]:
@@ -418,16 +396,15 @@ class AgyIdleSensor:
         return self._observe() == "running" or self._unreported
 
     async def prompt_facts(self, kind: Literal["reminder", "ping"]) -> PromptFacts:
-        """Report whether the session can wake for a prompt and (for reminders) compaction facts."""
+        """Whether the session can wake for a prompt, its size, and whether it can compact."""
 
         blocker = await asyncio.to_thread(self._wake_blocker)
         if blocker is not None:
             reason, retryable = blocker
             return PromptFacts(refusal=Refusal(reason=reason, retryable=retryable))
+        tokens = await asyncio.to_thread(context_tokens, self._transcript)
         if kind == "ping":
-            return PromptFacts()
-
-        tokens = await asyncio.to_thread(_context_tokens, self._transcript)
+            return PromptFacts(context_tokens=tokens)
         can_compact = False
         compact_unavailable_reason: str | None = None
         if self._terminal is None:

@@ -330,8 +330,21 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
         |args: &[String]| home.refusal(&args.iter().map(String::as_str).collect::<Vec<_>>());
     let ended = run(&spawn("0"));
     home.end(&ended);
-    let running = run(&spawn("4000"));
-    home.wait_until(&running, |it| !it.unfinished_text.is_empty());
+    // In each execution it starts a spawn of its own.
+    let own = json!([
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--prompt",
+        "below"
+    ]);
+    let mut starts_another = spawn("4000");
+    starts_another
+        .extend(["--arg", "--run-meridian", "--arg", &own.to_string()].map(str::to_owned));
+    let running = run(&starts_another);
+    home.wait_until(&running, |it| it.unfinished_text.contains("echo: below"));
 
     let status = home.hub(&["drain", "--retire-at", "2h"]);
     assert_eq!(
@@ -343,7 +356,22 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
     is_draining(home.refusal(&["message", &ended, "again"]));
     is_draining(home.refusal(&["spawn", "--continue", &ended, "--prompt", "again"]));
     is_draining(home.refusal(&["chat", "--harness", "fake", "--program", AGENT]));
-    home.run(&["message", &running, "one more"]);
+    // Mars isn't asked about an agent that can't be started anyway.
+    is_draining(home.refusal(&["spawn", "--agent", "anyone", "--prompt", "work"]));
+    is_draining(home.refusal(&["chat", "--agent", "anyone"]));
+    // It would start by the new settings next time, but there is none.
+    home.run(&["config", "reload", "--force"]);
+    is_draining(home.refusal(&["message", &ended, "again"]));
+    for looks in [
+        &["live"][..],
+        &["spawn", "list"],
+        &["standing"],
+        &["work", "list"],
+    ] {
+        home.run(looks);
+    }
+    assert_eq!(home.status()["running"], 1, "looking starts nothing");
+    home.run(&["message", &running, "one more", "--may-join", "false"]);
     let row = other.sees(&id, |it| it["admission"] == "draining");
     assert!(row["retire_at"].is_u64(), "{row}");
 
@@ -351,6 +379,7 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
     assert_eq!(home.status()["admission"], "draining");
     let done = home.end(&running);
     assert!(done.report.contains("one more"), "{}", done.report);
+    is_draining(done.report);
     home.until(&["status"], |it| it["admission"] == "drained");
     other.sees(&id, |it| it["admission"] == "drained");
     home.kill_daemon();
@@ -617,48 +646,37 @@ fn an_agent_only_looks() {
         "drain --cancel",
         "reconnect",
     ];
-    let call = |command: &str| {
-        let args: Vec<_> = command.split(' ').collect();
-        let params = json!({"name": "meridian", "arguments": {"args": args}});
-        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string()
+    let hub_args = |command: &str| {
+        let args: Vec<_> = ["hub"].into_iter().chain(command.split(' ')).collect();
+        json!(args).to_string()
     };
-    let mut script = String::new();
-    let mut calls = vec![call("hub status --json")];
-    for command in owners {
-        script += &format!("meridian hub {command} 2>&1; echo \"code $?\"\n");
-        calls.push(call(&format!("hub {command}")));
-    }
-    // The tool ends with its stdin, whatever it is still doing.
-    let calls = calls.join("\n");
-    script += &format!("(echo '{calls}'; sleep 2) | meridian mcp\n");
-    script += "echo LOOKS\nmeridian hub status\nmeridian hub list\n";
-    let handle = home.run(&[
-        "spawn",
-        "--bg",
-        "--harness",
-        "fake",
-        "--program",
-        AGENT,
-        "--prompt",
-        "look",
-        "--arg",
-        "--run",
-        "--arg",
-        &script,
-    ]);
-    let report = home.end(&handle).report;
-    let (refused, looked) = report.split_once("LOOKS").expect(&report);
+    // At its shell, or with its tool.
+    let look = |commands: &[&str]| {
+        let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+        args.extend(["--prompt", "look"]);
+        let commands: Vec<_> = commands.iter().map(|it| hub_args(it)).collect();
+        for way in ["--run-meridian", "--meridian-tool"] {
+            for command in &commands {
+                args.extend(["--arg", way, "--arg", command]);
+            }
+        }
+        home.end(&home.run(&args)).report
+    };
+    let refused = look(&owners);
     assert_eq!(
         refused.matches("only this machine's owner").count(),
         2 * owners.len(),
-        "{report}"
+        "{refused}"
     );
-    assert_eq!(refused.matches("code 1").count(), owners.len(), "{report}");
-    assert!(
-        refused.contains(r#"\"connection\":\"connected\""#),
-        "{report}"
+    let looked = look(&["status", "list", "status --json"]);
+    assert_eq!(
+        looked.matches("Connected to its hub").count(),
+        2,
+        "{looked}"
     );
-    assert!(looked.contains("Connected to"), "{report}");
+    assert!(looked.contains(r#""connection":"connected""#), "{looked}");
+    // An address can hold a password.
+    assert!(!looked.contains(&url), "{looked}");
     let after = home.status();
     assert_eq!(after["connected_since"], status["connected_since"]);
     assert_eq!(

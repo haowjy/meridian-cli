@@ -2,7 +2,7 @@
 
 mod own;
 
-use crate::client::Client;
+use crate::client::{Client, Preferences};
 use crate::command::{Args, Reply, absolute};
 use meridian::hub::admin::{AdminRequest, AdminResponse, ask};
 use meridian::hub::keys::Kind;
@@ -36,7 +36,7 @@ const SERVER_USAGE: &str = "\
   hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
 ";
 
-pub use own::AGENT_USAGE;
+pub use own::{AGENT_USAGE, Command as OwnCommand};
 
 pub fn usage() -> String {
     format!(
@@ -89,9 +89,9 @@ fn parse_ttl(text: &str) -> Option<u64> {
 
 impl Command {
     /// What follows `hub`.
-    pub fn parse(mut args: Vec<String>) -> Result<Self, String> {
+    pub fn parse(mut args: Vec<String>, preferences: &Preferences) -> Result<Self, String> {
         if args.first().is_some_and(|it| own::NAMES.contains(&&**it)) {
-            return own::Command::parse(args).map(Self::Own);
+            return own::Command::parse(args, preferences).map(Self::Own);
         }
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
         let (name, length) = match words[..] {
@@ -107,8 +107,8 @@ impl Command {
                 );
             }
         };
-        let mut args = Args(args.split_off(length));
-        let json = args.flag("--json");
+        let mut args = Args::new(args.split_off(length));
+        let json = args.flag("--json") || preferences.json;
         let data_dir = args.value("--data-dir")?.map(absolute).transpose()?;
         let action = match name {
             "serve" => {
@@ -154,6 +154,13 @@ impl Command {
             data_dir,
             json,
         })
+    }
+
+    pub fn json(&self) -> bool {
+        match self {
+            Self::Own(command) => command.json,
+            Self::Hub { json, .. } => *json,
+        }
     }
 
     /// The hub has a runtime of its own.
@@ -215,17 +222,14 @@ impl Command {
 }
 
 /// A command as an agent gives it through its tool, where nobody can be asked anything.
-pub async fn perform_for_agent(args: Vec<String>, client: &Client) -> io::Result<Reply> {
-    let invalid = |problem: &str| io::Error::other(format!("{problem}\n{AGENT_USAGE}"));
+pub fn parse_for_agent(
+    args: Vec<String>,
+    preferences: &Preferences,
+) -> Result<own::Command, String> {
     let is_own = args.first().is_some_and(|it| own::NAMES.contains(&&**it));
-    let command = is_own.then(|| own::Command::parse(args)).transpose();
-    let command = command.map_err(|problem| invalid(&problem))?;
-    match command.filter(own::Command::is_for_agents) {
-        Some(command) => command.perform(client).await,
-        None => Err(invalid(
-            "only this machine's owner, at a shell, may do that. Here hub is for these",
-        )),
-    }
+    let command = is_own.then(|| own::Command::parse(args, preferences));
+    let command = command.transpose()?.filter(own::Command::is_for_agents);
+    command.ok_or_else(|| "only this machine's owner, at a shell, may do that".to_owned())
 }
 
 fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io::Result<String> {

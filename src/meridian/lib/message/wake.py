@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import subprocess
 import time
 from dataclasses import replace
@@ -30,6 +31,9 @@ from meridian.lib.core.permission_policy import build_permission_policy
 from meridian.lib.core.process_start import starting_cwd, starting_env
 from meridian.lib.core.types import HarnessId
 from meridian.lib.harness.bundle import project_effective_policy
+from meridian.lib.harness.plugin_hosted import native_store
+from meridian.lib.harness.registry import get_default_harness_registry
+from meridian.lib.idle.delivery import row_session
 from meridian.lib.idle.policy import IdlePolicyConfig, resolve_policy
 from meridian.lib.machines.caller import (
     command_for_reader,
@@ -40,6 +44,7 @@ from meridian.lib.message.result import Delivered, Failed, Retry
 from meridian.lib.ops.locate import RunTarget
 from meridian.lib.ops.runtime import resolve_project_authority
 from meridian.lib.platform.python_module import module_argv
+from meridian.lib.state.history_index import indexed_chat_record
 from meridian.lib.state.launch_lock import lock_path, shared_try
 from meridian.lib.state.paths import LaunchPaths
 from meridian.lib.state.session_identity import TERMINAL_OWNER_CHAT_ID
@@ -60,6 +65,29 @@ def idle_policy(target: RunTarget, harness: str | None) -> IdlePolicyConfig:
     if project_root is None or not project_root.is_dir():
         project_root = resolve_project_authority().project_root
     return resolve_policy(harness or "", load_config(project_root))
+
+
+def _context_tokens(target: RunTarget, row: SpawnRecord) -> int | None:
+    """The size of *row*'s session, or None when it can't be told."""
+
+    session_id, _ = row_session(target.runtime_root, row)
+    reader = get_default_harness_registry().find_reader(row.harness)
+    if session_id is None or reader is None:
+        return None
+    try:
+        # A plugin-hosted harness's layout names its store; for any other, the chat records it.
+        store = native_store(row.harness or "")
+        if store is None:
+            chat = indexed_chat_record(target.runtime_root, row.continue_chat_id)
+            store = chat.native_store if chat is not None else None
+        if store is None:
+            return None
+        native = reader.resolve_native_session_file(session_id=session_id, native_store=Path(store))
+        if native is None:
+            return None
+        return reader.read_context_tokens(session_id=session_id, native=native)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        return None
 
 
 def spawn_refusal() -> str | None:
@@ -104,16 +132,36 @@ def continue_refusal(snapshot: LaunchPolicySnapshot | None) -> str | None:
     return None
 
 
+def _cold_hold(target: RunTarget, row: SpawnRecord, policy: IdlePolicyConfig) -> str | None:
+    """Why ``wake = "warm"`` holds a message to *row*, whose cache has expired, or ``None``."""
+
+    if policy.min_warm_tokens == 0:
+        size = "`min_warm_tokens` is 0, so messages are held whatever its size."
+    else:
+        tokens = _context_tokens(target, row)
+        if policy.is_small(tokens):
+            return None
+        limit = f"`min_warm_tokens` ({policy.min_warm_tokens:,})"
+        size = (
+            f"Its context size is unknown, so {limit} doesn't let the message through."
+            if tokens is None
+            else f"Its context is {tokens:,} tokens, not under {limit}."
+        )
+    return f"{size} Add `--wake` to wake it anyway."
+
+
 def held_reason(target: RunTarget, row: SpawnRecord, *, cache_expired: bool) -> str | None:
-    """Why the ``wake`` setting keeps a message from starting this finished spawn, or ``None``."""
+    """Why the ``wake`` setting keeps a message from reaching *row*, a finished spawn or an idle
+    session, or ``None``."""
 
     if row.status == "cancelled":
         return "A message doesn't restart cancelled work unless you add `--wake`."
-    match idle_policy(target, row.harness).wake:
+    policy = idle_policy(target, row.harness)
+    match policy.wake:
         case "always":
             return None
         case "warm":
-            return "Add `--wake` to wake it anyway." if cache_expired else None
+            return _cold_hold(target, row, policy) if cache_expired else None
         case "never":
             return (
                 f'`wake = "never"` (under `[idle]` or `[harness.{row.harness}.idle]`) keeps a '

@@ -339,10 +339,11 @@ same transcript reader as interactive sessions.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
   runs, no `busy` mark exists, and no turn end is unreported; the watcher never exits for a
-  running turn or an Esc's leftover mark) and, for reminders, reads the latest response's context
-  tokens and verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
+  running turn or an Esc's leftover mark), reads the latest response's context tokens and, for
+  reminders, verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
   and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc).
+  Core skips a context under `min_warm_tokens`, leaving the prompt owed.
   Otherwise core claims the slot in `KeepwarmState` (`idle/keepwarm/`), compares
   context tokens against `compact_min_tokens`, renders the prompt text, and calls
   `AgyIdleSensor.send(nonce=..., text=..., expires_at=...)`, which queues the text through
@@ -382,11 +383,21 @@ same transcript reader as interactive sessions.
   default executor (`asyncio.run` would): a notice mid-send in a `to_thread` worker lasts up to
   10 s, and `primary.complete` must run within the ~400 ms agy gives the server. A serving
   failure completes the row as failed.
-- `turn_queue.py`, `notices.py`: a queued message (`DeliveryKind.QUEUED`) is injected at the next
-  `PreInvocation` (`turn_queue.claim` moves it to in-flight and notes the transcript's size) and
-  confirmed at the turn's `Stop` (`turn_queue.confirm` looks for its `[meridian:<id>]` marker in the
-  transcript past the earliest noted size, which `agy` writes when it injects, before the model
-  call, so an Esc'd turn's marker is there too). An entry without its marker goes back to the
+- `turn_queue.py`, `notices.py`, `steps.py`: `agy` 1.6.4 cuts each `PreInvocation`-injected step at
+  48 KiB including its ~227-byte `<SYSTEM_MESSAGE>` wrapper, so `steps.py` splits injected text
+  into UTF-8-safe steps of at most 40 KiB (`MAX_STEP_BYTES` on the injected text alone, leaving
+  ~8 KiB of wrapper headroom), and `child_results.py` places the `spawn ack` instruction in its own
+  step. A queued message (`DeliveryKind.QUEUED`) is injected at the next `PreInvocation`
+  (`turn_queue.claim` moves it from `inbox/<conversation>.jsonl` to `inflight/<conversation>.jsonl`
+  and records the transcript's byte size as `offset`; `render_steps` opens every step with
+  `[meridian:message]` or `[meridian:prompt]` so `context.py`'s `_QUEUED` regex skips all parts
+  when scanning for guidance or agent profiles, and puts `[meridian:<id>:k/N]` at the tail of each
+  intermediate part k of N and `[meridian:<id>]` at the tail of a single-step or final part) and
+  confirmed at the turn's `Stop` (`turn_queue.confirm` requires every part's tail marker in the
+  transcript past the minimum `offset` across the unconfirmed in-flight batch; `agy` appends each
+  step to the transcript when it injects, before the model call, so an Esc'd turn's markers are
+  present while a truncated step is never confirmed). An entry missing any part's tail marker goes
+  back to the
   inbox, which wakes an idle session; a turn with no `Stop` leaves its batch in flight for the
   next one. Confirm runs before the watcher ask, since an ask's `continue` reply must not defer
   it. A message injected three times without showing stays in flight, uninjected, and is owed

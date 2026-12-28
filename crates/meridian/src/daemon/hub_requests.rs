@@ -4,7 +4,7 @@
 use super::Daemon;
 use super::hub_files::{Device, Drain};
 use super::hub_problems::{explain, failed, invalid, key_unreadable, not_joined, problem, told};
-use super::hub_trust::{parse_fingerprint, problem_of};
+use super::hub_trust::problem_of;
 use super::link::Phase;
 use super::peers::judge;
 use crate::config::edit::{edit_section, user_file};
@@ -16,7 +16,7 @@ use crate::hub::socket::Address;
 use crate::limits::{Caller, refused};
 use crate::machine::Machine;
 use crate::transport::error;
-use crate::wire::{HubAnswer, HubEnrolled, HubLeft, HubRequest, HubStatus, unix};
+use crate::wire::{ClientResponse, HubEnrolled, HubLeft, HubStatus, unix};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -42,91 +42,67 @@ impl Daemon {
         }
     }
 
-    pub async fn hub(
-        self: &Rc<Self>,
-        caller: &Caller,
-        request: HubRequest,
-    ) -> io::Result<HubAnswer> {
-        if !caller.is_owner() && !matches!(request, HubRequest::Status | HubRequest::List) {
-            return Err(refused(
-                "only this machine's owner, at a shell, says which hub it is in, whom it trusts and whether it \
-                 takes new work. An agent may run `meridian hub status` and `meridian hub list`",
-            ));
-        }
-        match request {
-            HubRequest::Enroll {
-                url,
-                token,
-                ca_cert,
-            } => self.enroll(&url, &token, ca_cert).await,
-            HubRequest::Join {
-                url,
-                hub_id,
-                ca_cert,
-            } => {
-                self.join(&url, &hub_id, ca_cert).await?;
-                self.status()
-            }
-            HubRequest::Leave => self.leave().await,
-            HubRequest::Status => {
-                // An error in it is in the answer.
-                let _ = self.reload_config();
-                self.follow_hub();
-                self.status()
-            }
-            HubRequest::List => self.list(),
-            HubRequest::Reconnect => {
-                self.reload_config()?;
-                self.follow_hub();
-                match self.hub_address() {
-                    None => return Err(not_joined()),
-                    Some(Err(_)) => {}
-                    Some(Ok(_)) => {
-                        if !self.link.dial_now(DIAL_LIMIT).await {
-                            return Err(error(
-                                io::ErrorKind::TimedOut,
-                                "the hub hasn't let this machine in yet, or hasn't named all the others. It goes on by itself, and \
-                                 `meridian-next hub status` says how it stands",
-                            ));
-                        }
-                    }
-                }
-                self.status()
-            }
-            HubRequest::Candidate { machine } => self.candidate(&machine),
-            HubRequest::Trust {
-                machine,
-                fingerprint,
-                replace,
-            } => self.trust(&machine, parse_fingerprint(&fingerprint)?, replace),
-            HubRequest::TrustAll => self.trust_all(),
-            HubRequest::Distrust { machine } => self.distrust(&machine),
-            HubRequest::Drain { retire_at } => {
-                if retire_at.is_some_and(|at| at <= unix()) {
-                    return Err(invalid("--retire-at is in the past"));
-                }
-                let before = self.hub_files().drain().ok().flatten();
-                let since = before.map_or_else(unix, |it| it.since);
-                self.hub_files().save_drain(&Drain { since, retire_at })?;
-                self.link.look();
-                self.status()
-            }
-            HubRequest::CancelDrain => {
-                self.hub_files().cancel_drain()?;
-                self.link.look();
-                self.status()
+    /// As the configuration has it now. A mistake in that is in the answer. The hub's address can hold a password, so
+    /// only the owner sees it, as with `config show`.
+    pub fn show_status(self: &Rc<Self>, caller: &Caller) -> io::Result<ClientResponse> {
+        let _ = self.reread_user_configuration();
+        self.follow_hub();
+        let mut answer = self.status()?;
+        if let ClientResponse::HubStatus { status, .. } = &mut answer
+            && !caller.is_owner()
+            && let Some(url) = status.url.take()
+        {
+            for problem in &mut status.problems {
+                problem.message = problem.message.replace(&url, "the hub's address");
             }
         }
+        Ok(answer)
+    }
+
+    pub async fn reconnect(self: &Rc<Self>) -> io::Result<ClientResponse> {
+        self.reread_user_configuration()?;
+        self.follow_hub();
+        match self.hub_address() {
+            None => return Err(not_joined()),
+            Some(Err(_)) => {}
+            Some(Ok(_)) => {
+                if !self.link.dial_now(DIAL_LIMIT).await {
+                    return Err(error(
+                        io::ErrorKind::TimedOut,
+                        "the hub hasn't let this machine in yet, or hasn't named all the others. It goes on by itself, and \
+                         `meridian-next hub status` says how it stands",
+                    ));
+                }
+            }
+        }
+        self.status()
+    }
+
+    pub fn drain(&self, retire_at: Option<u64>) -> io::Result<ClientResponse> {
+        if retire_at.is_some_and(|at| at <= unix()) {
+            return Err(invalid("--retire-at is in the past"));
+        }
+        let before = self.hub_files().drain().ok().flatten();
+        let since = before.map_or_else(unix, |it| it.since);
+        self.hub_files().save_drain(&Drain { since, retire_at })?;
+        self.link.look();
+        self.status()
+    }
+
+    pub fn cancel_drain(&self) -> io::Result<ClientResponse> {
+        self.hub_files().cancel_drain()?;
+        self.link.look();
+        self.status()
     }
 
     /// The key is on disk before the hub hears of it. The configuration names the hub only afterwards, in
     /// [`join`](Self::join). Cut off anywhere, the same two requests go on from there.
-    async fn enroll(
+    pub async fn enroll(
         &self,
         url: &str,
         token: &str,
         ca_cert: Option<PathBuf>,
-    ) -> io::Result<HubAnswer> {
+    ) -> io::Result<ClientResponse> {
         let _turn = self.link.changing.lock().await;
         let address = Address::parse(url).map_err(invalid)?;
         let token = Token::parse(token).ok_or_else(|| {
@@ -136,7 +112,7 @@ impl Daemon {
             )
         })?;
         // It is written at the end, which a mistake in it would prevent.
-        let config = self.reload_config()?;
+        let config = &self.reread_user_configuration()?.user_config.hub;
         user_file(&self.home.root)?;
         let hub_id = token.hub_id;
         if let (Some(url), Some(joined)) = (&config.url, &config.hub_id)
@@ -150,11 +126,11 @@ impl Daemon {
         if ca_cert.as_ref().is_some_and(|it| it.to_str().is_none()) {
             return Err(invalid("the path of --ca-cert isn't UTF-8"));
         }
-        let Device { key, identity } = self.own_device(&config).await?;
+        let Device { key, identity } = self.own_device(config).await?;
         let kind = identity.kind;
         let machine = Machine::read_or_create(&self.home)?;
         let names = Names::new(machine.name, machine.was);
-        let ca_cert = ca_cert.or(config.ca_cert);
+        let ca_cert = ca_cert.or_else(|| config.ca_cert.clone());
         let enrolled = async {
             let greeted = dial::greet(&address, ca_cert.as_deref(), hub_id).await?;
             greeted.enroll(key, token, identity, names).await
@@ -171,7 +147,7 @@ impl Daemon {
             }
             failed(&problem)
         })?;
-        Ok(HubAnswer::Enrolled(HubEnrolled {
+        Ok(ClientResponse::HubEnrolled(HubEnrolled {
             hub_id: hub_id.to_string(),
             kind,
             supervised: self.supervised,
@@ -179,23 +155,23 @@ impl Daemon {
     }
 
     /// Be in the hub from now on. A connection that is there or on its way is as good as a new one.
-    async fn join(
+    pub async fn join(
         self: &Rc<Self>,
         url: &str,
         hub_id: &str,
         ca_cert: Option<PathBuf>,
-    ) -> io::Result<()> {
+    ) -> io::Result<ClientResponse> {
         {
             let _turn = self.link.changing.lock().await;
             let mut changes = vec![("url", Some(url)), ("hub_id", Some(hub_id))];
             let ca_cert = ca_cert.as_deref().and_then(Path::to_str);
             changes.extend(ca_cert.map(|it| ("ca_cert", Some(it))));
             edit_section(&self.home.root, "hub", &changes)?;
-            self.reload_config()?;
+            self.reread_user_configuration()?;
             self.follow_hub();
         }
         self.link.connect(DIAL_LIMIT).await;
-        Ok(())
+        self.status()
     }
 
     /// This machine's key, made if it has none.
@@ -233,9 +209,9 @@ impl Daemon {
 
     /// The hub is told first, while there is a key to say it with. Then the configuration forgets the hub, so
     /// that nobody dials it, and last the key goes.
-    async fn leave(self: &Rc<Self>) -> io::Result<HubAnswer> {
+    pub async fn leave(self: &Rc<Self>) -> io::Result<ClientResponse> {
         let _turn = self.link.changing.lock().await;
-        let config = self.reload_config()?;
+        let config = &self.reread_user_configuration()?.user_config.hub;
         let files = self.hub_files();
         let is_configured = config.url.is_some() || config.hub_id.is_some();
         let was_joined = is_configured || files.has_device();
@@ -262,7 +238,7 @@ impl Daemon {
             self.follow_hub();
             left?;
         }
-        Ok(HubAnswer::Left(HubLeft {
+        Ok(ClientResponse::HubLeft(HubLeft {
             was_joined,
             hub_not_told,
             // Trust is in a machine's key and not in the hub. Whoever joins again, there or elsewhere, needn't
@@ -275,10 +251,10 @@ impl Daemon {
         let changes = [("url", None), ("hub_id", None), ("ca_cert", None)];
         edit_section(&self.home.root, "hub", &changes)?;
         self.hub_files().delete_device()?;
-        self.reload_config().map(drop)
+        self.reread_user_configuration().map(drop)
     }
 
-    fn status(&self) -> io::Result<HubAnswer> {
+    fn status(&self) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let own = self.own()?;
         let config = self.hub_config();
@@ -361,7 +337,7 @@ impl Daemon {
             trusted: trusted.ok().map(|it| it.len()),
             problems,
         };
-        Ok(HubAnswer::Status {
+        Ok(ClientResponse::HubStatus {
             status: Box::new(status),
             supervised: self.supervised,
         })

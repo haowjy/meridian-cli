@@ -122,7 +122,7 @@ Set up once with `meridian-comms setup router`. Code (meridian-comms): `src/sour
 ## offer
 
 `meridian inbox offer m412 <session>` runs where the message is, and takes `<machine>/<id>` for a
-session elsewhere. It refuses a session that isn't a primary, is in another project, or is cold.
+session elsewhere. It refuses a session that isn't a primary, is in another project, or is held as cold.
 It sends Meridian's own fixed notice, and only then appends to `offered/m412.json`. An offer
 grants nothing: the message still waits.
 

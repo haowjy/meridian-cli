@@ -77,6 +77,9 @@ from meridian.lib.harness.opencode_transcript import (
     resolve_opencode_db_path,
 )
 from meridian.lib.harness.opencode_transcript import (
+    read_context_tokens as read_opencode_context_tokens,
+)
+from meridian.lib.harness.opencode_transcript import (
     read_last_model as read_opencode_last_model,
 )
 from meridian.lib.harness.passthrough.opencode import (
@@ -629,6 +632,9 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     ) -> str | None:
         _ = tail_bytes
         return read_opencode_last_model(session_id, launch_env={"OPENCODE_DB": str(native)})
+
+    def read_context_tokens(self, *, session_id: str, native: Path) -> int | None:
+        return read_opencode_context_tokens(session_id, native)
 
     def native_session_evidence(
         self, path: Path, *, recorded_session_id: str | None

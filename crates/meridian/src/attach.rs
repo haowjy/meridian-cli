@@ -4,6 +4,7 @@ use crate::client::{Client, unexpected};
 use crate::command::describe;
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
+    refusal,
 };
 use meridian_engine::events::HarnessEvent;
 use std::io::{self, Write};
@@ -42,8 +43,8 @@ pub async fn attach(
                     Ok(Some(ClientResponse::Line { proc_num, line })) => {
                         view.show_line(proc_num, line)?;
                     }
-                    Ok(Some(ClientResponse::Error { message })) => {
-                        return Err(io::Error::other(message));
+                    Ok(Some(ClientResponse::Error { message, code })) => {
+                        return Err(refusal(message, code));
                     }
                     Ok(Some(other)) => return Err(unexpected(&other)),
                     Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),

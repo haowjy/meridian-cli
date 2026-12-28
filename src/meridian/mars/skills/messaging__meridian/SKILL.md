@@ -43,8 +43,9 @@ the sender can take a reply, the exact command to answer with: use that command 
 given. Without one, nothing you send reaches the sender from here: answer through the
 human or the session that launched you.
 
-**When it wakes a spawn.** A message to a spawn that finished minutes ago starts it again
-with your text, under the parent it already had. One sent while the spawn is closing waits a few
+**When it wakes a spawn.** A message to a spawn that finished minutes ago, or to one with a
+small context (under `[idle] min_warm_tokens`, 100,000 by default) whenever it finished, starts it
+again with your text, under the parent it already had. One sent while the spawn is closing waits a few
 seconds for that, then does the same. The output says so and prints the
 `meridian spawn wait` command for its answer. If you aren't its parent, that command is the only
 way the answer reaches you; finishing without it leaves the spawn running, unless it is a
@@ -57,7 +58,7 @@ was sent. When the session isn't running (`not_running`) or is cold (`cold`), Me
 saves your text and prints the commands that use it. Cases the error alone doesn't tell
 you how to handle:
 - `not_running`, finished: the spawn ended, often because it reported, and was not woken:
-  its cache expired, it was cancelled, `wake = "never"` is set, it was a primary, you may not
+  its cache expired and its context isn't small, it was cancelled, `wake = "never"` is set, it was a primary, you may not
   start it, or the text after `Waking it failed:` says why. The printed
   command starts paid work: `spawn --continue <id>` resumes that session, and `--from`
   starts a new one with its context. Once the session's prompt cache has expired,
@@ -68,8 +69,8 @@ you how to handle:
 - `not_running` after `/clear`: the session continues in a new chat, and the error names
   it ("moved to c…"). The first printed command sends your saved text to that chat; the
   `--from` command under "Or:" starts a separate session.
-- `cold`: the session is idle with its prompt cache expired, and waking it re-reads the
-  whole conversation at its cost. Weigh `--wake` (deliver anyway) against `--from`
+- `cold`: the session is idle with its prompt cache expired, and its context is large or of
+  unknown size, so waking it re-reads the whole conversation at its cost. Weigh `--wake` (deliver anyway) against `--from`
   (start a new session from its context), or ask whoever you report to; don't add
   `--wake` by reflex.
 - On OpenCode, a message sent after the human switched sessions in the TUI, but before
