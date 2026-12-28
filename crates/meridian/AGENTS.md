@@ -119,18 +119,23 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   its harness names are its own and not ours.
 - **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system
   about. So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
-- **`hub/` is what a machine and a hub say to each other, and the hub** (`meridian-next hub serve`). It may
-  not import the daemon, which uses its other half (`dial.rs`, `socket.rs`, `retry.rs`) in `daemon/link.rs`.
+- **A hub is a server where one person's machines find each other.** A *home* is one Meridian state directory, and to a hub
+  one machine, with an ID in `machine.json` and a signing key in `hub/device.key`. A *copy* or *clone* is a second home with the same ID
+  and key. When both run, the hub shuts both out (*quarantine*) until its owner runs `hub unquarantine`. A machine that *drains* starts nothing new.
+  Its *kind* is `machine` or `sandbox`.
+- **`src/hub/` holds the protocol and the hub server** (`meridian-next hub serve`). It may not import `src/daemon/`. The daemon's side of
+  the connection is `daemon/link.rs`, which uses `dial.rs`, `socket.rs` and `retry.rs` from here.
 - **Nothing a hub says is authority.** It says who is there. A peer's name, status and fingerprint in a frame are
   what the hub claims, so no trust may follow from them, and no frame may tell a machine what to do.
 - **The bytes a signature covers are written down in `hub/keys.rs`**, and `tests/fixtures/hub-vectors.json` has
   examples that another implementation (OpenSSL) has checked. After a release a field can be added to a frame,
-  but never to what is signed without a new first field: an older hub would ignore it, unsigned.
+  but what is signed changes only together with its first field, which names the purpose and version. Otherwise an older hub would ignore the
+  new field, and anyone could change it on the way.
 - **`hub/presence.rs` decides and does no I/O.** `Hub::settle` carries out what it says. An enrollment is one
   file: how often a token was used is counted from the machines' files, so never keep a count beside them.
-- **A machine is told that it is enrolled only once its file is written**, and that goes on when it leaves
-  meanwhile. Asked again, the hub gives the same answer.
-- **A machine's news is a set of machine IDs, not a queue of frames.** The frame is made when it can be sent,
+- **A machine is told that it is enrolled only once its file is written**, and the
+  writing goes on when its connection ends meanwhile. Asked again, the hub gives the same answer.
+- **What a machine still has to be told of the others is a set of their IDs, not a queue of frames.** The frame is made when it can be sent,
   so a machine that reads slowly takes no memory. Don't queue frames for it.
 - **`hub/circuit.rs` decides about circuits and does no I/O**: `Relay` for the hub, `Ends` for a machine. The hub keeps
   what it must still say of a circuit in that circuit, and makes the frame when it can go. Never queue one: whoever
@@ -176,9 +181,9 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **`machine.json` is never made again when it is damaged.** The machine would get another ID. Only `leave` gives it one
   (`Machine::forget`), always: the hub goes on holding the old one for its key, and takes no other key for it.
 - **A token stays on the machine that enrolls.** The hub gets its ID and an HMAC over what is signed, and keeps the ID
-  and the HMAC's key (`hub/keys.rs`). Never send the token, print it but in `token create`, or suggest it as an argument.
-- **Leaving is a first frame of its own, signed**, not one said on a connection that is there. A proxy that ends TLS can't
-  put it in, and a copy that leaves needn't come in for it, which would count as driving out the original.
+  and the HMAC's key (`hub/keys.rs`). Never send the token or suggest it as an argument, and print it only in `token create`.
+- **Leaving is a signed frame on a connection opened for it**, in place of `hello`. A proxy that ends TLS can't forge it, and a
+  copy can leave without connecting as the machine, which would drive out the original.
 - **Leaving marks a machine and ends no key** (`Machines::leave`). A copy of its home may still have that key, and the hub
   can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a key because it
   left, never remove such an entry after a while, and don't look for signs of a copy: each guess has locked an original
@@ -219,7 +224,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **`daemon/peers.rs` judges and does no I/O.** `check` is the one rule for what may be trusted together, used before
   writing and after reading. A second rule beside it could write a file that is refused from then on.
 - **What looks like an ID is only ever an ID**, never a name (`TrustedPeer::is_meant_by`, `Machines::find`). A
-  machine may be called so, and is then named by its own ID.
+  machine whose name looks like one is found by its ID alone.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
 - **Whether a machine is trusted is read for each circuit, again when its turn comes, and never remembered**
@@ -232,7 +237,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   without end, and each takes the daemon's one thread up to a millisecond.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
 - **Draining is checked where work begins** (`takes_new_work`): in `spawn`, `start_chat` and `wake`, right before
-  the process is journaled, and in `profile`, before Mars is asked. Whatever starts a process anew checks it too.
+  the process is journaled, and in `profile`, before Mars is asked. A new way to start or wake a CLI has to check it too.
   `drained` is worked out, never stored. `--retire-at` is only told to others: nothing happens at that time.
 - **Only the owner changes anything about the hub**, by the rows of `registry.rs`. An agent, the `meridian` tool
   included, reads `status`, without the hub's address (`show_status`), and `list`. A new request there is the owner's
@@ -291,12 +296,12 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   it stays stopped until something needs it or the next login. Anything else is started again, ten
   seconds later at the soonest. The unit, the plist and `tasks.rs` each say so; change them together. Each
   `platform::service::start` cuts that pause short, or a client would wait it out after an upgrade.
-- **`meridian-next service <home>` is what the system runs**, since launchd and the Task Scheduler give a program all
-  that the person has set for every one. It passes on only `Home::environment`: by becoming the daemon, or on
-  Windows by staying beside it, because the scheduler starts nothing again.
+- **`meridian-next service <home>` is what the system runs**, since launchd and the Task Scheduler hand on
+  every variable that the person has set. It passes on only `Home::environment`. On Unix it then becomes the daemon. On
+  Windows it stays and starts the daemon again when it ends, because the scheduler doesn't.
 - **systemd may forget the unit only once the daemon has stopped** (`systemd::remove`). Without the unit's `KillMode` it ends
   every spawn that the service's daemon started. `Home::service_turn` keeps anyone from starting it meanwhile.
 - **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so a
   home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
-- `tests/service.rs` makes real services of whoever runs it. When it was killed, look for
+- `tests/service.rs` makes real services of whoever runs it. When a run was killed before it cleaned up, look for
   `meridian-daemon-*` in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.
