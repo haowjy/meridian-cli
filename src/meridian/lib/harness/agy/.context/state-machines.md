@@ -42,9 +42,17 @@ stateDiagram-v2
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
   the turn ends and asks for a watcher if no command holds the lock. `executionNum` above 0
-  marks the `Stop` of a continuation, which is not asked again. Esc can leave the busy mark
-  behind, and the watcher then waits until the person types. agy itself ignores a finished
-  background command after Esc, but `send-message` does start a turn (1.6.4).
+  marks the `Stop` of a continuation, which is not asked again.
+- Esc leaves the busy mark behind: agy runs no `Stop` for a cancelled turn, and an Esc during
+  the `Stop` hook kills it. The idle sensor (`TurnState`, `agy/idle.py`) removes the mark once
+  agy's conversation database says that turn is over, and `send-message` then wakes the session.
+  In the sandbox the watcher exits instead, which agy ignores after Esc until the person types;
+  it then shows the model the watcher's last line, so the model restarts it in that turn.
+- The sensor also leaves `stopped/<conversation>` when Esc ended the turn, until the next `Stop`.
+  While it exists the hook opens a turn that carries a message or a child result with a note that
+  the user stopped the work before it, because a woken model otherwise took that work up again.
+  The note is a `userMessage` step: Claude took the same text for tool output as a system message
+  after a tool result. Idle prompts are skipped, since Gemini ignored that note beside a reminder.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
   The inbox owns its stamp. The MCP server polls for finished owed children of its
   held row only while the watcher runs and the conversation is idle. It writes an

@@ -51,8 +51,14 @@ def system_message_step(text: str) -> dict[str, Any]:
     return {"systemMessage": {"systemMessage": text}}
 
 
-def inject_reply(texts: Sequence[str], *, max_bytes: int = MAX_STEP_BYTES) -> str:
-    steps = [
+def inject_reply(
+    texts: Sequence[str], *, user_note: str | None = None, max_bytes: int = MAX_STEP_BYTES
+) -> str:
+    """The hook's reply. ``user_note`` goes first, in the user's role: only for Meridian's own
+    words about something the user did, never for text from a message or a spawn."""
+
+    steps: list[dict[str, Any]] = [] if user_note is None else [{"userMessage": user_note}]
+    steps += [
         system_message_step(chunk) for text in texts for chunk in split_step_text(text, max_bytes)
     ]
     return json.dumps({"injectSteps": steps})

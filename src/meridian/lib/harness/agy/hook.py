@@ -41,7 +41,6 @@ from meridian.lib.harness.agy.state import (
     child_stamp_path,
     injections_path,
     is_safe_id,
-    legacy_busy_path,
     process_dir,
     read_json,
     read_seen_offset,
@@ -49,6 +48,7 @@ from meridian.lib.harness.agy.state import (
     resolve_adopt_spawn_id,
     row_path,
     runs_print_mode,
+    stopped_path,
     write_private_json,
     write_seen,
 )
@@ -60,6 +60,12 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.mux import current_mux_terminal
 
 _ERROR_LOG_LIMIT = 256 * 1024
+# agy tells the model nothing about an Esc, so a woken model took up the stopped work again.
+# In a system message, right after a tool's result, Claude took this for tool output.
+_STOPPED_NOTE = (
+    "[Meridian] The user pressed Esc to stop the previous turn. The work they stopped stays "
+    "stopped until they ask for it again. What follows arrived through Meridian since then."
+)
 
 
 def run_hook(event: str, agy_pid: int, payload_text: str) -> str | None:
@@ -142,12 +148,16 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
                 )
         except Exception:
             _log_error("child results")
+    note: str | None = None
+    starting = int(payload.get("invocationNum") or 0) == 0
+    if injections and starting and stopped_path(proc_dir, conversation).exists():
+        note = _STOPPED_NOTE
     if injections:
         try:
             _append_injections(proc_dir, conversation, injections)
         except Exception:
             _log_error("injections")
-    return inject_reply(texts) if texts else None
+    return inject_reply(texts, user_note=note) if texts else None
 
 
 def _append_injections(proc_dir: Path, conversation: str, records: list[dict[str, object]]) -> None:
@@ -222,8 +232,8 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                     )
     except Exception:
         _log_error("Stop")
+    stopped_path(proc_dir, conversation).unlink(missing_ok=True)
     busy_path(proc_dir, conversation).unlink(missing_ok=True)
-    legacy_busy_path(proc_dir, conversation).unlink(missing_ok=True)
     return None
 
 

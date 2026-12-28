@@ -2,7 +2,7 @@
 
 ``agy`` fires no event Meridian can subscribe to, so the sensor reads the files the plugin
 keeps. The ``PreInvocation`` guard creates ``busy/<conversation>`` and the ``Stop`` hook
-removes it (``TurnState`` below reads it, and an Esc). When the mark goes, the sensor
+removes it; ``TurnState`` below removes one an Esc left. When the mark goes, the sensor
 reads the transcript past the offset it has already read and reports the turn: a typed
 ``USER_INPUT`` step means the person came back, while a wake appends only a
 ``SYSTEM_MESSAGE`` and continues the stretch the last typed turn opened. A typed ``/compact``
@@ -24,7 +24,7 @@ from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
 from meridian.lib.config.harness_models import HARNESS_CACHE_SECONDS
 from meridian.lib.core.clock import Clock, RealClock
@@ -36,9 +36,12 @@ from meridian.lib.harness.agy.state import (
     conversation_present,
     injections_path,
     is_safe_id,
+    mark_stopped,
     read_json,
     read_sensor_state,
+    release_busy,
     request_path,
+    stopped_path,
     write_sensor_state,
 )
 from meridian.lib.harness.agy.state import native_store as _native_store
@@ -118,32 +121,46 @@ def _varint(blob: bytes, pos: int) -> tuple[int, int]:
             return value, pos
 
 
-def _termination_reason(blob: bytes) -> int | None:
-    """Field 1 of an ``executor_metadata`` row: ``agy``'s ExecutorTerminationReason."""
+def _fields(blob: bytes) -> dict[int, int | bytes]:
+    """A protobuf message's top-level varint and length-delimited fields; empty when it can't
+    be read."""
 
+    fields: dict[int, int | bytes] = {}
     pos = 0
     try:
         while pos < len(blob):
             key, pos = _varint(blob, pos)
             field, wire = key >> 3, key & 7
             if wire == 0:
-                value, pos = _varint(blob, pos)
-                if field == 1:
-                    return value
+                fields[field], pos = _varint(blob, pos)
             elif wire == 1:
                 pos += 8
             elif wire == 5:
                 pos += 4
             elif wire == 2:
                 length, pos = _varint(blob, pos)
+                fields[field] = blob[pos : pos + length]
                 pos += length
             else:
-                return None
+                return {}
     except IndexError:
-        return None
-    return None
+        return {}
+    return fields
 
 
+def _step_ended_ns(metadata: object) -> int:
+    """When a step finished, from field 8 of its metadata (a Timestamp); 0 when it has none."""
+
+    ended = _fields(metadata).get(8) if isinstance(metadata, bytes) else None
+    stamp = _fields(ended) if isinstance(ended, bytes) else {}
+    seconds, nanos = stamp.get(1), stamp.get(2, 0)
+    if not isinstance(seconds, int) or not isinstance(nanos, int):
+        return 0
+    return seconds * 1_000_000_000 + nanos
+
+
+# An ``executor_metadata`` row: why the execution ended, and the last step it wrote.
+_REASON_FIELD, _LAST_STEP_FIELD = 1, 3
 _USER_CANCELED = 2
 _COMPACT = "/compact"
 _COMPACT_CONFIRM_SECONDS = 30
@@ -155,86 +172,75 @@ class CompactionInterrupted(Exception):
 
 
 class TurnState:
-    """Whether a turn of one conversation is running, for the idle sensor (the watcher waits
-    on the ``busy`` file alone: after Esc ``agy`` makes no model call for a finished background
-    command until the person types, so reading the cancel there would only make it exit
-    uselessly; the idle push still goes out after Esc, which is what this read is for).
+    """Whether a turn of one conversation is running: its ``busy`` mark, which ``guard.sh``
+    touches on every ``PreInvocation`` and the ``Stop`` hook removes.
 
-    A turn runs while ``busy/<conversation>`` exists, which ``guard.sh`` touches on every
-    ``PreInvocation`` and the ``Stop`` hook removes. ``agy`` fires no ``Stop`` on Esc, so
-    the mark would stay; but it appends a row to the conversation database's
-    ``executor_metadata`` when an execution ends, and field 1 of that row is the
-    termination reason (2 is ``USER_CANCELED``, 4 a normal end). This reader notes the
-    highest row index while the session is idle, and again whenever it sees the mark touched
-    a second time; a later row with reason 2 means the turn ended. Normal ends are not read:
-    ``Stop`` removes the mark for them, and a ``Stop`` continuation's first execution also
-    ends with a row.
+    Esc leaves the mark behind: ``agy`` fires no ``Stop`` for a cancelled turn, and an Esc
+    during the ``Stop`` hook kills it. This reader removes the mark then, so the watcher and
+    the child-result poll see an idle session. ``agy`` appends a row to the conversation
+    database's ``executor_metadata`` when a turn is over, after its ``Stop`` hook, with the
+    reason and the index of the last step it wrote. The mark is left over when no step
+    follows the newest row's (``agy`` stores a typed prompt's step before that turn's first
+    ``PreInvocation``) and the mark is that turn's. A turn Meridian woke stores its first
+    step only after the hook, so its mark is told apart by time: it is newer than the
+    ended turn's last step. A turn cancelled before its first reply has no such time; its
+    row is matched once (``_released``), and a mark that comes back under it is a new turn's.
 
-    Google documents none of this (the table, the protobuf, the enum): seen on ``agy``
-    1.5.15. Every failure to read it, and a missing baseline, leave the turn running, so a
-    working session is never taken for an idle one. The baseline taken on idle catches an Esc
-    within a second of the turn's first ``PreInvocation``. A re-touch takes a new one: Esc and
-    a retyped prompt can both land between polls, and that cancel belongs to the turn before.
-    So an Esc within a second of a later model invocation, or before the first poll of a
-    sensor started mid-turn, is missed and the session counts as busy until the next turn
-    ends. The one way this fails open: a later build that renumbers the enum so that 2 marks
-    an execution ending mid-turn would read as an Esc.
+    Google documents none of this: seen on ``agy`` 1.6.4. Whatever can't be read leaves the
+    turn running, so a working session is not taken for an idle one. The one gap: a sensor
+    that starts in the half second between a wake after such an early Esc and that turn's
+    first step reads it as ended until its next model call.
     """
 
     def __init__(self, proc_dir: Path, conversation: str) -> None:
         self._proc_dir = proc_dir
         self._conversation = conversation
-        self._touched: int | None = None
-        self._baseline: int | None = None
-        self._cancelled = False
+        self._released: int | None = None
 
-    def state(self) -> Literal["running", "idle", "cancelled"]:
-        """``cancelled``: the mark is left over from an Esc. Callers serialize (the sensor's
-        ``_observe_lock``): the reader keeps a baseline."""
+    def running(self) -> bool:
+        """Callers serialize (the sensor's ``_observe_lock``)."""
 
         touched = busy_since(self._proc_dir, self._conversation)
         if touched is None:
-            if self._touched is not None or self._baseline is None:
-                self._touched = None
-                self._cancelled = False
-                self._baseline = self._last_index()
-            return "idle"
-        if touched != self._touched:
-            retouched = self._touched is not None
-            self._touched = touched
-            self._cancelled = False
-            if retouched or self._baseline is None:
-                self._baseline = self._last_index()
-                return "running"
-        elif self._cancelled:
-            return "cancelled"
-        if self._baseline is None:
-            self._baseline = self._last_index()
-            return "running"
-        rows = self._query("SELECT data FROM executor_metadata WHERE idx > ?", self._baseline)
-        if rows is None or _USER_CANCELED not in (
-            _termination_reason(data) for (data,) in rows if isinstance(data, bytes)
-        ):
-            return "running"
-        # Sticky until the mark is touched again or removed, each of which takes a new baseline.
-        self._cancelled = True
-        return "cancelled"
+            return False
+        latest = self._latest_end()
+        if latest is None:
+            return True
+        row, cancelled, ended_at = latest
+        if row == self._released or not (cancelled or ended_at > touched):
+            return True
+        if cancelled:
+            # Before the mark goes: a waiting message can start the next turn at once.
+            mark_stopped(self._proc_dir, self._conversation)
+        if not release_busy(self._proc_dir, self._conversation, touched):
+            return True
+        self._released = row
+        return False
 
-    def _last_index(self) -> int | None:
-        rows = self._query("SELECT COALESCE(MAX(idx), -1) FROM executor_metadata")
-        return rows[0][0] if rows else None
-
-    def _query(self, sql: str, *params: int) -> list[tuple[Any, ...]] | None:
-        """The rows of a read-only query on the conversation's database, None when it fails."""
+    def _latest_end(self) -> tuple[int, bool, int] | None:
+        """The last turn's row, whether Esc ended it, and when its last step ended. None when
+        a later turn has begun or the database can't be read."""
 
         database = _native_store().parent / "conversations" / f"{self._conversation}.db"
         try:
             with closing(
                 sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=0.2)
             ) as db:
-                return db.execute(sql, params).fetchall()
+                found = db.execute(
+                    "SELECT e.idx, e.data, s.idx, s.metadata FROM executor_metadata e,"
+                    " (SELECT idx, metadata FROM steps ORDER BY idx DESC LIMIT 1) s"
+                    " ORDER BY e.idx DESC LIMIT 1"
+                ).fetchone()
         except (sqlite3.Error, ValueError):
             return None
+        if found is None or not isinstance(found[1], bytes):
+            return None
+        row, data, newest_step, metadata = found
+        fields = _fields(data)
+        last_step = fields.get(_LAST_STEP_FIELD)
+        if not isinstance(last_step, int) or newest_step > last_step:
+            return None
+        return row, fields.get(_REASON_FIELD) == _USER_CANCELED, _step_ended_ns(metadata)
 
 
 @dataclass(frozen=True)
@@ -368,17 +374,16 @@ class AgyIdleSensor:
 
         return await asyncio.to_thread(self._busy)
 
-    def _observe(self) -> Literal["running", "idle", "cancelled"]:
-        """The turn's state; notes the moment the mark goes, from whichever caller sees it."""
+    def _observe(self) -> bool:
+        """Whether a turn runs; notes the moment it ends, from whichever caller sees it."""
 
         with self._observe_lock:
-            state = self._turn.state()
-            running = state == "running"
+            running = self._turn.running()
             if self._seen_running and not running:
                 self._unreported = True
             self._seen_running = running
             self._publish("turn_active" if running else "idle")
-            return state
+            return running
 
     def _publish(self, activity: TurnActivity) -> None:
         """Report a change once; a failed write is retried at the next observation."""
@@ -393,7 +398,7 @@ class AgyIdleSensor:
         self._reported = activity
 
     def _busy(self) -> bool:
-        return self._observe() == "running" or self._unreported
+        return self._observe() or self._unreported
 
     async def prompt_facts(self, kind: Literal["reminder", "ping"]) -> PromptFacts:
         """Whether the session can wake for a prompt, its size, and whether it can compact."""
@@ -532,29 +537,29 @@ class AgyIdleSensor:
                 raise TerminalUnavailable("agy's transcript could not be read") from exc
             if size != offset:
                 raise CompactionInterrupted("the transcript changed during the compaction attempt")
-            if self._turn.state() != "idle" or self._unreported:
+            if self._turn.running() or self._unreported or self._stopped():
                 raise CompactionInterrupted("another turn is running or just ended")
 
     def _wake_blocker(self) -> tuple[str, bool] | None:
         """Why the session cannot be woken right now, and whether retrying before cache expiry
-        could succeed. The watcher never wakes a running turn or past an Esc's leftover mark,
-        so nothing would wake the session (#1051)."""
+        could succeed."""
 
         with self._observe_lock:
-            state = self._turn.state()
+            running = self._turn.running()
             unreported = self._unreported
-        if state == "running":
+        if running:
             return ("a turn is running", True)
-        if state == "cancelled":
-            return (
-                "the last turn was cancelled (Esc); agy will not wake until the user types",
-                False,
-            )
+        if self._stopped():
+            # A prompt that asks for next to nothing sent the model back to the stopped work.
+            return ("the user stopped the last turn (Esc)", False)
         if unreported:
             return ("a turn end has not been reported yet", True)
         if not watcher_running(self._proc_dir, self._conversation, create=False):
             return ("no watcher is running", True)
         return None
+
+    def _stopped(self) -> bool:
+        return stopped_path(self._proc_dir, self._conversation).exists()
 
     def _persist_state(self) -> None:
         with suppress(OSError):
@@ -578,7 +583,7 @@ class AgyIdleSensor:
         await asyncio.to_thread(self._observe)
         while True:
             await self._clock.sleep(self._poll_seconds)
-            state = await asyncio.to_thread(self._observe)
+            running = await asyncio.to_thread(self._observe)
             if not await asyncio.to_thread(conversation_present, self._conversation):
                 if not self._left:
                     self._left = True
@@ -591,7 +596,7 @@ class AgyIdleSensor:
                     await asyncio.to_thread(self._persist_state)
                 continue
             self._left = False
-            if self._unreported or state == "idle":
+            if self._unreported or not running:
                 # While idle without ``_unreported``, still inspect the tail to catch a
                 # slash command's checkpoint or a turn that finished while the MCP server was down.
                 events = await asyncio.to_thread(self._turn_end, idle_peek=not self._unreported)
