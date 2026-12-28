@@ -26,6 +26,7 @@ What runs, and what it covers:
 | Model | What it is about |
 |---|---|
 | `shim_protocol` | a daemon, its shims and their CLIs, on one machine |
+| `remote_spawn` | a spawn on another machine: the journals of both, and the connections between them |
 
 ## A daemon and its shims
 
@@ -65,3 +66,66 @@ reconciliation; physical cancellation can complete first.
 
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.
+
+## A spawn on another machine
+
+`remote_spawn.qnt` was written before the code, for step 6a of the rewrite (`hub.md` in its design). It
+departs from that design where the design was wrong or needed more than it has to. The manifest names what
+the daemon already does of it: request keys, and drain. **Whoever builds the rest adds its functions there.**
+
+The parent is the machine that asks, the target the one that runs the spawn. **Whoever owes something asks
+until it is answered:** the parent for a start or a cancel, the target for a report, which it sends by itself.
+An answer is the acknowledgement, so there is no other.
+
+| Who | Writes | Before | New |
+|---|---|---|---|
+| parent | asked: the spawn's ID, the machine's ID, the whole input | it sends the start | yes |
+| parent | cancel | it sends the cancel | no |
+| parent | told that the machine can't be reached | nothing else: the same line is the notice | yes |
+| parent | the end: the report, that it never ran, or that the owner gave up, which is a cancel too | it answers a report, or tells anyone | no |
+| target | accepted, with the parent's machine ID and spawn ID as the request key | it answers the start | no |
+| target | started | the CLI runs | no |
+| target | cancel | it answers the cancel | no |
+| target | ended, with the report | it sends the report | no |
+| target | taken: the parent has answered | it counts as owing nothing, or forgets | yes |
+
+A report is owed when there is an end and no `taken`, so that needs no record. Neither does a cancel that
+overtakes its spawn, nor a refusal. The target only remembers those: a request sent earlier can't outlive the
+process it was sent to, and a later one isn't sent. That holds for as long as
+
+- there is no way to resume a TLS session between two machines, nor early data;
+- each side listens only to the last connection that it opened for a spawn;
+- what is remembered or on disk is forgotten only when it was last asked about longer ago than a request may
+  be on its way. So a target closes a connection whose request doesn't arrive in time.
+
+The rest of the rules are the `Rule`s in the model. For each there is a scenario that leaves it out and shows
+which invariant breaks, so a rule can be dropped once its scenario no longer fails.
+
+The random search has two spawns, four connections at a time, two inputs and up to three keys for each machine. TLC
+visits all 11 million states of the small version (`initSmall`, `stepSmall`) in some five minutes. That leaves out:
+
+- a second spawn, so whatever two of them could do to each other, such as what drain counts;
+- a third and fourth connection under way at once;
+- another input under the same key;
+- a second new key on the same machine.
+
+To see the shortest history that breaks a rule, leave the rule out in `initSmall` and run it by hand:
+
+```sh
+npx --yes @informalsystems/quint@0.35.1 verify specs/remote_spawn.qnt --backend tlc \
+  --init=initSmall --step=stepSmall --invariant=safety
+```
+
+`nobodyWaitsForEver` stands for liveness: from every state it lets both machines run and trust each other, sends what is due
+once, and looks whether anyone still waits. So it says nothing about machines that never meet again.
+**A target whose parent is never trusted again owes it for ever, and never counts as drained.**
+
+Coarser than what is to be built, so not checked here:
+
+- A spawn has one assignment and no messages. One report can answer several messages of the parent, and must name each.
+- Reading a request, checking it, writing and answering are one step, and so are writing and starting. In the
+  code nothing may be awaited between the check and the write.
+- A record is written whole or not at all, and a disk never goes back to an older copy.
+- Time is absent: being unreachable, forgetting and giving up can happen at any moment.
+- From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).
+- Trust that is removed while a CLI runs doesn't end it. `hub.remote_access` and limits are left out.
