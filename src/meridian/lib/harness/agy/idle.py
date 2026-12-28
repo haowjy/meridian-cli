@@ -134,11 +134,17 @@ def _fields(blob: bytes) -> dict[int, int | bytes]:
             if wire == 0:
                 fields[field], pos = _varint(blob, pos)
             elif wire == 1:
+                if pos + 8 > len(blob):
+                    return {}
                 pos += 8
             elif wire == 5:
+                if pos + 4 > len(blob):
+                    return {}
                 pos += 4
             elif wire == 2:
                 length, pos = _varint(blob, pos)
+                if pos + length > len(blob):
+                    return {}
                 fields[field] = blob[pos : pos + length]
                 pos += length
             else:
@@ -254,7 +260,7 @@ class TurnState:
             return None
         row, data, newest_step, metadata = found
         fields = _fields(data)
-        last_step = fields.get(_LAST_STEP_FIELD)
+        last_step = fields.get(_LAST_STEP_FIELD, 0) if _REASON_FIELD in fields else None
         if not isinstance(last_step, int) or newest_step > last_step:
             return None
         return row, fields.get(_REASON_FIELD) == _USER_CANCELED, _step_ended_ns(metadata), last_step
