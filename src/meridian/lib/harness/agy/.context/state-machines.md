@@ -48,9 +48,11 @@ stateDiagram-v2
   agy's conversation database says that turn is over, and `send-message` then wakes the session.
   In the sandbox the watcher exits instead, which agy ignores after Esc until the person types;
   it then shows the model the watcher's last line, so the model restarts it in that turn.
-- The sensor also leaves `stopped/<conversation>` when Esc ended the turn, until the next `Stop`.
-  While it exists the hook opens a turn that carries a message or a child result with a note that
-  the user stopped the work before it, because a woken model otherwise took that work up again.
+- The sensor also leaves `stopped/<conversation>` (holding that turn's last step index) when
+  Esc ended the turn, until a typed prompt, `/compact`, or the next `Stop`. While it exists
+  the hook opens a woken turn carrying a message or a child result with a note that the user
+  stopped the work before it, because a woken model otherwise took that work up again. If a
+  typed prompt already follows that step, the hook skips the note and removes the mark.
   The note is a `userMessage` step: Claude took the same text for tool output as a system message
   after a tool result. Idle prompts are skipped, since Gemini ignored that note beside a reminder.
 - The sandboxed command polls empty stamps, never the inbox or the child results.

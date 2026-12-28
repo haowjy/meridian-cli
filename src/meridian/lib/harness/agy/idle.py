@@ -206,20 +206,20 @@ class TurnState:
         latest = self._latest_end()
         if latest is None:
             return True
-        row, cancelled, ended_at = latest
+        row, cancelled, ended_at, last_step = latest
         if row == self._released or not (cancelled or ended_at > touched):
             return True
         if cancelled:
             # Before the mark goes: a waiting message can start the next turn at once.
-            mark_stopped(self._proc_dir, self._conversation)
+            mark_stopped(self._proc_dir, self._conversation, last_step)
         if not release_busy(self._proc_dir, self._conversation, touched):
             return True
         self._released = row
         return False
 
-    def _latest_end(self) -> tuple[int, bool, int] | None:
-        """The last turn's row, whether Esc ended it, and when its last step ended. None when
-        a later turn has begun or the database can't be read."""
+    def _latest_end(self) -> tuple[int, bool, int, int] | None:
+        """The last turn's row, whether Esc ended it, when its last step ended, and that step's
+        index. None when a later turn has begun or the database can't be read."""
 
         database = _native_store().parent / "conversations" / f"{self._conversation}.db"
         try:
@@ -240,7 +240,7 @@ class TurnState:
         last_step = fields.get(_LAST_STEP_FIELD)
         if not isinstance(last_step, int) or newest_step > last_step:
             return None
-        return row, fields.get(_REASON_FIELD) == _USER_CANCELED, _step_ended_ns(metadata)
+        return row, fields.get(_REASON_FIELD) == _USER_CANCELED, _step_ended_ns(metadata), last_step
 
 
 @dataclass(frozen=True)
@@ -643,6 +643,8 @@ class AgyIdleSensor:
                 if not submitted:
                     self._last_user_turn = turn.typed_step
                     self._user_text = turn.user_text
+                    if returned:
+                        stopped_path(self._proc_dir, self._conversation).unlink(missing_ok=True)
             if submitted:
                 # compact() owns the outcome. A turn end here would cancel that task.
                 self._unreported = False

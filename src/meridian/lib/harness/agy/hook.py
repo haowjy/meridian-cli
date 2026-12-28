@@ -26,7 +26,7 @@ from typing import Any
 from meridian.lib.harness.agy import guidance, turn_queue
 from meridian.lib.harness.agy.billing_fallback import billing_fallback
 from meridian.lib.harness.agy.commands import HOOK_EVENTS
-from meridian.lib.harness.agy.context import Segment, read_segment, scan_since
+from meridian.lib.harness.agy.context import Segment, is_typed_step, read_segment, scan_since
 from meridian.lib.harness.agy.state import (
     ADOPT_ENV,
     AGENT_ENV,
@@ -44,6 +44,7 @@ from meridian.lib.harness.agy.state import (
     process_dir,
     read_json,
     read_seen_offset,
+    read_stopped_step,
     request_path,
     resolve_adopt_spawn_id,
     row_path,
@@ -58,6 +59,7 @@ from meridian.lib.harness.agy.watch import start_instructions, watcher_running
 from meridian.lib.harness.user_settings import ensure_user_settings
 from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.mux import current_mux_terminal
+from meridian.lib.utils.jsonl import reverse_json_objects
 
 _ERROR_LOG_LIMIT = 256 * 1024
 # agy tells the model nothing about an Esc, so a woken model took up the stopped work again.
@@ -150,14 +152,37 @@ def _handle(event: str, agy_pid: int, payload: dict[str, Any]) -> str | None:
             _log_error("child results")
     note: str | None = None
     starting = int(payload.get("invocationNum") or 0) == 0
-    if injections and starting and stopped_path(proc_dir, conversation).exists():
-        note = _STOPPED_NOTE
+    stopped = stopped_path(proc_dir, conversation)
+    if injections and starting and stopped.exists():
+        if _user_moved_on(proc_dir, conversation, transcript):
+            stopped.unlink(missing_ok=True)
+        else:
+            note = _STOPPED_NOTE
     if injections:
         try:
             _append_injections(proc_dir, conversation, injections)
         except Exception:
             _log_error("injections")
     return inject_reply(texts, user_note=note) if texts else None
+
+
+def _user_moved_on(proc_dir: Path, conversation: str, transcript: str | None) -> bool:
+    """Whether the person typed a new prompt since the stopped turn's last step."""
+
+    stopped_step = read_stopped_step(proc_dir, conversation)
+    if stopped_step is None or not transcript:
+        return False
+    try:
+        with Path(transcript).open("rb") as handle:
+            for step in reverse_json_objects(handle):
+                index = step.get("step_index")
+                if type(index) is not int or index <= stopped_step:
+                    return False
+                if is_typed_step(step):
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def _append_injections(proc_dir: Path, conversation: str, records: list[dict[str, object]]) -> None:
@@ -220,6 +245,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                 if skips > 0:
                     _write_backoff(backoff, misses, skips - 1)
                 else:
+                    stopped_path(proc_dir, conversation).unlink(missing_ok=True)
                     return json.dumps(
                         {
                             "decision": "continue",

@@ -257,16 +257,29 @@ def release_busy(proc_dir: Path, conversation_id: str, touched: int) -> bool:
 
 
 def stopped_path(proc_dir: Path, conversation_id: str) -> Path:
-    """Empty file: the person stopped this conversation's last turn with Esc. The hook tells
-    the model when something else then starts a turn; the next turn's ``Stop`` removes it."""
+    """Marks that the person stopped this conversation's last turn with Esc, holding that turn's
+    last step index. The hook tells the model when a wake then starts a turn; a typed prompt,
+    ``/compact``, or the next ``Stop`` removes it."""
 
     return proc_dir / "stopped" / conversation_id
 
 
-def mark_stopped(proc_dir: Path, conversation_id: str) -> None:
-    path = stopped_path(proc_dir, conversation_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch(mode=PRIVATE_FILE_MODE)
+def mark_stopped(
+    proc_dir: Path, conversation_id: str, last_step: int | None = None
+) -> None:
+    atomic_write_text(
+        stopped_path(proc_dir, conversation_id),
+        "" if last_step is None else str(last_step),
+        durable=False,
+        permissions=PRIVATE_FILE_MODE,
+    )
+
+
+def read_stopped_step(proc_dir: Path, conversation_id: str) -> int | None:
+    try:
+        return int(stopped_path(proc_dir, conversation_id).read_text().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def ask_backoff_path(proc_dir: Path, conversation_id: str) -> Path:
@@ -453,6 +466,7 @@ __all__ = [
     "read_json",
     "read_seen_offset",
     "read_sensor_state",
+    "read_stopped_step",
     "release_busy",
     "request_path",
     "resolve_adopt_spawn_id",
