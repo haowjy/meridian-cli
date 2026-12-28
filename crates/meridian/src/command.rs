@@ -36,7 +36,7 @@ pub const USAGE: &str = "\
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
                                    Its files stay there. That it asks for a permission is seen with `spawn show`, and
-                                   `spawn wait` waits on.  --cwd with an absolute path names a directory there; that
+                                   `spawn wait` waits on. --cwd with an absolute path names a directory there; that
                                    and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
@@ -67,7 +67,8 @@ pub const USAGE: &str = "\
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
 
   Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
-  spawns are <machine>/<handle>, such as desk/p42, as `live` lists them, for spawn show, wait, cancel and done, message and attach.
+  spawns are <machine>/<handle>, such as desk/p42, as `live` lists them,
+  for spawn show, wait, cancel and done, message and attach.
 
   meridian-next work list [--done]
       This project's work items, or with --done those that are finished.
@@ -828,7 +829,7 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
     let mut lines = Vec::new();
     lines.push(match handle {
         Some(there) => {
-            format!("{ran} on {machine} as {there}, as are the files that it names on {machine}")
+            format!("{ran} on {machine} as {there}. The files that it names are there")
         }
         None if state.ended => format!("It was for {machine}"),
         None => format!("Asked for on {machine}, which hasn't answered yet"),
