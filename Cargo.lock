@@ -635,9 +635,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mars-schema"
-version = "0.55.12"
+version = "0.55.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25bc92158db7d226fb8c41375c60ab8c9d6e1fb1547956aa0f3497f9226f0445"
+checksum = "d11c895f2df1e5ae835183b0a900f0e09d8c52d40e428d6420c658785e45b9e5"
 dependencies = [
  "ignore",
  "indexmap",
