@@ -14,7 +14,8 @@ use std::thread;
 use std::time::Duration;
 
 const CONNECT_LIMIT: Duration = Duration::from_secs(5);
-const REPLY_LIMIT: Duration = Duration::from_secs(60);
+/// Longer than an adapter waits for anything, since a reply given up here leaves unknown what became of a message.
+const REPLY_LIMIT: Duration = Duration::from_secs(300);
 /// OpenCode sends something at least every 15 seconds.
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
