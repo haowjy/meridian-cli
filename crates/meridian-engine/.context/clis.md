@@ -170,17 +170,35 @@ A launch with a `SandboxPolicy` reports for each axis what holds (`EnforcementRe
 `Native` rests on: it runs the real Claude and Codex with a scripted model on Linux and macOS, each denial with a
 control.
 
+The words that the code and this page use:
+
+- **Reopened** is an axis that holds, less what a list in the user's own settings opens again, such as a directory that they let
+  Claude write in. They know of it, so it is to be told and no reason to refuse. What an administrator's settings open is
+  `Partial`, and an axis whose protection is switched off is `Unsupported`. The report keeps every cause, and the worst counts.
+- **A stand-in** is an empty file or directory that the engine lays where a protected one is missing, so that nobody can create it.
+- **Litter** is what a CLI lays for the same purpose, and leaves behind if it is killed.
+- **The ledger** is a directory of the host's, closed to every CLI. In it a file, `stand-ins.json`, says which stand-ins and litter
+  there are and which CLIs need them.
+
 | | Linux, macOS | Windows |
 |---|---|---|
-| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory | nothing |
-| Codex 0.180.0 | all native, but the sockets where the network is open | nothing |
-| Claude, `Confirm` | it asks (`Approvals`), without a sandbox | nothing |
+| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory. **The user's own settings can open more than the report says:** "What else a setting opens" | nothing |
+| Codex 0.180.0, `Deny` | all native, but the sockets where the network is open | nothing |
+| Claude, `Confirm` | it asks (`Approvals`), without a sandbox | the same, not tried |
+| Codex, `Confirm` | as with `Deny`, and it asks for the rest | it asks, not tried |
 | Antigravity | in part | nothing |
 | OpenCode, Pi | with `Confirm` they ask, in part. No sandbox | the same |
 | ACP | refused with `Confirm`, else nothing | the same |
 
 **After an update of Claude or Codex, run that test on both systems, and only then raise `SHOWN` in its `sandbox.rs`.** An
 older version than that is never native.
+
+**On Windows a policy with `Deny` sets nothing**, whatever the CLI, and the report says `Unsupported` (`is_given_up` in `adapter.rs`):
+no CLI has a sandbox there that holds. One with `Confirm` needs none to ask, so its settings are given there too.
+
+**A root for reading inside a directory that `deny_read` closes stays closed in both CLIs**, although of two entries the longer path
+otherwise counts in Codex. One for writing works in Codex, and in Claude it doesn't. Where a root can't be used as its mode says,
+`ExtraRoots` is `Partial`.
 
 **A CLI starts in the directory that the host checked, or not at all**: on Linux and macOS `start_cli` opens it without following a link,
 and the CLI starts from that. So a host gives its canonical path.
@@ -191,28 +209,29 @@ servers of the user or of a project that they trust, which run outside of the sa
 
 ### Claude's sandbox
 
-- **The sandbox confines the shell alone, and the rules the other tools alone**, so every path and host is in both. A
+- **Claude's sandbox confines the shell alone, and its rules the other tools alone**, so every path and host is in both. A
   `Write` rule does nothing: `Edit` stands for all tools that write.
-- **A denial wins at any depth.** What a policy grants inside something closed can't be written, and is reported. So the
+- **In Claude a denial wins at any depth.** What a policy grants inside something closed can't be written, and is reported. So the
   start directory has to be writable as a whole for a task in `crates/foo`.
-- **It keeps `<start>/.git/worktrees` read-only by itself**, so an agent that starts in the main checkout can't commit in a
+- **Claude's sandbox keeps `<start>/.git/worktrees` read-only by itself**, so an agent that starts in the main checkout can't commit in a
   linked worktree. `additionalDirectories` would open that, and with it the whole main checkout.
-- **It joins the lists of all settings, and a single value is the strongest source's**: managed, ours, the project's, the user's.
+- **Claude joins the lists of all settings, and a single value is the strongest source's**: managed, ours, the project's, the user's.
   So ours wins over the user's for every single value that we set, never for a list, and never over a managed one. What
   that leaves is under "What else a setting opens".
-- **It writes its memory without asking, under any mode**, in the account directory, and later sessions read it. So memory is off, and
-  leads into the ledger, since off alone still leaves the directory that the user names open. The file tools can't write in
+- **Claude writes its memory without asking, under any mode**, in the account directory, and later sessions read it. So our settings
+  turn memory off (`autoMemoryEnabled`) and lead it into the ledger (`autoMemoryDirectory`): turned off, Claude can still write
+  in the directory that the user's own `autoMemoryDirectory` names. The file tools can't write in
   the account directory at all: agents, skills and settings there would open this session or the next. A root inside it
   can't be written then.
-- **`WebFetch` reaches hosts of Claude's own choice, such as `docs.python.org`, whatever the lists say.** So with a list of hosts it is
-  denied: it gets less than the policy allows, and the shell reaches the allowed ones.
+- **`WebFetch` reaches hosts of Claude's own choice, such as `docs.python.org`, whatever the lists say.** So with a list of hosts `WebFetch` is
+  denied: an agent gets less than the policy allows, and the shell reaches the allowed ones.
 - **`EnterWorktree` makes a worktree in a protected `.claude`**, so it is denied. A subagent with `isolation: worktree` still makes
   one, and can't write in it.
 - **A subagent's own `permissionMode` ends `dontAsk`**: one with `acceptEdits` asks to write outside of the roots. The engine says no.
-- **Without a screen it takes the settings of a project that nobody trusts**, and their `BASH_ENV` ran outside of the sandbox.
+- **Without a screen Claude takes the settings of a project that nobody trusts**, and their `BASH_ENV` ran outside of the sandbox.
   So such a project's are left out (`--setting-sources user`). It counts as trusted by its own path in `.claude.json` alone:
   a trusted directory above it says nothing.
-- **`git add -A` fails on Linux in the directory it starts in**, with or without a policy of ours: it lays devices over
+- **`git add -A` fails on Linux in the directory that Claude starts in**, with or without a policy of ours: Claude lays devices over
   `.bashrc`, `.mcp.json` and others, and git adds none. Adding files by name works.
 - **On macOS a program that asks the system about certificates, such as curl, fails inside the sandbox** at hosts that are
   allowed. `enableWeakerNetworkIsolation` would mend that and open a way out, so it stays off.
@@ -220,16 +239,17 @@ servers of the user or of a project that they trust, which run outside of the sa
 
 #### What else a setting opens
 
-- **Managed settings are above ours, so what they open is reported**: a list as above, a `sandbox` value that isn't ours, one that we
+- **Managed settings, an administrator's, are above ours, so what they open is reported**: a list as above, a `sandbox` value that isn't ours, one that we
   don't know, an approving hook, memory, `BASH_ENV`, and an allow rule for a tool that the policy doesn't settle. Under `Confirm`
   the same for `Approvals`, where every allow rule but one for reading counts. `managed-settings.json` and the files in
   `managed-settings.d` were tried on Linux.
 - **The adapter asks the running Claude for them again** (`get_settings`, whose `policySettings` is all of them together) before the
-  first message, and gives up with `sandbox_unsafe` if they open an axis that the report calls native. macOS preferences and the
+  first message, and gives up with `sandbox_unsafe` if they open anything that they didn't when the report was made, however weak
+  the report was: the host decided by all that it said. macOS preferences and the
   server's settings should be in there, and nobody has seen that. **It holds for the moment of the start:** the server's may
   come later, and Claude takes up any changed settings while it runs. So override what can be overridden.
-- **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy** from the host's environment. The file that they name would run
-  outside of the sandbox.
+- **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy**, neither from the host's environment nor from `extra_env`. The
+  file that they name would run outside of the sandbox.
 - **What the user's own settings, and a trusted project's, open without a word in the report**, until it is settled whether a
   sandboxed Claude loads them at all: `filesystem.disabled`, `allowNestedUserNamespaces`, `allowAppleEvents`,
   `allowNewRepositories`, `network.allowLocalBinding`, `network.allowMachLookup` and the proxy ports in `sandbox`; a
@@ -240,24 +260,29 @@ servers of the user or of a project that they trust, which run outside of the sa
 
 ### Codex's sandbox
 
-- **The profile is in the thread's `config`, never beside `sandbox`**, which would take its place. The process gets
+- **Our permission profile is in the thread's `config`, never beside `sandbox`**, which would take its place. The process gets
   `default_permissions` too, or `config/read` fails for a user who has profiles and no default.
 - **Codex merges a second `permissions.meridian` with ours, key by key**, and so could open anything. The adapter asks for all
   layers of the configuration before the thread, and gives up with `sandbox_unsafe` if one of the user's or the project's has that
   name. It also compares the profile that the thread says it runs under.
 - **A saved thread names its profile, and a bare `codex resume ID` fails without one of that name**, as `codex exec resume ID` does:
-  "Could not load saved permission profile". So before the end the adapter gives the thread `:read-only` and `on-request`, which
-  every Codex has (`on_close`). It waits for the answer: a Codex that ends before it answers saves nothing. Where the thread was
-  busy, or its server was killed, a person goes on with it by
+  "Could not load saved permission profile". So before the end the adapter hands the thread back (`on_close`): it gives it `:read-only`
+  and `on-request`, which every Codex has.
+  - **It interrupts a turn that runs, and waits for its end**, since a turn saves its own profile. It also waits for a thread that
+    is still opening: `thread/resume` saves the profile already.
+  - **It waits for the answer**: a Codex that ends before it answers saves nothing.
+  - **It gives up after 10 seconds without the turn's end, or 2 without the answer**, and reports that. With the 5 that a CLI gets to
+    exit, that has to stay within the 30 that the daemon waits for a shim (`CLOSE_LIMIT`).
+- **A thread that wasn't handed back**, since Codex hung or was killed, still names our profile. A person goes on with it by
   `codex resume --sandbox workspace-write -a on-request ID`, or `codex exec resume -c 'default_permissions=":workspace"' ID`,
   and from then on without the flags. Without `-a` it keeps the `never` of a `Deny` launch.
 - **An `allow` rule in the user's `rules/` runs a command outside of the sandbox, unless the profile denies reading something.**
   Every policy denies the ledger, so there is no launch without that. It is also why none runs under Codex's own `:read-only`.
 - **`thread/start` writes into the user's configuration that they trust a directory that it may write in**, and loads that
   project's settings at once. A project that they haven't trusted is `untrusted` for the launch.
-- **It keeps `.git` closed in every root**, so a git directory that is to be written is a root of its own.
-- **`/tmp` is closed.** A program that needs it gets a granted directory as `TMPDIR` from the host.
-- **Hosts are filtered only with `--enable network_proxy`**, and a command that asks for another host is ended whole.
+- **Codex keeps `.git` closed in every root**, so a git directory that is to be written is a root of its own.
+- **`/tmp` is closed to a Codex with our profile.** A program that needs it gets a granted directory as `TMPDIR` from the host.
+- **Codex filters hosts only with `--enable network_proxy`**, and a command that asks for another host is ended whole.
 - **`features.network_proxy` of every configuration is joined with our list of hosts.** Its two switches for sockets and for this
   machine's services are overridden. `managed_config.toml` is above our flags, and a host or a socket can't be taken back, so
   the adapter reads what is in force and gives up with `sandbox_unsafe` if that has more than ours. A name in that table that
@@ -266,21 +291,22 @@ servers of the user or of a project that they trust, which run outside of the sa
   `config/read` shows them, so the adapter asks for them too (`configRequirements/read`). `requirements.toml` was tried;
   those of the cloud and of macOS should come the same way, and nobody has seen that.
 - **A `network_rule` in a rules file opens its host**, and only the files say so: the user's, `/etc/codex`'s and a trusted
-  project's. The report says `Reopened` where hosts are filtered. Without a network it opens nothing, unless the requirements
+  project's. Where hosts are filtered, the report says `Partial` for `/etc/codex` and `Reopened` for the others. Without a network it opens nothing, unless the requirements
   turn the filter on: then the launch is given up.
-- **On Linux it follows a link in a writable root's path, at each command**, and then everything can be written that the link leads to. So an
+- **On Linux Codex follows a link in a writable root's path, at each command**, and then everything can be written that the link leads to. So an
   agent that may write in a directory above another agent's root can put a link there, and gains whatever it gets that agent to
   write: any file of the person's. A host mustn't grant a Codex agent a root of which a directory above, or the root itself, can
   be renamed by another agent. In a sandbox on Linux what is itself a root can't be renamed, so it helps to name the path in the
   other agent's policy too: `.git/objects`, `.git/refs` and `.git/logs` for one that may write in the main checkout's `.git` while
-  others work in its worktrees. Within one policy the report looks for that (`replaceable_above_root`). Claude, and Codex on macOS,
+  others work in its worktrees. What is protected or denied can't be renamed either. Within one policy the report looks for a
+  directory that can (`replaceable_above_root`). Claude, and Codex on macOS,
   refuse to write through such a link.
-- **It takes up neither the network's settings nor rules while it runs.** Nobody looked at a remote exec server, or at what further
+- **Codex takes up neither the network's settings nor rules while it runs.** Nobody looked at a remote exec server, or at what further
   tools a user's features add.
-- **With an open network it leaves local sockets open too.**
-- Under `Confirm` its hooks are off, since one of the user's can approve, and so are the user's MCP servers, of which one may
+- **With an open network Codex leaves local sockets open too.**
+- Under `Confirm` Codex's hooks are off, since one of the user's can approve, and so are the user's MCP servers, of which one may
   be set to approve its own tools.
-- On Windows it gets no profile: that would change the permissions of the directories themselves, for good.
+- On Windows Codex gets its own `:read-only`: a profile with paths would change the permissions of the directories themselves, for good.
 
 ### Protected files that aren't there
 
@@ -300,17 +326,17 @@ empty directories, which git doesn't see, an empty `config.worktree`, and a `com
 meanwhile reads its own project file, so that one is a file which sets nothing (`empty_project_file`): over a directory
 OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
 
-- **A ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in the launch's `ledger`, a directory of
-  the host's that `for_cli` closes to every CLI, for reading too. Whatever lay beside the agents' work they could change, lock or
+- **The ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in `LaunchRequest::ledger`, which `for_cli`
+  closes to every CLI, for reading too. Every build has to read it, so a field that comes later needs a default. Whatever lay beside the agents' work they could change, lock or
   lead elsewhere. A launch whose ledger can't be written is refused.
-- **A path is in it before anything is laid there, and until that is gone.** The end of an attempt settles its own paths, and a
+- **A path is in the ledger before anything is laid there, and until that is gone.** The end of an attempt settles its own paths, and a
   launch those in the directories that it needs: the CLIs that are dead are struck off, and what nobody needs is removed. So
   a program that is killed leaves only what its cleanup or the next launch there puts right, and takes nothing from a CLI
   that lives.
 - **One lock is for all launches**, so a disk that doesn't answer holds the others up while a launch or an end works on it.
 - **A path that leads through a link by then is forgotten**: what was laid is no longer there.
-- **What the CLIs leave themselves is in it too**, if it was missing at the launch, and goes the same way.
-- **What has something in it by then is somebody's**, and stays. So does whatever has a mode that neither Meridian nor a CLI gives.
+- **The CLIs' own litter is in the ledger too**, if it was missing at the launch, and goes the same way.
+- **A stand-in that has something in it by then is somebody's**, and stays. So does whatever has a mode that neither Meridian nor a CLI gives.
 - **Git sees the project files**, so a block at the top of the `info/exclude` that all worktrees share names them. While it is
   there, git doesn't show a new `.mcp.json` of the person's either, in any of them. A tracked file gets neither.
 - **What a killed Claude left stays, and git sees it, while another Claude runs in that directory**, since that one may use it.

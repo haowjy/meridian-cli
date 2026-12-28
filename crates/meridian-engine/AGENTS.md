@@ -23,18 +23,21 @@ person's TUI needs, which a CLI without one leaves alone.
 (`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
 **To end a CLI that runs, the host gives `Input::Close` and goes on until a step says `close_stdin`.** The adapter may have a
-last thing to say to it (`on_close`). It holds the end up for seconds at most, so `on_tick` has to come meanwhile. **Of a CLI that
+last thing to do (`on_close`): Codex's stops a turn that runs and hands its thread back, for at most 12 seconds. The engine gives
+that up by the clock, so ticks have to come meanwhile. **Of a CLI that
 ended by itself the host says `Input::Ended`** before it ends what is left, or the engine goes on sending to it.
 
 **What a launch may touch is `LaunchRequest::sandbox`** (`sandbox.rs`), and each CLI's module turns it into its settings and an
-`EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`), so that the report can't say more
-than the settings do. The host gives the facts it depends on: the version, and what `setup::read_user_setup` finds in the
-user's files. It decides by the report before the launch, and an adapter checks the rest (`checked_later`) before it opens
-a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
+`EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`). **When you change a setting, change
+what the report says of it**: nothing but the live test notices a report that says too much. The host gives the facts that the
+report depends on: the CLI's version, and what `setup::read_user_setup` finds in the user's files, for which it needs the
+environment that the CLI will get. The host decides by the report before the launch, and an adapter checks the rest
+(`checked_later`) before it opens a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
 itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a CLI that it starts only with `Engine::new`, which takes
 the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
-on that system and from that version on; for anything else say why not, to a person. What holds and why the settings are
-as they are: "What a sandbox policy holds" in [.context/clis.md](.context/clis.md). A person's TUI takes no policy yet.
+on that system and from that version on; for anything else say why not, to a person. What holds, what the words mean (ledger,
+stand-in, litter, reopened) and why the settings are as they are:
+[What a sandbox policy holds](.context/clis.md#what-a-sandbox-policy-holds). A person's TUI takes no policy yet.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
@@ -42,8 +45,14 @@ goes there.
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
-it) and `pure_files` (no I/O). A policy that it can't hold is `Unsupported` by itself. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+it) and `pure_files` (no I/O). If it reads settings from a file in the project, `empty_project_file` names that file and a content
+that sets nothing. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
+
+**A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the
+report with `LaunchRequest::report_from`, which takes the version that the live test ran (`SHOWN`). `read_setup` says what the
+user's files open again. On Linux `MountPoints` in the plan says which protected files have to be held, and what the CLI
+leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
 
 - **An adapter never sees a `\\?\` directory of Windows that works without it.** `adapter.rs` and `start_cli` take it off
   with `resolve::plain_path`, for every host. Give a directory that enters elsewhere to that function too: Pi can't
@@ -159,9 +168,10 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
   on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and a cleanup only while there is something left to kill.
-- **A stand-in for a protected file is there until the last CLI that needs it is gone** (`platform/mount_points.rs`). What is laid
-  and who needs it is in one ledger, which no agent can reach, and it is written before the disk changes and forgotten after. Keep
-  nothing of that in the repositories, and follow no link there: agents write in them.
+- **A stand-in is there until the last CLI that needs it is gone** (`platform/mount_points.rs`). It is an empty file or directory that
+  the engine lays where a protected one is missing, since on Linux a sandbox can't protect a path with nothing there. What is
+  laid and who needs it is in one file, the ledger, which no agent can reach. An entry is written before the disk changes and
+  removed after. Keep nothing of that in the repositories, and follow no link there: agents write in them.
   [Why there are any](.context/clis.md#protected-files-that-arent-there).
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - **On Linux a process whose first thread has exited reads as a zombie** while its other threads

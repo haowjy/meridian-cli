@@ -268,7 +268,7 @@ pub enum StreamState {
 }
 
 impl StreamState {
-    /// The [`StreamLine`] that a host gives an engine.
+    /// The `StreamLine` that a host gives an engine.
     pub fn line(self, detail: Option<String>) -> String {
         let stream = self;
         json!(StreamLine { stream, detail }).to_string()

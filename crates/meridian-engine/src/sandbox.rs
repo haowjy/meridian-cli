@@ -1,6 +1,6 @@
 //! What a launch may touch, and how much of that a CLI holds. None of it knows a CLI, and none of it does I/O:
-//! each CLI's module turns a policy into its settings and an [`EnforcementReport`] at once, so that neither can
-//! say what the other doesn't.
+//! each CLI's module turns a policy into its settings and an [`EnforcementReport`] in one place, so that whoever
+//! changes one sees the other.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
