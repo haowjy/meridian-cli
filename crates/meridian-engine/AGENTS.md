@@ -34,12 +34,16 @@ it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its 
 - **An adapter never sees a `\\?\` directory of Windows that works without it.** `adapter.rs` and `start_cli` take it off
   with `resolve::plain_path`, for every host. Give a directory that enters elsewhere to that function too: Pi can't
   start in one, and OpenCode's `cmd.exe` then works in `C:\Windows` and reports success.
-- **`LaunchPlan::new` refuses what the CLI's capabilities leave out**: a fork, skills, extensions, a missing
-  program. A setting that the CLI would ignore in silence is refused in its own `plan_launch`, as
-  `LaunchError::SettingUnsupported`.
+- **`LaunchPlan::new` refuses what the CLI's capabilities leave out**: skills, extensions, a missing program. A setting
+  that the CLI would ignore in silence is refused in its own `plan_launch`, as `LaunchError::SettingUnsupported`.
 - **Ask `SessionMode::rejects` before reporting `native.bound`.** A CLI may open another session than the one to
   resume, or go on in the
   one to fork. If it returns a reason, fail with that and take nothing more from the process.
+- **Every CLI can fork, one of them in two runs** (`HarnessCapabilities::forks_apart`): `agy` forks only as an ACP
+  server. `Harness::stand_in` gives the launch to plan for that. It calls no model, and what it binds is the fork. The
+  host ends it, and starts the CLI itself with a resume (`shim/fork.rs` in `crates/meridian`).
+- **A fork keeps all that goes into its prompt's beginning**, or the provider's cache misses. What is cold whatever the
+  host does is said by `Harness::forks_cold`, so that no host needs a list of CLIs.
 - **A CLI with no setting for a system prompt** puts it ahead of the first message with `Preamble`.
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
@@ -83,7 +87,8 @@ it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its 
 
 - **A fork during a tool call holds that call with a made-up result**: Claude's says that the session ended, Codex's
   that the user interrupted it. Neither is true, so the fork's first message has to say that its parent still runs
-  the call.
+  the call. Say outright that the shown result isn't real: a small model that was only told "it has not failed" went by
+  what it was shown (`Copied::introduction` in `crates/meridian`; `tests/live_forks.rs` there asks each CLI).
 - **A conversation keeps the system prompt it began with.** Codex ignores `developerInstructions` in a resumed or
   forked thread, and Claude a changed `--append-system-prompt` in a fork, both in silence.
 

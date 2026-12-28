@@ -57,6 +57,18 @@ is said at its head: read that before you change it.
   fixed name, so that a killed program leaves one such file at most. Use it only in Meridian's own directories. Beside a
   person's file, that name could be a file of theirs: `replace` and `write_beside` take a new name each time.
 
+## Forks
+
+- **New, continued and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given
+  (`daemon/fork.rs`): its parent's recipe, `Recipe::fork`, and a note ahead of its task.
+- **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
+  the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
+  goes into its first message, and an option that would change the rest is refused (`FIXED_IN_A_FORK`).
+- **Until `Recipe::resume` is set, a fork has no conversation**, and its thread's native ID is empty: never put the
+  parent's there. From the first `native.bound` on, `resume` wins over `fork`.
+- **The recipe is read after the last `await`** (`Daemon::copied`), as is whether the parent is in a tool call
+  (`Execution::tools`), or the note says what was true a moment ago.
+
 ## Who may do what
 
 - **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` with `limits.rs`**, after

@@ -67,6 +67,9 @@ reconciliation; physical cancellation can complete first.
 Simulations check safety for bounded histories, not liveness or the
 OS/filesystem implementation.
 
+The model has one process for each start. Where a shim runs a CLI once more before that, to make a fork
+(`shim/fork.rs`), that run isn't in it: it is sent no message and settles nothing. `tests/forks.rs` cancels one.
+
 ## A spawn on another machine
 
 `remote_spawn.qnt` was written before the code, for step 6a of the rewrite (`hub.md` in its design). It

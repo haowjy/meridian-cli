@@ -16,6 +16,12 @@ crate's `AGENTS.md`.
   these two needs the whole ID (`needs_whole_session_id`). A resume that opens another is noticed with every CLI. One
   case stays open: where the session isn't there any more, Pi forks one whose custom ID begins with the ID it was given.
 - **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
+- **A headless fork of a chat reads the chat's cache**, though the TUI had Meridian's hooks and MCP server and the fork has
+  neither (2.1.358, Haiku: 62,824 of 65,842 tokens). In stream-JSON input Claude ignores a first prompt among its
+  arguments, so the chat's can stay.
+- **Which model a fork without `--model` runs on isn't settled**: the last one of the conversation in one run, the
+  configured one in another. A fork is given its parent's. Nobody tells Meridian of a `/model` in the TUI, so a fork of
+  such a chat runs on the model that the chat began with, and its cache is cold.
 
 ## Codex
 
@@ -25,8 +31,12 @@ crate's `AGENTS.md`.
   files put `~/.local/bin` and others before the directory that Meridian puts first on `PATH`, so an agent that typed
   `meridian` got whichever build is installed there. The other CLIs' shells keep the order.
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
-- **A Codex fork needs its parent's rollout file for as long as it lives**, and without a model it runs on the
-  configured one.
+- **A Codex fork needs its parent's rollout file for as long as it lives.** Without a model and effort it runs on the
+  configured ones, so the adapter first asks for the parent's (`thread/read`, which calls no model).
+- **A Codex fork reads only the instructions and tools from the cache**, as any new thread does: Codex's cache key is the
+  thread's ID (0.180.0: 8,832 of 15,150 tokens, the same for a fork of a spawn and of a chat).
+- **`codex app-server` takes few of the TUI's arguments** and ends at any other, also at a first prompt. `headless_args`
+  in `tui/codex.rs` keeps the settings for a fork of a chat and leaves out what is for the screen.
 - **A Codex TUI's conversations are read from its requests and their answers** (`TuiLink` in `tui/codex.rs`). A side
   conversation (`ephemeral`) and a subagent's (`parentThreadId`) aren't the person's and are left out; one
   whose request ID begins with `tui-dynamic-` is held but not shown. `thread/unsubscribe` ends nothing: an
@@ -80,6 +90,7 @@ crate's `AGENTS.md`.
 - **Pi says nothing of a system prompt file or a skill that it can't read.** The host reads the file before it plans the
   launch, and a file without its text is refused. The adapter asks Pi which skills it loaded before the first
   message. Launches that name skills leave out the user's own, since of two with one name Pi drops the later.
+- **A Pi fork's cache is cold on OpenAI's models alone**, where Pi's cache key is the session's ID.
 - **Pi has no permissions of its own**, so a lockdown needs an extension that asks. It runs with `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
 
@@ -94,6 +105,11 @@ crate's `AGENTS.md`.
 - **`agy` lists a denied action in every later `result` of the process**, once for each kind. So only a new entry, or
   an execution that ends on a tool the model never answered, was denied.
 
+- **`agy` forks only as `agy acp`** (`session/fork`), which saves the fork without a message or a model call. A plain
+  `agy --conversation` then resumes it. Nothing of it is cached.
+- **`agy` runs commands in a sandbox of its own unless its settings say otherwise**, and that hides the person's home but
+  for the place it works in (1.6.4). A `meridian` installed there isn't found then, so such an agent can start nothing.
+
 ## Agent Client Protocol
 
 - **`acp.rs` names no agent.** What differs between them is asked of their capabilities or given by the launch. One that
@@ -104,6 +120,8 @@ crate's `AGENTS.md`.
   nothing came before it. Only JSON-RPC's own errors, which are of the request, say that it didn't.
 - **An ACP agent never gets a second prompt while one is open**: one answers the first as finished and works on.
 - **An ACP agent isn't offered files or a terminal.** With a terminal, one leaves a cancelled command running in it.
+- **An ACP agent forks only if it says so** (`sessionCapabilities.fork`). Whether its cache is then hit is unknown:
+  OpenCode's was, Grok's mostly not. So no warning is given.
 - **An ACP conversation's model and effort are set again after a resume**: one goes back to its expensive default.
 
 ## OpenCode
