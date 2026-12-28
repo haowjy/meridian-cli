@@ -7,7 +7,7 @@ use crate::contract::{
     Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::{Approvals, System};
+use crate::sandbox::Approvals;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -97,7 +97,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
     if let Some(policy) = &request.sandbox {
         let settings = sandbox::settings(request, policy);
         flag("--settings", &settings.to_string());
-        if policy.approvals == Approvals::Deny && request.system != System::Windows {
+        if policy.approvals == Approvals::Deny {
             args.push("--sandbox".into());
         }
     }

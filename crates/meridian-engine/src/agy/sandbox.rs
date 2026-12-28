@@ -43,9 +43,6 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
             "under a policy that asks, agy refuses what its strict mode doesn't allow, and has no sandbox",
         );
     }
-    if request.system == System::Windows {
-        return EnforcementReport::unsupported("agy's sandbox was never tried on Windows");
-    }
     let is_mac = request.system == System::MacOs;
     let mut report = EnforcementReport::native();
     let why = "Meridian hasn't confirmed what agy's sandbox holds";

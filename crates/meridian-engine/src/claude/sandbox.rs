@@ -212,19 +212,15 @@ fn confined(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) ->
             (allow_hosts.clone(), deny_hosts.clone())
         }
     };
-    let mut settings = json!({ "permissions": { "allow": allow, "deny": deny } });
-    if system != System::Windows {
-        let mut sandbox = switches();
-        sandbox["filesystem"] = json!({
-            "allowWrite": policy.roots(RootMode::Rw).collect::<Vec<_>>(),
-            "denyWrite": denied.write,
-            "denyRead": denied.read,
-        });
-        sandbox["network"]["allowedDomains"] = json!(allowed_hosts);
-        sandbox["network"]["deniedDomains"] = json!(denied_hosts);
-        settings["sandbox"] = sandbox;
-    }
-    settings
+    let mut sandbox = switches();
+    sandbox["filesystem"] = json!({
+        "allowWrite": policy.roots(RootMode::Rw).collect::<Vec<_>>(),
+        "denyWrite": denied.write,
+        "denyRead": denied.read,
+    });
+    sandbox["network"]["allowedDomains"] = json!(allowed_hosts);
+    sandbox["network"]["deniedDomains"] = json!(denied_hosts);
+    json!({ "permissions": { "allow": allow, "deny": deny }, "sandbox": sandbox })
 }
 
 /// The single values of our sandbox, which win over all but managed ones.

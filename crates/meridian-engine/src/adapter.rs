@@ -60,6 +60,11 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     let mut plan = request.kind.harness().plan_launch(&for_cli(request))?;
+    if is_given_up(request) {
+        plan.enforcement = Some(EnforcementReport::unsupported(
+            "Meridian confines no CLI on Windows",
+        ));
+    }
     let stand_ins = plan
         .mount_points
         .iter_mut()
@@ -82,10 +87,18 @@ pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
     request.kind.harness().adapter(&for_cli(request))
 }
 
-/// With directories that every CLI takes, whatever a host made them of.
+/// No CLI has a sandbox that holds on Windows, so a policy that asks nobody sets nothing there. One that asks the host
+/// needs none.
+fn is_given_up(request: &LaunchRequest) -> bool {
+    let policy = request.sandbox.as_ref();
+    request.system == System::Windows && policy.is_some_and(|it| it.approvals == Approvals::Deny)
+}
+
+/// With directories that every CLI takes, whatever a host made them of, and with the policy that its module has to hold.
 pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     let ledger = plain_path(&request.ledger);
-    let mut sandbox = request.sandbox.clone();
+    let sandbox = request.sandbox.as_ref().filter(|_| !is_given_up(request));
+    let mut sandbox = sandbox.cloned();
     if let Some(policy) = &mut sandbox {
         // Even a lock that an agent holds there would stop every launch.
         policy.deny_read.push(ledger.clone());

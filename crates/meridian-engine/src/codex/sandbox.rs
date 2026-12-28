@@ -123,10 +123,8 @@ fn check_network(
 
 pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projection {
     let asks = policy.approvals == Approvals::Confirm;
-    let has_roots = policy.roots(RootMode::Rw).next().is_some();
     let profile = match request.system {
         // One with paths changes the permissions of those directories, for good.
-        System::Windows if has_roots => ":workspace",
         System::Windows => READ_ONLY,
         _ => PROFILE,
     };

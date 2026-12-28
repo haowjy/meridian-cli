@@ -193,11 +193,13 @@ fn claude_gets_a_policy_for_its_shell_and_for_its_tools() {
     let line = format!("{:?}", plan_launch(&asked).unwrap().args);
     assert!(!line.contains("--setting-sources"), "{line}");
 
-    // Its sandbox would fail there, and its rules spell a drive in their own way.
+    // It asks there too, and its rules spell a drive in their own way.
     asked.system = System::Windows;
-    asked.sandbox.as_mut().unwrap().deny_read = vec![at("/keys")];
+    asked.sandbox = Some(SandboxPolicy {
+        approvals: Approvals::Confirm,
+        ..worktree()
+    });
     let settings = setting(&plan_launch(&asked).unwrap(), "--settings").unwrap();
-    assert_eq!(settings["sandbox"], Value::Null);
     if cfg!(windows) {
         let denied = settings["permissions"]["deny"].as_array().unwrap();
         assert!(denied.contains(&json!("Read(//c/keys/**)")), "{denied:?}");
@@ -275,11 +277,10 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
     }
     assert_eq!(thread["approvalPolicy"], "on-request");
     // There Codex would write the access of each path into the disk.
-    asked.sandbox = Some(worktree());
     asked.system = System::Windows;
     assert_eq!(
         codex_thread(&asked)["config"],
-        json!({ "default_permissions": ":workspace" })
+        json!({ "default_permissions": ":read-only" })
     );
 }
 
