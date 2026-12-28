@@ -345,6 +345,7 @@ fn a_draining_machine_starts_nothing_until_its_owner_says_so() {
         .extend(["--arg", "--run-meridian", "--arg", &own.to_string()].map(str::to_owned));
     let running = run(&starts_another);
     home.wait_until(&running, |it| it.unfinished_text.contains("echo: below"));
+    home.until(&["status"], |it| it["running"] == 1);
 
     let status = home.hub(&["drain", "--retire-at", "2h"]);
     assert_eq!(
