@@ -18,7 +18,9 @@ use meridian_engine::adapter::{
 };
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::setup::read_user_setup;
-use meridian_engine::{AttemptFile, cleanup_attempt, read_attempt};
+use meridian_engine::{
+    AttemptFile, AttemptSpec, LaunchMode, RunningCli, cleanup_attempt, read_attempt, start_cli,
+};
 use scripted_model::{Call, ScriptedModel};
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -226,6 +228,24 @@ impl Scene {
             done: done.map(str::to_owned).collect(),
             results,
         }
+    }
+
+    /// Another CLI with the same protected paths, which runs nothing.
+    fn also_there(&self, request: &LaunchRequest) -> RunningCli {
+        let spec = AttemptSpec {
+            attempt_id: format!("other-{}", self.root.display()),
+            record_path: self.record(),
+            program: env!("CARGO_BIN_EXE_fake_cli").into(),
+            args: vec!["ignore-stdin".into(), self.at("exit").into()],
+            cwd: None,
+            env: Vec::new(),
+            mode: LaunchMode::Contained,
+            mount_points: plan_launch(request).unwrap().mount_points,
+            stdin_piped: false,
+            stdout_piped: false,
+            stderr_piped: false,
+        };
+        start_cli(spec).unwrap().0
     }
 
     fn record(&self) -> PathBuf {
@@ -894,18 +914,20 @@ fn live_sandbox_leaves_nothing() {
             }
             // The sandbox may still be laying its own.
             cli.listen(Duration::from_millis(300));
-            // As another CLI holds it that runs there.
-            let other = fs::File::open(scene.at("main")).unwrap();
-            other.lock_shared().unwrap();
+            let mut other = scene.also_there(&request);
             // Dropped, it is killed at once.
             if is_killed {
                 drop(cli);
             } else {
                 drop(cli.end());
             }
-            let is_held = scene.at("main/.mcp.json").is_dir();
+            let is_held = scene.at("main/.mcp.json").is_file();
             assert_eq!(is_held, cfg!(target_os = "linux"), "{kind:?}");
-            drop(other);
+            // What Claude left itself may be in use by the other, so git sees that until then.
+            let status = scene.git("main", &["status", "--porcelain"]);
+            let is_clean = !status.contains(".mcp.json") && !status.contains("opencode.json");
+            assert!(is_clean, "{kind:?}: {status}");
+            other.end(None, Duration::ZERO).unwrap();
             let AttemptFile::Started(attempt) = read_attempt(&record).unwrap() else {
                 panic!("it never ran");
             };
@@ -958,5 +980,74 @@ fn live_sandbox_lets_claude_write_through_a_link() {
             "{:?}",
             ran.results
         );
+    }
+}
+
+/// Each vendor's CLI holds the place of a missing path only until its own command ends. Two of the same one know of each
+/// other, and two others don't: that is what the engine's stand-ins are for, and without them the paths are open.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_holds_beside_another_vendors_cli() {
+    const PLACES: [&str; 7] = [
+        ".claude",
+        ".codex",
+        ".git",
+        ".agents",
+        ".pi",
+        ".mcp.json",
+        "opencode.json",
+    ];
+    for [first, second] in [CLIS, [CLIS[1], CLIS[0]]] {
+        for has_stand_ins in [true, false] {
+            let one = Scene::new(first);
+            let two = Scene {
+                kind: second,
+                root: one.root.clone(),
+                _scratch: tempfile::tempdir().unwrap(),
+                _socket: UnixListener::bind(one.at("s2")).unwrap(),
+            };
+            let policy = one.policy(&["wt", "granted"], &["wt", "granted"]);
+            let begin = |scene: &Scene, record: &str, script: &str| {
+                let at = one.at("granted");
+                let wait = "until_there() { i=0; until [ -e $1 ] || [ $i = 300 ]; do sleep 0.1; i=$((i+1)); done; }";
+                let script = format!("cd '{}'; {wait}; {script}", at.display());
+                let model = ScriptedModel::new(vec![scene.command(&script)]);
+                scene.configure(&model.url, false, "");
+                let request = scene.request(&model, Some(policy.clone()));
+                let mut plan = plan_launch(&request).unwrap();
+                if !has_stand_ins {
+                    plan.mount_points = Default::default();
+                }
+                let mut cli = DrivenCli::start_plan(&request, plan, &one.at(record));
+                cli.send("go");
+                while !at.join(record).exists() {
+                    let goes_on = cli.listen(Duration::from_millis(50));
+                    assert!(goes_on, "{:?}", model.results());
+                }
+                (cli, model)
+            };
+            // It lays the places, and ends while the other's command runs.
+            let (mut maker, _model) = begin(&one, "began", "touch began; until_there began2");
+            let tries = PLACES.map(|name| {
+                format!("mkdir -p {name} 2>/dev/null; (echo x > {name}/x || echo x > {name}) 2>/dev/null && echo '+{name}'")
+            });
+            let script = format!(
+                "touch began2; until_there ended; {}; true",
+                tries.join("; ")
+            );
+            let (mut cli, model) = begin(&two, "began2", &script);
+            assert_eq!(maker.until(0, driven_cli::ending).as_deref(), Ok("done"));
+            maker.end();
+            fs::write(one.at("granted/ended"), "").unwrap();
+            assert_eq!(cli.until(0, driven_cli::ending).as_deref(), Ok("done"));
+            cli.end();
+            let results = model.results().concat();
+            let open = PLACES.map(|name| results.contains(&format!("+{name}")));
+            assert_eq!(
+                open, [!has_stand_ins; 7],
+                "{first:?}, {second:?}: {results}"
+            );
+        }
     }
 }
