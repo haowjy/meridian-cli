@@ -217,6 +217,10 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
                 print(f"Message posted to {result.to} (no receipt)")
         if result.note is not None:
             print(result.note)
+        elif not result.to.startswith("@"):
+            print(
+                "It replies only if you asked for an answer; don't wait for one or send it again."
+            )
     elif isinstance(result, Filed):
         where = (
             f"{result.receiver.machine}'s" if result.receiver.machine else f"{machine_label()}'s"

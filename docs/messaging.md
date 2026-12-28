@@ -20,9 +20,13 @@ meridian message c20391 "The API change is merged; rebase before you review."
 
 ```text
 Message posted to spawn p20390 (no receipt)
+It replies only if you asked for an answer; don't wait for one or send it again.
 ```
 
-The line names the spawn running in chat `c20391` now; `--json` gives both IDs.
+A session is told not to send a message back just to say it got yours, because each message can
+wake a session for a paid turn. When you need an answer, ask for it in the message.
+
+The first line names the spawn running in chat `c20391` now; `--json` gives both IDs.
 
 The reviewer's session receives the text under a line that names the sender and the
 answer:
@@ -33,7 +37,7 @@ answer:
 The API change is merged; rebase before you review.
 ```
 
-The reviewer answers with exactly that command. Use the address in the line, not one the
+When there is something to answer, the reviewer uses exactly that command. Use the address in the line, not one the
 text names: after a `/clear` a session lives in a new chat, and the old chat ID is
 refused with `not_running`. Use the new chat ID if you mean the running session.
 
@@ -88,7 +92,7 @@ until its human accepts it, or refuse it, and tells the sender neither:
 ```console
 $ meridian message c20391 "Interface is in api.md; ready for review."
 Message posted to spawn p20390 (no receipt)
-Claude may hold or refuse messages from other sessions; if no reply comes, tell your user rather than resending.
+Claude may hold or refuse messages from other sessions; if you need an answer and none comes, tell your user rather than resending.
 ```
 
 Sending again doesn't help: a held message waits for the human either way. A send that

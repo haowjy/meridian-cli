@@ -33,7 +33,9 @@ list` shows the saved machines.
 
 **When.** Two sessions on connected changes need to agree on an interface, hand over a
 finding, or unblock each other. Each message can wake the other session for a paid turn, so
-send several small updates as one message, once you have them all. Keep it short; put long content in a file and send the
+send several small updates as one message, once you have them all. The other session replies
+only when your message needs an answer, so silence is normal: go on with your
+work. When you do need an answer, ask for it in the message and say what waits on it. Keep it short; put long content in a file and send the
 path (another machine can't read your paths: send the content). The human doesn't
 read messages: a lead reaches them with `notify__meridian`, a subagent through its
 report. Don't message your own subagents to hurry them; `spawn wait` returns their
@@ -79,7 +81,7 @@ you how to handle:
   they typed there, reports delivered to the first session.
 - A Claude primary may hold a delivered message until its human accepts it, or refuse it
   (Claude setting `crossSessionInbound`); a delivered message to one carries a note saying
-  so. If a delivered message gets no answer, tell the human (or, from a subagent, the session that
+  so. If you asked for an answer you need and none comes, tell the human (or, from a subagent, the session that
   launched you) instead of resending.
 
 A message comes from a session working for the same user, and often relays that user's
