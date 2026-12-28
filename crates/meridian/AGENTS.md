@@ -2,8 +2,8 @@
 
 `meridian-next`: Meridian's daemon, its shims and its command line, built beside Python Meridian. It has
 its own home, `$MERIDIAN_NEXT_HOME` or `~/.meridian-next`, and never touches Python's: it reads
-`MERIDIAN_HOME` only to refuse a home that is the same directory. Design: `processes.md` and `state.md` in
-the Rust rewrite's design folder.
+`MERIDIAN_HOME` only to refuse a home that is the same directory. The design pages are
+`processes.md`, `state.md` and `hub.md` in `work/rust-rewrite/design/` of the docs repository (`meridian context work`).
 
 A **shim** is the process between the daemon and one CLI, as containerd's is for a container: it starts the
 CLI, holds its input and output, writes its log, and runs on when the daemon restarts. The small `meridian`
@@ -14,11 +14,12 @@ is said at its head: read that before you change it.
 
 ## What was promised to other builds and other programs
 
-- **The shim's part of `wire.rs` is frozen from the first release**: what its stdin carries, the greeting, the
-  commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be the older
-  one. Add a name; never change or reuse one.
-- **The frozen events alone decide every outcome**, so a reader skips one it doesn't know. A CLI's shim takes the five
-  commands and a server's only `SERVER_COMMANDS`; check `ShimHello::commands` before sending any other.
+- **The shim's part of `wire.rs` is a promise once `meridian-next` is released**: what its stdin carries, the
+  greeting, the commands and the log's lines. A shim keeps its build while daemons are replaced, so either side may be
+  the older one. Add a name; never change or reuse one.
+- **Only the log events in that promise may decide an outcome**, so a build can skip any other that it doesn't know. A
+  CLI's shim takes the commands in `COMMANDS`, that of a server only `SERVER_COMMANDS`; check `ShimHello::commands`
+  before sending any other.
 - **A field that an older build must not overlook needs a new operation.** An unknown operation is refused with the
   advice to upgrade; an unknown field is skipped, as everywhere on the wire.
 - **A code belongs in `Refusal`, not only in the text** (`wire::refused_as`). A refused request is journaled in the
@@ -38,37 +39,38 @@ is said at its head: read that before you change it.
 - **A thread is marked open in the index before its journal is written**, since a start reads only those.
   `Thread::append` is the one place that writes a journal, and does both.
 - **The daemon learns what a CLI did only from the log**, never from the connection, so a restarted daemon catches up
-  the same way. A dropped connection means nothing; a free lock on the log means a dead shim.
+  the same way. A dropped connection means nothing. A shim holds the lock on its
+  log for as long as it lives, so a free one means that it is dead.
 - **`daemon/state.rs` decides and does no I/O.** What it says must follow from the journal, the log and, for a cancel,
   the journal of the thread it was asked of. `tests/state_trace.rs` holds it to that, and is the only reason the
   module is public.
-- **Clients are answered once the open threads' journals are read; logs come after.** A log is read in pieces of 2 ms,
-  one piece at a time for all threads (`Daemon::take_in`), because one long log would hold up everyone. Until
-  `Thread::behind` is false the state is old: a request about that thread waits (`caught_up`), all but a cancel, and
-  nothing is decided from it (`follow_up`).
+- **Clients are answered once the open threads' journals are read; logs come after.** A log is read for 2 ms at a
+  time, one thread's after another's (`Daemon::take_in`), because one long log would hold up everyone. Until
+  `Thread::behind` is false the state is old: every request about that thread but a cancel waits (`caught_up`), and
+  nothing is decided from that state (`follow_up`).
 - **What follows from a change is worked out from how things stand** (`Daemon::follow_up`: assignments that end,
   cancels that are complete), never in the path that saw the change. A write can fail, and that path runs once. Only a
   process's own end is tried again by its supervisor.
 - **A file is put in place with `platform::rename`**, never `fs::rename`: on Windows a virus scanner may hold it for a
   moment.
 - **A private file is written whole by `transport::replace_private`** and nothing else, over a temporary file of a
-  fixed name, so that a killed program leaves one at most. Beside a file of the person's that name could be theirs
-  too: `replace` and `write_beside` use one that is only that call's.
+  fixed name, so that a killed program leaves one such file at most. Use it only in Meridian's own directories. Beside a
+  person's file, that name could be a file of theirs: `replace` and `write_beside` take a new name each time.
 
 ## Who may do what
 
 - **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` with `limits.rs`**, after
   the request's last `await` and before anything is journaled: a cancel, or a link that leads elsewhere, makes an
   earlier answer old. A bad token is refused, never taken for the owner. A Python session inside one of our processes
-  presents both and gets the narrower of the two.
+  shows its own identity and that process's token, and gets the narrower rights of the two.
 - **An operation is a variant of `ClientRequest` and a row in `registry.rs`.** The row says who may ask, also with
   `--force` and from another machine, and `Daemon::permit` holds the caller to it right before the operation acts:
   don't check that again in a handler, which adds only what follows from the limits of a running process. That is
   `may_control` for everything done to a spawn, whichever machine runs it.
 - **After an `await` ask again who asks and what they may do**: `identify_again`, or `admit` where a local caller
-  needs no second look. Trust, `[hub]` and the ceiling may have changed.
-- **A note is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it isn't its user
-  speaking.
+  needs no second look. Trust and `[hub]`, with its `remote_sandbox_ceiling`, may have changed.
+- **A message from an agent is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it
+  isn't its user speaking.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
   (`Daemon::project_for`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; an agent's `[context]` and `[env]` come from the user's
@@ -86,11 +88,11 @@ is said at its head: read that before you change it.
   that are being started.
 - **An enrollment token stays on the machine that enrolls.** Never send it or suggest it as an argument, and print it
   only in `token create`.
-- **No text from an agent goes on the wire uncut.** A line there has 4 MiB at most, and one that is longer never
-  arrives. `daemon/room.rs` cuts what a reply carries and names the file with all of it.
+- **No text from an agent goes on the wire uncut.** A line of the protocol that is longer than 4 MiB is
+  dropped whole, so `daemon/room.rs` shortens the text in a reply and names the file that has all of it.
 - **Text for a person's terminal goes through `plain.rs`**, as `Reply::new` and the tables in `listing.rs` do. The
-  JSON has it as it came. `command.rs` returns its answer instead of printing it, because the `meridian` tool's stdout
-  is a protocol.
+  JSON has it as it came. `command.rs` returns its answer instead of printing it, because the MCP server
+  (`mcp.rs`) runs the same code, and its stdout is a protocol.
 
 ## Chats
 
@@ -98,7 +100,8 @@ is said at its head: read that before you change it.
   (`chat.rs`). Codex's TUI is a client of a server, and that server has the shim (`shim/server.rs`).
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal
   says what the process has `held` and what it has `shown`. Held decides who a call may act as, shown only what counts
-  as open: never use one for the other. A late hook may be wrong about the screen.
+  as open: never use one for the other. A hook that arrives late can name a conversation that isn't on the screen any
+  more.
 - **A thread can have more than one running process** (`State::moved_on`): once its TUI shows another conversation,
   the chat can be opened again. Find a chat's process by its number (`State::running_process`), and write about one
   with `Thread::record_of`. `State::process` is the last one, which may not be the one meant.
@@ -110,7 +113,8 @@ is said at its head: read that before you change it.
 - **A hub is a server where one person's machines find each other.** A *home* is one Meridian state directory, and to
   a hub one machine, with an ID in `machine.json` and a signing key in `hub/device.key`. A *copy* or *clone* is a
   second home with the same ID and key. When both run, the hub shuts both out (*quarantine*) until its owner runs `hub
-  unquarantine`. A machine that *drains* starts nothing new. Its *kind* is `machine` or `sandbox`.
+  unquarantine`. A machine that *drains* starts nothing new. A machine's *kind* is `machine`, a computer of the
+  owner's, or `sandbox`, a throwaway one.
 - **`src/hub/` holds the protocol and the hub server** (`meridian-next hub serve`), and may not import `src/daemon/`.
   The daemon's side of the connection is `daemon/link.rs`.
 - **Nothing a hub says is authority, and none of it decides which machine is meant.** A machine is named by its ID, or
@@ -119,11 +123,11 @@ is said at its head: read that before you change it.
 - **Whatever changes the device key or `[hub]` holds what `Daemon::change_hub` returns** meanwhile, and only
   `follow_hub` starts the link. Else a mere `hub status` during `leave` connects with the key that is being given up,
   and the hub takes that for a copy of the home.
-- **A request that depends on what `config.toml` says at this moment calls `reread_user_configuration` first.** The
-  look at the files' times that serves everything else leaves out one that has only just changed.
-- **Only the owner changes anything about the hub.** A new request there is the owner's unless it only looks, and none
-  has a `remote_scope`. `token create`, `revoke` and `unquarantine` go to the hub, which can't tell who asks, so the
-  command line refuses an agent those.
+- **A request that depends on what `config.toml` says at this moment calls `reread_user_configuration` first.** All
+  others go by the files' modification times, which miss a change made a moment ago.
+- **Only the owner changes anything about the hub.** A new `hub` request is for the owner alone unless it only reads,
+  and none has a `remote_scope`. `token create`, `revoke` and `unquarantine` go to the hub, which can't tell who asks,
+  so the command line refuses an agent those.
 - **Draining is checked where work begins** (`takes_new_work`), right before the process is journaled. A new way to
   start or wake a CLI has to check it too. `drained` is worked out, never stored.
 
@@ -161,24 +165,25 @@ is said at its head: read that before you change it.
 - **`Daemon::join_others` is the one place where other machines' threads join a list of this one's**, and it shows
   only what a machine said that is trusted now. Never wait for the hub or a machine in `live` without its limit of 25
   ms.
-- **Whoever is done with a `Peer` calls `shutdown`.** Without it the other side takes what it got for cut off, as it
-  must, since a hub can cut it too.
+- **Whoever is done with a `Peer` calls `shutdown`.** Without it the other side treats what it got as cut
+  off, since a hub can cut a connection too.
 
 ## The system underneath
 
 - **What differs between systems is in `platform/`**, and nothing outside asks which one it is on.
-- **One thread per process, not one per core**, in both runtimes: memory per running agent is what this has to win on.
+- **One thread per process, not one per core**, in the daemon and in the shim: a shim runs for each
+  agent, so its memory counts many times.
 - **`Home::start_daemon` is the one place a daemon is started from** (`transport.rs`), and whether a home has a
-  service is said by its mark alone (`Home::has_service`), never by what the system has.
+  service is said by a file in the home alone (`Home::has_service`), never by what the system has.
 - **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop. The unit, the
   plist and `tasks.rs` each say so; change them together.
 
 ## Tests
 
 - **A test that kills something waits for what has been done, not for a time** (`Relay` in
-  `tests/support/machines.rs`), and fails when no kill fell on a step. By the clock, every kill on a slow machine
-  comes before anything has happened. Nor may a test depend on the session it runs in: `status` lists `ends_at_logout`
-  only in some.
+  `tests/support/machines.rs`), and fails when no kill fell on a step. With fixed times, every kill on
+  a slow machine comes before anything has happened. Nor may a test depend on the login session it runs in: `status`
+  lists `ends_at_logout` in some and not in others.
 - **A test that joins a hub passes `--no-service`**, or it makes a real service of whoever runs it, as
   `tests/service.rs` does on purpose. When a run of that was killed before it cleaned up, look for `meridian-daemon-*`
   in `systemctl --user list-unit-files`, `~/Library/LaunchAgents` or `schtasks /query`.
