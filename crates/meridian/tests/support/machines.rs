@@ -232,12 +232,13 @@ fn pass_on(
 ) {
     let mut piece = [0; 16 << 10];
     while let Ok(length @ 1..) = from.read(&mut piece) {
+        // Before it is held back, so that no cut comes unseen in between.
+        let before = cuts.load(Ordering::SeqCst);
         let one_less = |it: usize| it.checked_sub(1);
         if left
             .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
             .is_err()
         {
-            let before = cuts.load(Ordering::SeqCst);
             let _ = say.send(());
             // Neither side hears that the connection is over.
             while cuts.load(Ordering::SeqCst) == before {
