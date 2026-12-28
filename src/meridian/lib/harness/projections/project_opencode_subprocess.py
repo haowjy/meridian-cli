@@ -51,7 +51,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "prompt_file_path",
         "settings_file_path",
         "reference_items",
-        "report_output_path",
         "user_turn_content",
         "task_cwd",
     }
@@ -129,7 +128,9 @@ def project_opencode_spec_to_cli_args(
     # V2's bare TUI rejects ``--model`` and ``--agent`` (a fresh session's model and
     # default agent ride the bound config) and otherwise attaches to the shared
     # background service, which never sees this launch's env (config content,
-    # OPENCODE_DB). A resumed V2 session therefore keeps its stored agent here.
+    # OPENCODE_DB). A resumed V2 session therefore keeps its stored agent here, and a
+    # ``--prompt`` runs as OpenCode's Build agent: the TUI submits it before the agents
+    # from config have loaded.
     v2_tui = spec.interactive and spec.opencode_version == "v2"
     if v2_tui:
         command.append("--standalone")

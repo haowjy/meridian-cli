@@ -29,6 +29,8 @@ def configure_pi_extension_projection(
         "meridian-idle",
         "meridian-message",
         "meridian-permissions",
+        "user-append-prompt",
+        "tool-rules",
     ):
         entrypoint = source_root / extension_name / "index.js"
         entrypoint.parent.mkdir(parents=True, exist_ok=True)

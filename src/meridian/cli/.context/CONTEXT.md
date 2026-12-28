@@ -71,10 +71,16 @@ dispatch because it still owns interactive rows.
 The tool passes its wait budget along as an internal argument, not an environment
 override: a machine-forwarded wait needs the same cap after crossing the CLI boundary.
 
-The passthrough runs Mars in the working directory and lets Mars choose the root.
-It adds `--root` only as the walk-up start when Meridian's project is one the
-working directory is not inside, never under `--user` or a typed `--root`
-(`mars_cli.mars_location`). Commands that sync, `validate` included, get Meridian's
+The passthrough runs Mars in the working directory and lets Mars choose the root. A typed
+`meridian mars` command acts on the project the shell stands in, even one outside the
+session's project (`MERIDIAN_PROJECT_DIR`); every other command keeps the session's. An agent
+that ran `mars sync` in a scratch project or a worktree used to rewrite the session's checkout.
+When Mars finds no project from the working directory, or `--project` named the session's own,
+the passthrough adds the session's project as `--root` (`mars_cli.mars_location`), and in the
+first case a line on stderr says so. It never adds `--root` under `--user` or a typed
+`--root`. Meridian's config for the command is read from the project Mars finds. Both answers
+come from `mars --json list` (`_project_root`), so the rule for what counts as a project stays
+in Mars. Commands that sync, `validate` included, get Meridian's
 bundle as `--provided-root`. Before an `add` or `link` without `--user`, a
 `mars doctor` probe asks whether Mars finds a project; on `project_not_found`
 the passthrough refuses, so Mars auto-init never writes a project marker in a

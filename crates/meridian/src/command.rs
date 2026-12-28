@@ -3,7 +3,7 @@
 
 use crate::client::{Client, Preferences, unexpected};
 use crate::listing;
-use crate::plain::plain;
+use crate::plain::{aside, plain};
 use meridian::registry::describe as describe_operations;
 use meridian::transport::random_id;
 use meridian::wire::{
@@ -752,7 +752,9 @@ pub fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
         let Ok(value) = value.into_string() else {
-            eprintln!("meridian-next: {name} isn't UTF-8, so the agent runs without it");
+            aside(&format!(
+                "meridian-next: {name} isn't UTF-8, so the agent runs without it"
+            ));
             return None;
         };
         Some((name, value))
@@ -831,7 +833,7 @@ async fn spawn(
         return Ok(Reply::new(text, json, DONE));
     }
     let started = format!("{handle} started");
-    eprintln!("{started}");
+    aside(&started);
     let waited = wait(client, handle, &accepted.assignment, None, false).await?;
     let mut reply = waited.reply(json)?;
     // Nobody sees stderr there, and the agent may want to go on with it.

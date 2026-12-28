@@ -656,8 +656,8 @@ class SubprocessHarness(HarnessAdapter[ResolvedLaunchSpec], NativeStoreReader, P
     def owns_untracked_session(self, *, project_root: Path, session_ref: str) -> bool: ...
 
     def bind_launch_paths(
-        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths, dry_run: bool
+        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths
     ) -> ResolvedLaunchSpec:
-        """``spec`` with the launch's artifact paths it reads (system prompt, settings,
-        report file) bound in; unchanged for a harness that takes none."""
+        """``spec`` with the launch's artifact paths it reads (system prompt,
+        settings) bound in; unchanged for a harness that takes none."""
         ...

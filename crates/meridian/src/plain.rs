@@ -1,6 +1,8 @@
 //! Text for a person's terminal. Some of it is another machine's, or what an agent wrote there, and a terminal does what
 //! control characters say. **All of it goes through here**, whoever wrote it; the JSON has it as it came.
 
+use std::io::Write;
+
 /// With line breaks and tabs.
 pub fn plain(text: &str) -> String {
     text.replace(|it: char| it.is_control() && !matches!(it, '\n' | '\t'), "")
@@ -9,4 +11,9 @@ pub fn plain(text: &str) -> String {
 /// For a place where it can't begin another line, and make up a row there.
 pub fn plain_line(text: &str) -> String {
     plain(&text.replace(['\n', '\t'], " "))
+}
+
+/// To stderr, by a command that goes on after it. `eprintln!` would end that when nobody reads it any more.
+pub fn aside(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{text}");
 }

@@ -7,26 +7,30 @@ system prompt. Mars's agent profile reference (`config/agent-profiles.md` in the
 ## Where It Lives
 
 `meridian mars sync` compiles the source into `.mars/agents/NAME.md` with every field
-intact, and Meridian always launches from that copy. Harness-native agent files exist
-only where `[settings.native_agents]` asks for them, so don't expect a harness's
-own agent picker to list the agent; launch it with `meridian -a NAME` or
+intact, and Meridian launches from that copy (except `agy` when native custom agents
+are enabled; see Per-Harness Differences below). Native agent files in other harnesses
+exist only where `[settings.native_agents]` asks for them, so don't expect other
+harnesses' own pickers to list the agent; launch it with `meridian -a NAME` or
 `meridian spawn -a NAME`.
 
-To change a few fields of an installed package agent, write an overlay instead of
-copying the file: an `[agents.NAME]` table in `mars.toml` (or `mars.local.toml` for this
-machine only) sets fields such as `model`, `sandbox`, `tools`, or `description`, and the
-agent keeps receiving upstream body changes. `[agents.NAME.skills]` edits its `load` and
-`available` lists the way `models` is edited: `"..."` keeps the list below,
-`{ skill = "x", drop = true }` removes one (Mars `>= 0.55.9`). `subagents` in `[agents.NAME]`
-edits the profile's `subagents:` list the same way (`{ subagent = "x", drop = true }`, Mars
-`>= 0.55.12`); a package can't set it for a dependency's agent. A package adds its skills
-and `append-instructions` to its own or a dependency's agent with `[package.agents.NAME]`
-(`requires-mars = ">=0.55.9"`), for everyone who installs it; consumers' overlays apply on
-top. A same-named file in `.mars-src/agents/` replaces the package's agent outright, and
-sync warns that it shadows it. When two packages ship one name, Mars installs one and
-warns about the other; `rename` one to keep both. `meridian mars agents show NAME` prints
-the installed file's fields, with every layer's skills and appended instructions; the dry
-run shows the launch.
+To customize an installed package agent without copying its file:
+
+- **Project or local overlay:** add `[agents.NAME]` in `mars.toml` (or
+  `mars.local.toml` for this machine) to override `model`, `sandbox`, `tools`, or
+  `description` while keeping upstream body updates. Edit lists (`models`,
+  `[agents.NAME.skills]` `load`/`available`, and `subagents`) with `"..."` to keep the
+  inherited list (`resources/models.md`) and `{ skill = "x", drop = true }` or
+  `{ subagent = "x", drop = true }` to remove an item (Mars `>= 0.55.9` / `0.55.12`).
+- **Package-wide addition:** use `[package.agents.NAME]` (`requires-mars = ">=0.55.9"`)
+  to attach skills or `append-instructions` to your own or a dependency's agent for
+  every consumer (a package can't edit a dependency's `subagents:`). Consumer overlays
+  apply on top.
+- **Full replacement or collision:** a same-named file in `.mars-src/agents/` replaces
+  the package's agent outright (sync warns). When two packages ship one name, Mars
+  installs one and warns; `rename` one to keep both.
+
+Run `meridian mars agents show NAME` to inspect the resolved fields, skills, and
+appended instructions across all layers.
 
 ## What a Caller Sees
 
@@ -40,7 +44,7 @@ A caller routes from `meridian spawn subagents`, which prints each agent in its 
 - design-lead [opus] (primary): DESCRIPTION
 ```
 
-The description is the only text a caller picks the agent on: say what work the agent does and
+The description is what a caller picks the agent on: say what work the agent does and
 when to pick it over its neighbors, and name the skills a caller can attach for focus
 ("Attach skills for focus: ..."). Describe the work, not the model: an agent whose name
 or description advertises its model gets picked for the model. Which model suits which
@@ -52,16 +56,19 @@ default view (`--all` shows it, marked) while `-a NAME` still launches it.
 
 ## What Meridian Adds
 
-Every launch gets Meridian's capabilities block (the work item's pointer, the task
-directory versus the work directory, the knowledge base and other context roots) and
-trigger lines for Meridian's own skills, read with `meridian skills NAME`; commands a
-skill covers, such as past sessions and notify, are named only in its trigger.
-A spawn is told its final message is the report its caller reads, with a default list of
-what that holds; a primary is told it is talking to the user.
-
-A launch can spawn if its effective mode is primary or its `subagents:` list, after
-the user's overlays, is non-empty, unless `harness-overrides.meridian-cli.capabilities.spawn` says otherwise. Explicit `mode`
-applies at any launch. With no mode set, `meridian -a NAME` chooses primary and
+Every launch gets Meridian's capabilities block (the task directory versus the work
+directory, the knowledge base and other context roots, plus the `meridian standing`
+pointer unless the profile sets `standing-context: false`, used for blind agents that
+should not see project standing orders or work goals) and trigger lines for Meridian's
+own skills, read with `meridian skills NAME`; commands a skill covers, such as past
+sessions and notify, are named only in its trigger.
+Launch method sets audience: `meridian spawn` tells the agent its final message is the
+report its caller reads (with a default list of what that holds), while `meridian -a`
+tells it it is talking to the user. Effective `mode` plus `subagents:` sets spawning
+capability and lead-only skill triggers: a launch can spawn if its effective mode is
+primary or its `subagents:` list (after overlays) is non-empty, unless
+`harness-overrides.meridian-cli.capabilities.spawn` says otherwise. Explicit `mode`
+applies at any launch; unset, `meridian -a NAME` chooses primary and
 `meridian spawn -a NAME` chooses subagent. Set `mode: subagent` for a worker that should
 stay in subagent mode even at a root launch.
 
@@ -81,11 +88,27 @@ to its transcript. The spawn can read the work directory, the knowledge base, th
 directory, and past sessions. Nothing else from the caller's conversation reaches it, so
 the body can't assume the caller's context.
 
-A skill the profile loads is in the prompt in full under `# Skill: /NAME`, even when the
-harness's skill list omits it (`model-invocable: false`), so the body can tell the agent
-to follow `/NAME`. Under the experimental `experimental.skill_delivery = "named"` setting,
-Meridian instead gives one line per loaded skill naming `/NAME` and the path to its
-`SKILL.md`, under the same type headers.
+A skill the profile loads reaches the agent in full under `# Skill: /NAME` on every
+Meridian-launched harness except interactive `agy` (`resources/skills.md`), even when
+the harness's skill list omits it (`model-invocable: false`), so the body can tell the
+agent to follow `/NAME`.
+
+## Per-Harness Differences
+
+| Target | Launch source | `skills.load` delivery | Hides `model-invocable: false` | Sandbox & network | `--dry-run` prompt |
+|---|---|---|---|---|---|
+| `claude` | `.mars/agents/` | System prompt (inlined) | Yes (unless listed in `available` or native agent) | Enforced (Linux deny leaves loopback) | Written to file (not printed) |
+| `codex` | `.mars/agents/` | System prompt (inlined) | Yes (same shared-list caveat) | Enforced (local services reachable; no online `read-only`) | Printed in the requests under the command (`harness_requests` in JSON) |
+| `opencode` | `.mars/agents/` | System prompt (inlined) | No (dropped) | Neither enforced | Written to config file (not printed) |
+| `pi` | `.mars/agents/` | System prompt (inlined) | No | Neither enforced | Written to file (not printed) |
+| `agy` (spawn) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | First user message (inlined) | No (dropped) | Shell commands only; Meridian counts as unsandboxed + online | Not printed (user-turn projection) |
+| `agy` (interactive) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | End-of-body `"Load these skills..."` line | No (dropped) | Shell commands only | Not printed |
+| Built plugins (`mars build plugin`) | Native plugin tree (`claude`, `opencode`, `agy`; Codex drops agents) | End-of-body `"Load these skills..."` line (+ Claude subagent `skills:` preload) | Claude only (shared-list caveat) | Target-native; check `build plugin --verbose` for dropped rules | N/A (`publishing.md`) |
+
+On `claude`, `codex`, `opencode`, and `pi`, and on `agy` launched with `--agent`, the body
+takes the place of the harness's own coding prompt, so its habits (when to run tests, how
+to edit, how long to answer) are gone too. Tool definitions, `AGENTS.md`, and the skill
+list still arrive. Write in the body the working habits the agent needs.
 
 ## Permissions
 
@@ -99,16 +122,12 @@ Meridian instead gives one line per loaded skill naming `/NAME` and the path to 
   governs shell connections only; web search and fetch are `tools: web`. Unset, it
   denies under `read-only` and `workspace-write`, allows under `danger-full-access`, and
   stays harness-native when `sandbox` is unset too.
-- Only Claude and Codex enforce `sandbox` and `network`, each with gaps: on Linux,
-  Claude's deny leaves the sandbox's own loopback reachable, Codex always leaves local
-  services reachable, and Codex cannot put a `read-only` sandbox online. OpenCode and
-  Pi enforce neither.
 - A sandboxed agent cannot spawn a child with a weaker sandbox or wider network, and a
-  child counts by what its harness enforces, so one on OpenCode or Pi counts as
-  unsandboxed. Give a sandboxed lead's children a boundary at least as tight as its
-  own, on Claude or Codex.
+  child counts by what its harness enforces (see the table above — OpenCode, Pi, and
+  `agy` count as unsandboxed). Give a sandboxed lead's children a boundary at least as
+  tight as its own, on Claude or Codex.
 - Nobody can answer an `ask` rule in a spawn, so it is refused at once (Codex
-  ignores `ask` altogether).
+  ignores `ask` rules).
 - `approval` is the fallback for calls `tools` doesn't decide; it never widens `tools`,
   and the same value means different things per harness.
 - Meridian grants its own read and completion commands on every launch, and

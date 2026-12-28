@@ -24,7 +24,13 @@ def register_bootstrap_command(app: App) -> None:
             list[str] | None,
             Parameter(
                 name="--link",
-                help="Link target(s) to materialize before launching bootstrap. Repeatable.",
+                consume_multiple=True,
+                negative_iterable=(),
+                help=(
+                    "Link one or more harness directories before launching bootstrap "
+                    "(e.g. claude codex opencode pi grok, or dotted forms like .claude). "
+                    "Repeatable."
+                ),
             ),
         ] = None,
         model: Annotated[
@@ -119,7 +125,7 @@ def register_bootstrap_command(app: App) -> None:
 
         if yolo and approval is not None:
             raise ValueError("Cannot combine --yolo with --approval.")
-        if (add or link) and dry_run:
+        if (add or link is not None) and dry_run:
             raise ValueError("Cannot combine setup flags (--add/--link) with --dry-run.")
 
         explicit_harness = harness.strip() if harness is not None and harness.strip() else None
@@ -131,7 +137,7 @@ def register_bootstrap_command(app: App) -> None:
             )
 
         project_root = None
-        if add or link:
+        if add or link is not None:
             project_root = resolve_init_project_root(None)
             run_init_flow(
                 project_root=project_root,

@@ -56,5 +56,6 @@ the end of its log, search), in the same project or another.
   not copy this session's `--task-dir`; it only inherits a task directory recorded on the
   attached work item.
 - **From your own shell**: `MERIDIAN_PROJECT_DIR` is set there and wins over `cd`, so a
-  command your shell runs in another project needs `-C /other/project`. A terminal the user
+  command your shell runs in another project needs `-C /other/project` (`meridian mars`
+  doesn't: it uses the `mars.toml` in or above the current directory). A terminal the user
   types into doesn't have it and needs no `-C`.

@@ -10,6 +10,7 @@
 use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};
 use crate::listing::describe_presence;
+use crate::plain::aside;
 use meridian::ShimLock;
 use meridian::hub::keys::{Hash, Kind};
 use meridian::image::Image;
@@ -149,7 +150,7 @@ async fn turn(home: &Home, command: &str) -> io::Result<ShimLock> {
         }
         if !is_said && begun.elapsed() > MOMENT {
             let who = std::fs::read_to_string(&path).unwrap_or_default();
-            eprintln!("meridian-next: waiting until {who} is done");
+            aside(&format!("meridian-next: waiting until {who} is done"));
             is_said = true;
         }
         sleep(Duration::from_millis(50)).await;
@@ -179,7 +180,7 @@ async fn patiently<T>(what: &str, work: impl Future<Output = T>) -> T {
     tokio::pin!(work);
     tokio::select! {
         done = &mut work => return done,
-        () = sleep(MOMENT) => eprintln!("meridian-next: {what}"),
+        () = sleep(MOMENT) => aside(&format!("meridian-next: {what}")),
     }
     work.await
 }
