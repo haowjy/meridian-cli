@@ -155,8 +155,8 @@ impl Daemon {
         let kind = identity.kind;
         let names = Names::new(machine.name.clone(), machine.was.clone());
         if let Err(ended) = greeted.enroll(key, token, identity, names).await {
-            // Without such an answer the hub may have taken it in, and the next try needs the same key.
-            if is_new && ended.is_lasting() {
+            // After anything else than the hub's own no it may have taken it in, and the next try needs the same key.
+            if is_new && matches!(&ended, Ended::Closed(it) if it.is_lasting()) {
                 self.hub_files().delete_device()?;
             }
             return Err(failed(ended));
