@@ -71,6 +71,11 @@ fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     }
 }
 
+/// Whether this CLI, started with these arguments, may ask before it does something or refuse to.
+pub fn may_hold_back(kind: HarnessKind, args: &[String]) -> bool {
+    kind.harness().may_hold_back(args)
+}
+
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.
 pub fn refuses_message(kind: HarnessKind, text: &str) -> Option<&'static str> {
     kind.harness().refuses_message(text)

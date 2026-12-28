@@ -346,21 +346,22 @@ fn a_spawn_outlives_its_daemon_and_a_dead_shim_is_cleaned_up_after() {
 fn attach_shows_a_reply_with_a_permission_request_in_it_late_and_across_a_daemon_restart() {
     let home = Home::new();
     let handle = home.start("one", &["--permission", "--hold-ms", "500"]);
-    home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let state = home.wait_until(&handle, |state| !state.permissions.is_empty());
+    let allow = format!("/allow {}", state.permissions[0].id);
     let mut late = Attached::new(&home, &handle);
-    late.wait_for("/allow ask-1");
+    late.wait_for(&allow);
     home.kill_daemon();
     // The request came in the middle of the execution, after text that is saved nowhere but in the log.
     let state = home.show(&handle);
     assert_eq!(state.unfinished_text, "echo: one");
     assert_eq!(state.permissions.len(), 1);
     let mut later = Attached::new(&home, &handle);
-    later.wait_for("/allow ask-1");
-    late.type_line("/allow ask-1");
+    later.wait_for(&allow);
+    late.type_line(&allow);
     for attached in [late, later] {
         let (succeeded, seen) = attached.finish();
         assert!(succeeded, "{seen}");
-        for part in ["echo: one", "/allow ask-1", " [allowed]"] {
+        for part in ["echo: one", &allow, " [allowed]"] {
             assert_eq!(seen.matches(part).count(), 1, "{part:?} in {seen}");
         }
     }
@@ -376,9 +377,10 @@ fn wait_takes_nothing_and_stays_with_its_assignment() {
     assert_eq!(output.status.code(), Some(3));
     let asked: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(asked["wait"], "permission");
+    let request = asked["permissions"][0]["id"].as_str().unwrap();
     let allow = ClientRequest::Answer {
         handle: handle.clone(),
-        request_id: "ask-1".to_owned(),
+        request_id: request.to_owned(),
         allow: false,
         message: Some("no".to_owned()),
     };
@@ -516,7 +518,7 @@ fn an_older_shim_with_a_question_and_a_message_open_finishes_both_with_a_new_dae
 
     let allow = ClientRequest::Answer {
         handle: handle.clone(),
-        request_id: "ask-1".to_owned(),
+        request_id: state.permissions[0].id.clone(),
         allow: true,
         message: None,
     };

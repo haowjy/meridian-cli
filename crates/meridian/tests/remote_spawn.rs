@@ -463,6 +463,7 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     let waited: Value = serde_json::from_str(&text(&output.stdout)).unwrap();
     assert_eq!(waited["wait"], "permission", "{waited}");
+    let request = waited["permissions"][0]["id"].as_str().unwrap();
     let allow = |home: &Home, handle: &str| {
         let mut attach = home.command(&["attach", handle]);
         let mut attach = attach
@@ -470,7 +471,7 @@ fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
-        writeln!(attach.stdin.as_mut().unwrap(), "/allow ask-1").unwrap();
+        writeln!(attach.stdin.as_mut().unwrap(), "/allow {request}").unwrap();
         desk.wait_until("p2", |it| it.permissions.is_empty());
         attach.kill().unwrap();
         attach.wait().unwrap();

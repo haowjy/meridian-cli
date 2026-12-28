@@ -959,7 +959,11 @@ pub struct RunsOn {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Permission {
+    /// `<process>.<line>`: where in the logs of the thread it was opened.
     pub id: String,
+    /// The CLI's own, which it may give again.
+    #[serde(skip)]
+    pub harness_id: String,
     pub tool: String,
     pub detail: Value,
     pub opened_ms: u64,

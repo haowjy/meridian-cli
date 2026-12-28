@@ -306,6 +306,16 @@ impl Daemon {
                 act(&thread, &|it| it.record(vec![Fact::CancelCompleted]));
             }
         }
+        if self
+            .in_memory()
+            .iter()
+            .any(|it| !it.borrow().permissions().is_empty())
+        {
+            for thread in self.in_memory() {
+                let given = self.give_permissions(&thread);
+                note(&thread.borrow().handle, given);
+            }
+        }
         let mut in_memory = self.owed_in_memory();
         for thread in self.in_memory() {
             let handle = thread.borrow().handle.clone();

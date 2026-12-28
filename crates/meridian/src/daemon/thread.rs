@@ -5,7 +5,7 @@ use super::index::{Found, Index, Summary};
 use super::room::Room;
 use super::state::{
     Answer, Assignment, Debt, Entry, Fact, MessageState, Outcome, Position, ProcessEnd,
-    ProcessState, Purpose, RequestRecord, Runs, State,
+    ProcessState, RequestRecord, Runs, State,
 };
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
@@ -64,7 +64,7 @@ pub struct Thread {
     rereading: Option<u64>,
     /// Of one that another machine runs, while it does.
     pub said: Option<Said>,
-    /// The permission requests of that spawn that were answered from here. No harness gives an ID twice in one process.
+    /// The permission requests of that spawn that were answered from here.
     answered_there: Vec<String>,
     /// As the index has it.
     indexed: Option<Unjournaled>,
@@ -898,11 +898,7 @@ impl Thread {
                 Debt::spawns(holds)
             },
             last_message: found
-                .and_then(|it| {
-                    it.messages
-                        .iter()
-                        .rfind(|it| it.purpose != Purpose::Reports)
-                })
+                .and_then(|it| it.messages.iter().rfind(|it| it.is_from_someone()))
                 .map(|it| LastMessage {
                     from: it.from.clone(),
                     at: utc(it.taken_ms),

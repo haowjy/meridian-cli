@@ -39,7 +39,7 @@ pub const USAGE: &str = "\
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
                                    Its files stay there. When it asks for a permission, this and `spawn wait` return
-                                   with that, and `attach` answers it. --cwd with an absolute path names a directory
+                                   with that, and `spawn answer` answers it. --cwd with an absolute path names a directory
                                    there; that and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
@@ -65,10 +65,14 @@ pub const USAGE: &str = "\
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
       handle: for every report that you are owed. A spawn is given the reports of the spawns it started by itself,
       once its turn has ended, so waiting is for when you need one before you go on. A report that you got from
-      here doesn't come again. It also returns when the spawn asks for permission, both with exit code 3. It
-      cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
+      here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
+      with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
       with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
       the spawn isn't over then, and `spawn show` says why and what to do.
+  meridian-next spawn answer <handle> <request> (--allow | --deny [<why>])
+      Answer a permission request, as `spawn show` names it. Unanswered it is declined after 4 minutes. A spawn's
+      request comes to the agent that started it only if that one could do the same itself with nobody asked.
+      All others are for the person.
   meridian-next message <handle> <text> [--may-join=false]
       Tell it something. A working spawn reads it in its running execution, or after that with
       --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
@@ -266,6 +270,12 @@ pub enum Action {
         text: String,
         may_join: bool,
     },
+    Answer {
+        handle: String,
+        request: String,
+        allow: bool,
+        why: Option<String>,
+    },
     Cancel {
         handle: String,
         give_up: bool,
@@ -321,7 +331,7 @@ impl Command {
         let (name, length) = match words[..] {
             [
                 "spawn",
-                name @ ("show" | "wait" | "cancel" | "done" | "list"),
+                name @ ("show" | "wait" | "answer" | "cancel" | "done" | "list"),
             ] => (name, 2),
             ["work", "list"] => ("work list", 2),
             ["config", "show"] => ("config show", 2),
@@ -384,6 +394,29 @@ impl Command {
             }
             name @ ("list" | "live" | "standing" | "work list" | "config show" | "config get"
             | "config reload") => parse_look(name, args, &mut machine)?,
+            "answer" => {
+                let (allow, deny) = (args.flag("--allow"), args.flag("--deny"));
+                if allow == deny {
+                    return Err("say --allow or --deny".to_owned());
+                }
+                let mut words = args.words()?.into_iter();
+                let named = (words.next(), words.next());
+                let (Some(handle), Some(request)) = named else {
+                    return Err("name the spawn and its request, as `spawn show` does".to_owned());
+                };
+                let why = words.next();
+                if words.next().is_some() || (allow && why.is_some()) {
+                    return Err(
+                        "expected a handle, a request and, with --deny, one reason".to_owned()
+                    );
+                }
+                Action::Answer {
+                    handle,
+                    request,
+                    allow,
+                    why,
+                }
+            }
             "cancel" => {
                 let give_up = args.flag("--give-up");
                 let [handle] = args.positional("one handle")?;
@@ -458,6 +491,27 @@ impl Command {
                 let accepted = accepted(client, request).await?;
                 let warnings = say_warnings(client, &accepted.warnings, json);
                 warnings + &accepted_text(&accepted, may_join, json)
+            }
+            Action::Answer {
+                handle,
+                request,
+                allow,
+                why,
+            } => {
+                let answer = ClientRequest::Answer {
+                    handle: handle.clone(),
+                    request_id: request.clone(),
+                    allow,
+                    message: why,
+                };
+                done(client, answer).await?;
+                let word = if allow { "Allowed" } else { "Denied" };
+                match json {
+                    true => {
+                        json!({ "handle": handle, "request": request, "allow": allow }).to_string()
+                    }
+                    false => format!("{word}. {handle} goes on"),
+                }
             }
             Action::Cancel { handle, give_up } => {
                 let ThreadState {
@@ -1141,7 +1195,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         let (id, tool, detail) = (&permission.id, &permission.tool, &permission.detail);
         lines.push(format!("It asks to use {tool} {detail}"));
         lines.push(format!(
-            "  echo '/allow {id}' | meridian-next attach {handle}    (or /deny {id})"
+            "  meridian-next spawn answer {handle} {id} --allow    (or --deny \"<why>\")"
         ));
     }
     for message in &state.undelivered {

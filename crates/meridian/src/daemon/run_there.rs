@@ -547,9 +547,7 @@ impl Daemon {
             // It wouldn't ask this one if it didn't trust it.
             self.note_met(machine, None);
         }
-        if is_over {
-            self.follow_up();
-        }
+        self.follow_up();
         Ok(ClientResponse::Done)
     }
 
@@ -640,6 +638,7 @@ impl Daemon {
         let answer = self.ask_machine(&machine, &who, None, request, &sent);
         if let Ok(Ok(Some(ClientResponse::Thread(state)))) = timeout(LOOK_LIMIT, answer).await {
             thread.borrow_mut().hear(state);
+            self.follow_up();
         }
         Ok(())
     }

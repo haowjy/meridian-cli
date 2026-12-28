@@ -199,7 +199,10 @@ impl View {
                 reasoning: false,
             } => self.say(&text),
             HarnessEvent::ToolStart { name, .. } => self.note(&name),
-            HarnessEvent::PermissionOpened { id, tool, detail } => self.ask(&id, &tool, &detail),
+            HarnessEvent::PermissionOpened { tool, detail, .. } => {
+                let id = format!("{proc_num}.{}", line.line);
+                self.ask(&id, &tool, &detail)
+            }
             HarnessEvent::PermissionClosed { decision, .. } => self.note(&decision),
             HarnessEvent::ResponseCompleted { .. } | HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_line()

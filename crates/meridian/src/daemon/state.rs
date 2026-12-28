@@ -349,6 +349,9 @@ pub enum Fact {
     /// Nobody can tell.
     #[serde(rename = "reports.lost")]
     ReportsLost { id: String },
+    /// The answer to a `spawn wait` has told this thread of these permission requests.
+    #[serde(rename = "permissions.told")]
+    PermissionsTold { asks: Vec<Ask> },
     /// The machine that asked for this assignment has its report.
     #[serde(rename = "report.taken")]
     ReportTaken { assignment: String },
@@ -473,6 +476,9 @@ pub struct Message {
     /// The reports that it brings.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reports: Vec<Debt>,
+    /// The permission requests that it tells of.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<Ask>,
     /// The start on another machine that it came with, which gets the assignment's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report_to: Option<ReportTo>,
@@ -488,6 +494,13 @@ pub struct Message {
     interrupt_asked: bool,
 }
 
+/// A spawn's permission request, by [`Permission::id`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ask {
+    pub spawn: String,
+    pub id: String,
+}
+
 /// Why a message is sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -499,6 +512,8 @@ pub enum Purpose {
     Note,
     /// Reports that the thread is owed. One that doesn't arrive is sent again.
     Reports,
+    /// What its spawns ask permission for. Nobody owes it these.
+    Permissions,
 }
 
 /// A start as the machine that asked for it knows it.
@@ -530,6 +545,7 @@ impl Message {
             notice,
             may_join,
             reports: Vec::new(),
+            asks: Vec::new(),
             report_to: None,
             taken_ms: 0,
             state: MessageState::Waiting,
@@ -546,6 +562,19 @@ impl Message {
             reports,
             ..Self::new(id, from, Purpose::Reports, false, text, None, false)
         }
+    }
+
+    pub fn of_permissions(id: String, asks: Vec<Ask>, text: String) -> Self {
+        let from = "meridian".to_owned();
+        Self {
+            asks,
+            ..Self::new(id, from, Purpose::Permissions, false, text, None, true)
+        }
+    }
+
+    /// Whether somebody wrote it, and not Meridian.
+    pub fn is_from_someone(&self) -> bool {
+        matches!(self.purpose, Purpose::Request | Purpose::Note)
     }
 
     /// Of the reports in it, once that is settled.
@@ -602,6 +631,8 @@ pub struct Assignment {
     failure: Option<String>,
     /// Permission requests that were declined.
     pub declined: Vec<String>,
+    /// What a wait has told it that its spawns ask for.
+    told_of: Vec<Ask>,
     pub outcome: Option<(Outcome, Option<String>)>,
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
@@ -615,6 +646,12 @@ pub struct Assignment {
 }
 
 impl Assignment {
+    pub fn is_told_of(&self, spawn: &str, id: &str) -> bool {
+        let messages = self.messages.iter().flat_map(|it| &it.asks);
+        let mut asks = messages.chain(&self.told_of);
+        asks.any(|it| it.spawn == spawn && it.id == id)
+    }
+
     /// The start on another machine that it answers.
     pub fn report_to(&self) -> Option<&ReportTo> {
         self.messages.first()?.report_to.as_ref()
@@ -953,6 +990,7 @@ impl State {
                         waived: false,
                         interrupted: false,
                         failure: None,
+                        told_of: Vec::new(),
                         declined: Vec::new(),
                         outcome: None,
                         ended_ms: None,
@@ -1014,6 +1052,9 @@ impl State {
             Fact::ReportsGiven { id, debts } => self.receipts.intend(&id, &debts),
             Fact::ReportsConfirmed { id } => self.receipts.settle(&id, Fate::Arrived),
             Fact::ReportsLost { id } => self.receipts.settle(&id, Fate::Unknown),
+            Fact::PermissionsTold { asks } => {
+                self.on_open_assignment(|assignment| assignment.told_of.extend(asks));
+            }
             Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
             Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
             Fact::AcceptedThere { handle, warnings } => self.process.on_remote(|it| {
@@ -1156,15 +1197,17 @@ impl State {
             HarnessEvent::ToolStart { .. } => self.process.worked = true,
             HarnessEvent::BackgroundChanged { running } => self.process.background = running,
             HarnessEvent::PermissionOpened { id, tool, detail } => {
+                let (process, line) = (self.process.proc_num, self.process.read.line);
                 self.process.permissions.push(Permission {
-                    id,
+                    id: format!("{process}.{line}"),
+                    harness_id: id,
                     tool,
                     detail,
                     opened_ms: ts_ms,
                 })
             }
             HarnessEvent::PermissionClosed { id, .. } => {
-                self.process.permissions.retain(|it| it.id != id)
+                self.process.permissions.retain(|it| it.harness_id != id)
             }
             HarnessEvent::ExecutionCompleted { .. } => {
                 self.end_execution(&MessageState::Answered);
@@ -1260,7 +1303,12 @@ impl State {
     }
 
     fn answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>) {
-        let Some(at) = self.process.permissions.iter().position(|it| it.id == id) else {
+        let Some(at) = self
+            .process
+            .permissions
+            .iter()
+            .position(|it| it.harness_id == id)
+        else {
             return;
         };
         let permission = self.process.permissions.remove(at);
@@ -1448,7 +1496,7 @@ impl State {
                 || it.is_saved
                 || match it.purpose {
                     Purpose::Request => true,
-                    Purpose::Note => false,
+                    Purpose::Note | Purpose::Permissions => false,
                     Purpose::Reports => is_refused,
                 }
         };
@@ -1566,8 +1614,7 @@ impl State {
     pub fn undelivered(assignment: &Assignment) -> Vec<Undelivered> {
         let mut undelivered = Vec::new();
         // Reports stay owed.
-        let messages = assignment.messages.iter();
-        for message in messages.filter(|it| it.purpose != Purpose::Reports) {
+        for message in assignment.messages.iter().filter(|it| it.is_from_someone()) {
             if matches!(message.state, MessageState::Unknown | MessageState::NotSent) {
                 undelivered.push(Undelivered {
                     message: message.id.clone(),

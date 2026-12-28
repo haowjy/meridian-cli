@@ -44,7 +44,7 @@ const CONNECT_LIMIT: Duration = Duration::from_secs(30);
 const TAKE_LIMIT: Duration = Duration::from_secs(10);
 const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 /// A permission request nobody answers is declined while the conversation's cache is still warm.
-const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
+pub const ANSWER_LIMIT_MS: u64 = 4 * 60 * 1000;
 
 /// How long a client has to start its chat's CLI, and then to say how that exited. A killed one never
 /// does.
@@ -682,7 +682,7 @@ fn decline_unanswered(thread: &Shared) -> io::Result<()> {
         return Ok(());
     };
     let command = CommandKind::Answer {
-        request_id: oldest.id.clone(),
+        request_id: oldest.harness_id.clone(),
         allow: false,
         message: Some("nobody answered in 4 minutes".to_owned()),
     };

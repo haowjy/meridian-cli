@@ -8,6 +8,7 @@ use super::launch::{
     tui_instructions,
 };
 use super::live::Look;
+use super::permissions::Decision;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::remote::Via;
 use super::room::Room;
@@ -25,8 +26,7 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
-    ClientResponse, CommandKind, Cursor, OperationSchemas, RemoteScope, SpawnRequest, Status,
-    ThreadState,
+    ClientResponse, Cursor, OperationSchemas, RemoteScope, SpawnRequest, Status, ThreadState,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -466,21 +466,13 @@ impl Daemon {
                 message,
             } => {
                 let thread = self.controlled(asked, &handle)?;
-                let mut thread = thread.borrow_mut();
-                let open = thread.state.process.permissions.iter();
-                if !open.clone().any(|it| it.id == request_id) {
-                    return Err(invalid(format!(
-                        "{handle} has no open permission request {request_id}"
-                    )));
-                }
-                let command = CommandKind::Answer {
-                    request_id,
+                let decision = Decision {
+                    handle,
+                    id: request_id,
                     allow,
                     message,
                 };
-                let done = ClientResponse::Done;
-                thread.record_request(vec![Fact::Command { command }], asked.record(&done)?)?;
-                Ok(done)
+                self.decide(asked, &thread, decision)
             }
             ClientRequest::Interrupt { handle } => self.interrupt(asked, &handle),
             ClientRequest::Cancel {

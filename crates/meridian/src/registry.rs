@@ -166,7 +166,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .remotely(RemoteScope::Read)
         .repeatable()
         .by_the_log(),
-    asked_for_by("attach", "thread.answer", "answer", &["done"])
+    asked_for_by("spawn answer", "thread.answer", "answer", &["done"])
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .by_the_log(),

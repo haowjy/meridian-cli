@@ -18,6 +18,7 @@ mod launch;
 mod link;
 mod live;
 mod peers;
+mod permissions;
 mod place;
 mod process;
 pub mod receipts;

@@ -9,7 +9,8 @@
 //!
 //! What it does in each execution needs no shell, so that it is the same on every system.
 //! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
-//! that prints; several run one after the other. Not when it is given reports, or it would start spawns for ever.
+//! that prints; several run one after the other. Not when it is told something by Meridian, or it would start spawns for ever.
+//! `--allow-spawns` then allows what its spawns ask for, with the commands that it is told.
 //! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
 //! them to the `meridian` tool instead, and adds what that answers. `--run-shell LINE` has the system's shell run
 //! this, which the test then writes for each system, and adds what that prints. `--show-env` adds the
@@ -124,9 +125,9 @@ impl Agent {
             Some(message) => format!("echo: {}", message.text),
             None => "the background work is done".to_owned(),
         };
-        let is_report = message
+        let is_told = message
             .as_ref()
-            .is_some_and(|it| it.text.starts_with("[Meridian] Report"));
+            .is_some_and(|it| it.text.starts_with("[Meridian] "));
         let ids = message.into_iter().map(|message| message.id).collect();
         carry(&self.options, ids, false);
         say(&text);
@@ -138,11 +139,23 @@ impl Agent {
                 detail: serde_json::json!({"path": "/etc/hosts"}),
             });
         }
-        let commands = |name| self.options.values(name).filter(|_| !is_report);
+        let commands = |name| self.options.values(name).filter(|_| !is_told);
         for args in commands("--run-meridian") {
             let part = format!("\n{}", self.run_meridian(args));
             say(&part);
             text += &part;
+        }
+        if is_told && self.options.has("--allow-spawns") {
+            let lines: Vec<_> = text.lines().map(str::to_owned).collect();
+            let allow = |line: &String| {
+                line.starts_with("meridian-next spawn answer") && line.ends_with("--allow")
+            };
+            for line in lines.iter().filter(|it| allow(it)) {
+                let words: Vec<_> = line.split(' ').skip(1).collect();
+                let part = format!("\n{}", self.run_meridian(&json!(words).to_string()));
+                say(&part);
+                text += &part;
+            }
         }
         for line in commands("--run-shell") {
             let part = format!("\n{}", run_shell(line));

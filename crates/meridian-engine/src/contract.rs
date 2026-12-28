@@ -36,6 +36,11 @@ pub trait Harness: Sync {
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
+    /// Whether this CLI, started with these arguments of its user's, may ask before it does something or refuse to. By
+    /// their own settings all of them may.
+    fn may_hold_back(&self, _args: &[String]) -> bool {
+        true
+    }
     /// Why a spawn's CLI can't be given this message, for whoever sends it. The adapter refuses it too.
     fn refuses_message(&self, _text: &str) -> Option<&'static str> {
         None

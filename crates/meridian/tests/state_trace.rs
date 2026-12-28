@@ -227,7 +227,7 @@ impl World {
                 let Some(asked) = self.state.process.permissions.first() else {
                     return;
                 };
-                let request_id = asked.id.clone();
+                let request_id = asked.harness_id.clone();
                 self.answered.insert(request_id.clone());
                 let command = CommandKind::Answer {
                     request_id,
@@ -653,7 +653,11 @@ fn last_seq(state: &State) -> u64 {
 }
 
 fn permissions(state: &State) -> impl Iterator<Item = String> {
-    state.process.permissions.iter().map(|it| it.id.clone())
+    state
+        .process
+        .permissions
+        .iter()
+        .map(|it| it.harness_id.clone())
 }
 
 /// All that the daemon would say and do.
