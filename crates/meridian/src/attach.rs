@@ -2,6 +2,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::describe;
+use crate::plain::plain;
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
     refusal,
@@ -58,7 +59,7 @@ pub async fn attach(
                             before = shown.filter(|it| *it != accepted.assignment);
                         }
                         Ok(_) => {}
-                        Err(error) => eprintln!("[{error}]"),
+                        Err(error) => view.note(&error.to_string())?,
                     },
                     None => typing = false,
                 },
@@ -133,11 +134,12 @@ impl View {
 
     fn note(&mut self, text: &str) -> io::Result<()> {
         self.end_line()?;
-        eprintln!("[{text}]");
+        eprintln!("[{}]", plain(text));
         Ok(())
     }
 
     fn say(&mut self, text: &str) -> io::Result<()> {
+        let text = plain(text);
         if text.is_empty() {
             return Ok(());
         }

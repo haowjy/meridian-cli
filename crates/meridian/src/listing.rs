@@ -1,5 +1,6 @@
 //! How lists and settings look to a person. `--json` prints the answers themselves instead.
 
+use crate::plain::plain_line;
 use meridian::wire::{
     ConfigReloaded, ConfigSetting, ConfigShown, HubPresence, OperationSchemas, OtherMachine,
     StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, unix,
@@ -12,6 +13,7 @@ const WIDEST: usize = 72;
 /// Aligned, with two spaces between. The last column isn't filled up.
 fn table<const N: usize>(heads: [&str; N], rows: Vec<[String; N]>) -> String {
     let heads = heads.map(str::to_owned);
+    let rows = rows.into_iter().map(|row| row.map(|it| plain_line(&it)));
     let rows: Vec<_> = std::iter::once(heads).chain(rows).collect();
     let width = |column: usize| rows.iter().map(|row| row[column].chars().count()).max();
     let widths: [usize; N] = std::array::from_fn(|column| width(column).unwrap_or(0));

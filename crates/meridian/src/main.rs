@@ -8,6 +8,7 @@ mod hook;
 mod hub_commands;
 mod listing;
 mod mcp;
+mod plain;
 
 use client::{Client, Preferences, code_of};
 use command::{
@@ -18,6 +19,7 @@ use meridian::transport::{FAILED, Home};
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
 use meridian_engine::adapter::HarnessKind;
+use plain::plain;
 use serde_json::json;
 use std::io;
 use std::process::ExitCode;
@@ -107,7 +109,7 @@ fn main() -> ExitCode {
     result.unwrap_or_else(|error| {
         match json {
             true => println!("{}", error_json(code_of(&error), &error.to_string())),
-            false => eprintln!("{FAILED}{error}"),
+            false => eprintln!("{FAILED}{}", plain(&error.to_string())),
         }
         ExitCode::FAILURE
     })

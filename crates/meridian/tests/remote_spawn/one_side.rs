@@ -955,6 +955,59 @@ fn a_machine_tells_only_of_its_own_threads() {
     assert_eq!(answer_of(shows)["error"]["code"], "unreadable_answer");
 }
 
+/// A person's terminal does what a text says, and a program gets it as it came.
+#[test]
+fn a_text_from_another_machine_moves_no_terminal() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let sly = "a\u{1b}]52;c;eA==\u{7}\u{9b}2J\np9  forged";
+    let mut row = laptop.json(&["spawn", "list", "--view", "all"])["spawns"][0].clone();
+    (row["desc"], row["agent"]) = (json!(sly), json!(sly));
+    row["status"] = json!("running");
+    let list = ThreadList {
+        threads: vec![serde_json::from_value(row).unwrap()],
+        ..ThreadList::default()
+    };
+    let mut state = laptop.show("p1");
+    (state.report, state.description) = (sly.to_owned(), Some(sly.to_owned()));
+    let answers = [
+        (
+            &["live", "--global", "--refresh"][..],
+            ClientResponse::Threads(list),
+        ),
+        (
+            &["spawn", "show", "desk/p1"],
+            ClientResponse::Thread(Box::new(state)),
+        ),
+        (
+            &["spawn", "show", "desk/p1"],
+            ClientResponse::Error {
+                message: sly.to_owned(),
+                code: None,
+            },
+        ),
+    ];
+    for (args, answer) in answers {
+        let shown = laptop.in_background(args);
+        desk.next().answer(answer.clone());
+        let shown = shown.wait_with_output().unwrap();
+        let text = text(&shown.stdout) + &text(&shown.stderr);
+        assert!(text.contains("a]52;c;eA=="), "{text}");
+        assert!(
+            !text.contains(|it: char| it.is_control() && it != '\n'),
+            "{text:?}"
+        );
+        assert!(args[0] != "live" || !text.contains("\np9"), "{text}");
+
+        let shown = laptop.in_background(&[args, &["--json"]].concat());
+        desk.next().answer(answer);
+        let shown = answer_of(shown).to_string();
+        let as_it_came = json!(sly.lines().next()).to_string();
+        assert!(shown.contains(as_it_came.trim_matches('"')), "{shown}");
+    }
+}
+
 /// `ToldKept`.
 #[test]
 fn a_wait_says_once_that_the_machine_cannot_be_reached() {

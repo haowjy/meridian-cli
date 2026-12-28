@@ -3,6 +3,7 @@
 
 use crate::client::{Client, Preferences, unexpected};
 use crate::listing;
+use crate::plain::plain;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::random_id;
 use meridian::wire::{
@@ -276,6 +277,13 @@ pub struct Reply {
     pub code: u8,
 }
 
+impl Reply {
+    pub fn new(text: String, json: bool, code: u8) -> Self {
+        let text = if json { text } else { plain(&text) };
+        Self { text, code }
+    }
+}
+
 impl Command {
     pub fn parse(
         mut args: Vec<String>,
@@ -423,7 +431,7 @@ impl Command {
                 thread_text(&client.show(&handle, None).await?, json, None)?
             }
         };
-        Ok(Reply { text, code })
+        Ok(Reply::new(text, json, code))
     }
 }
 
@@ -648,7 +656,7 @@ fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {
         (true, true) => String::new(),
         (true, false) => text,
         (false, _) => {
-            eprint!("{text}");
+            eprint!("{}", plain(&text));
             String::new()
         }
     }
@@ -735,7 +743,7 @@ async fn spawn(
             true => json!(accepted).to_string(),
             false => warnings + handle,
         };
-        return Ok(Reply { text, code: DONE });
+        return Ok(Reply::new(text, json, DONE));
     }
     let started = format!("{handle} started");
     eprintln!("{started}");
@@ -796,7 +804,7 @@ impl Waited {
             (WaitEnd::Finished, _) => FAILED,
             _ => UNFINISHED,
         };
-        Ok(Reply { text, code })
+        Ok(Reply::new(text, json, code))
     }
 }
 

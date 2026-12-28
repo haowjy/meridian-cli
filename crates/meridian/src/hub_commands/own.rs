@@ -450,7 +450,7 @@ impl Command {
                 }
             }
         };
-        Ok(Reply { text, code })
+        Ok(Reply::new(text, json, code))
     }
 }
 
