@@ -7,7 +7,8 @@ pub use crate::contract::{
 pub use crate::fake::FakeLine;
 pub use crate::tui::{
     ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
-    caller_of_tool, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
+    caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server, read_claude_hook,
+    tui_server_port,
 };
 
 use crate::contract::Harness;

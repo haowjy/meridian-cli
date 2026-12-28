@@ -9,7 +9,7 @@ use super::state::Recipe;
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Limits, refused};
 use meridian_engine::LaunchMode;
-use meridian_engine::adapter::forks_cold;
+use meridian_engine::adapter::{forks_cold, headless_args};
 use std::io;
 use std::path::PathBuf;
 
@@ -144,6 +144,9 @@ impl Daemon {
             ..recipe.ok_or_else(|| invalid("no recipe"))?
         };
         recipe.follow_model(state.model.clone());
+        if state.is_chat() {
+            recipe.args = headless_args(recipe.harness, &recipe.args);
+        }
         let execution = state.process.execution.as_ref();
         let calls = execution.is_some_and(|it| !it.tools.is_empty());
         let calling = match asked.caller.handle() == Some(handle) || calls {
