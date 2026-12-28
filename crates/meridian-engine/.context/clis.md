@@ -21,6 +21,9 @@ crate's `AGENTS.md`.
 
 - **Codex took nothing of a message only where the error is -32600 or -32602** (`REFUSALS`): `no active turn to steer`, a
   turn that takes none, a message that is too long. After -32603 the message's item may still come.
+- **Codex runs no command in a login shell** (`NO_LOGIN_SHELL` in `codex.rs`), as it would by default. Such a shell's
+  files put `~/.local/bin` and others before the directory that Meridian puts first on `PATH`, so an agent that typed
+  `meridian` got whichever build is installed there. The other CLIs' shells keep the order.
 - **Codex never gets an answer that outlives its request**, such as `acceptWithExecpolicyAmendment`.
 - **A Codex fork needs its parent's rollout file for as long as it lives**, and without a model it runs on the
   configured one.

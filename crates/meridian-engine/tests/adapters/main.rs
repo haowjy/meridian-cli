@@ -188,7 +188,10 @@ fn launches_say_what_was_asked() {
 
     let mut request = LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, "/work".into());
     request.cli_version = Some("codex-cli 0.180.0".into());
-    assert_eq!(line(&request).0, "app-server --stdio");
+    assert_eq!(
+        line(&request).0,
+        "app-server --stdio -c allow_login_shell=false"
+    );
     request.lockdown = true;
     let (args, _) = line(&request);
     for setting in [

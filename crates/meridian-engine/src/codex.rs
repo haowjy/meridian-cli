@@ -107,8 +107,13 @@ impl Harness for Codex {
     }
 }
 
+/// Commands run in the environment that Codex is given. The files that a login shell reads put their own directories
+/// first on `PATH`, and `meridian` would be another build's.
+pub(crate) const NO_LOGIN_SHELL: [&str; 2] = ["-c", "allow_login_shell=false"];
+
 fn args(request: &LaunchRequest) -> Vec<OsString> {
     let mut args = vec!["app-server", "--stdio"];
+    args.extend(NO_LOGIN_SHELL);
     if request.lockdown {
         // The user's hooks stay on, and one can approve: a host's own rules may be a hook too.
         // An `allow` rule in the user's `rules/` also runs unasked. No setting stops it.
