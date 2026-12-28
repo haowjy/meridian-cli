@@ -82,7 +82,8 @@ impl Served {
 
     /// As a person does, which starts a daemon if there is none.
     fn ask_something(&self) {
-        self.home.refusal(&["spawn", "show", "p99"]);
+        let answer = self.home.refusal(&["spawn", "show", "p99"]);
+        assert!(answer.contains("p99"), "no daemon has answered: {answer}");
     }
 
     fn wait_for_daemon(&self, what: &str, check: impl Fn(u32, bool) -> bool) -> u32 {
