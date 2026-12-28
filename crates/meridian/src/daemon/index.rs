@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -32,6 +32,9 @@ CREATE TABLE threads (
     project_root TEXT,
     task_dir TEXT,
     cwd TEXT,
+    -- It isn't over.
+    alive INTEGER NOT NULL DEFAULT 0,
+    -- The next daemon has to read its journal: it is alive, or owes another machine something.
     open INTEGER NOT NULL,
     journal_offset INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
@@ -48,16 +51,16 @@ CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
 CREATE INDEX threads_by_project_updated ON threads (project, updated_at DESC);
 CREATE INDEX threads_by_updated ON threads (updated_at DESC);
-CREATE INDEX threads_live_updated ON threads (updated_at DESC) WHERE open;
-CREATE INDEX threads_live_project_updated ON threads (project, updated_at DESC) WHERE open;
+CREATE INDEX threads_live_updated ON threads (updated_at DESC) WHERE alive;
+CREATE INDEX threads_live_project_updated ON threads (project, updated_at DESC) WHERE alive;
 CREATE INDEX threads_spawns_updated ON threads (updated_at DESC)
     WHERE kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_project_spawns_updated ON threads (project, updated_at DESC)
     WHERE kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_active_spawns_updated ON threads (updated_at DESC)
-    WHERE open AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+    WHERE alive AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE INDEX threads_project_active_spawns_updated ON threads (project, updated_at DESC)
-    WHERE open AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
+    WHERE alive AND kind = 'spawn' AND (journal_offset > 0 OR status = 'unreadable');
 CREATE TABLE thread_aliases (old_id TEXT PRIMARY KEY, handle TEXT NOT NULL) WITHOUT ROWID;
 -- The chats that TUIs have on their screens, each by the thread its TUI was started for. Not a column of
 -- the chat's: that thread's journal says it, and may be indexed before the chat's own.
@@ -73,10 +76,10 @@ CREATE VIEW listed AS SELECT
     CASE
         WHEN kind = 'spawn' OR status = 'unreadable' THEN status
         WHEN handle IN (SELECT handle FROM screens) THEN 'running'
-        WHEN open THEN 'ok'
+        WHEN alive THEN 'ok'
         ELSE status
     END AS status,
-    harness, agent, model, work, description, project_root, task_dir, cwd, open, created_at,
+    harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
     updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label
 -- Without a line in its journal there was never such a thread.
 FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
@@ -146,6 +149,7 @@ pub struct Summary<'a> {
     pub project_root: Option<&'a Path>,
     pub task_dir: Option<&'a Path>,
     pub cwd: Option<&'a Path>,
+    pub alive: bool,
     pub open: bool,
     pub journal_offset: u64,
     pub created_ms: u64,
@@ -181,7 +185,7 @@ pub struct ThreadRow {
     pub project_root: Option<String>,
     pub task_dir: Option<String>,
     pub cwd: Option<String>,
-    pub open: bool,
+    pub alive: bool,
     pub created_at: u64,
     pub updated_at: u64,
     /// Of its last process.
@@ -459,10 +463,10 @@ impl Index {
         let text = |path: Option<&Path>| path.map(|it| it.to_string_lossy().into_owned());
         let statement = "INSERT OR REPLACE INTO threads
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
-             description, project_root, task_dir, cwd, open, journal_offset, created_at, updated_at,
+             description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
              waiting_permission, terminal_label)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -479,6 +483,7 @@ impl Index {
             text(thread.project_root),
             text(thread.task_dir),
             text(thread.cwd),
+            thread.alive,
             thread.open,
             thread.journal_offset,
             thread.created_ms,
@@ -537,7 +542,7 @@ impl Index {
             project_root: row.get("project_root")?,
             task_dir: row.get("task_dir")?,
             cwd: row.get("cwd")?,
-            open: row.get("open")?,
+            alive: row.get("alive")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             started_at: row.get("started_at")?,
@@ -581,7 +586,7 @@ impl Index {
         };
         let query = format!(
             "WITH live(handle) AS (
-                SELECT handle FROM threads WHERE open AND kind = 'spawn' {spawn_filter}
+                SELECT handle FROM threads WHERE alive AND kind = 'spawn' {spawn_filter}
                 UNION
                 SELECT handle FROM screens
              )
@@ -601,7 +606,7 @@ impl Index {
         let mut conditions = vec!["kind = 'spawn'"];
         let mut values: Vec<&dyn ToSql> = Vec::new();
         if filter.view == SpawnView::Active {
-            conditions.push("open");
+            conditions.push("alive");
         }
         let wanted = [
             ("project = ?", &filter.project),
@@ -637,7 +642,7 @@ impl Index {
         let warm_since = now_ms.saturating_sub(fallback_ttl_ms);
         let conditions = [
             "kind = 'spawn'",
-            "(open OR cache_deadline_ms > ? OR cache_deadline_ms IS NULL AND updated_at > ?)",
+            "(alive OR cache_deadline_ms > ? OR cache_deadline_ms IS NULL AND updated_at > ?)",
         ];
         self.list(&conditions, vec![&now_ms, &warm_since], None)
     }
@@ -671,6 +676,7 @@ mod tests {
             project_root: None,
             task_dir: None,
             cwd: None,
+            alive: open,
             open,
             journal_offset: offset,
             created_ms: 1,
@@ -767,7 +773,7 @@ mod tests {
 
         let live_all = plan(
             "WITH live(handle) AS (
-                SELECT handle FROM threads WHERE open AND kind = 'spawn'
+                SELECT handle FROM threads WHERE alive AND kind = 'spawn'
                 UNION
                 SELECT handle FROM screens
              )
@@ -785,7 +791,7 @@ mod tests {
 
         let live_project = plan(
             "WITH live(handle) AS (
-                SELECT handle FROM threads WHERE open AND kind = 'spawn' AND project = 'proj'
+                SELECT handle FROM threads WHERE alive AND kind = 'spawn' AND project = 'proj'
                 UNION
                 SELECT handle FROM screens
              )
@@ -828,7 +834,7 @@ mod tests {
         );
 
         let spawns_active = plan(
-            "SELECT * FROM listed WHERE kind = 'spawn' AND open ORDER BY updated_at DESC LIMIT 20",
+            "SELECT * FROM listed WHERE kind = 'spawn' AND alive ORDER BY updated_at DESC LIMIT 20",
         );
         assert!(
             spawns_active

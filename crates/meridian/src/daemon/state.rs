@@ -123,7 +123,15 @@ pub enum Runs {
     /// Its CLI was started here, by this recipe.
     Here(Box<Recipe>),
     /// Another machine runs it, and this one has asked for it.
-    There(Box<There>),
+    There(Box<Remote>),
+}
+
+/// How it stands with a process of another machine's.
+#[derive(Debug, Clone)]
+pub struct Remote {
+    pub asked: There,
+    /// It was given up while it may have run, so that machine is still to be told to cancel it.
+    pub owes_cancel: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,8 +295,16 @@ pub enum Fact {
         /// Spawns it had started that still ran.
         running: Vec<String>,
     },
+    /// The machine that asked for this assignment has its report.
+    #[serde(rename = "report.taken")]
+    ReportTaken { assignment: String },
     #[serde(rename = "process.ended")]
     ProcessEnded(ProcessEnd),
+    /// The process ends here, and may go on where it runs until that machine has taken the cancel.
+    #[serde(rename = "there.given_up")]
+    GivenUpThere,
+    #[serde(rename = "there.cancel_taken")]
+    CancelTakenThere,
     /// Covers these processes, this thread's and those below it.
     #[serde(rename = "cancel.requested")]
     CancelRequested { covers: Vec<(String, u32)> },
@@ -343,6 +359,9 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     pub may_join: bool,
+    /// The start on another machine that it came with, which gets the assignment's report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report_to: Option<ReportTo>,
     /// When it was journaled.
     #[serde(skip)]
     pub taken_ms: u64,
@@ -350,6 +369,16 @@ pub struct Message {
     pub state: MessageState,
     #[serde(skip)]
     interrupt_asked: bool,
+}
+
+/// A start as the machine that asked for it knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportTo {
+    /// Its ID.
+    pub machine: String,
+    pub key: String,
+    /// What the spawn is called there.
+    pub handle: String,
 }
 
 impl Message {
@@ -368,6 +397,7 @@ impl Message {
             text,
             notice,
             may_join,
+            report_to: None,
             taken_ms: 0,
             state: MessageState::Waiting,
             interrupt_asked: false,
@@ -421,6 +451,21 @@ pub struct Assignment {
     pub declined: Vec<String>,
     pub outcome: Option<(Outcome, Option<String>)>,
     pub running: Vec<String>,
+    /// The process that it was opened in.
+    pub proc_num: u32,
+    /// The machine that asked for it has its report.
+    pub is_taken: bool,
+}
+
+impl Assignment {
+    /// The start on another machine that it answers.
+    pub fn report_to(&self) -> Option<&ReportTo> {
+        self.messages.first()?.report_to.as_ref()
+    }
+
+    fn owes_report(&self) -> bool {
+        self.report_to().is_some() && self.outcome.is_some() && !self.is_taken
+    }
 }
 
 #[derive(Debug)]
@@ -550,10 +595,24 @@ impl ProcessState {
         }
     }
 
+    /// Of one that another machine runs.
+    pub fn remote(&self) -> Option<&Remote> {
+        match &self.runs {
+            Some(Runs::There(remote)) => Some(remote),
+            _ => None,
+        }
+    }
+
+    fn on_remote(&mut self, change: impl FnOnce(&mut Remote)) {
+        if let Some(Runs::There(remote)) = &mut self.runs {
+            change(remote);
+        }
+    }
+
     pub fn limits(&self) -> Option<&Limits> {
         self.runs.as_ref().map(|runs| match runs {
             Runs::Here(recipe) => &recipe.limits,
-            Runs::There(there) => &there.limits,
+            Runs::There(remote) => &remote.asked.limits,
         })
     }
 
@@ -717,6 +776,8 @@ impl State {
                         declined: Vec::new(),
                         outcome: None,
                         running: Vec::new(),
+                        proc_num: self.process.proc_num,
+                        is_taken: false,
                     }),
                 }
             }
@@ -760,6 +821,14 @@ impl State {
                 assignment.outcome = Some((outcome, reason));
                 assignment.running = running;
             }),
+            Fact::ReportTaken { assignment } => {
+                let mut assignments = self.assignments.iter_mut();
+                if let Some(it) = assignments.find(|it| it.id == assignment) {
+                    it.is_taken = true;
+                }
+            }
+            Fact::GivenUpThere => self.process.on_remote(|it| it.owes_cancel = true),
+            Fact::CancelTakenThere => self.process.on_remote(|it| it.owes_cancel = false),
             Fact::ProcessEnded(end) => {
                 self.settle();
                 self.process.cancelling = false;
@@ -1011,11 +1080,22 @@ impl State {
     }
 
     /// Whether anything about it may still change by itself.
-    pub fn is_open(&self) -> bool {
+    pub fn is_alive(&self) -> bool {
         self.process.ended.is_none()
             || !self.moved_on.is_empty()
             || self.open_assignment().is_some()
             || self.cancel.is_some()
+    }
+
+    /// Whether another machine is still to be told something of it, though it is over here.
+    pub fn owes(&self) -> bool {
+        let owes_cancel = self.process.remote().is_some_and(|it| it.owes_cancel);
+        owes_cancel || self.assignments.iter().any(Assignment::owes_report)
+    }
+
+    /// Whether the daemon has something to do for it, so that it stays in memory and the next daemon reads it.
+    pub fn is_open(&self) -> bool {
+        self.is_alive() || self.owes()
     }
 
     /// The ID of the next message to be journaled.

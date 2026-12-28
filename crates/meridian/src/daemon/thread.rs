@@ -266,6 +266,7 @@ impl Thread {
                 task_dir: state.task_dir.as_deref(),
                 cwd: state.cwd.as_deref(),
                 open,
+                alive: state.is_alive(),
                 journal_offset: self.journal_length,
                 created_ms: state.created_ms,
                 updated_ms: state.updated_ms,

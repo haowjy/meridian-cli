@@ -384,8 +384,8 @@ impl Daemon {
     /// Spawns and chats that aren't over.
     pub fn running(&self) -> usize {
         let threads = self.threads.borrow();
-        let open = threads.values().filter(|it| it.borrow().state.is_open());
-        open.count()
+        let alive = threads.values().filter(|it| it.borrow().state.is_alive());
+        alive.count()
     }
 
     fn own_status(&self) -> Option<Said> {

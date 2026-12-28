@@ -147,7 +147,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
     let is_chat = row.kind == "chat";
     let took = |end: Option<u64>| Some(end?.saturating_sub(row.started_at?));
     let is_at_rest = !row.waiting_permission
-        && (row.status == "waiting" || !row.open && !is_chat && row.ended_at.is_some());
+        && (row.status == "waiting" || !row.alive && !is_chat && row.ended_at.is_some());
     let resting = is_at_rest.then(|| row.ended_at.unwrap_or(row.updated_at));
     let idle = row.idle_since_ms.or(resting).map(|since| {
         let until = row
