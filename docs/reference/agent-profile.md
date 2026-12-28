@@ -274,7 +274,7 @@ that does not reason gets no effort.
 | **Claude** | Claude Code cannot turn thinking off, so Mars moves `none` to `low` | `--effort <level>` |
 | **Codex** | `-c model_reasoning_effort="none"` on a model that takes it | `-c model_reasoning_effort="<level>"` |
 | **Pi** | `--thinking off` | `--thinking <level>` |
-| **OpenCode** | Not applied | Not applied, except the legacy V1 `run` fallback, which gets `--variant <level>` |
+| **OpenCode** | Not applied | Not applied |
 
 ## Skills
 

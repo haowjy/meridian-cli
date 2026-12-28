@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -17,116 +16,13 @@ from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.process import runner as runner_module
 from meridian.lib.launch.process.primary_attach import (
     PrimaryAttachError,
-    PrimaryAttachOutcome,
 )
-from meridian.lib.launch.process.runner import PrimaryProcessResult, run_harness_process
-from meridian.lib.launch.request import (
-    SessionRequest,
-)
-from meridian.lib.launch.types import SessionMode
-from meridian.lib.platform.launch_gate import ProcessIdentity
-from meridian.lib.state.paths import LaunchPaths
 from tests.support.launch import (
     primary_launch_context,
     stub_bundle_request_and_resolve,
     write_minimal_mars_config,
 )
 from tests.support.launch_paths import launch_paths
-
-
-@pytest.mark.slow
-def test_run_harness_process_managed_failure_falls_back_to_black_box(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Harness-default OpenCode resume can fall back when the managed backend fails."""
-    monkeypatch.delenv("MERIDIAN_CHAT_ID", raising=False)
-    project_root = tmp_path / "opencode-fallback-default"
-    project_root.mkdir()
-    task_cwd = project_root / ".meridian" / "spawns" / "p-parent"
-    task_cwd.mkdir(parents=True)
-    launch_context, harness_registry = primary_launch_context(
-        monkeypatch,
-        project_root=project_root,
-        harness_id=HarnessId.OPENCODE,
-        model="",
-        snapshot_session_policy=True,
-        execution_cwd=task_cwd,
-        session=SessionRequest(
-            requested_harness_session_id="existing-opencode-session",
-            continue_chat_id="c9009",
-            primary_session_mode=SessionMode.RESUME.value,
-        ),
-    )
-    harness_registry.get_subprocess_harness(HarnessId.OPENCODE)
-    managed_calls = 0
-    black_box_calls = 0
-    captured_spawn_dir: LaunchPaths | None = None
-    captured_black_box_cwd: Path | None = None
-
-    def failing_managed(
-        harness_id: Any,
-        launch: Any,
-        control_root: Any,
-        task_cwd: Any,
-        env: Any,
-        spec: Any,
-        process_launcher: Any,
-        on_running: Any = None,
-        on_connected: Any = None,
-        usage_seed: Any = None,
-    ) -> PrimaryAttachOutcome:
-        _ = harness_id, control_root, task_cwd, env, spec, process_launcher, on_running
-        nonlocal managed_calls
-        nonlocal captured_spawn_dir
-        managed_calls += 1
-        launch.dir.mkdir(parents=True, exist_ok=True)
-        (launch.primary_meta).write_text(
-            '{"managed_backend":true}\n',
-            encoding="utf-8",
-        )
-        (launch.output).write_text(
-            '{"type":"turn/started"}\n',
-            encoding="utf-8",
-        )
-        captured_spawn_dir = launch
-        raise PrimaryAttachError("managed startup error")
-
-    def fake_run_primary_process_with_capture(
-        command: Any,
-        cwd: Any,
-        env: Any,
-        output_log_path: Any,
-        process_launcher: Any,
-        on_child_started: Any,
-        launcher_diagnostics_path: Any,
-    ) -> tuple[int, int, None]:
-        _ = command, env, launcher_diagnostics_path
-        nonlocal black_box_calls
-        nonlocal captured_black_box_cwd
-        black_box_calls += 1
-        captured_black_box_cwd = Path(cwd)
-        assert output_log_path is None
-        assert callable(on_child_started)
-        on_child_started(ProcessIdentity(9494, 100.0, 9494))
-        return PrimaryProcessResult(0, 9494, None)
-
-    outcome = run_harness_process(
-        launch_context,
-        harness_registry,
-        prepared=launch_context.prepared,
-        run_primary_attach_fn=failing_managed,
-        run_primary_process_with_capture_fn=fake_run_primary_process_with_capture,
-    )
-
-    assert managed_calls == 1
-    assert black_box_calls == 1
-    assert captured_spawn_dir is not None
-    assert not captured_spawn_dir.primary_meta.exists()
-    assert not captured_spawn_dir.output.exists()
-    assert captured_black_box_cwd == project_root
-    assert list(launch_context.runtime_root.rglob("tui.log")) == []
-    assert outcome.exit_code == 0
 
 
 def test_opencode_streaming_logs_effort_warning_without_failure(
@@ -232,8 +128,5 @@ def test_run_primary_attach_preserves_startup_failure_cause(
             process_launcher=lambda **_kwargs: (1, None),
         )
 
-    assert str(exc_info.value) == (
-        "Managed primary attach failed for opencode: "
-        "OpenCode session endpoint did not become ready within 12.0s"
-    )
+    assert str(exc_info.value) == ("OpenCode session endpoint did not become ready within 12.0s")
     assert isinstance(exc_info.value.__cause__, TimeoutError)

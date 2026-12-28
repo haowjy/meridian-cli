@@ -32,7 +32,6 @@ from meridian.lib.harness.connections.base import (
     PrimaryRuntimeRequestPolicy,
     RawHarnessEvent,
 )
-from meridian.lib.harness.passthrough.base import PassthroughError
 from meridian.lib.harness.passthrough.registry import get_passthrough
 from meridian.lib.harness.registry import HarnessRegistry
 from meridian.lib.idle.service import close_on_launch
@@ -42,6 +41,7 @@ from meridian.lib.launch.artifact_io import (
 from meridian.lib.launch.continue_launch import ContinueHold
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 from meridian.lib.launch.native_run import NativeRun
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.ops.work_attachment import activate_work
 from meridian.lib.platform.launch_gate import ProcessIdentity
 from meridian.lib.platform.process_scope.base import scope_from_identity
@@ -316,36 +316,28 @@ def run_primary_process_with_capture(
     )
 
 
-def _cleanup_managed_primary_sidecars(launch: LaunchPaths) -> None:
+def _attach_failure_text(
+    error: PrimaryAttachError,
+    *,
+    harness_id: HarnessId,
+    launch: LaunchPaths,
+    continue_chat_id: str | None,
+) -> str:
+    """What failed and what to try next. *continue_chat_id* is set once the session started:
+    its prompt may already be running, so a new launch could send it twice."""
 
-    for sidecar in (launch.primary_meta, launch.output):
-        with suppress(OSError):
-            sidecar.unlink()
-
-
-def _managed_primary_stderr_excerpt(launch: LaunchPaths, *, max_chars: int = 1200) -> str | None:
-    stderr_path = launch.stderr_log
-    max_bytes = max(max_chars * 4, 4096)
-    try:
-        file_size = stderr_path.stat().st_size
-        with stderr_path.open("rb") as handle:
-            truncated = file_size > max_bytes
-            if truncated:
-                handle.seek(-max_bytes, os.SEEK_END)
-            data = handle.read(max_bytes)
-    except OSError:
-        return None
-    text = data.decode("utf-8", errors="replace")
-    excerpt = text.strip()
-    if not excerpt:
-        return None
-    if truncated:
-        excerpt = f"…{excerpt}"
-        if len(excerpt) > max_chars:
-            return f"…{excerpt[-max_chars:].lstrip()}"
-    if len(excerpt) <= max_chars:
-        return excerpt
-    return f"{excerpt[:max_chars].rstrip()}…"
+    lines = [
+        f"The {harness_id.value} launch stopped: {error}",
+        "",
+        f"Run `{harness_id.value}` on its own to see whether it starts without Meridian.",
+    ]
+    if continue_chat_id is not None:
+        lines.append(
+            "This session had already started, so continue it instead of launching again: "
+            + command_for_reader(f"meridian --continue {continue_chat_id}")
+        )
+    lines.append(f"Server log: {launch.stderr_log}")
+    return "\n".join(lines)
 
 
 def _execute_via_managed_attach(
@@ -363,18 +355,35 @@ def _execute_via_managed_attach(
     usage_seed: UsageSeed,
 ) -> PrimaryExecutionResult:
 
-    managed_outcome = run_primary_attach_fn(
-        harness_id,
-        launch,
-        control_root,
-        task_cwd,
-        child_env,
-        launch_spec,
-        process_launcher,
-        on_running,
-        native_run.connected,
-        usage_seed,
-    )
+    session_started = False
+
+    def on_connected(connection: HarnessConnection[Any]) -> None:
+        nonlocal session_started
+        session_started = True
+        native_run.connected(connection)
+
+    try:
+        managed_outcome = run_primary_attach_fn(
+            harness_id,
+            launch,
+            control_root,
+            task_cwd,
+            child_env,
+            launch_spec,
+            process_launcher,
+            on_running,
+            on_connected,
+            usage_seed,
+        )
+    except PrimaryAttachError as exc:
+        raise PrimaryAttachError(
+            _attach_failure_text(
+                exc,
+                harness_id=harness_id,
+                launch=launch,
+                continue_chat_id=native_run.attempt.chat_id if session_started else None,
+            )
+        ) from exc
     return PrimaryExecutionResult(
         exit_code=managed_outcome.exit_code,
         managed_session_id=native_run.entry.session_id,
@@ -430,35 +439,21 @@ def _execute_primary_process(
     use_managed_backend = harness_contract.bootstrap_mode.value == "managed_primary_attach"
     launcher_diagnostics_path = launch.launcher_log
     if use_managed_backend:
-        process_launcher = select_process_launcher(
-            None, terminal_surface_mode=terminal_surface_mode
+        return _execute_via_managed_attach(
+            harness_id=harness_id,
+            launch=launch,
+            control_root=control_root,
+            task_cwd=task_cwd,
+            child_env=child_env,
+            launch_spec=launch_spec,
+            process_launcher=select_process_launcher(
+                None, terminal_surface_mode=terminal_surface_mode
+            ),
+            native_run=native_run,
+            run_primary_attach_fn=run_primary_attach_fn,
+            on_running=on_running,
+            usage_seed=usage_seed,
         )
-        try:
-            return _execute_via_managed_attach(
-                harness_id=harness_id,
-                launch=launch,
-                control_root=control_root,
-                task_cwd=task_cwd,
-                child_env=child_env,
-                launch_spec=launch_spec,
-                process_launcher=process_launcher,
-                native_run=native_run,
-                run_primary_attach_fn=run_primary_attach_fn,
-                on_running=on_running,
-                usage_seed=usage_seed,
-            )
-        except PrimaryAttachError as exc:
-            if harness_contract.primary_attach_failure_policy == "raise":
-                raise
-            stderr_excerpt = _managed_primary_stderr_excerpt(launch)
-            logger.warning(
-                "Managed backend failed, falling back to black-box TUI: %s%s",
-                exc,
-                f"\nManaged backend stderr excerpt:\n{stderr_excerpt}"
-                if stderr_excerpt is not None
-                else "",
-            )
-            _cleanup_managed_primary_sidecars(launch)
 
     output_log_path = (
         launch.output
@@ -604,12 +599,8 @@ async def _run_primary_attach(
         )
     except (PrimaryAttachError, NativeIdentityError):
         raise
-    except PassthroughError as exc:
-        raise PrimaryAttachError(str(exc)) from exc
     except Exception as exc:
-        raise PrimaryAttachError(
-            f"Managed primary attach failed for {harness_id.value}: {exc}"
-        ) from exc
+        raise PrimaryAttachError(str(exc) or type(exc).__name__) from exc
 
 
 def run_primary_attach(

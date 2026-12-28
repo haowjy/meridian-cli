@@ -12,8 +12,8 @@ Codex managed primary uses these channels:
 
 That keeps Meridian's system content out of the visible TUI prompt on managed paths.
 
-Spawns use the same `app-server` command and thread request, so Codex has no subprocess
-projection (`subprocess_cli_args=None`), and its dry run calls the request builders the
+Spawns use the same `app-server` command and thread request, so Codex, like OpenCode, has no
+subprocess projection (`subprocess_cli_args=None`), and its dry run calls the request builders the
 connection calls. A fork is a `thread/resume`: Meridian writes the forked rollout first.
 
 A resumed or forked thread keeps the `developerInstructions` it was started with and ignores new ones until its next compaction (observed on `codex-cli 0.179.0`). So a change of model or agent would leave the old per-model `append_instructions` in force. Meridian keeps two records in the session's `LaunchPolicySnapshot`:
@@ -71,19 +71,22 @@ startup time by:
 
 ## Failure Behavior
 
-Codex uses the `raise` managed-attach failure policy. If managed startup raises
-`PrimaryAttachError`, Meridian fails loudly instead of falling back to black-box
-Codex. Hidden instruction delivery and managed session tracking are the point of
-the command.
+Codex and OpenCode launches stop when the managed backend or its TUI can't start.
+`_execute_via_managed_attach` raises `PrimaryAttachError` with the server's error and what
+to try next. There is no black-box fallback: hidden instructions, the agent's permission
+rules and session tracking are the point of the command, and OpenCode's connection has
+already sent the first prompt by the time the TUI starts, so a second launch would send it
+again. The error therefore points at `meridian --continue` once the session exists.
 
-OpenCode uses the `fallback_to_blackbox` policy. On `PrimaryAttachError`, Meridian
-logs a warning, removes managed sidecars, and starts a black-box OpenCode TUI. An
-explicit provider/model selection is applied through the launch config's top-level
-`model`, and Meridian's prompt rides a default config agent in the same config
-(V2's bare TUI runs `--standalone` so it honors that config). Native config files
-are not edited. Dry-run describes serve, inspection, bootstrap and attach stages; it
-does not claim to know native-resolved defaults or an actual message model. Dry-run uses cached model
-resolution without native availability probes; normal launch still validates
+A TUI that starts and then exits keeps its own exit code. When its server died under it, the
+TUI shows only a refused connection, so the launch adds a warning naming the server and the
+end of its log.
+
+An explicit OpenCode provider/model selection is applied through the launch config's
+top-level `model`, and Meridian's prompt rides a default config agent in the same config.
+Native config files are not edited. Dry-run describes serve, inspection, bootstrap and attach
+stages; it does not claim to know native-resolved defaults or an actual message model. It
+uses cached model resolution without native availability probes; normal launch still validates
 availability. CLI telemetry/cache setup may write local files. Invalid inherited
 OpenCode JSON is rejected, never silently discarded.
 
