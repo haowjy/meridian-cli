@@ -295,6 +295,8 @@ class PreparedLaunchSurface:
     runtime_seeds: PreparedLaunchRuntimeSeeds
     profile_tool_rules: tuple[ToolRule, ...]
     spawn_access: SpawnAccess
+    # The profile's `standing-context`; true without a profile.
+    standing_context: bool
     model_selection: ModelSelectionContext | None
     # The last sync installed agents natively into this harness: its own agent tool stays usable.
     native_agent_copy: bool
@@ -817,6 +819,7 @@ def _project_content_at_bind(
     chat_id: str | None,
     launch_facts: str,
     offer: SpawnOffer | None,
+    standing_context: bool,
     primary_prompt_is_synthetic: bool = False,
     projection_context: ContentProjectionContext | None = None,
 ) -> tuple[str, PreparedPromptPayload, ProjectedContent | None]:
@@ -839,6 +842,7 @@ def _project_content_at_bind(
         work_link=work_link,
         paths_in_user_turn=paths_in_user_turn,
         chat_id=chat_id,
+        standing_context=standing_context,
         policy=prompt_policy,
     )
     refreshed_guidance = replace_capabilities_block(
@@ -1504,6 +1508,7 @@ def prepare_launch_surface(
         ),
         profile_tool_rules=profile_tool_rules,
         spawn_access=spawn_access,
+        standing_context=profile is None or profile.standing_context,
         model_selection=model_selection,
         native_agent_copy=(
             mars_agents is not None and mars_agents.installs_natively(harness.id.value)
@@ -1942,6 +1947,7 @@ def bind_launch_context(
         chat_id=primary_chat_id,
         launch_facts=launch_facts,
         offer=prepared.spawn_access.offer,
+        standing_context=prepared.standing_context,
         primary_prompt_is_synthetic=resolved_request.primary_prompt_is_synthetic,
         projection_context=ContentProjectionContext(spec=spec),
     )

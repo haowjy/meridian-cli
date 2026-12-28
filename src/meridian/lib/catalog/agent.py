@@ -26,6 +26,7 @@ class AgentProfile(BaseModel):
     subagents: tuple[str, ...] = ()
     meridian_capabilities: MeridianCapabilities | None = None
     model_invocable: bool = True
+    standing_context: bool = True
     resident_rearm_budget: int | None = None
     body: str
     path: Path
@@ -90,6 +91,7 @@ def parse_agent_profile(path: Path) -> AgentProfile:
     description_value = frontmatter.get("description")
     mode_value = frontmatter.get("mode")
     model_invocable_value = frontmatter.get("model-invocable")
+    standing_context_value = frontmatter.get("standing-context")
     meridian_overrides = _meridian_overrides(frontmatter)
     resident_rearm_budget_value = meridian_overrides.get("resident-rearm-budget")
 
@@ -105,6 +107,7 @@ def parse_agent_profile(path: Path) -> AgentProfile:
         subagents=_normalize_string_list(frontmatter.get("subagents")),
         meridian_capabilities=_parse_meridian_capabilities(meridian_overrides.get("capabilities")),
         model_invocable=model_invocable,
+        standing_context=standing_context_value is not False,
         resident_rearm_budget=(
             resident_rearm_budget_value
             if isinstance(resident_rearm_budget_value, int)

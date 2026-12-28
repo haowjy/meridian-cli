@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from meridian.lib.catalog.agent import AgentProfile
     from meridian.lib.harness.adapter import RunPromptPolicy
     from meridian.lib.launch.policies import SpawnOffer
 
@@ -48,18 +49,23 @@ def _project_root(cwd: Path) -> Path:
     return resolve_project_root_resolution(execution_cwd=cwd, ignore_env=True).project_root
 
 
-def _spawn_offer(project_root: Path, agent: str | None) -> SpawnOffer | None:
+def _profile(project_root: Path, agent: str | None) -> AgentProfile | None:
     from meridian.lib.catalog.agent import parse_agent_profile
-    from meridian.lib.config.loader import load_config
-    from meridian.lib.launch.policies import resolve_spawn_access
     from meridian.lib.ops.mars import mars_resolve_agent
 
-    # A broken meridian.toml or mars.toml falls back to the defaults: the session that has
-    # to fix it still gets Meridian's guidance.
-    profile = None
-    if agent is not None:
-        with suppress(ValueError, OSError):
-            profile = parse_agent_profile(mars_resolve_agent(project_root, agent))
+    if agent is None:
+        return None
+    # A broken mars.toml falls back to the defaults: the session that has to fix it still
+    # gets Meridian's guidance.
+    with suppress(ValueError, OSError):
+        return parse_agent_profile(mars_resolve_agent(project_root, agent))
+    return None
+
+
+def _spawn_offer(project_root: Path, profile: AgentProfile | None) -> SpawnOffer | None:
+    from meridian.lib.config.loader import load_config
+    from meridian.lib.launch.policies import resolve_spawn_access
+
     builtin_agents = True
     with suppress(ValueError, OSError):
         builtin_agents = load_config(project_root).builtin_agents
@@ -80,13 +86,15 @@ def static_guidance(cwd: Path, agent: str | None) -> str:
 
     project_root = _project_root(cwd)
     policy = run_prompt_policy()
-    offer = _spawn_offer(project_root, agent)
+    profile = _profile(project_root, agent)
+    offer = _spawn_offer(project_root, profile)
     capabilities = build_capabilities_prompt(
         offer=offer,
         project_root=project_root,
         control_root=project_root,
         task_dir=project_root,
         session_facts_follow=True,
+        standing_context=profile is None or profile.standing_context,
         policy=policy,
     )
     blocks = replace_capabilities_block(

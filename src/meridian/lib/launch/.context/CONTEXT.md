@@ -169,7 +169,11 @@ otherwise a bare launch would submit it as the first message. A work item's goal
 looked up with `meridian standing` so the prompt cannot retain stale text or an ID; the
 same command prints the caller's standing orders, which never enter a prompt either.
 Primaries and spawns get one wording for that line, so sibling prompts keep one cache
-prefix.
+prefix. A profile with `standing-context: false` gets no such line: the agent must judge
+with only its brief, and that line is the one pointer to the goal and the orders. The
+work and task links stay, since a link path carries no name or goal. A caller's
+`--from` block still names the source's work item and goal; that is context the caller
+chose to pass, not ambient.
 
 A fresh primary launch adds the inbox line ("3 messages are waiting in this machine's
 inbox") when messages wait for its project. It is a block of its own under `# Inbox`,
