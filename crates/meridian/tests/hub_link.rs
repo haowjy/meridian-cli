@@ -385,7 +385,7 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
         "--replace",
         "desk",
         "--fingerprint",
-        &old.replace('0', "1"),
+        &"0".repeat(64),
     ]);
     assert_eq!(laptop.sees(&id, |_| true)["fingerprint"], json!(old));
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &new]);
