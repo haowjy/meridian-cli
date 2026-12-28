@@ -3,8 +3,10 @@
 //! The shim's part is frozen from the first release: a shim keeps its build while the daemon is
 //! replaced, so either may be the older one. Add a name, never change what one means.
 
+mod hub;
 mod listed;
 
+pub use hub::*;
 pub use listed::*;
 
 use crate::limits::Origin;
@@ -22,6 +24,11 @@ pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// Seconds since 1970.
+pub fn unix() -> u64 {
+    now_ms() / 1000
 }
 
 /// `2026-12-27T21:46:17Z`, for people and scripts.
@@ -95,6 +102,18 @@ pub struct ShimLaunch {
 pub enum Opening {
     Shim(ShimHello),
     Client(Box<ClientHello>),
+}
+
+impl Opening {
+    pub fn client(origin: Origin, key: Option<String>, request: ClientRequest) -> Self {
+        let build = BUILD.to_owned();
+        Self::Client(Box::new(ClientHello {
+            build,
+            origin,
+            key,
+            request,
+        }))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -371,6 +390,57 @@ pub enum ClientRequest {
         #[serde(default)]
         op_name: Option<String>,
     },
+    /// The first half of joining a hub: have it take in this machine's key.
+    #[serde(rename = "hub.enroll")]
+    HubEnroll {
+        url: String,
+        token: String,
+        /// Of a certificate to trust besides the system's.
+        #[serde(default)]
+        ca_cert: Option<PathBuf>,
+    },
+    /// The second half, asked of the daemon that stays: connect to that hub from now on. Answered once it is
+    /// known how that went, or after a while.
+    #[serde(rename = "hub.join")]
+    HubJoin {
+        url: String,
+        hub_id: String,
+        #[serde(default)]
+        ca_cert: Option<PathBuf>,
+    },
+    #[serde(rename = "hub.leave")]
+    HubLeave,
+    #[serde(rename = "hub.status")]
+    HubStatus,
+    #[serde(rename = "hub.list")]
+    HubList,
+    /// Answered once it is known how that went.
+    #[serde(rename = "hub.reconnect")]
+    HubReconnect,
+    /// What would be trusted, for a person to compare.
+    #[serde(rename = "hub.candidate")]
+    HubCandidate { machine: String },
+    #[serde(rename = "hub.trust")]
+    HubTrust {
+        machine: String,
+        /// What the person has compared, or was told by the machine's own owner.
+        fingerprint: String,
+        /// In place of the key that was trusted before.
+        #[serde(default)]
+        replace: bool,
+    },
+    #[serde(rename = "hub.trust_all")]
+    HubTrustAll,
+    #[serde(rename = "hub.distrust")]
+    HubDistrust { machine: String },
+    #[serde(rename = "hub.drain")]
+    HubDrain {
+        /// Seconds since 1970. Only told to the other machines.
+        #[serde(default)]
+        retire_at: Option<u64>,
+    },
+    #[serde(rename = "hub.cancel_drain")]
+    HubCancelDrain,
 }
 
 impl ClientRequest {
@@ -405,6 +475,18 @@ impl ClientRequest {
             Self::ConfigShow { .. } => "config.show",
             Self::ConfigGet { .. } => "config.get",
             Self::Schema { .. } => "schema.show",
+            Self::HubEnroll { .. } => "hub.enroll",
+            Self::HubJoin { .. } => "hub.join",
+            Self::HubLeave => "hub.leave",
+            Self::HubStatus => "hub.status",
+            Self::HubList => "hub.list",
+            Self::HubReconnect => "hub.reconnect",
+            Self::HubCandidate { .. } => "hub.candidate",
+            Self::HubTrust { .. } => "hub.trust",
+            Self::HubTrustAll => "hub.trust_all",
+            Self::HubDistrust { .. } => "hub.distrust",
+            Self::HubDrain { .. } => "hub.drain",
+            Self::HubCancelDrain => "hub.cancel_drain",
         }
     }
 
@@ -520,6 +602,9 @@ pub enum ClientResponse {
     Pong {
         build: String,
         pid: u32,
+        /// It runs as the home's service.
+        #[serde(default)]
+        supervised: bool,
     },
     Accepted(Accepted),
     ChatLaunch(ChatLaunch),
@@ -554,6 +639,18 @@ pub enum ClientResponse {
     ConfigShown(ConfigShown),
     ConfigSetting(ConfigSetting),
     Schemas(OperationSchemas),
+    HubEnrolled(HubEnrolled),
+    /// After joining, reconnecting and draining too.
+    HubStatus {
+        #[serde(flatten)]
+        status: Box<HubStatus>,
+        /// The daemon that answers is the home's service.
+        supervised: bool,
+    },
+    HubLeft(HubLeft),
+    HubMachines(HubMachines),
+    HubCandidate(HubCandidate),
+    HubTrust(HubTrust),
     Error {
         message: String,
         /// Says for a program what `message` says for people. An older build has none.
@@ -682,4 +779,32 @@ pub enum Status {
     Ok,
     Failed,
     Cancelled,
+}
+
+/// What the daemon said no to, with its word for why that a program can go by.
+#[derive(Debug)]
+pub struct Refusal {
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Like [`crate::limits::refused`], with a word for a program instead of `refused`.
+pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
+    let (code, message) = (code.to_owned(), message.into());
+    let kind = std::io::ErrorKind::PermissionDenied;
+    std::io::Error::new(kind, Refusal { code, message })
+}
+
+/// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
+pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
+    let code = code.unwrap_or_else(|| "failed".to_owned());
+    std::io::Error::other(Refusal { code, message })
 }

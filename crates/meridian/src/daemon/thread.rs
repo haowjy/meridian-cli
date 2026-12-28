@@ -6,8 +6,8 @@ use super::state::{
     Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, ProcessState,
     RequestRecord, State,
 };
-use crate::platform::{create_private, rename};
-use crate::transport::{error, hash};
+use crate::platform::create_private;
+use crate::transport::{error, hash, replace_private};
 use crate::wire::{Cursor, LogEvent, LogLine, Status, TerminalInfo, ThreadState, now_ms};
 use meridian_engine::events::HarnessEvent;
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,7 +122,8 @@ impl Thread {
     pub fn keep_input(&self, text: &str) -> io::Result<String> {
         let name = hash(text);
         if !self.input_path(&name).exists() {
-            write_whole(&self.inputs, &name, text.as_bytes())?;
+            fs::create_dir_all(&self.inputs)?;
+            replace_private(&self.input_path(&name), text.as_bytes())?;
         }
         Ok(name)
     }
@@ -417,7 +418,9 @@ impl Thread {
             "{}-{}.md",
             self.state.process.proc_num, self.state.process.executions
         );
-        write_whole(&self.directory.join("answers"), &file, text.as_bytes())?;
+        let answers = self.directory.join("answers");
+        fs::create_dir_all(&answers)?;
+        replace_private(&answers.join(&file), text.as_bytes())?;
         Ok(Some(Answer {
             file,
             message_ids: self.state.carried(),
@@ -683,16 +686,6 @@ impl LogReader {
         self.offset += self.line.len() as u64;
         Ok(Some(&self.line))
     }
-}
-
-/// Create the file whole, or leave an equal one.
-pub fn write_whole(directory: &Path, name: &str, contents: &[u8]) -> io::Result<()> {
-    fs::create_dir_all(directory)?;
-    let temporary = directory.join(format!("{name}.tmp"));
-    // One may be left from a daemon killed right here.
-    let _ = fs::remove_file(&temporary);
-    create_private(&temporary)?.write_all(contents)?;
-    rename(&temporary, &directory.join(name))
 }
 
 /// `length` is that of the lines before it. Anything after them is what a failed write left, which the

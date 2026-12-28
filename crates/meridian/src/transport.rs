@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -83,7 +83,12 @@ impl Home {
     }
 
     pub fn open(root: &Path) -> io::Result<Self> {
-        platform::private_directory(&root.join("run"))?;
+        platform::private_directory(&root.join("run"), root)?;
+        Self::find(root)
+    }
+
+    /// One that is there already. It makes nothing.
+    pub fn find(root: &Path) -> io::Result<Self> {
         let root = fs::canonicalize(root)?;
         let mut id = hash(root.as_os_str().as_encoded_bytes());
         id.truncate(16);
@@ -124,20 +129,88 @@ impl Home {
         Ok(Connection::new(stream))
     }
 
-    /// One daemon too many leaves by itself.
+    /// What the system's service manager calls this home's service.
+    pub fn service_name(&self) -> String {
+        format!("meridian-daemon-{}", self.id)
+    }
+
+    /// Holds the service's name while the home has one, whatever the system has. A home that was copied or
+    /// moved has another name, and so no service.
+    pub fn service_mark(&self) -> PathBuf {
+        self.run("service")
+    }
+
+    pub fn has_service(&self) -> bool {
+        fs::read_to_string(self.service_mark()).is_ok_and(|name| name == self.service_name())
+    }
+
+    /// Where a daemon that is about to start writes what goes wrong. One that has grown long is set aside first,
+    /// before the daemon has it open. Shims that still do go on writing to that.
+    pub fn log_for_daemon(&self) -> PathBuf {
+        const LONGEST: u64 = 5 << 20;
+        let log = self.run("daemon.log");
+        if fs::metadata(&log).is_ok_and(|it| it.len() > LONGEST) {
+            // It may be held, or another program was faster. Then it is moved some other time.
+            let _ = platform::rename(&log, &self.run("daemon.log.1"));
+        }
+        log
+    }
+
+    /// Every daemon that something needs is started here. A home with a service gets that, and a daemon
+    /// without it only when the service brings none, as before a login or when its program is gone: the
+    /// service's own daemon takes over from that one once it comes. One daemon too many leaves by itself.
     pub async fn start_daemon(&self, image: &Path) -> io::Result<()> {
-        const LONGEST_LOG: u64 = 5 << 20;
         let (home, image) = (self.clone(), image.to_owned());
         let start = move || {
-            let log = home.run("daemon.log");
-            // Before the daemon has it open. Shims that still do go on writing to the one set aside.
-            if fs::metadata(&log).is_ok_and(|it| it.len() > LONGEST_LOG) {
-                // It may be held, or another client was faster. Then it is moved some other time.
-                let _ = platform::rename(&log, &home.run("daemon.log.1"));
+            let log = home.log_for_daemon();
+            if home.has_service() {
+                let Err(error) = home.start_service() else {
+                    return Ok(());
+                };
+                let mut log = platform::open_shared(&log, true)?;
+                let name = home.service_name();
+                writeln!(log, "starting a daemon without {name}: {error}")?;
             }
             crate::detach_daemon(&image, &["daemon".into()], &home.environment(), Some(&log))
         };
         tokio::task::spawn_blocking(start).await?
+    }
+
+    /// Held while the system is asked to start the service, to stop it or to forget it. A start in between calls
+    /// off a stop, and one while the system is forgetting it could end every spawn.
+    pub fn service_turn(&self) -> io::Result<ShimLock> {
+        let path = self.run("service.lock");
+        loop {
+            if let Some(turn) = ShimLock::try_acquire(&path)? {
+                return Ok(turn);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Returns once the service's daemon has come, or another holds its place. Not every system says so when it
+    /// couldn't run the service's program.
+    pub fn start_service(&self) -> io::Result<()> {
+        // Longer each time, as one that keeps failing is started each time too.
+        const PAUSES_MS: [u64; 6] = [50, 100, 200, 400, 800, 1600];
+        for pause in PAUSES_MS {
+            // Again each time: the first does nothing while the last daemon is still leaving.
+            {
+                let _turn = self.service_turn()?;
+                if !self.has_service() {
+                    let problem = "the service was removed just now";
+                    return Err(error(io::ErrorKind::NotFound, problem));
+                }
+                platform::service::start(&self.service_name())?;
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+            // Looking takes the lock for an instant, and the service's daemon tries again when it finds it taken.
+            if !ShimLock::is_free(&self.run("daemon.lock"))? {
+                return Ok(());
+            }
+        }
+        let problem = "the system started it, and no daemon came";
+        Err(error(io::ErrorKind::TimedOut, problem))
     }
 
     pub async fn connect_or_start(&self, image: &Path) -> io::Result<Connection<ClientStream>> {
@@ -149,6 +222,7 @@ impl Home {
         let mut next_start = begun;
         // As far as is known, no daemon has been starting since then.
         let mut nobody_since = begun;
+        let log = DaemonLog::from_here(self);
         loop {
             let refused = match self.connect().await {
                 Ok(connection) => return Ok(connection),
@@ -161,18 +235,57 @@ impl Home {
                     nobody_since = Instant::now();
                     continue;
                 }
-                let log = self.run("daemon.log");
-                let why = format!("no daemon answers ({refused}); see {}", log.display());
+                let why = match log.last_words() {
+                    Some(words) => format!("the daemon can't run: {words}"),
+                    None => format!("no daemon answers ({refused}); see {}", log.path.display()),
+                };
                 return Err(error(refused.kind(), why));
             }
             if Instant::now() >= next_start {
+                let asked = Instant::now();
                 self.start_daemon(image).await?;
+                // A service that brings no daemon takes seconds of this, and the one that is started in its place
+                // comes only after them.
+                nobody_since += asked.elapsed();
                 next_start = Instant::now() + START_AGAIN;
             }
             sleep(Duration::from_millis(5)).await;
         }
     }
 }
+
+/// What daemons write from now on. One that can't start says why there, as nobody is connected to it.
+pub struct DaemonLog {
+    pub path: PathBuf,
+    from: u64,
+}
+
+impl DaemonLog {
+    pub fn from_here(home: &Home) -> Self {
+        let path = home.run("daemon.log");
+        let from = fs::metadata(&path).map_or(0, |it| it.len());
+        Self { path, from }
+    }
+
+    /// Why the last one ended, if one did.
+    pub fn last_words(&self) -> Option<String> {
+        const MOST: u64 = 16 << 10;
+        let mut log = fs::File::open(&self.path).ok()?;
+        let length = log.metadata().ok()?.len();
+        // It may have been set aside since.
+        let from = if self.from > length { 0 } else { self.from };
+        log.seek(io::SeekFrom::Start(from.max(length.saturating_sub(MOST))))
+            .ok()?;
+        let mut text = Vec::new();
+        log.read_to_end(&mut text).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        let (_, words) = text.rsplit_once(FAILED)?;
+        Some(words.trim_end().to_owned())
+    }
+}
+
+/// How this program begins to say what it failed of.
+pub const FAILED: &str = "meridian-next: ";
 
 /// Where Python Meridian keeps its state unless `MERIDIAN_HOME` says otherwise.
 fn python_home() -> Option<PathBuf> {
@@ -195,6 +308,68 @@ fn resolved(path: &Path) -> io::Result<PathBuf> {
     Ok(real.join(rest))
 }
 
+/// Put a file only this user can read in place, whole and to stay, whatever is cut off or crashes meanwhile. It is one
+/// of Meridian's own, in a directory of Meridian's own, and has one writer at a time.
+pub fn replace_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let temporary = beside(path, ".tmp");
+    // One may be left from a program that was killed right here.
+    let _ = fs::remove_file(&temporary);
+    write_first(&temporary, path, contents, None, |it| {
+        platform::rename(it, path)
+    })
+}
+
+/// The same with these permissions, for a file that is the person's own.
+pub fn replace(
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
+    write_beside(path, contents, permissions, |it| platform::rename(it, path))
+}
+
+/// Write a whole file beside this one, and have it put in its place. Its name is only this call's: any other could be a
+/// file of the person's, or another writer's. So one is left when this program is killed right here.
+pub fn write_beside(
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+    put: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let temporary = beside(path, &format!(".{}.tmp", random_id()?));
+    write_first(&temporary, path, contents, permissions, put)
+}
+
+fn beside(path: &Path, ending: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+fn write_first(
+    temporary: &Path,
+    path: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+    put: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut file = platform::create_private(temporary)?;
+    let write = || {
+        file.write_all(contents)?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()?;
+        drop(file);
+        put(temporary)
+    };
+    let written = write();
+    // Once it has been renamed it isn't there.
+    let _ = fs::remove_file(temporary);
+    written?;
+    platform::sync_directory(path.parent().expect("a file is in a directory"))
+}
+
 /// The daemon's own secret, from which it makes the keys it hands out, so that none has to be stored.
 pub struct DaemonKey(Vec<u8>);
 
@@ -214,15 +389,9 @@ impl DaemonKey {
                 );
                 return Err(error(io::ErrorKind::NotFound, problem));
             }
-            let temporary = home.run("key.tmp");
-            // One may be left from a daemon killed right here.
-            let _ = fs::remove_file(&temporary);
             let mut key = [0; LENGTH];
             getrandom::fill(&mut key)?;
-            let mut file = platform::create_private(&temporary)?;
-            file.write_all(&key)?;
-            file.sync_all()?;
-            platform::rename(&temporary, &path)?;
+            replace_private(&path, &key)?;
         }
         let key = fs::read(&path)?;
         if key.len() != LENGTH {

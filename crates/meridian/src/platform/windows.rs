@@ -1,5 +1,13 @@
+#[path = "no_directory.rs"]
+mod no_directory;
+#[path = "tasks.rs"]
+pub mod service;
+
+pub use service::run_as_service;
+
 use meridian_engine::ATTEMPT_VARIABLE;
 use meridian_engine::windows_process::{Creation, null_stream};
+use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -37,11 +45,16 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
 };
+use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows_sys::Win32::System::SystemInformation::{
+    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
+};
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess,
     OpenProcessToken, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::System::WindowsProgramming::GetUserNameW;
 
 pub fn open_shared(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new()
@@ -162,9 +175,9 @@ fn is_held(error: &io::Error) -> bool {
         .any(|code| error.raw_os_error() == Some(*code as i32))
 }
 
-/// Create the directory if needed, open to this user alone with everything made in it, and refuse one
-/// that another account owns or may use.
-pub fn private_directory(path: &Path) -> io::Result<()> {
+/// Create the directory if needed, open to nobody but this user, and refuse one that another account owns or may use.
+/// `whole` is the directory of Meridian's that it is in, or itself: what was copied together is repaired together.
+pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -184,21 +197,79 @@ pub fn private_directory(path: &Path) -> io::Result<()> {
         // The first is needed to open a directory, and with the second a link is no directory.
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    if found.metadata()?.is_dir() && is_private(&found, SE_FILE_OBJECT)? {
-        return Ok(());
-    }
+    let plain = |path: &Path| {
+        let text = path.display().to_string();
+        text.strip_prefix(r"\\?\")
+            .map_or(text.clone(), str::to_owned)
+    };
+    let kind = found.metadata()?.file_type();
+    let (why, repair) = if !kind.is_dir() {
+        no_directory(path, kind)
+    } else {
+        let Access {
+            is_owner,
+            is_shared,
+        } = access_to(&found, SE_FILE_OBJECT)?;
+        let (whole, own) = (plain(whole), own_sid()?);
+        // All below takes its access from the top, which is put right last: cut off before, others still have access
+        // and it is refused again. `/T` would go through links and change what they lead to, also with `/L`, so
+        // PowerShell looks for the directories. No `$`, which PowerShell would replace where this is pasted, and
+        // quoted, as it takes a `(` for its own. Without `*` a SID would be a name.
+        let mut changes = vec!["icacls {} /reset /L /C /Q".to_owned()];
+        let mut give_top = String::new();
+        if !is_owner {
+            // Without the first, icacls may do nothing to it. The administrator may be another account than this one.
+            changes.insert(0, "takeown /F {}".to_owned());
+            changes.push(format!("icacls {{}} /setowner '*{own}' /L /C /Q"));
+            // Before the last line, which can end the refusal: nobody would look at the top's owner after that.
+            give_top = format!("icacls \"{whole}\" /setowner \"*{own}\" /Q\n");
+        }
+        let changes = changes.join("; ");
+        let change_in = |directory: &str| changes.replace("{}", &format!("({directory} + '\\*')"));
+        let quoted = format!("'{}'", whole.replace('\'', "''"));
+        let repair = format!(
+            "icacls \"{whole}\" /reset /Q\n\
+             powershell -NoProfile -Command \"& {{ {}; Get-ChildItem -LiteralPath {quoted} -Recurse -Force -Attributes \
+             Directory+!ReparsePoint | ForEach-Object {{ {} }} }} | Out-Null\"\n\
+             {give_top}icacls \"{whole}\" /inheritance:r /grant:r \"*{own}:(OI)(CI)F\" /Q",
+            change_in(&quoted),
+            change_in("(Get-Variable _ -ValueOnly).FullName"),
+        );
+        match (is_owner, is_shared) {
+            (true, false) => return Ok(()),
+            (true, true) => (
+                "other accounts have access to it, as after it was copied or restored. To repair it, run:"
+                    .to_owned(),
+                repair,
+            ),
+            (false, _) => (
+                "it belongs to another account, as after it was copied or restored. To repair it, run this in a \
+                 terminal opened as administrator:"
+                    .to_owned(),
+                format!("takeown /F \"{whole}\"\n{repair}"),
+            ),
+        }
+    };
     let problem = format!(
-        "{} must be this user's alone: owned by it, with no access for any other account",
-        path.display()
+        "{} must be this user's alone, and {why}\n{repair}",
+        plain(path)
     );
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
 }
 
-/// Whether this user owns it and its access list lets in nobody else, as [`OwnAccess`] makes things.
-fn is_private(object: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<bool> {
+/// Who may do anything with something.
+struct Access {
+    is_owner: bool,
+    /// Others are let in too.
+    is_shared: bool,
+}
+
+fn access_to(object: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<Access> {
     let own = own_sid()?;
     let (mut owner, mut list) = (null_mut(), null_mut());
     let mut descriptor = Allocated(null_mut());
+    // Without a list everyone is let in.
+    let mut is_shared = false;
     // SAFETY: the object is open. What is filled in points into the descriptor, which outlives its use,
     // and an entry that allows something has the SID it allows it to at its end.
     unsafe {
@@ -212,25 +283,40 @@ fn is_private(object: &impl AsRawHandle, kind: SE_OBJECT_TYPE) -> io::Result<boo
             null_mut(),
             &mut descriptor.0,
         ))?;
-        // Without a list everyone is let in.
-        if sid_text(owner)? != own || list.is_null() {
-            return Ok(false);
-        }
-        for at in 0..(*list).AceCount.into() {
-            let mut entry = null_mut();
-            check(GetAce(list, at, &mut entry))?;
-            let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
-            let is_own = match u32::from((*entry).Header.AceType) {
-                ACCESS_DENIED_ACE_TYPE => true,
-                ACCESS_ALLOWED_ACE_TYPE => sid_text((&raw mut (*entry).SidStart).cast())? == own,
-                _ => false,
-            };
-            if !is_own {
-                return Ok(false);
+        if list.is_null() {
+            is_shared = true;
+        } else {
+            for at in 0..(*list).AceCount.into() {
+                let mut entry = null_mut();
+                check(GetAce(list, at, &mut entry))?;
+                let entry = entry.cast::<ACCESS_ALLOWED_ACE>();
+                is_shared |= match u32::from((*entry).Header.AceType) {
+                    ACCESS_DENIED_ACE_TYPE => continue,
+                    ACCESS_ALLOWED_ACE_TYPE => {
+                        sid_text((&raw mut (*entry).SidStart).cast())? != own
+                    }
+                    // Of a kind that nothing of Meridian's has.
+                    _ => true,
+                };
             }
         }
+        let is_owner = sid_text(owner)? == own;
+        Ok(Access {
+            is_owner,
+            is_shared,
+        })
     }
-    Ok(true)
+}
+
+/// Agents of a daemon in a desktop's session end with that session, whatever they do. Over ssh there is none.
+pub fn ends_at_logout(_supervised: bool) -> Option<(&'static str, &'static str)> {
+    let mut session = 0;
+    // SAFETY: `session` outlives the call.
+    let known = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) } != 0;
+    (known && session != 0).then_some((
+        "signing out of this PC's desktop ends Meridian's daemon and every agent it runs",
+        "Lock the PC or switch to another user instead of signing out, while agents run.",
+    ))
 }
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -329,6 +415,40 @@ impl OwnAccess {
     }
 }
 
+/// NTFS writes down a rename by itself, and has no way to wait for that.
+pub fn sync_directory(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Of the user this program runs as, whatever its environment says or leaves out.
+pub fn login_name() -> String {
+    let mut name = [0_u16; 257];
+    let mut length = name.len() as u32;
+    // SAFETY: the buffer is as long as is said, and what is written ends with a NUL that `length` counts.
+    match unsafe { GetUserNameW(name.as_mut_ptr(), &mut length) } {
+        0 => "user".to_owned(),
+        _ => String::from_utf16_lossy(&name[..(length as usize).saturating_sub(1)]),
+    }
+}
+
+/// What the machine calls itself. Empty when it can't say.
+pub fn host_name() -> String {
+    let mut name = [0_u16; 256];
+    let mut length = name.len() as u32;
+    // SAFETY: the buffer is as long as is said. `length` becomes that of the name, without its NUL.
+    let got = unsafe {
+        GetComputerNameExW(
+            ComputerNamePhysicalDnsHostname,
+            name.as_mut_ptr(),
+            &mut length,
+        )
+    };
+    match got {
+        0 => String::new(),
+        _ => String::from_utf16_lossy(&name[..length as usize]),
+    }
+}
+
 /// Tells a program file from another that takes its place. Not by its times: a file renamed to a name
 /// that was just freed gets the old one's.
 pub type Identity = (u64, u64);
@@ -354,6 +474,19 @@ pub fn running_image() -> io::Result<PathBuf> {
         QueryFullProcessImageNameW(GetCurrentProcess(), 0, name.as_mut_ptr(), &mut length)
     })?;
     Ok(OsString::from_wide(&name[..length as usize]).into())
+}
+
+/// A program without a console isn't asked: it is ended.
+pub struct Termination;
+
+impl Termination {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    pub async fn asked(&mut self) {
+        std::future::pending().await
+    }
 }
 
 /// Windows has no such limit that a daemon would reach.
@@ -395,11 +528,6 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
         }
         Ok(()) => Ok(()),
     }
-}
-
-/// What the machine calls itself.
-pub fn host_name() -> Option<String> {
-    std::env::var("COMPUTERNAME").ok()
 }
 
 /// Windows has no name for a boot, so this keeps one where only memory holds it.
@@ -491,7 +619,11 @@ fn serve_pipe(name: &str, first: bool) -> io::Result<NamedPipeServer> {
 
 /// Pipe names are anyone's to take, so a client says nothing before it knows whose this one is.
 fn must_be_own(pipe: &NamedPipeClient) -> io::Result<()> {
-    if is_private(pipe, SE_KERNEL_OBJECT)? {
+    let Access {
+        is_owner,
+        is_shared,
+    } = access_to(pipe, SE_KERNEL_OBJECT)?;
+    if is_owner && !is_shared {
         return Ok(());
     }
     let problem = "another user serves this home's pipe";

@@ -180,6 +180,8 @@ impl Daemon {
         wanted: Wanted,
         env: &[(String, String)],
     ) -> io::Result<Profile> {
+        // For nothing else is Mars asked, and it takes too long for an answer that is known already.
+        self.takes_new_work()?;
         let config = &project.config.effective_config;
         let Wanted {
             agent,

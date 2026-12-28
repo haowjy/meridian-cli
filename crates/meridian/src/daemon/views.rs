@@ -5,12 +5,10 @@ use super::index::{SpawnListFilter, ThreadRow};
 use super::requests::invalid;
 use super::settings::cache_ttl_ms;
 use crate::config::load::CompiledConfig;
-use crate::platform::host_name;
+use crate::machine;
 use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
-use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -130,26 +128,12 @@ impl Daemon {
         });
         ThreadList {
             threads: threads.collect(),
-            machine: self.machine_name(),
+            machine: machine::name(&self.home),
             project_id: scope.id,
             project_name: scope.name,
             total_count: truncated.then_some(count),
             truncated,
         }
-    }
-
-    /// As its person named it, or else as it calls itself.
-    fn machine_name(&self) -> String {
-        #[derive(Deserialize)]
-        struct Machine {
-            name: String,
-        }
-        let named = fs::read(self.home.root.join("machine.json")).ok();
-        let named = named.and_then(|it| serde_json::from_slice::<Machine>(&it).ok());
-        let named = named.map(|it| it.name).filter(|it| !it.trim().is_empty());
-        named
-            .or_else(host_name)
-            .unwrap_or_else(|| "this machine".to_owned())
     }
 }
 

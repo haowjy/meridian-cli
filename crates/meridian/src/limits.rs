@@ -128,6 +128,16 @@ pub struct Origin {
 }
 
 impl Origin {
+    /// A person, or what does a person's bidding outside every session.
+    pub fn owner() -> Self {
+        Self {
+            claim: Claim::Owner,
+            conversations: Vec::new(),
+            tool_use_id: None,
+            from_mcp: false,
+        }
+    }
+
     /// Of a command in a shell.
     pub fn from_environment() -> io::Result<Self> {
         let named = HarnessKind::ALL.into_iter().filter_map(|harness| {

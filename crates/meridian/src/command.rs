@@ -1,11 +1,12 @@
 //! The commands that ask the daemon for something and print an answer. They print nothing themselves, since
 //! an agent also gives them through its `meridian` tool.
 
-use crate::client::{Client, Preferences, refusal, unexpected};
+use crate::client::{Client, Preferences, unexpected};
 use crate::listing;
 use meridian::registry::describe as describe_operations;
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, SpawnRequest, SpawnView, Status, ThreadState, WaitEnd,
+    refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -63,7 +64,10 @@ pub const USAGE: &str = "\
       the new settings too, next time; nothing that runs is ended.
   meridian-next schema [<operation>]
       What the daemon can be asked for, as JSON Schema.
+";
 
+/// Goes last, for the commands listed before it.
+pub const JSON_USAGE: &str = "\
 --json prints one JSON object, and an error as {\"error\": {\"code\", \"message\"}}.
 What follows a lone -- is taken as it is, such as a message that begins with --.";
 
@@ -78,19 +82,30 @@ const LISTED: usize = 20;
 const WITH_VALUE: &[&str] = &[
     "--agent",
     "--arg",
+    "--ca-cert",
     "--continue",
     "--cwd",
+    "--data-dir",
     "--desc",
+    "--fingerprint",
     "--harness",
+    "--kind",
     "--limit",
+    "--listen",
     "--may-join",
     "--model",
     "--program",
     "--prompt",
     "--prompt-file",
+    "--retire-at",
     "--status",
     "--system-prompt-file",
     "--timeout",
+    "--tls-cert",
+    "--tls-key",
+    "--token",
+    "--ttl",
+    "--uses",
     "--view",
     "--work",
 ];

@@ -2,8 +2,14 @@
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
 mod context;
+mod hub_files;
+mod hub_problems;
+mod hub_requests;
+mod hub_trust;
 mod index;
 mod launch;
+mod link;
+mod peers;
 mod process;
 mod requests;
 mod room;
@@ -15,16 +21,22 @@ mod views;
 use crate::ShimLock;
 use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
+use crate::limits::Origin;
 use crate::platform::{self, ServerStream, private_directory};
-use crate::transport::{Connection, DaemonKey, Home, Listener, error};
-use crate::wire::{ClientResponse, Opening};
+use crate::service;
+use crate::transport::{
+    Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
+};
+use crate::wire::{ClientResponse, Opening, Refusal};
 use index::{Found, Index};
+use link::Link;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::Duration;
 use thread::Thread;
@@ -45,6 +57,8 @@ struct Daemon {
     key: DaemonKey,
     /// The program shims are started from, and start a daemon from in turn.
     image: Image,
+    /// It runs as the home's service.
+    supervised: bool,
     /// Shims not yet given their launch, which only this daemon has.
     starting: Cell<usize>,
     index: Rc<Index>,
@@ -58,11 +72,20 @@ struct Daemon {
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
     stop: Notify,
+    link: Link,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
 /// written.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
+/// Why a daemon left.
+enum Left {
+    /// It was asked to.
+    Told,
+    /// Its program was replaced, or the system ended it.
+    ForTheNext,
+}
 
 /// Writes a line to stderr without panicking if the log file is full or closed.
 pub(crate) fn log_error(args: std::fmt::Arguments<'_>) {
@@ -79,14 +102,46 @@ pub(crate) use daemon_log;
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
 /// new one. Its shims run on.
 pub fn run(home: Home) -> io::Result<()> {
-    let Some(_lock) = ShimLock::try_acquire(&home.run("daemon.lock"))? else {
-        return Ok(());
-    };
+    match ShimLock::try_acquire(&home.run("daemon.lock"))? {
+        Some(lock) => hold(home, lock, false).map(drop),
+        None => Ok(()),
+    }
+}
+
+/// The daemon of the home's service. Success means that it isn't wanted until something needs it, and
+/// anything else that the system starts it again: the unit, the plist and the task's loop say so.
+pub fn run_as_service() -> io::Result<ExitCode> {
+    /// `EX_TEMPFAIL`.
+    const START_AGAIN: u8 = 75;
+    const PAUSE: Duration = Duration::from_millis(250);
+    let root = std::env::var_os(HOME_VARIABLE).unwrap_or_default();
+    // Another one may hold the lock: one that was started before the service was there, or could be.
+    loop {
+        let Some(home) = service::wanted(Path::new(&root)) else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        if let Some(lock) = ShimLock::try_acquire(&home.run("daemon.lock"))? {
+            return Ok(match hold(home, lock, true)? {
+                Left::Told => ExitCode::SUCCESS,
+                Left::ForTheNext => START_AGAIN.into(),
+            });
+        }
+        let ask = service::ask_to_stop(&home, Origin::owner());
+        // It fails while that one is still starting.
+        let _ = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(ask);
+        std::thread::sleep(PAUSE);
+    }
+}
+
+fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
     if let Err(error) = platform::raise_file_limit() {
         daemon_log!("can't raise the limit on open files: {error}");
     }
     let state = home.root.join("state");
-    private_directory(&state)?;
+    private_directory(&state, &home.root)?;
     check_version(&state)?;
     let image = Image::own(&home)?;
     fs::create_dir_all(home.launchers())?;
@@ -108,6 +163,7 @@ pub fn run(home: Home) -> io::Result<()> {
     let daemon = Rc::new(Daemon {
         key: DaemonKey::load(&home, &open.collect::<Vec<_>>())?,
         image,
+        supervised,
         starting: Cell::new(0),
         index: index.clone(),
         config: RefCell::new(config),
@@ -117,23 +173,27 @@ pub fn run(home: Home) -> io::Result<()> {
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
+        link: Link::new()?,
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        // Shims being started, dead ones cleaned up after, and Mars, which may take seconds.
+        // Shims being started, dead ones cleaned up after, and Mars, which may take seconds. Looking up the hub's
+        // name can hang for half a minute, and is given up before that, so up to three may be at it.
         .max_blocking_threads(16)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
-    result.and_then(|()| index.mark_stopped())
+    let left = result?;
+    index.mark_stopped()?;
+    Ok(left)
 }
 
 fn check_version(state: &Path) -> io::Result<()> {
     let path = state.join("state-version");
     match fs::read_to_string(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            thread::write_whole(state, "state-version", STATE_VERSION.to_string().as_bytes())
+            replace_private(&path, STATE_VERSION.to_string().as_bytes())
         }
         found => match found?.trim().parse::<u32>() {
             Ok(..=STATE_VERSION) => Ok(()),
@@ -146,15 +206,20 @@ fn check_version(state: &Path) -> io::Result<()> {
 }
 
 impl Daemon {
-    async fn serve(self: Rc<Self>) -> io::Result<()> {
+    async fn serve(self: Rc<Self>) -> io::Result<Left> {
+        let mut terminated = platform::Termination::new()?;
         self.recover()?;
+        // Before anyone can ask how it stands with the hub.
+        let mut hub_changes = self.subscribe_hub();
+        self.follow_hub();
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
         let mut look = interval(LOOK_AGAIN);
-        loop {
+        let left = loop {
             tokio::select! {
+                Ok(()) = hub_changes.changed() => self.follow_hub(),
                 accepted = listener.accept() => match accepted {
                     // Whoever it is finds the next daemon and asks that.
-                    Ok(_) if self.image.is_replaced() => break,
+                    Ok(_) if self.image.is_replaced() => break Left::ForTheNext,
                     Ok(stream) => {
                         let daemon = self.clone();
                         spawn_local(async move {
@@ -170,7 +235,7 @@ impl Daemon {
                 },
                 _ = look.tick() => {
                     if self.image.is_replaced() {
-                        break;
+                        break Left::ForTheNext;
                     }
                     self.refresh_configuration();
                     if self.unwritten.get() {
@@ -178,14 +243,15 @@ impl Daemon {
                         self.forget_closed();
                     }
                 }
-                () = self.stop.notified() => break,
+                () = self.stop.notified() => break Left::Told,
+                () = terminated.asked() => break Left::ForTheNext,
             }
-        }
+        };
         drop(listener);
         while self.starting.get() > 0 {
             sleep(Duration::from_millis(5)).await;
         }
-        Ok(())
+        Ok(left)
     }
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
@@ -518,7 +584,9 @@ fn names_in(directory: &Path) -> io::Result<Vec<String>> {
 }
 
 fn refusal(error: &io::Error) -> ClientResponse {
+    let said = error.get_ref().and_then(|it| it.downcast_ref::<Refusal>());
     let code = match error.kind() {
+        _ if said.is_some() => said.map_or("failed", |it| &it.code),
         io::ErrorKind::PermissionDenied => "refused",
         io::ErrorKind::NotFound => "not_found",
         io::ErrorKind::InvalidInput => "invalid_request",

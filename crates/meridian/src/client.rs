@@ -5,8 +5,7 @@ use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::Origin;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
-use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
-use std::fmt;
+use meridian::wire::{ClientRequest, ClientResponse, Opening, Refusal, ThreadState, refusal};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,27 +13,6 @@ use std::time::Duration;
 /// Whoever asks, for as long as that stays the same.
 pub struct Client {
     pub origin: Origin,
-}
-
-/// What the daemon said no to, with its word for why that a program can go by.
-#[derive(Debug)]
-struct Refusal {
-    code: String,
-    message: String,
-}
-
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Refusal {}
-
-/// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
-pub fn refusal(message: String, code: Option<String>) -> io::Error {
-    let code = code.unwrap_or_else(|| "failed".to_owned());
-    io::Error::other(Refusal { code, message })
 }
 
 /// The daemon's word for it, where the daemon said it.
@@ -93,15 +71,6 @@ impl Client {
         Ok(Self { origin })
     }
 
-    pub fn opening(&self, request: ClientRequest, key: Option<String>) -> Opening {
-        Opening::Client(Box::new(ClientHello {
-            build: BUILD.to_owned(),
-            origin: self.origin.clone(),
-            key,
-            request,
-        }))
-    }
-
     /// The answer to one request. When the daemon goes away the next one is asked the same again, which
     /// the key makes safe.
     pub async fn ask(&self, request: ClientRequest) -> io::Result<ClientResponse> {
@@ -128,7 +97,7 @@ impl Client {
         request: ClientRequest,
         key: Option<String>,
     ) -> io::Result<Connection<ClientStream>> {
-        let opening = self.opening(request, key);
+        let opening = Opening::client(self.origin.clone(), key, request);
         let home = Home::from_environment()?;
         let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
         match daemon.send(&opening).await {

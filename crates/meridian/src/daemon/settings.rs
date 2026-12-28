@@ -129,10 +129,18 @@ fn setting(row: ConfigRow, caller: &Caller) -> io::Result<ConfigSetting> {
 }
 
 impl Daemon {
-    #[expect(dead_code, reason = "the connection to the hub comes next")]
     /// Tells of every change to `[hub]`, for whoever keeps the connection to it.
     pub fn subscribe_hub(&self) -> watch::Receiver<u64> {
         self.config.borrow().subscribe_hub()
+    }
+
+    /// The user's own as its file has it at this moment. A mistake in that is an error, and what was read before stays
+    /// in use. Elsewhere a file that has only just changed is left alone, as it may still be being written: this is for
+    /// a person's request about the very settings it holds.
+    pub fn reread_user_configuration(&self) -> io::Result<Arc<CompiledConfig>> {
+        let read = self.config.borrow_mut().reload(None);
+        read.map_err(|problem| unusable(&problem))?;
+        self.configuration(None)
     }
 
     /// The project of a directory, with its configuration as the files have it now.
