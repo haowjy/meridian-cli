@@ -258,30 +258,6 @@ def release_busy(proc_dir: Path, conversation_id: str, touched: int) -> bool:
     return True
 
 
-def stopped_path(proc_dir: Path, conversation_id: str) -> Path:
-    """Marks that the person stopped this conversation's last turn with Esc, holding that turn's
-    last step index. The hook tells the model when a wake then starts a turn; a typed prompt,
-    ``/compact``, or the next ``Stop`` removes it."""
-
-    return proc_dir / "stopped" / conversation_id
-
-
-def mark_stopped(proc_dir: Path, conversation_id: str, last_step: int | None = None) -> None:
-    atomic_write_text(
-        stopped_path(proc_dir, conversation_id),
-        "" if last_step is None else str(last_step),
-        durable=False,
-        permissions=PRIVATE_FILE_MODE,
-    )
-
-
-def read_stopped_step(proc_dir: Path, conversation_id: str) -> int | None:
-    try:
-        return int(stopped_path(proc_dir, conversation_id).read_text().strip())
-    except (OSError, ValueError):
-        return None
-
-
 def ask_backoff_path(proc_dir: Path, conversation_id: str) -> Path:
     """``<missed asks> <turn ends left to skip>``: how far the ``Stop`` hook has backed off
     asking this conversation for a watcher. Absent or unreadable means not backed off."""
@@ -333,7 +309,6 @@ class SensorState:
     offset: int
     injections_offset: int
     armed: bool
-    released_row: int | None = None
 
 
 def read_sensor_state(proc_dir: Path, conversation_id: str) -> SensorState | None:
@@ -351,26 +326,19 @@ def read_sensor_state(proc_dir: Path, conversation_id: str) -> SensorState | Non
         or not isinstance(armed, bool)
     ):
         return None
-    raw_released = doc.get("released_row")
-    released_row = raw_released if type(raw_released) is int and raw_released >= 0 else None
-    return SensorState(
-        offset=offset,
-        injections_offset=injections_offset,
-        armed=armed,
-        released_row=released_row,
-    )
+    return SensorState(offset=offset, injections_offset=injections_offset, armed=armed)
 
 
 def write_sensor_state(proc_dir: Path, conversation_id: str, state: SensorState) -> None:
-    doc: dict[str, Any] = {
-        "v": 1,
-        "offset": state.offset,
-        "injections_offset": state.injections_offset,
-        "armed": state.armed,
-    }
-    if state.released_row is not None:
-        doc["released_row"] = state.released_row
-    write_private_json(sensor_state_path(proc_dir, conversation_id), doc)
+    write_private_json(
+        sensor_state_path(proc_dir, conversation_id),
+        {
+            "v": 1,
+            "offset": state.offset,
+            "injections_offset": state.injections_offset,
+            "armed": state.armed,
+        },
+    )
 
 
 def write_private_json(path: Path, doc: dict[str, Any]) -> None:
@@ -463,7 +431,6 @@ __all__ = [
     "inflight_path",
     "injections_path",
     "is_safe_id",
-    "mark_stopped",
     "native_store",
     "open_conversations",
     "process_birth",
@@ -474,14 +441,12 @@ __all__ = [
     "read_json",
     "read_seen_offset",
     "read_sensor_state",
-    "read_stopped_step",
     "release_busy",
     "request_path",
     "resolve_adopt_spawn_id",
     "row_path",
     "seen_path",
     "sensor_state_path",
-    "stopped_path",
     "watch_lock_path",
     "watch_root",
     "write_private_json",
