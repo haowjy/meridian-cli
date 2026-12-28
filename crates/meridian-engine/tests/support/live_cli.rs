@@ -103,19 +103,22 @@ impl LiveCli {
             }
             "agy" => {
                 self.give_home();
-                let scratch = self.directory(&format!("home/{AGY_SETTINGS}"));
-                // Its sign-in is here where it isn't in the system's keyring.
-                for entry in fs::read_dir(home.join(AGY_SETTINGS))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    let name = entry.file_name();
-                    if name
-                        .to_string_lossy()
-                        .starts_with("antigravity-oauth-token")
-                    {
-                        fs::copy(entry.path(), scratch.join(name)).unwrap();
+                let settings = self.directory(&format!("home/{AGY_SETTINGS}"));
+                // Its sign-in is in the system's keyring, or in a file beside its settings. An empty file above
+                // them says which.
+                let own = home.join(AGY_SETTINGS);
+                for (from, to) in [
+                    (own.as_path(), settings.as_path()),
+                    (own.parent().unwrap(), settings.parent().unwrap()),
+                ] {
+                    for entry in fs::read_dir(from).expect("agy isn't signed in").flatten() {
+                        let name = entry.file_name();
+                        if ["antigravity-oauth-token", "antigravity-unified-session"]
+                            .iter()
+                            .any(|it| name.to_string_lossy().starts_with(it))
+                        {
+                            fs::copy(entry.path(), to.join(name)).unwrap();
+                        }
                     }
                 }
             }
