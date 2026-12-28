@@ -20,11 +20,11 @@ meridian message c20391 "The API change is merged; rebase before you review."
 
 ```text
 Message posted to spawn p20390 (no receipt)
-It replies only if you asked for an answer; don't wait for one or send it again.
+Expect no reply unless you asked for one.
 ```
 
-A session is told not to send a message back just to say it got yours, because each message can
-wake a session for a paid turn. When you need an answer, ask for it in the message.
+Sessions don't acknowledge messages, because each one can cost a paid turn. If you need an
+answer, ask for it.
 
 The first line names the spawn running in chat `c20391` now; `--json` gives both IDs.
 
