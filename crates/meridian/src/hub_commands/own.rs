@@ -52,16 +52,18 @@ pub const USAGE: &str = "\
       The other machines: whether each is there, and whether it is trusted.
   meridian-next hub trust <machine> [--fingerprint <fingerprint>]
       Trust another machine, given by its name or ID, once you have compared its fingerprint with what
-      `hub status` shows there. It can then ask this one about its spawns, send them messages and end them,
-      and this one can ask it once it trusts this one. `hub.remote_access` in config.toml limits that:
-      read-only lets others only look, and off lets them do nothing. An agent on another machine can look and
-      send notes, and a machine that joined as a sandbox never asks as you.
+      `hub status` shows there. Whoever sits at it can then do here what you can: start agents, which run
+      as you, and follow, message and end the ones that run here. You can do the same there once it trusts
+      this one. `hub.remote_access` in config.toml limits that: read-only lets others only look, and off
+      lets them do nothing. An agent on another machine can only look and send notes, and a machine that
+      joined as a sandbox never asks as you.
       --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. Needed
                                    without a terminal
       --replace                    trust its new key in place of the old one, after it has joined again.
                                    With --fingerprint this works without the hub
   meridian-next hub trust --all
-      Trust every machine the hub shows now, without comparing. This believes the hub, this once.
+      Trust every machine the hub shows now, without comparing. This believes the hub, this once: whoever
+      controls it could show a machine of their own, which could then start agents here as you.
   meridian-next hub trust --remove <machine>
       Trust it no longer. It works without the hub, and for a machine the hub no longer knows.
   meridian-next hub drain [--retire-at <time>]
