@@ -279,6 +279,13 @@ def _owns_session(project_root: Path, session_ref: str) -> bool:
     return False
 
 
+_WORKING_RULES = """\
+On Codex:
+- Edit files with `apply_patch`, not shell commands.
+- Your updates are hidden once you finish, so put everything the user needs
+  in the final message."""
+
+
 class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     """SubprocessHarness implementation for `codex`."""
 
@@ -454,6 +461,7 @@ class CodexAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             # `meridian` in the `mcp__meridian__` namespace. The joined name fits both.
             meridian_tool_name="mcp__meridian__meridian",
             meridian_wait_in_shell=False,
+            working_rules=_WORKING_RULES,
         )
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:

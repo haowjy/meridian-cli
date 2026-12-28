@@ -26,11 +26,38 @@ harness programs a machine has on its `PATH`, run `meridian machine name --json`
 machine) or `meridian machine status` (the machines you saved). `meridian doctor` does not
 check harnesses.
 
-On this page: [Claude](#claude), [Codex](#codex), [OpenCode](#opencode), [Pi](#pi),
+On this page: [working rules](#working-rules-every-agent-gets), [Claude](#claude), [Codex](#codex), [OpenCode](#opencode), [Pi](#pi),
 [agy](#agy-antigravity).
 
 To customize what Claude Code, agy, or Pi shows in its footer, see
 [Harness statuslines](statusline.md).
+
+## Working rules every agent gets
+
+When you launch an agent, its profile takes the place of the harness's own system prompt. That
+keeps a storyteller from also being told it is a coding assistant, but it drops a few habits any
+agent needs. Meridian adds those back in a short `# Working rules` section, for spawns and
+interactive sessions, new and resumed:
+
+- keep files and changes the agent didn't make;
+- check the exact path before deleting or overwriting;
+- treat a new message as an addition to the task;
+- carry on after the conversation is summarized;
+- run independent tool calls at the same time.
+
+Some harnesses get a line or two of their own: Codex and Pi, which tools to edit files with, and
+Codex, that its updates are hidden once it finishes; OpenCode, which messages come from OpenCode
+and not from you.
+
+To read the exact text, preview an agent on a Codex model. The rules are in
+`developerInstructions`:
+
+```bash
+meridian spawn -a reviewer -m MODEL --harness codex --dry-run -p "task"
+```
+
+So a profile doesn't need to repeat them. If your agent should work differently, say so in its
+profile. A launch without an agent doesn't get this section.
 
 ## Claude
 
@@ -384,9 +411,10 @@ Spawns, resumed sessions and forks follow the same rule.
 - **Pi still adds** your `APPEND_SYSTEM.md`, the project's `AGENTS.md`, its skill list, MCP
   servers, the working directory and, in newer versions, the model's name. Every tool keeps its
   description, and the rules an extension's tool adds to the prompt (`promptGuidelines`) stay.
-- **Pi leaves out** its one-line tool list, the rules for its built-in tools, such as `read`
-  instead of `cat`, general advice such as "Be concise in your responses", and where its own
-  documentation is. Put what your agent needs of that in its profile.
+- **Pi leaves out** its one-line tool list, the rules for its built-in tools, general advice such
+  as "Be concise in your responses", and where its own documentation is. Meridian's
+  [working rules](#working-rules-every-agent-gets) still tell the agent to use `read`, `edit` and
+  `write` for files. Put anything else your agent needs of that in its profile.
 
 A session an agent started before Meridian replaced the prompt changes on its next resume or
 fork. Where the model accepts a new system message partway through, as current Claude, GPT and
