@@ -379,13 +379,11 @@ fn a_refused_machine_tries_seldom_unless_someone_asks() {
         (Step::Dial, seconds(300))
     );
     retry.failed(clock.0, true, 0.0);
-    assert!(!retry.wanted(clock.0));
+    retry.again(clock.0);
     assert_eq!(
         next(&mut retry, &mut clock, heard),
         (Step::Dial, Duration::ZERO)
     );
-    retry.connected(clock.0);
-    assert!(retry.wanted(clock.0));
 }
 
 #[test]
@@ -402,7 +400,7 @@ fn a_dead_connection_is_dropped_and_dialed_again() {
     let heard = clock.pass(seconds(9)).instant;
     assert_eq!(
         next(&mut retry, &mut clock, heard),
-        (Step::Ping, seconds(15))
+        (Step::Ping, seconds(6))
     );
     assert_eq!(
         next(&mut retry, &mut clock, heard),
@@ -412,6 +410,24 @@ fn a_dead_connection_is_dropped_and_dialed_again() {
         next(&mut retry, &mut clock, heard),
         (Step::Dial, Duration::ZERO)
     );
+}
+
+/// The hub goes by what it hears, however much it has to say itself.
+#[test]
+fn a_machine_that_only_listens_keeps_its_lease() {
+    let mut clock = Clock::new();
+    let mut retry = Retry::new(clock.0);
+    retry.connected(clock.0);
+    let mut sent = clock.0.instant;
+    for _ in 0..600 {
+        let now = clock.pass(seconds(1));
+        match retry.step(now, now.instant) {
+            Step::Ping => sent = now.instant,
+            Step::Sleep(_) => {}
+            step => panic!("{step:?}"),
+        }
+        assert!(now.instant - sent < LEASE / 2);
+    }
 }
 
 #[test]

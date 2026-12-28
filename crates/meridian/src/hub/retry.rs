@@ -1,5 +1,8 @@
-//! When a machine dials its hub, when it asks whether the hub is there, and when it gives a connection up. It
-//! decides and does no I/O.
+//! When a machine dials its hub, when it lets the hub hear from it, and when it gives a connection up. It decides
+//! and does no I/O.
+//!
+//! What a machine sends keeps its place at the hub, and what it hears shows that the hub lives. Neither says
+//! anything of the other: a hub that has much to tell still lets go of a machine that it doesn't hear.
 
 use super::frame::{HEARTBEAT, LEASE};
 use std::time::{Duration, Instant, SystemTime};
@@ -54,6 +57,7 @@ enum Phase {
     Dialing,
     Connected {
         since: Instant,
+        /// The last time, if ever.
         pinged: Option<Instant>,
     },
 }
@@ -107,21 +111,17 @@ impl Retry {
                 left => sleep(left),
             },
             Phase::Connected { since, pinged } => {
-                if pinged.is_some_and(|at| heard > at) {
-                    *pinged = None;
+                if let Some(at) = pinged.filter(|at| heard <= *at)
+                    && left(at + PONG_LIMIT).is_zero()
+                {
+                    return self.drop_it(now);
                 }
-                let due = match *pinged {
-                    Some(at) => at + PONG_LIMIT,
-                    // One that has just been made was heard.
-                    None => heard.max(*since) + HEARTBEAT,
-                };
-                match (left(due), &pinged) {
-                    (Duration::ZERO, Some(_)) => self.drop_it(now),
-                    (Duration::ZERO, None) => {
+                match left(pinged.unwrap_or(*since) + HEARTBEAT) {
+                    Duration::ZERO => {
                         *pinged = Some(now.instant);
                         Step::Ping
                     }
-                    (left, _) => sleep(left),
+                    left => sleep(left),
                 }
             }
         }
@@ -176,14 +176,5 @@ impl Retry {
             Phase::Waiting { until } => until.saturating_duration_since(now.instant),
             Phase::Dialing | Phase::Connected { .. } => Duration::ZERO,
         }
-    }
-
-    /// Someone asks for the hub: dial now, unless it is there. Says whether it is.
-    pub fn wanted(&mut self, now: Now) -> bool {
-        if let Phase::Waiting { until } = &mut self.phase {
-            *until = now.instant;
-            self.failures = 0;
-        }
-        matches!(self.phase, Phase::Connected { .. })
     }
 }
