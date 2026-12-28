@@ -113,8 +113,8 @@ impl HarnessEvent {
         }
     }
 
-    /// Without what names the account or opens it, in all that isn't the person's or the model's own words. Every
-    /// event passes here.
+    /// Without private fields and `scrubbed`, in all that isn't the person's or the model's own words. Every event passes
+    /// here.
     pub(crate) fn scrubbed(mut self) -> Self {
         match &mut self {
             Self::MessageFailed { reason, .. } => *reason = scrubbed(reason),
@@ -159,15 +159,8 @@ const OPENERS: [&str; 8] = [
     "cookie",
 ];
 
-/// How the IDs of accounts, and tokens and keys begin.
-const PREFIXES: [&str; 20] = [
-    "org-",
-    "org_",
-    "user-",
-    "user_",
-    "acct_",
-    "proj_",
-    "cred_",
+/// How keys and tokens begin.
+const PREFIXES: [&str; 13] = [
     "sk-",
     "sk_",
     "pk_",
@@ -183,14 +176,10 @@ const PREFIXES: [&str; 20] = [
     "eyJ",
 ];
 
-fn is_opener(name: &str) -> bool {
+fn is_private(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     OPENERS.iter().any(|opener| name.ends_with(opener))
-}
-
-fn is_private(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    is_opener(name) || NAMES.iter().any(|private| lower.contains(private))
+        || NAMES.iter().any(|private| name.contains(private))
 }
 
 fn scrub(value: &mut Value) {
@@ -205,66 +194,30 @@ fn scrub(value: &mut Value) {
     }
 }
 
-/// An ID, a token or an e-mail address.
-fn is_private_word(word: &str) -> bool {
-    // `user-agent` is a word like any other.
-    let is_plain = |rest: &str| {
-        let mut chars = rest.trim_end_matches('.').chars();
-        chars.all(|it| it.is_ascii_lowercase() || it == '-')
-    };
-    let mut rests = PREFIXES.iter().filter_map(|it| word.strip_prefix(it));
-    rests.any(|rest| !is_plain(rest)) || word.find('@').is_some_and(|at| at > 0)
+fn is_address(word: &str) -> bool {
+    let domain = word.split_once('@').filter(|(name, _)| !name.is_empty());
+    let end = domain.and_then(|(_, domain)| domain.trim_end_matches('.').rsplit_once('.'));
+    end.is_some_and(|(_, end)| end.chars().all(|it| it.is_ascii_alphabetic()))
 }
 
-/// Free text, in which JSON may stand.
+/// Free text without the words that are an e-mail address or begin like a key or a token. An account's name or number, or
+/// a key of another kind, stays: free text doesn't say what they are, and a guess would damage the message that tells
+/// the person what to do. It is their own account, and the log is in their own home.
 fn scrubbed(text: &str) -> String {
     let in_word = |it: char| it.is_ascii_alphanumeric() || "-_@.*+".contains(it);
     let mut shown = String::new();
     let mut rest = text;
-    let mut word = "";
-    // The value of `token=`, or what follows `Bearer`.
-    let mut is_value = false;
-    while let Some(first) = rest.chars().next() {
-        let mut json = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
-        if first == '{'
-            && let Some(Ok(mut value)) = json.next()
-        {
-            scrub(&mut value);
-            shown += &value.to_string();
-            rest = &rest[json.byte_offset()..];
-            (word, is_value) = ("", false);
-            continue;
-        }
-        let same = in_word(first);
-        let next = |it: char| in_word(it) != same || it == '{';
-        let end = rest[first.len_utf8()..].find(next);
-        let end = end.map_or(rest.len(), |end| end + first.len_utf8());
-        let part = &rest[..end];
-        let is_scheme = |it: &str| ["Bearer", "bearer", "Basic"].contains(&it);
-        if !same {
-            let assigns = part.trim_start_matches(['"', '\'', ' ']);
-            is_value = is_scheme(word) && part == " "
-                || is_opener(word) && assigns.starts_with([':', '=']);
-            shown += part;
-            rest = &rest[end..];
-        } else if is_value && !is_scheme(part) {
-            let is_quoted = shown.ends_with('"');
-            let ends = |it: char| match is_quoted {
-                true => it == '"',
-                false => it.is_whitespace() || "\"',;&)".contains(it),
-            };
-            shown += LEFT_OUT;
-            rest = &rest[rest.find(ends).unwrap_or(rest.len())..];
-            (word, is_value) = ("", false);
+    while !rest.is_empty() {
+        let (word, after) = rest.split_at(rest.find(|it| !in_word(it)).unwrap_or(rest.len()));
+        let is_key = PREFIXES.iter().any(|it| word.starts_with(it));
+        shown += if is_key || is_address(word) {
+            LEFT_OUT
         } else {
-            shown += if is_private_word(part) {
-                LEFT_OUT
-            } else {
-                part
-            };
-            rest = &rest[end..];
-            word = part;
-        }
+            word
+        };
+        let (between, next) = after.split_at(after.find(in_word).unwrap_or(after.len()));
+        shown += between;
+        rest = next;
     }
     shown
 }

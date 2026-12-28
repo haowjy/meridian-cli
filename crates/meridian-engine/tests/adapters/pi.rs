@@ -477,7 +477,7 @@ fn pi_ends_an_execution_as_what_it_says() {
     let Some(Event::ExecutionError { detail, .. }) = run.events.last() else {
         panic!("{:?}", run.events);
     };
-    let left = "429: limit for [left out] ([left out]), key [left out] Later";
+    let left = "429: limit for org-Ab12 ([left out]), key [left out] Later";
     assert_eq!(detail.as_deref(), Some(left));
 }
 

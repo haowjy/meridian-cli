@@ -250,33 +250,25 @@ fn a_launch_that_cannot_be_as_asked_says_which_cli_and_what() {
     }
 }
 
-/// What a diagnostic may not hold, wherever it stands, and what it may.
-const PRIVATE: [(&str, &str); 6] = [
+/// What is left out of a diagnostic's words, and what isn't.
+const PRIVATE: [(&str, &str); 4] = [
     (
-        "429: limit for org-Ab12 (me@example.org), key sk-proj-1*2. Later",
-        "429: limit for [left out] ([left out]), key [left out] Later",
-    ),
-    (
-        "no: Authorization: Bearer abc/def+g=, api_key=\"x y\"; user-agent",
-        "no: Authorization: Bearer [left out], api_key=\"[left out]\"; user-agent",
-    ),
-    (
-        r#"HTTP 401 {"account":{"name":"Jo"},"code":7,"message":"to me@example.org"} then"#,
-        r#"HTTP 401 {"code":7,"message":"to [left out]"} then"#,
+        "429: limit for (me@example.org), key sk-proj-1*2. Later",
+        "429: limit for ([left out]), key [left out] Later",
     ),
     ("unexpected token: ghp_a1B2", "unexpected token: [left out]"),
     (
-        "GET /a?token=abc&b=1 of {a",
-        "GET /a?token=[left out]&b=1 of {a",
+        "unexpected token: '}' at line 42; git@host:repo",
+        "unexpected token: '}' at line 42; git@host:repo",
     ),
     (
-        "{ it } can't read @scope/name",
-        "{ it } can't read @scope/name",
+        "{ it } can't read @scope/name or name@1.2.3 of org-Ab12",
+        "{ it } can't read @scope/name or name@1.2.3 of org-Ab12",
     ),
 ];
 
 #[test]
-fn no_diagnostic_names_the_account() {
+fn no_diagnostic_opens_the_account() {
     let said = |event: &Event| serde_json::to_value(event).unwrap();
     for (from, shown) in PRIVATE {
         // The fake CLI prints events, so these pass what every adapter's pass.
