@@ -18,7 +18,7 @@ pub mod wire;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 mod platform;
 
-pub use platform::ignore_interrupts;
+pub use platform::{Detached, ignore_interrupts};
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -73,7 +73,7 @@ pub fn detach_daemon(
     args: &[OsString],
     env: &[(OsString, OsString)],
     stderr_log: Option<&Path>,
-) -> io::Result<()> {
+) -> io::Result<Detached> {
     let image = std::path::absolute(image)?;
     let log = stderr_log.map(std::path::absolute).transpose()?;
     platform::detach(&image, args, env, log.as_deref())

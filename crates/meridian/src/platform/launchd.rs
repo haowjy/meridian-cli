@@ -133,6 +133,11 @@ pub fn is_known(name: &str) -> io::Result<bool> {
     agent(name)?.try_exists()
 }
 
+/// Whether the service's program runs now. Not in the pause before it is started again.
+pub fn has_process(name: &str) -> io::Result<bool> {
+    Ok(loaded(name).is_some_and(|it| it.contains("\n\tpid = ")))
+}
+
 pub fn starts() -> String {
     "It starts when you log in at this Mac's screen, not when the machine starts.".to_owned()
 }

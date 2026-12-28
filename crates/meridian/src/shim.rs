@@ -4,7 +4,7 @@
 mod server;
 
 use crate::ShimLock;
-use crate::transport::{Home, random_id};
+use crate::transport::{Home, START_LIMIT, random_id};
 use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
     ShimHello, ShimLaunch, now_ms,
@@ -602,10 +602,16 @@ async fn stay_connected(
                 next_start = Instant::now() + wait;
             }
             Err(_) if Instant::now() >= next_start => {
-                if let Err(error) = home.start_daemon(&image).await {
-                    eprintln!("can't start a daemon: {error}");
+                let until = Instant::now() + START_LIMIT;
+                let started = home.start_daemon(&image, until).await;
+                next_start = Instant::now() + wait;
+                match started {
+                    // One that leaves before it is reached was lost like any other.
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => eprintln!("can't start a daemon: {error}"),
                 }
-                next_start = Instant::now() + Duration::from_secs(5) + wait;
+                next_start += Duration::from_secs(5);
             }
             Err(_) => {}
         }

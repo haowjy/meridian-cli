@@ -262,10 +262,18 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **`hub join` installs the service and `hub leave` removes it, from the command line** (`hub_commands/own.rs`),
   because the daemon that answers is stopped for the service's. Joining succeeds without a service, and says why
   there is none. A test that joins passes `--no-service`, or it makes a real service of whoever runs it.
-- **`Home::start_daemon` is the one place a daemon is started from.** With a service it starts that. A daemon
-  without it comes only when none has come within three seconds: a system may report a start that it never made, as
-  Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
-  always ends up with that one.
+- **`Home::start_daemon` is the one place a daemon is started from**, by one program at a time (`run/start.lock`). Whoever
+  else needs one waits for that, so slow starts don't pile up. It is also all that a client in an agent's job on Windows
+  has to go by: that job lets no daemon out, so the client starts none and the agent's shim does. A shim must therefore
+  begin within the 5 seconds after which a client gives up, and it does so 1 to 3 seconds after it lost a daemon, also one
+  that left before the shim had reached it.
+- **A daemon that was started is waited for while its process runs**, up to `START_LIMIT`, whichever way it was started
+  (`Home::comes`). Time alone says nothing: the first run of a new program took 3 to 7 seconds on an idle Windows PC with
+  Defender on, and 33 on a busy one. For the service the system is asked (`platform::service::has_process`), and otherwise
+  what `platform::detach` returned. A start that brought none counts towards the 5 seconds after which a client gives up.
+- **With a service `start_daemon` starts that**, and a daemon without it only when none has come within three seconds and
+  the system isn't running the service's program. A system may report a start that it never made, as Windows does while
+  nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home always ends up with that one.
 - **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop, and then
   it stays stopped until something needs it or the next login. Anything else is started again, ten
   seconds later at the soonest. The unit, the plist and `tasks.rs` each say so; change them together. Each

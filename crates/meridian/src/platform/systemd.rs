@@ -147,6 +147,11 @@ pub fn is_known(name: &str) -> io::Result<bool> {
     Ok(property(name, "LoadState")? == "loaded")
 }
 
+/// Whether the service's program runs now. Not in the pause before it is started again.
+pub fn has_process(name: &str) -> io::Result<bool> {
+    Ok(property(name, "MainPID")? != "0")
+}
+
 pub fn starts() -> String {
     let starts = match super::linux::lingers() {
         true => "It starts when this machine starts.",
