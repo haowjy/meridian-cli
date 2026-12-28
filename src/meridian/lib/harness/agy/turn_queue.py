@@ -1,7 +1,7 @@
 """Per-conversation turn queue for ``agy``, drained by the ``PreInvocation`` hook.
 
 ``agy`` has no push channel, so a message waits in ``inbox/<conversation>.jsonl`` until
-the next model call (an idle session's watcher, ``watch.py``, exits to make one). ``claim``
+the next model call (an idle session's watcher, ``watch.py``, makes agy start one). ``claim``
 moves the queue to ``inflight/<conversation>.jsonl``, noting how long the transcript was,
 and the model call shows it. The turn's ``Stop`` hook runs ``confirm``: it looks for each
 entry's marker in what the transcript gained since, and an entry it lacks goes back to the

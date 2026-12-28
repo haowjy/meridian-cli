@@ -246,7 +246,7 @@ class _Turn:
     user_text: str | None = None
     assistant_text: str | None = None
     # Every reply without a tool call, in order: the continuation the ``Stop`` hook asks for
-    # (to restart the watcher) answers last and may not repeat the choice.
+    # (to start the watcher) answers last and may not repeat the choice.
     replies: tuple[str, ...] = ()
 
 
@@ -537,7 +537,7 @@ class AgyIdleSensor:
 
     def _wake_blocker(self) -> tuple[str, bool] | None:
         """Why the session cannot be woken right now, and whether retrying before cache expiry
-        could succeed. A running turn or an Esc's leftover mark never makes the watcher exit,
+        could succeed. The watcher never wakes a running turn or past an Esc's leftover mark,
         so nothing would wake the session (#1051)."""
 
         with self._observe_lock:
@@ -776,16 +776,13 @@ class AgyIdleSensor:
         return steps, offset, offset + len(complete)
 
 
-_RESTART_WATCHER = "Restart the watcher as a daemon before ending this turn."
-
-
 def format_idle_prompt(prompt: IdlePromptContent) -> str:
-    """Wrap core's idle prompt policy text with agy's inbox framing and watcher protocol."""
+    """Wrap core's idle prompt policy text with agy's inbox framing."""
 
     if prompt.kind == "ping":
         body = (
             "[Meridian] Keepwarm ping. Waiting for the user, keeping warm. "
-            f"{_RESTART_WATCHER} Reply briefly and do no other work this turn."
+            "Reply briefly and do no other work this turn."
         )
         if prompt.stop_offered:
             body += (
@@ -795,7 +792,7 @@ def format_idle_prompt(prompt: IdlePromptContent) -> str:
                 "if any are left."
             )
         return body
-    base = f"[Meridian] State reminder. {prompt.reminder_task} {_RESTART_WATCHER}"
+    base = f"[Meridian] State reminder. {prompt.reminder_task}"
     if not prompt.choices:
         return base
     return f"{base} {prompt.choices_intro}\n" + "\n".join(

@@ -5,7 +5,20 @@ hook writes the loop to a content-hashed Perl script under `watch/` (atomically,
 when missing, pruning older hashes) and asks the model to run it with system Perl,
 because the sandbox hides Meridian and the plugin files. The command holds that
 conversation's watch lock until it exits.
-Only agy wakes the model, in response to the exit of a command the model started.
+
+It wakes the model in one of two ways, tried in this order:
+
+1. `agentapi send-message <conversation> <notice>`, agy's own command for messaging a running
+   conversation. The turn starts and the watcher keeps running, so no model call goes to
+   restarting it. agy puts its server's address and token in the environment of the commands
+   the model runs, and nowhere else: hooks and MCP servers don't get them. That is why the
+   watcher sends the notice itself. Never read, store or pass on that token.
+2. Exiting, which agy answers with a turn. The last line gives the command to start it again
+   in that turn's first response, which costs no extra call when the model does.
+
+agy's terminal sandbox blocks its server, so sandboxed sessions always use the second way. So
+does any send that fails, hangs, or is accepted without a turn starting within 10 seconds: the
+watcher takes the busy mark or a changed stamp as proof of a turn, never the exit status.
 The watcher uses `IsDaemon true`: a non-daemon watcher makes agy 1.5.19+ resume
 every 30 minutes, so each extra turn resets the cache-warning clock.
 
@@ -22,14 +35,16 @@ stateDiagram-v2
   watching --> watching: session busy or no new work
   watching --> wake: idle and unoffered inbox or child-result stamp
   watching --> orphaned: parent process gone
-  wake --> [*]: print notice and release lock
+  wake --> watching: send-message started a turn
+  wake --> [*]: no turn started, print notice and release lock
   orphaned --> [*]: release lock without notice
 ```
 
 - `guard.sh` marks the conversation busy before each model call. `Stop` clears it when
-  the turn ends and asks for a watcher if no command holds the lock, including after
-  a wake. Esc can leave the busy mark behind; agy
-  will not wake for a background command again until the person types.
+  the turn ends and asks for a watcher if no command holds the lock. `executionNum` above 0
+  marks the `Stop` of a continuation, which is not asked again. Esc can leave the busy mark
+  behind, and the watcher then waits until the person types. agy itself ignores a finished
+  background command after Esc, but `send-message` does start a turn (1.6.4).
 - The sandboxed command polls empty stamps, never the inbox or the child results.
   The inbox owns its stamp. The MCP server polls for finished owed children of its
   held row only while the watcher runs and the conversation is idle. It writes an
@@ -42,11 +57,12 @@ stateDiagram-v2
   40 KiB cap (`agy` truncates at 48 KiB) with the `spawn ack` instruction in its own step. If a wait took the results
   after the stamp, the hook no longer delivers them. A stale stamp can still wake
   the session in the time between the wait and the next poll. If the hook cannot read
-  or record the delivery, it leaves the stamp for the next model call. The re-armed
-  watcher ignores the unchanged stamp if a hook already had a chance to deliver it.
+  or record the delivery, it leaves the stamp for the next model call. The watcher
+  ignores a stamp unchanged since its last wake, or, when it starts mid-turn, one a hook
+  already had a chance to deliver.
 - The hook removes the stamp after offering the batch or finding nothing to deliver.
-  The server remembers the signaled launch keys for that hold so a re-armed watcher
-  does not wake for the same unacknowledged results. The stamp is not consumption:
+  The server remembers the signaled launch keys for that hold so the watcher
+  does not wake again for the same unacknowledged results. The stamp is not consumption:
   results remain owed until acknowledged or read by an observing command. On restart
   the server can offer unacknowledged results again.
 
@@ -97,9 +113,8 @@ A checkpoint seen outside a turn does not by itself arm or end a stretch.
 
 ## Ending idle prompts
 
-The watcher exits to deliver each idle prompt. Both the state reminder and the
-keepwarm ping ask the model to restart it as a daemon in that turn. If the model doesn't,
-`Stop` can still ask for another before the sidecar sees the turn end. The injection journal
+The watcher wakes the session for each idle prompt as for a message; if it had to exit, `Stop`
+can ask for another before the sidecar sees the turn end. The injection journal
 (`proc_dir/injections/<conversation>.jsonl`) identifies a delivered prompt and its nonce even
 when that turn has no text reply. When idle prompts end (after `compact-now`, `stop-waiting`,
 the final ping, a cold deadline, or auto-compaction), the sidecar simply stops scheduling

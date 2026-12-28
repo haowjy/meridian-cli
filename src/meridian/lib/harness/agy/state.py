@@ -244,12 +244,6 @@ def busy_since(proc_dir: Path, conversation_id: str) -> int | None:
     return max(touched, default=None)
 
 
-def asked_path(proc_dir: Path, conversation_id: str) -> Path:
-    """Empty file: this turn's ``Stop`` already asked the model to start the watcher."""
-
-    return proc_dir / "asked" / conversation_id
-
-
 def ask_backoff_path(proc_dir: Path, conversation_id: str) -> Path:
     """``<missed asks> <turn ends left to skip>``: how far the ``Stop`` hook has backed off
     asking this conversation for a watcher. Absent or unreadable means not backed off."""
@@ -417,7 +411,6 @@ __all__ = [
     "SensorState",
     "agy_root",
     "ask_backoff_path",
-    "asked_path",
     "briefed_path",
     "busy_path",
     "busy_since",
