@@ -235,7 +235,10 @@ fn live_has_what_trusted_machines_run_and_says_how_old_that_is() {
     let start = |home: &Home, directory: &Path| {
         let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
         args.extend(["--prompt", "x", "--arg", "--hold-ms", "--arg", "600000"]);
-        within(home, directory, &args)
+        let handle = within(home, directory, &args);
+        // The one that changed last is listed first, so nothing is to change any more.
+        home.wait_until(&handle, |it| !it.unfinished_text.is_empty());
+        handle
     };
     assert_eq!(start(&laptop, &here), "p1");
     assert_eq!(start(&desk, &there), "p1");
