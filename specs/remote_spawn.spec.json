@@ -131,6 +131,6 @@
       "crates/meridian/src/daemon/link.rs#Daemon::owes_reports": "1ca5a4fedd5c811c9f10e410fd5e2142e9ad5b745e56116fa959ffeb5e704c94"
     },
     "fingerprint": "951037863971121da48d4d4315f95450cd11cf307b555b8ba16f1f1c34620180",
-    "specFingerprint": "4f664b16e60ae8c446fb8894573f7e6a7caae9a8460b9b2995bcb10ad472292d"
+    "specFingerprint": "03e92f7e1a9a6c5d59ec3f3005ae446d3ae1dd802be0fc451fb39916ee2f5b5e"
   }
 }

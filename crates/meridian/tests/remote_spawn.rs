@@ -570,7 +570,14 @@ impl Home {
     /// The daemon is killed, and the next one finds that instead.
     fn set_back(&self, copy: &tempfile::TempDir) {
         self.kill_daemon();
-        std::fs::remove_dir_all(self.state()).unwrap();
+        // Not the directory itself: Windows gives one that an administrator makes to all administrators.
+        for entry in std::fs::read_dir(self.state()).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => std::fs::remove_dir_all(path).unwrap(),
+                false => std::fs::remove_file(path).unwrap(),
+            }
+        }
         copy_into(&copy.path().join("state"), &self.state());
     }
 }

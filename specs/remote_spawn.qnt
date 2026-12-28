@@ -417,8 +417,10 @@ module remote_spawn {
     nondet rare = 1.to(12).oneOf()
     any { goesOn(i, v, side), all { rare <= 2, isDecided(i) }, all { rare >= 11, goesWrong(i, side) } }
   }
-  // For TLC, which visits every state that one spawn can get into.
-  action initSmall = s' = nothingYet(Set(1), Set(), { connections: 2, keys: 2, returns: 1 })
+  // For TLC, which visits every state that one spawn can get into. The second is for whoever changes what follows when a
+  // machine is set back, as it takes much longer.
+  action initSmall = s' = nothingYet(Set(1), Set(), { connections: 2, keys: 2, returns: 0 })
+  action initSetBack = s' = nothingYet(Set(1), Set(), { connections: 2, keys: 2, returns: 1 })
   action stepSmall = {
     nondet side = Set(Parent, Target).oneOf()
     any { goesOn(1, 1, side), isDecided(1), goesWrong(1, side) }
