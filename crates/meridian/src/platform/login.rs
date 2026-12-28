@@ -62,8 +62,8 @@ impl LoginShell {
                  ~/.zprofile"
             }
             Some("bash") => {
-                "It reads .bash_profile, or .profile where there is none, and nothing in .bashrc that is only for an \
-                 interactive shell: the line that adds its directory belongs in the first of these two that is there"
+                "It reads the first of .bash_profile, .bash_login and .profile that is there, and nothing in .bashrc that is \
+                 only for an interactive shell: the line that adds its directory belongs in that one"
             }
             _ => {
                 "It is asked as a login shell that isn't interactive: the line that adds its directory belongs in what \
