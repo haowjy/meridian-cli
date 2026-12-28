@@ -1007,7 +1007,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
                     "{place}To go on with it: meridian-next spawn --continue {handle} --prompt <text>"
                 )
             }
-            None => "It never got as far as a conversation, so start a new spawn".to_owned(),
+            None => "There is no conversation to go on with, so start a new spawn".to_owned(),
         });
     }
     for process in &state.leftovers {

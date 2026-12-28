@@ -48,7 +48,8 @@ pub async fn attach(
                     Ok(Some(ClientResponse::Thread(state))) => {
                         // What it was called by at first may name another thread by the next time that it is asked for.
                         (client.machine, handle) = (None, state.handle.clone());
-                        if std::mem::take(&mut is_away) {
+                        // Once it is over, this machine answers by itself.
+                        if std::mem::take(&mut is_away) && !state.ended {
                             view.note("connected again")?;
                         }
                         view.show_thread(*state)?;
