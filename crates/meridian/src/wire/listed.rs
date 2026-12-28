@@ -1,7 +1,7 @@
 //! Answers that list things or say how Meridian is set up. `--json` prints them as they are, so a name here
 //! is one that scripts read.
 
-use super::RemoteScope;
+use super::{HubPresence, HubProblem, RemoteScope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,6 +32,28 @@ pub struct ThreadList {
     /// How many there are, when these aren't all.
     pub total_count: Option<usize>,
     pub truncated: bool,
+    /// The other machines that this list is of too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_machines: Vec<OtherMachine>,
+    /// Why other machines aren't in it, or not as they are now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<HubProblem>,
+}
+
+/// How well it is known what another machine runs.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OtherMachine {
+    pub name: String,
+    pub machine_id: String,
+    pub presence: HubPresence,
+    /// Seconds since 1970, of one that isn't online.
+    pub last_seen: Option<u64>,
+    /// How long ago it said what it runs. Absent if it never has.
+    pub heard_seconds_ago: Option<u64>,
+    /// It hadn't answered yet when this list was made.
+    pub being_asked: bool,
+    /// Why it didn't answer when it was last asked.
+    pub problem: Option<HubProblem>,
 }
 
 impl ThreadSummary {
@@ -90,6 +112,9 @@ pub struct ThreadSummary {
     /// How long ago another machine said this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_age_seconds: Option<u64>,
+    /// Whether that one is there now. If it isn't, the rest is as it was then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_presence: Option<HubPresence>,
 }
 
 /// Since when a thread has had nothing to do.

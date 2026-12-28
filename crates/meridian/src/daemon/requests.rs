@@ -5,6 +5,7 @@
 use super::launch::{
     Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,
 };
+use super::live::Look;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::remote::Via;
 use super::room::Room;
@@ -405,19 +406,25 @@ impl Daemon {
                 supervised: self.supervised,
             }),
             ClientRequest::Live {
-                project,
                 project_root,
                 global,
-                // All there is so far is this machine's, with everything that is known of it.
-                local: _,
-                details: _,
+                machine,
+                local,
+                refresh,
             } => {
-                let scope = self.scope(project, project_root, global)?;
-                Ok(ClientResponse::Threads(self.list_live(scope)?))
+                let look = Look {
+                    global,
+                    machine,
+                    local,
+                    refresh,
+                };
+                let scope = self.scope(None, project_root, global)?;
+                let who = asked.caller.who.clone();
+                Ok(ClientResponse::Threads(self.live(who, scope, look).await?))
             }
-            ClientRequest::ThreadListSummary { project, global } => {
-                let scope = self.scope(project, None, global)?;
-                Ok(ClientResponse::Threads(self.list_live(scope)?))
+            ClientRequest::ThreadListSummary => {
+                let everything = self.scope(None, None, true)?;
+                Ok(ClientResponse::Threads(self.list_live(&everything)?))
             }
             ClientRequest::SpawnList {
                 project,

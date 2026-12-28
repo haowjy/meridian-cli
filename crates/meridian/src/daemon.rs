@@ -11,6 +11,7 @@ mod hub_trust;
 mod index;
 mod launch;
 mod link;
+mod live;
 mod peers;
 mod process;
 mod remote;
@@ -33,6 +34,7 @@ use crate::transport::{
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use index::{Found, Index};
 use link::Link;
+use live::Others;
 use remote::Via;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
@@ -77,6 +79,7 @@ struct Daemon {
     unwritten: Cell<bool>,
     stop: Notify,
     link: Link,
+    others: Others,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
@@ -178,6 +181,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         unwritten: Cell::new(false),
         stop: Notify::new(),
         link: Link::new()?,
+        others: Others::default(),
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()

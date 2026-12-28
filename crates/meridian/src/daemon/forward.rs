@@ -49,6 +49,17 @@ fn with_names(text: &str, machine: &str) -> String {
 }
 
 impl Daemon {
+    /// A trusted machine by its name or ID here, or `None` for this one.
+    pub fn machine_called(&self, who: &str) -> io::Result<Option<TrustedPeer>> {
+        let own = self.own()?;
+        if who == own.machine_id || who == own.name {
+            return Ok(None);
+        }
+        let mut trusted = self.hub_files().trusted()?.into_iter();
+        let peer = trusted.find(|it| it.is_meant_by(who));
+        peer.map(Some).ok_or_else(|| not_trusted(who))
+    }
+
     /// The other machine that a request is for, if it is for one. What names it is taken out of the request.
     pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Option<TrustedPeer>> {
         let mut target = hello.request.target_mut();
@@ -58,21 +69,13 @@ impl Daemon {
         if hello.machine.is_none() && named.is_none() {
             return Ok(None);
         }
-        let own = self.own()?;
-        let trusted = self.hub_files().trusted()?;
-        let find = |who: &str| {
-            if who == own.machine_id || who == own.name {
-                return Ok(None);
-            }
-            let peer = trusted.iter().find(|it| it.is_meant_by(who)).cloned();
-            peer.map(Some).ok_or_else(|| not_trusted(who))
-        };
         let option = hello.machine.take();
-        let meant = option.as_deref().map(find).transpose()?;
+        let meant = option.as_deref().map(|it| self.machine_called(it));
+        let meant = meant.transpose()?;
         let Some((machine, handle)) = named else {
             return Ok(meant.flatten());
         };
-        let peer = find(&machine)?;
+        let peer = self.machine_called(&machine)?;
         let id = |it: &Option<TrustedPeer>| it.as_ref().map(|it| it.machine_id.clone());
         if let (Some(option), Some(meant)) = (option, meant)
             && id(&meant) != id(&peer)
@@ -261,7 +264,7 @@ impl Daemon {
     /// A machine that has just come back can still look offline, and so can all of them just after this one has. So
     /// one that the hub shows as online, as it does for up to 45 seconds after it was lost, is waited for a moment. One
     /// that has been away for longer isn't.
-    async fn reach(&self, machine_id: &str) -> io::Result<Peer> {
+    pub async fn reach(&self, machine_id: &str) -> io::Result<Peer> {
         let until = Instant::now() + COMING_BACK;
         loop {
             // Each time, as it may have been removed.

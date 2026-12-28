@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 /// The one project to list, or all of them.
 pub struct Scope {
-    id: Option<String>,
+    pub id: Option<String>,
+    /// It is the same on every machine.
+    pub shared: bool,
     name: Option<String>,
 }
 
@@ -42,6 +44,7 @@ impl Daemon {
     ) -> io::Result<Scope> {
         let all = Scope {
             id: None,
+            shared: false,
             name: None,
         };
         if global {
@@ -57,13 +60,14 @@ impl Daemon {
         Ok(match project.root {
             Some(root) => Scope {
                 id: Some(project.id),
+                shared: project.shared,
                 name: name_of(&root),
             },
             None => all,
         })
     }
 
-    pub fn list_live(&self, scope: Scope) -> io::Result<ThreadList> {
+    pub fn list_live(&self, scope: &Scope) -> io::Result<ThreadList> {
         let rows = self.index.list_live(scope.id.as_deref())?;
         Ok(self.thread_list(scope, rows, None))
     }
@@ -107,16 +111,21 @@ impl Daemon {
             work: work.as_deref(),
             limit,
         })?;
-        Ok(self.thread_list(scope, rows, Some(count)))
+        Ok(self.thread_list(&scope, rows, Some(count)))
     }
 
-    fn thread_list(&self, scope: Scope, rows: Vec<ThreadRow>, count: Option<usize>) -> ThreadList {
+    pub fn thread_list(
+        &self,
+        scope: &Scope,
+        rows: Vec<ThreadRow>,
+        count: Option<usize>,
+    ) -> ThreadList {
         let now = now_ms();
         let configs = self.config.borrow();
         let mut known: HashMap<Option<String>, Option<&Arc<CompiledConfig>>> = HashMap::new();
         let count = count.unwrap_or(rows.len());
         // Only its ID was given, by another machine.
-        let name = scope.name.or_else(|| {
+        let name = scope.name.clone().or_else(|| {
             let root = rows.first()?.project_root.as_deref()?;
             name_of(Path::new(root))
         });
@@ -135,9 +144,10 @@ impl Daemon {
             threads: threads.collect(),
             machine: machine::name(&self.home),
             project_name: name.filter(|_| scope.id.is_some()),
-            project_id: scope.id,
+            project_id: scope.id.clone(),
             total_count: truncated.then_some(count),
             truncated,
+            ..ThreadList::default()
         }
     }
 }
@@ -190,5 +200,6 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         status: row.status,
         machine: None,
         cache_age_seconds: None,
+        machine_presence: None,
     }
 }

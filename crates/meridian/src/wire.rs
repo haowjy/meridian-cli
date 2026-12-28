@@ -316,22 +316,23 @@ pub enum ClientRequest {
     Done { handle: String },
     #[serde(alias = "daemon.stop")]
     DaemonStop,
-    /// The spawns that aren't over and the chats that are open.
+    /// The spawns that aren't over and the chats that are open, here and on the trusted machines.
     #[serde(rename = "thread.live")]
     Live {
-        /// Its ID. Without it, `project_root` says which.
-        #[serde(default)]
-        project: Option<String>,
-        /// Any directory in the project, here and below. Outside of one, every project is listed.
+        /// Any directory in the project. Outside of one, every project of this machine is listed.
         #[serde(default)]
         project_root: Option<PathBuf>,
         #[serde(default)]
         global: bool,
-        /// Not those of other machines, which this build never lists.
+        /// Only what this one has, by name or ID.
+        #[serde(default)]
+        machine: Option<String>,
+        /// Only what this machine has.
         #[serde(default)]
         local: bool,
+        /// Wait until the others have answered.
         #[serde(default)]
-        details: bool,
+        refresh: bool,
     },
     #[serde(rename = "spawn.list")]
     SpawnList {
@@ -350,14 +351,9 @@ pub enum ClientRequest {
         #[serde(default)]
         status: Option<String>,
     },
-    /// What another machine lists of this one: its live threads.
+    /// What another machine asks for its own `live`: the live threads of every project here.
     #[serde(rename = "thread.list_summary")]
-    ThreadListSummary {
-        #[serde(default)]
-        project: Option<String>,
-        #[serde(default)]
-        global: bool,
-    },
+    ThreadListSummary,
     #[serde(rename = "work.list")]
     WorkList {
         #[serde(default)]
@@ -483,7 +479,7 @@ impl ClientRequest {
             Self::DaemonStop => "daemon_stop",
             Self::Live { .. } => "thread.live",
             Self::SpawnList { .. } => "spawn.list",
-            Self::ThreadListSummary { .. } => "thread.list_summary",
+            Self::ThreadListSummary => "thread.list_summary",
             Self::WorkList { .. } => "work.list",
             Self::Standing { .. } => "standing.show",
             Self::ConfigReload { .. } => "config.reload",

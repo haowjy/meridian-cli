@@ -254,7 +254,7 @@ impl Link {
     }
 
     /// Returns once no dial is under way, and this holds too.
-    async fn settled(&self, limit: Duration, holds: impl Fn() -> bool) -> bool {
+    pub async fn settled(&self, limit: Duration, holds: impl Fn() -> bool) -> bool {
         let wait = async {
             loop {
                 let tried = self.tried.notified();

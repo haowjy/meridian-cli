@@ -228,7 +228,7 @@ impl Command {
                         io::stderr(),
                         "It is good for {}. On the machine that is to join, run `meridian-next hub join <address>` and \
                          paste it there when asked: as an argument, others on that machine could read it.",
-                        own::span(*ttl_seconds)
+                        crate::listing::duration(*ttl_seconds)
                     );
                 }
             }
@@ -319,7 +319,7 @@ fn describe_several(name: &str, machines: &[Meant]) -> String {
         };
         let at = match (it.standing, it.at) {
             (Standing::Online, _) => String::new(),
-            (_, Some(at)) => format!(" {}", own::ago(at)),
+            (_, Some(at)) => format!(" {}", crate::listing::ago(at)),
             (_, None) => " never".to_owned(),
         };
         let quarantined = if it.quarantined {

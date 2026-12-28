@@ -2,6 +2,7 @@
 
 use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};
+use crate::listing::{ago, describe_presence, duration};
 use meridian::ShimLock;
 use meridian::hub::keys::{Hash, Kind};
 use meridian::image::Image;
@@ -527,23 +528,10 @@ pub fn grouped(fingerprint: &str) -> String {
     groups.join("-")
 }
 
-pub fn span(seconds: u64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3600 => format!("{}m", seconds / 60),
-        3600..86_400 => format!("{}h {}m", seconds / 3600, seconds / 60 % 60),
-        _ => format!("{}d {}h", seconds / 86_400, seconds / 3600 % 24),
-    }
-}
-
-pub fn ago(at: u64) -> String {
-    format!("{} ago", span(unix().saturating_sub(at)))
-}
-
 /// Of something that is about to happen, however late it is.
 fn from_now(at: u64) -> String {
     match at.checked_sub(unix()) {
-        Some(left @ 2..) => format!("in {}", span(left)),
+        Some(left @ 2..) => format!("in {}", duration(left)),
         _ => "now".to_owned(),
     }
 }
@@ -570,7 +558,7 @@ fn describe_admission(status: &HubStatus) -> String {
             Some(left) => format!(
                 "\nThe other machines are told that it goes away in {}. Nothing is ended or turned off here at that \
                  time.",
-                span(left)
+                duration(left)
             ),
             None => format!(
                 "\nIt was to go away {}. Nothing was ended or turned off here because of that.",
@@ -617,7 +605,7 @@ fn describe_status(standing: &Standing) -> Vec<String> {
         HubConnection::Connecting => format!("Connecting to {url}, which goes on by itself."),
         HubConnection::Connected => {
             let since = status.connected_since.unwrap_or_else(unix);
-            let since = span(unix().saturating_sub(since));
+            let since = duration(unix().saturating_sub(since));
             format!("Connected to {url} for {since}.")
         }
         HubConnection::Waiting => {
@@ -711,22 +699,8 @@ fn describe_left(departure: &Departure) -> String {
     lines.join("\n")
 }
 
-fn describe_presence(machine: &HubMachine) -> String {
-    let last_seen = |what: &str| match machine.last_seen {
-        Some(at) => format!("{what} {}", ago(at)),
-        None => what.to_owned(),
-    };
-    let presence = match machine.presence {
-        HubPresence::Online => "online".to_owned(),
-        HubPresence::Offline => match machine.last_seen {
-            Some(at) => format!("offline, last seen {}", ago(at)),
-            None => "offline".to_owned(),
-        },
-        HubPresence::Revoked => last_seen("revoked on the hub"),
-        HubPresence::Left => last_seen("left the hub"),
-        HubPresence::Absent => "not in this hub".to_owned(),
-        HubPresence::Unknown => "unknown".to_owned(),
-    };
+fn describe_standing(machine: &HubMachine) -> String {
+    let presence = describe_presence(machine.presence, machine.last_seen);
     match (machine.presence, machine.admission) {
         (
             HubPresence::Online,
@@ -737,7 +711,7 @@ fn describe_presence(machine: &HubMachine) -> String {
                 _ => "draining",
             };
             let at = machine.retire_at.map(|at| match at.checked_sub(unix()) {
-                Some(left) => format!(", goes away in {}", span(left)),
+                Some(left) => format!(", goes away in {}", duration(left)),
                 None => format!(", was to go away {}", ago(at)),
             });
             let at = at.unwrap_or_default();
@@ -778,7 +752,7 @@ fn describe_machines(list: &HubMachines) -> String {
         let widths = list.machines.iter().map(|it| cells(it).chars().count());
         widths.max().unwrap_or(0)
     };
-    let (names, presences) = (width(&name), width(&describe_presence));
+    let (names, presences) = (width(&name), width(&describe_standing));
     for machine in &list.machines {
         let trust = if machine.trusted {
             "trusted"
@@ -799,7 +773,7 @@ fn describe_machines(list: &HubMachines) -> String {
         lines.push(format!(
             "{:names$}  {trust:9}  {:presences$}  {}",
             name(machine),
-            describe_presence(machine),
+            describe_standing(machine),
             about.join(", ")
         ));
     }

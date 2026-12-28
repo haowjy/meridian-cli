@@ -174,7 +174,10 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         // A living shim, even one only just starting, would start the daemon again.
-        for thread in std::fs::read_dir(self.threads()).into_iter().flatten() {
+        let entries = |of: PathBuf| std::fs::read_dir(of).into_iter().flatten();
+        let projects = entries(self.state().join("projects"));
+        let threads = projects.flat_map(|it| entries(it.unwrap().path().join("threads")));
+        for thread in threads {
             let handle = thread.unwrap().file_name().into_string().unwrap();
             let _ = self.output(&["spawn", "cancel", &handle]);
             // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
