@@ -234,7 +234,7 @@ impl Daemon {
             };
             asks = self.asks_in(&claim.caller, &states)?;
             let caller = self.thread(&claim.caller)?;
-            let owed = self.all_owed_to(&claim.caller)?.into_iter();
+            let owed = self.all_owed_to(&caller.borrow().state)?.into_iter();
             // One that is being cancelled shows as over only once it is.
             let owed = owed.filter(|it| it.ready_ms.is_some() && is_answered(&it.debt));
             let mut debts: Vec<_> = owed.map(|it| it.debt).collect();
@@ -411,9 +411,9 @@ impl Daemon {
                 "only an agent that Meridian started is owed reports. Name the spawn to wait for",
             )
         })?;
-        let owed = self.all_owed_to(caller)?;
         let caller = self.thread(caller)?;
         let caller = caller.borrow();
+        let owed = self.all_owed_to(&caller.state)?;
         let State { receipts, .. } = &caller.state;
         let debts: Vec<_> = owed.into_iter().map(|it| it.debt).collect();
         let coming = debts.iter().filter(|it| receipts.is_on_its_way(it));

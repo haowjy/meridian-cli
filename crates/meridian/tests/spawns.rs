@@ -1488,3 +1488,69 @@ fn the_users_own_contexts_may_be_anywhere() {
         assert!(seen.contains("be kind"), "{path}: {seen}");
     }
 }
+
+impl Home {
+    /// One that waits for a spawn of its own, which takes `hold`, and whose prompt cache is gone meanwhile.
+    fn cold(&self, hold: &str) -> String {
+        let config = "[idle]\nttl_seconds = 1\n";
+        std::fs::write(self.work.path().join("meridian.toml"), config).unwrap();
+        let child = nested("below", &["--hold-ms", hold]);
+        let handle = self.start("one", &["--run-meridian", &child]);
+        self.wait_until(&handle, |it| it.status == Status::Waiting);
+        std::thread::sleep(Duration::from_millis(1100));
+        handle
+    }
+
+    fn hold(&self, handle: &str, words: &str) {
+        let held = self.run(&["message", handle, words, "--json"]);
+        assert!(held.contains("\"held\":\"h"), "{held}");
+    }
+}
+
+#[test]
+fn a_held_message_goes_along_once_though_the_daemon_is_killed_around_it() {
+    let home = Home::new();
+    let handle = home.cold("4000");
+    home.hold(&handle, "kept words");
+    home.kill_daemon();
+    let texts = |it: &ThreadState| it.held.iter().map(|it| it.text.clone()).collect::<Vec<_>>();
+    assert_eq!(texts(&home.show(&handle)), ["kept words"]);
+    let carried = || {
+        let log = std::fs::read_to_string(home.log(&handle)).unwrap();
+        let ends = log.lines().filter(|it| it.contains("execution.completed"));
+        ends.filter(|it| it.contains("kept words")).count()
+    };
+    // Its next execution is for the report.
+    wait_for(|| carried() == 1);
+    home.kill_daemon();
+    let ended = home.end(&handle);
+    assert_eq!((ended.status, carried()), (Status::Ok, 1), "{ended:?}");
+    assert!(
+        ended.held.is_empty() && ended.undelivered.is_empty(),
+        "{ended:?}"
+    );
+}
+
+#[test]
+fn no_unrelated_agent_sees_what_is_held_for_another() {
+    let home = Home::new();
+    let handle = home.cold("60000");
+    home.hold(&handle, "for its eyes");
+    let looks = [
+        json(&["message", &handle, "of my own"]),
+        json(&["spawn", "show", &handle]),
+        json(&["spawn", "show", &handle, "--json"]),
+        json(&["spawn", "wait", &handle, "--timeout", "0"]),
+        json(&["spawn", "wait", &handle, "--timeout", "0", "--json"]),
+        json(&["spawn", "list", "--json"]),
+        json(&["live", "--json"]),
+    ];
+    let looks = looks.iter().flat_map(|it| ["--run-meridian", it.as_str()]);
+    let seen = home.report("look", &looks.collect::<Vec<_>>());
+    // Of the two that are held it sees its own.
+    assert!(seen.contains("of my own"), "{seen}");
+    assert!(!seen.contains("for its eyes"), "{seen}");
+    let held = home.show(&handle).held;
+    let texts: Vec<_> = held.iter().map(|it| it.text.as_str()).collect();
+    assert_eq!(texts, ["for its eyes", "of my own"]);
+}

@@ -130,3 +130,34 @@ impl Receipts {
         debts.filter(move |(_, it)| is_uncertain(it)).map(|it| it.0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Fate, Receipts};
+    use crate::daemon::state::Debt;
+
+    #[test]
+    fn the_reports_of_one_batch_go_ways_of_their_own() {
+        let [first, second] = ["p2", "p3"].map(|spawn| Debt {
+            spawn: spawn.to_owned(),
+            assignment: "a".to_owned(),
+        });
+        let mut receipts = Receipts::default();
+        receipts.intend("batch", &[first.clone(), second.clone()]);
+        assert!(receipts.is_on_its_way(&first) && !receipts.is_free(&second));
+        receipts.settle("batch", Fate::Unknown);
+        // A wait takes one of them, and the other is sent again.
+        receipts.intend("wait", std::slice::from_ref(&first));
+        receipts.settle("wait", Fate::Arrived);
+        assert!(receipts.is_over(&first) && !receipts.keeps_open(&first));
+        assert!(receipts.is_free(&second) && receipts.keeps_open(&second));
+        assert_eq!(receipts.unsure().collect::<Vec<_>>(), [&second]);
+        receipts.intend("again", std::slice::from_ref(&second));
+        receipts.settle("again", Fate::Unknown);
+        assert!(!receipts.keeps_open(&second) && !receipts.is_over(&second));
+        assert_eq!(receipts.uncertain().collect::<Vec<_>>(), [&second]);
+        // Proof that the first of the two arrived after all.
+        receipts.settle("batch", Fate::Arrived);
+        assert!(receipts.is_over(&second) && receipts.uncertain().next().is_none());
+    }
+}

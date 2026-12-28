@@ -135,6 +135,9 @@ pub struct Index {
     /// Request keys written to a journal whose index update failed (e.g. full disk), so retries
     /// are still deduplicated until SQLite catches up.
     unindexed_requests: RefCell<HashMap<(String, String), (String, String)>>,
+    /// The rows of `debts` that may not be over yet, for whoever they were asked of. They are looked at after every
+    /// change, and a long-lived lead has a thousand that are over.
+    owed: RefCell<HashMap<String, Vec<Owed>>>,
 }
 
 /// Where a thread is, and how much of its journal is indexed.
@@ -300,6 +303,7 @@ impl Index {
         let index = Self {
             database,
             unindexed_requests: RefCell::default(),
+            owed: RefCell::default(),
         };
         // Only the holder of `daemon.lock` opens it, so it is locked once and for all, and other programs
         // ask the daemon: `meridian doctor` may open the file itself only while that lock is free. The order
@@ -395,8 +399,22 @@ impl Index {
         found.optional().map_err(failed)
     }
 
-    /// The reports that were ever ready for a thread.
-    pub fn owed_to(&self, recipient: &str) -> io::Result<Vec<Owed>> {
+    /// The reports that are ready for a thread, without those that are over, which stay so.
+    pub fn owed_to(
+        &self,
+        recipient: &str,
+        is_over: impl Fn(&Debt) -> bool,
+    ) -> io::Result<Vec<Owed>> {
+        let mut owed = self.owed.borrow_mut();
+        if !owed.contains_key(recipient) {
+            owed.insert(recipient.to_owned(), self.ever_owed_to(recipient)?);
+        }
+        let owed = owed.get_mut(recipient).expect("it was only just put there");
+        owed.retain(|it| !is_over(&it.debt));
+        Ok(owed.clone())
+    }
+
+    fn ever_owed_to(&self, recipient: &str) -> io::Result<Vec<Owed>> {
         let query = "SELECT spawn, assignment, ready_ms FROM debts WHERE recipient = ?";
         let mut query = self.database.prepare_cached(query).map_err(failed)?;
         let rows = query.query_map([recipient], |row| {
@@ -577,6 +595,14 @@ impl Index {
             }
         }
         transaction.map_or(Ok(()), |it| it.commit().map_err(failed))?;
+        let mut owed = self.owed.borrow_mut();
+        for (recipient, it) in &thread.debts {
+            if let Some(owed) = owed.get_mut(recipient)
+                && !owed.iter().any(|known| known.debt == it.debt)
+            {
+                owed.push(it.clone());
+            }
+        }
         if !requests.is_empty() {
             let mut cache = self.unindexed_requests.borrow_mut();
             for request in requests {

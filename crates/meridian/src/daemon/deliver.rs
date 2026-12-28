@@ -233,10 +233,13 @@ impl Daemon {
         owed
     }
 
-    /// Every report that a thread was owed and that isn't over.
-    fn owed_to(&self, recipient: &str, in_memory: Option<Vec<Owed>>) -> io::Result<Vec<Owed>> {
-        let indexed = self.index.owed_to(recipient)?.into_iter();
-        let all = indexed.chain(in_memory.into_iter().flatten());
+    /// Every report that a thread is owed and that isn't over.
+    fn owed_to(&self, state: &State, in_memory: Option<Vec<Owed>>) -> io::Result<Vec<Owed>> {
+        let is_over = |it: &Debt| state.receipts.is_over(it);
+        let indexed = self.index.owed_to(&state.handle, is_over)?.into_iter();
+        let in_memory = in_memory.into_iter().flatten();
+        let in_memory = in_memory.filter(|it| !is_over(&it.debt));
+        let all = indexed.chain(in_memory);
         let all: BTreeMap<_, _> = all.map(|it| (it.debt, it.ready_ms)).collect();
         let all = all.into_iter();
         Ok(all
@@ -249,13 +252,13 @@ impl Daemon {
         if state.open_assignment().is_none() {
             return Ok(Vec::new());
         }
-        let owed = self.all_owed_to(&state.handle)?;
+        let owed = self.all_owed_to(state)?;
         Ok(holds_of(&state.receipts, &owed))
     }
 
     /// The same, for one thread.
-    pub fn all_owed_to(&self, handle: &str) -> io::Result<Vec<Owed>> {
-        self.owed_to(handle, self.owed_in_memory().remove(handle))
+    pub fn all_owed_to(&self, state: &State) -> io::Result<Vec<Owed>> {
+        self.owed_to(state, self.owed_in_memory().remove(&state.handle))
     }
 
     /// Whether this caller is owed a report that it may have been given before, of which nobody can tell.
@@ -366,7 +369,7 @@ impl Daemon {
                 // Neither is asked for before it has ended.
                 Some(_) => (Vec::new(), None),
                 None => {
-                    let owed = self.owed_to(&it.handle, in_memory)?;
+                    let owed = self.owed_to(state, in_memory)?;
                     let ending = state.ending(&holds_of(&state.receipts, &owed));
                     (owed, ending)
                 }
