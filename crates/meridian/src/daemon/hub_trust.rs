@@ -12,6 +12,7 @@ use crate::wire::{
     HubTrust, HubTrustChange, unix,
 };
 use std::io;
+use std::rc::Rc;
 
 /// As people compare it: in hyphenated groups, so that it is one word to copy.
 fn parse_fingerprint(text: &str) -> io::Result<Fingerprint> {
@@ -283,7 +284,12 @@ impl Daemon {
         )))
     }
 
-    pub fn trust(&self, who: &str, fingerprint: &str, replace: bool) -> io::Result<ClientResponse> {
+    pub fn trust(
+        self: &Rc<Self>,
+        who: &str,
+        fingerprint: &str,
+        replace: bool,
+    ) -> io::Result<ClientResponse> {
         let fingerprint = parse_fingerprint(fingerprint)?;
         let files = self.hub_files();
         let mut trusted = files.trusted()?;
@@ -333,8 +339,7 @@ impl Daemon {
             .filter(|it| it.machine_id == peer.machine_id)
             .for_each(|it| *it = peer.clone());
         files.save_trusted(trusted)?;
-        self.link.cut(&peer.machine_id);
-        self.link.news.notify_waiters();
+        self.end_dealings(&peer.machine_id);
         Ok(changed(&peer, HubChange::Replaced))
     }
 
@@ -367,7 +372,7 @@ impl Daemon {
         Ok(ClientResponse::HubTrust(answer))
     }
 
-    pub fn distrust(&self, who: &str) -> io::Result<ClientResponse> {
+    pub fn distrust(self: &Rc<Self>, who: &str) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let mut trusted = files.trusted()?;
         let at = trusted.iter().position(|it| it.is_meant_by(who));
@@ -381,8 +386,7 @@ impl Daemon {
         })?;
         let peer = trusted.remove(at);
         files.save_trusted(trusted)?;
-        self.link.cut(&peer.machine_id);
-        self.link.news.notify_waiters();
+        self.end_dealings(&peer.machine_id);
         let (runs_here, runs_there) = self.shared_with(&peer.machine_id);
         Ok(ClientResponse::HubTrust(HubTrust {
             runs_here,
@@ -449,7 +453,7 @@ fn only(peer: &TrustedPeer, how: HubChange) -> HubTrust {
 }
 
 /// What the hub says of it, with its name there as `hub_name`.
-fn row(machine_id: &str, known: Option<&Known>, is_connected: bool) -> HubMachine {
+pub fn row(machine_id: &str, known: Option<&Known>, is_connected: bool) -> HubMachine {
     let mut row = HubMachine {
         name: None,
         hub_name: None,

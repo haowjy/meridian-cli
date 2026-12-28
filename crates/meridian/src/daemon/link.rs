@@ -82,11 +82,8 @@ fn own_status(config: &HubConfig, admission: Admission) -> Status {
         capabilities: Capabilities {
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
-            // What can be launched here depends on the login shell's environment, which nobody asks for yet.
-            harnesses: Vec::new(),
             tags: config.tags.clone(),
         },
-        projects: Vec::new(),
     }
 }
 
@@ -268,7 +265,7 @@ impl Link {
     }
 
     /// Returns once no dial is under way, and this holds too.
-    async fn settled(&self, limit: Duration, holds: impl Fn() -> bool) -> bool {
+    pub async fn settled(&self, limit: Duration, holds: impl Fn() -> bool) -> bool {
         let wait = async {
             loop {
                 let tried = self.tried.notified();

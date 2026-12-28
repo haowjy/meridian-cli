@@ -14,7 +14,7 @@ use meridian::wire::{ClientRequest, ClientResponse, Status};
 use serde_json::{Value, json};
 use serving::Hub;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -178,7 +178,6 @@ fn a_person_asks_another_machine_what_they_ask_here() {
     let machine = ["--machine", "desk"];
     for args in [
         &again[..],
-        &[&["live"][..], &machine].concat(),
         &[&["work", "list"][..], &machine].concat(),
         &[&["standing"][..], &machine].concat(),
         &[&["config", "show"][..], &machine].concat(),
@@ -208,28 +207,28 @@ impl Home {
     }
 }
 
+/// A directory in the project that every machine here has.
+fn shared(home: &Home) -> PathBuf {
+    let directory = home.work.path().join("shared");
+    std::fs::create_dir_all(directory.join(".git")).unwrap();
+    let id = "[project]\nid = \"both\"\n";
+    std::fs::write(directory.join("meridian.toml"), id).unwrap();
+    directory
+}
+
+fn within(home: &Home, directory: &Path, args: &[&str]) -> String {
+    let output = home.command(args).current_dir(directory).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    text(&output.stdout)
+}
+
 #[test]
 fn a_list_of_another_machine_has_its_spawns_of_the_same_project() {
     let hub = Hub::start();
     let [laptop, desk] = two(&hub);
     desk.start("elsewhere", &[]);
     desk.end("p1");
-    let shared = |home: &Home| {
-        let directory = home.work.path().join("shared");
-        std::fs::create_dir_all(directory.join(".git")).unwrap();
-        std::fs::write(
-            directory.join("meridian.toml"),
-            "[project]\nid = \"both\"\n",
-        )
-        .unwrap();
-        directory
-    };
     let (here, there) = (shared(&laptop), shared(&desk));
-    let within = |home: &Home, directory: &Path, args: &[&str]| {
-        let output = home.command(args).current_dir(directory).output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        text(&output.stdout)
-    };
     let mut args = vec!["spawn", "--harness", "fake", "--program", AGENT];
     args.extend(["--prompt", "ours", "--desc", "for both"]);
     within(&desk, &there, &args);
@@ -262,6 +261,102 @@ fn a_list_of_another_machine_has_its_spawns_of_the_same_project() {
         message.contains("--global lists what desk has"),
         "{message}"
     );
+}
+
+/// What `live` says, asked until it is so. It may have been too early for the other machine's answer.
+fn live(home: &Home, directory: &Path, args: &[&str], check: impl Fn(&Value) -> bool) -> Value {
+    let args = [&["live"], args, &["--json"]].concat();
+    let begun = Instant::now();
+    loop {
+        let list = serde_json::from_str(&within(home, directory, &args)).unwrap();
+        if check(&list) {
+            return list;
+        }
+        assert!(begun.elapsed() < LIMIT, "{args:?}: {list}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn handles(list: &Value) -> Vec<&str> {
+    let rows = list["spawns"].as_array().unwrap().iter();
+    rows.map(|it| it["handle"].as_str().unwrap()).collect()
+}
+
+#[test]
+fn live_has_what_trusted_machines_run_and_says_how_old_that_is() {
+    let mut hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let (here, there) = (shared(&laptop), shared(&desk));
+    let start = |home: &Home, directory: &Path| {
+        let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+        args.extend(["--prompt", "x", "--arg", "--hold-ms", "--arg", "600000"]);
+        within(home, directory, &args)
+    };
+    assert_eq!(start(&laptop, &here), "p1");
+    assert_eq!(start(&desk, &there), "p1");
+    // Of a project whose ID is that machine's own.
+    assert_eq!(start(&desk, desk.work.path()), "p2");
+
+    let any = |_: &Value| true;
+    let both = live(&laptop, &here, &["--refresh"], any);
+    assert_eq!(handles(&both), ["p1", "desk/p1"], "{both}");
+    let row = &both["spawns"][1];
+    assert_eq!(
+        (&row["machine"], &row["machine_presence"]),
+        (&json!("desk"), &json!("online"))
+    );
+    assert!(row["cache_age_seconds"].is_u64(), "{row}");
+    let shown = laptop.json(&["spawn", "show", handles(&both)[1]]);
+    assert_eq!(shown["machine"], "desk");
+    for (args, expected) in [
+        (&["--local"][..], &["p1"][..]),
+        (&["--machine", "laptop"], &["p1"]),
+        (&["--machine", "desk", "--refresh"], &["desk/p1"]),
+        (&["--global", "--local"], &["p1"]),
+        (
+            &["--global", "--refresh", "--machine", "desk"],
+            &["desk/p2", "desk/p1"],
+        ),
+    ] {
+        let list = live(&laptop, &here, args, any);
+        assert_eq!(handles(&list), expected, "{args:?}");
+    }
+    let unshared = live(&laptop, laptop.work.path(), &[], any);
+    assert_eq!(unshared["problems"][0]["code"], "project_not_shared");
+    assert!(handles(&unshared).is_empty(), "{unshared}");
+
+    // What was heard stays when the daemon does not, and is never taken for how it is now.
+    let cache = laptop.file("hub/cache.json");
+    let begun = Instant::now();
+    while !cache.exists() {
+        assert!(begun.elapsed() < LIMIT, "nothing was saved");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    hub.kill();
+    laptop.run(&["daemon", "stop"]);
+    let away = live(&laptop, &here, &[], any);
+    assert_eq!(handles(&away), ["p1", "desk/p1"], "{away}");
+    assert_eq!(away["spawns"][1]["machine_presence"], "unknown");
+    assert_eq!(away["problems"][0]["code"], "hub_not_connected");
+    let table = within(&laptop, &here, &["live"]);
+    assert!(table.contains("unknown, was running"), "{table}");
+    for damaged in [r#"{"v":1,"machines":{"#, r#"{"v":99,"machines":{}}"#] {
+        laptop.run(&["daemon", "stop"]);
+        std::fs::write(&cache, damaged).unwrap();
+        assert_eq!(handles(&live(&laptop, &here, &[], any)), ["p1"]);
+    }
+
+    hub.restart();
+    laptop.output(&["hub", "reconnect"]);
+    let is_there = |list: &Value| handles(list).len() == 2;
+    live(&laptop, &here, &["--refresh"], is_there);
+    laptop.hub(&["trust", "--remove", "desk"]);
+    let alone = live(&laptop, &here, &[], any);
+    assert_eq!(handles(&alone), ["p1"], "{alone}");
+    assert!(!std::fs::read_to_string(&cache).is_ok_and(|it| it.contains("desk")));
+    laptop.run(&["hub", "leave"]);
+    let alone = live(&laptop, &here, &[], any);
+    assert_eq!((alone.get("other_machines"), cache.exists()), (None, false));
 }
 
 #[test]

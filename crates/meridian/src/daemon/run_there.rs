@@ -17,6 +17,7 @@ use crate::wire::{
     SpawnRequest, Status, ThreadState, now_ms, refusal,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io;
 use std::path::Path;
 use std::rc::Rc;
@@ -534,6 +535,20 @@ impl Daemon {
         let process = &thread.state.process;
         let remote = process.remote().filter(|_| process.ended.is_none())?;
         Some((remote.asked.machine.clone(), remote.handle.clone()))
+    }
+
+    /// The threads here of all that a machine runs for this one now, by what they are called there.
+    pub fn started_there(&self, machine_id: &str) -> HashMap<String, String> {
+        let mut started = HashMap::new();
+        for thread in self.in_memory() {
+            let own = thread.borrow().handle.clone();
+            if let Some((machine, Some(there))) = self.runs_there(&own)
+                && machine == machine_id
+            {
+                started.insert(there, own);
+            }
+        }
+        started
     }
 
     /// Ask that machine how it stands, if it can be reached. Without an answer there is what it said last.

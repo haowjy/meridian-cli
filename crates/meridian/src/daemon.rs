@@ -12,6 +12,7 @@ mod hub_trust;
 mod index;
 mod launch;
 mod link;
+mod live;
 mod peers;
 mod place;
 mod process;
@@ -37,6 +38,7 @@ use crate::transport::{
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use index::{Found, Index};
 use link::Link;
+use live::Others;
 use remote::Via;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
@@ -84,6 +86,7 @@ struct Daemon {
     /// What became of the starts that other machines asked for and that never came to run here, by the machine's ID and
     /// the start's key.
     settled_starts: RefCell<HashMap<(String, String), ClientResponse>>,
+    others: Others,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
@@ -186,6 +189,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         stop: Notify::new(),
         link: Link::new()?,
         settled_starts: RefCell::default(),
+        others: Others::default(),
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()

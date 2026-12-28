@@ -256,6 +256,7 @@ impl Daemon {
     fn forget_hub(&self) -> io::Result<()> {
         let changes = [("url", None), ("hub_id", None), ("ca_cert", None)];
         edit_section(&self.home.root, "hub", &changes)?;
+        self.forget_heard(None);
         self.hub_files().delete_device()?;
         self.reread_user_configuration().map(drop)
     }

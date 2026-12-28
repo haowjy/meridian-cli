@@ -221,7 +221,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   `hub_commands/own.rs`), as the service is put in and removed outside the daemon. It must not be the service's own
   lock (`Home::service_turn`), which the daemon that is waited for needs.
 - **`<home>/hub/` is read each time, and a damaged or newer file there is refused, never taken for an empty
-  one** (`daemon/hub_files.rs`). An empty `trusted-peers.json` would let a new key in under a trusted name.
+  one** (`daemon/hub_files.rs`), but for `cache.json`. An empty `trusted-peers.json` would let a new key in under a trusted name.
 - **A trusted peer is what `trusted-peers.json` says**: ID, fingerprint and name as approved. What the hub
   says of it is shown beside that and never replaces it. Look a name up there first (`Daemon::find`).
 - **Only a record with the trusted fingerprint says a trusted machine's kind** (`Judged::record`). Don't store the
@@ -238,7 +238,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
 - **Whether a machine is trusted is read for each circuit, again when its turn comes, and never remembered**
-  (`daemon/remote.rs`). Whatever ends a trust also calls `Link::cut`: a connection that is there asks no more.
+  (`daemon/remote.rs`). Whatever ends a trust also calls `Daemon::end_dealings`: a connection that is there asks no more.
 - **A request to another machine is an ordinary request on a connection of its own.** The daemon here checks its caller,
   dials, sends it on and passes back each answer (`daemon/forward.rs`). The other one settles who asks
   (`daemon/remote.rs`) and hands it to the same `serve_client` that local clients get. There is no second set of
@@ -257,6 +257,16 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   journal, request keys and parents have that form too, so p42 there is never taken for p42 here. Only the daemon whose
   client asked turns IDs into names (`name_threads`). A new field that names a thread has to be in
   `ClientResponse::names_mut`, or a client is given a handle that means another thread here.
+- **`live` answers from this daemon, also about other machines** (`daemon/live.rs`), and is never passed on. A machine is
+  asked when somebody looks and not otherwise, for all its projects at once. The answer waits 25 ms for that and has
+  what the machine said last if it isn't enough, with its age, since `live` may take 50 ms whatever the others do. Never
+  wait for the hub or a machine there without that limit; only `--refresh` does.
+- **`Daemon::join_others` is the one place where other machines' threads join a list of this one's.** It shows only what a
+  machine said that is trusted now, with the key it is trusted for, and it matches projects only when their ID is shared
+  on both sides. The cache can't add to that.
+- **`hub/cache.json` can be lost at any time**, so it is the one file there that is taken for an empty one when it can't be
+  read. It is for a daemon that starts while another machine is away. Whatever ends a trust calls
+  `Daemon::end_dealings`, which deletes it, and it is written again without that machine.
 - **No request to another machine is sent twice, unless its row says `repeatable`.** `Daemon::reach` tries again only
   until there is a connection, as until then nothing was sent, and only while the other can be expected within seconds.
   When a connection is cut off later, the daemon closes its client's too, and `Client::ask` decides: it repeats, or says

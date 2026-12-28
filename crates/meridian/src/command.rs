@@ -40,9 +40,17 @@ pub const USAGE: &str = "\
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
-  meridian-next live [--global] [--local] [--details]
-      What runs now: this project's spawns and open chats, or everyone's with --global and outside of any
-      project. --local leaves out other machines, of which none is listed yet.
+  meridian-next live [--global] [--local | --machine <machine>] [--refresh] [--details]
+      What runs now: this project's spawns and open chats, here and on the other machines that you trust
+      (`hub list`). A project is the same one there when both have the same `[project] id` in meridian.toml.
+      HEARD says how long ago a machine told of a row. Each machine is asked when you look, and one that
+      takes longer than a moment is shown as last heard: look again, or use --refresh.
+      Outside of any project it lists every project, of this machine alone.
+      --global                     every project, on every machine
+      --local                      only this machine
+      --machine <machine>          only that machine
+      --refresh                    wait until the others have answered, up to 10 seconds
+      --details                    more about each
   meridian-next spawn show <handle>
       How it stands: its report, or its text so far, and what it waits for.
   meridian-next spawn wait <handle> [--timeout <seconds>]
@@ -57,8 +65,8 @@ pub const USAGE: &str = "\
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
 
-  Another machine can be asked about its own spawns too: `spawn list --machine <machine>`. They are
-  <machine>/<handle>, such as desk/p42, for spawn show, wait, cancel and done, message and attach.
+  Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
+  spawns are <machine>/<handle>, such as desk/p42, as `live` lists them, for spawn show, wait, cancel and done, message and attach.
 
   meridian-next work list [--done]
       This project's work items, or with --done those that are finished.
@@ -289,7 +297,7 @@ impl Command {
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
         let json = args.flag("--json") || preferences.json;
-        let machine = args.value("--machine")?;
+        let mut machine = args.value("--machine")?;
         let action = match name.as_str() {
             "spawn" => parse_spawn(args, may_read_stdin, machine.is_some())?,
             "wait" => {
@@ -327,7 +335,7 @@ impl Command {
                 Action::Schema(name)
             }
             name @ ("list" | "live" | "standing" | "work list" | "config show" | "config get"
-            | "config reload") => parse_look(name, args)?,
+            | "config reload") => parse_look(name, args, &mut machine)?,
             "cancel" => {
                 let give_up = args.flag("--give-up");
                 let [handle] = args.positional("one handle")?;
@@ -513,18 +521,23 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Resu
     })
 }
 
-fn parse_look(name: &str, mut args: Args) -> Result<Action, String> {
+/// `live` takes the machine for itself: this one's daemon lists what it has heard of all.
+fn parse_look(name: &str, mut args: Args, machine: &mut Option<String>) -> Result<Action, String> {
     let project_root = Some(absolute(".")?);
     let mut details = false;
     let request = match name {
         "live" => {
             details = args.flag("--details");
+            let local = args.flag("--local");
+            if local && machine.is_some() {
+                return Err("give --local or --machine, not both".to_owned());
+            }
             ClientRequest::Live {
-                project: None,
                 project_root,
                 global: args.flag("--global"),
-                local: args.flag("--local"),
-                details,
+                machine: machine.take(),
+                local,
+                refresh: args.flag("--refresh"),
             }
         }
         "list" => {
@@ -823,7 +836,7 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
         return lines;
     }
     let ago = runs_on.said_seconds_ago;
-    let ago = ago.filter(|it| *it >= 5).map(crate::hub_commands::span);
+    let ago = ago.filter(|it| *it >= 5).map(crate::listing::duration);
     if runs_on.unreachable || waited == Some(WaitEnd::Unreachable) {
         let heard = ago.map_or(String::new(), |it| format!(". This is as it said {it} ago"));
         let own = &state.handle;

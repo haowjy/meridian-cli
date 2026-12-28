@@ -1,8 +1,8 @@
 //! How lists and settings look to a person. `--json` prints the answers themselves instead.
 
 use meridian::wire::{
-    ConfigReloaded, ConfigSetting, ConfigShown, OperationSchemas, StandingOrders, ThreadList,
-    ThreadSummary, WorkItem, WorkList,
+    ConfigReloaded, ConfigSetting, ConfigShown, HubPresence, OperationSchemas, OtherMachine,
+    StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, unix,
 };
 use serde_json::{Value, json};
 
@@ -38,7 +38,7 @@ fn short(text: &str) -> String {
     }
 }
 
-fn duration(seconds: u64) -> String {
+pub fn duration(seconds: u64) -> String {
     let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
     match (days, hours, minutes) {
         (0, 0, 0) => format!("{seconds}s"),
@@ -48,7 +48,40 @@ fn duration(seconds: u64) -> String {
     }
 }
 
+/// Of a time in seconds since 1970.
+pub fn ago(at: u64) -> String {
+    format!("{} ago", duration(unix().saturating_sub(at)))
+}
+
+pub fn describe_presence(presence: HubPresence, last_at: Option<u64>) -> String {
+    let last_seen = |what: &str| match last_at {
+        Some(at) => format!("{what} {}", ago(at)),
+        None => what.to_owned(),
+    };
+    match presence {
+        HubPresence::Online => "online".to_owned(),
+        HubPresence::Offline if last_at.is_none() => "offline".to_owned(),
+        HubPresence::Offline => last_seen("offline, last seen"),
+        HubPresence::Revoked => last_seen("revoked on the hub"),
+        HubPresence::Left => last_seen("left the hub"),
+        HubPresence::Absent => "not in this hub".to_owned(),
+        HubPresence::Unknown => "unknown".to_owned(),
+    }
+}
+
 fn state(thread: &ThreadSummary) -> String {
+    match thread.machine_presence {
+        None if thread.unreachable => format!("can't be reached, was {}", state_as_said(thread)),
+        None | Some(HubPresence::Online) => state_as_said(thread),
+        Some(presence) => format!(
+            "{}, was {}",
+            describe_presence(presence, None),
+            state_as_said(thread)
+        ),
+    }
+}
+
+fn state_as_said(thread: &ThreadSummary) -> String {
     if thread.waiting_permission {
         return "waiting on you".to_owned();
     }
@@ -65,7 +98,35 @@ fn state(thread: &ThreadSummary) -> String {
     }
 }
 
-/// Rows of every project say which one. The handles of another machine say which that is.
+/// How well another machine is known, where the rows don't say it.
+fn about(machine: &OtherMachine) -> Option<String> {
+    let name = &machine.name;
+    let heard = machine.heard_seconds_ago.map(duration);
+    let known = match &heard {
+        Some(age) => format!("What it runs is from {age} ago"),
+        None => "What it runs isn't known".to_owned(),
+    };
+    Some(match (machine.presence, &machine.problem) {
+        (HubPresence::Online, Some(problem)) => {
+            format!(
+                "{name} can't be listed as it is now: {}. {known}.",
+                problem.message
+            )
+        }
+        (HubPresence::Online, None) if machine.being_asked => format!(
+            "{name} hasn't answered yet. {known}. Look again in a moment, or with --refresh, which waits."
+        ),
+        (HubPresence::Online, None) => return None,
+        // The rows say from when they are, and a note why no more is known.
+        (HubPresence::Unknown, _) if heard.is_some() => return None,
+        (presence, _) => {
+            let presence = describe_presence(presence, machine.last_seen);
+            format!("{name}: {presence}. {known}.")
+        }
+    })
+}
+
+/// Rows of every project say which one, and with those of another machine all say which machine.
 pub fn threads(list: &ThreadList, details: bool) -> String {
     let project = match (&list.project_name, &list.project_id) {
         (Some(name), _) => name,
@@ -73,17 +134,11 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
         (None, None) => "all projects",
     };
     let mut text = format!("{}: {project}\n", list.machine);
-    if list.threads.is_empty() {
-        return text + "\nNone.";
-    }
     let is_global = list.project_id.is_none();
     let row = |thread: &ThreadSummary| {
         let took = thread.elapsed_secs.map(|it| duration(it as u64));
         let mut desc = short(thread.desc.as_deref().unwrap_or_default());
         let mut before = Vec::new();
-        if let Some(age) = thread.cache_age_seconds {
-            before.push(format!("{} ago", duration(age)));
-        }
         if is_global {
             before.push(thread.project_name.clone().unwrap_or_default());
         }
@@ -101,8 +156,32 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
         ]
     };
     let heads = ["SPAWN", "AGENT", "WORK", "STATE", "DURATION", "DESC"];
-    let rows = table(heads, list.threads.iter().map(row).collect());
-    if details {
+    let is_of_many = list.threads.iter().any(|it| {
+        let is_other = it.machine.as_ref().is_some_and(|it| *it != list.machine);
+        is_other || it.cache_age_seconds.is_some()
+    });
+    let rows = match is_of_many {
+        false => table(heads, list.threads.iter().map(row).collect()),
+        true => {
+            let [handle, agent, work, state, took, desc] = heads;
+            let heads = [handle, "MACHINE", "HEARD", agent, work, state, took, desc];
+            let row = |thread: &ThreadSummary| {
+                let [handle, agent, work, state, took, desc] = row(thread);
+                let machine = thread.machine.as_ref().unwrap_or(&list.machine).clone();
+                let heard = thread.cache_age_seconds;
+                let heard = match heard {
+                    Some(age) => format!("{} ago", duration(age)),
+                    None if thread.machine.is_some() => "-".to_owned(),
+                    None => "now".to_owned(),
+                };
+                [handle, machine, heard, agent, work, state, took, desc]
+            };
+            table(heads, list.threads.iter().map(row).collect())
+        }
+    };
+    if list.threads.is_empty() {
+        text += "\nNone.";
+    } else if details {
         let mut lines = rows.lines();
         text += &format!("\n{}", lines.next().unwrap_or_default());
         for (thread, line) in list.threads.iter().zip(lines) {
@@ -128,6 +207,12 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
     if let Some(total) = list.total_count {
         let shown = list.threads.len();
         text += &format!("\n\n{shown} of {total}; --limit <n> shows more.");
+    }
+    let mut notes: Vec<_> = list.other_machines.iter().filter_map(about).collect();
+    let problems = list.problems.iter();
+    notes.extend(problems.map(|it| format!("Note: {}. {}", it.message, it.next_step)));
+    if !notes.is_empty() {
+        text += &format!("\n\n{}", notes.join("\n"));
     }
     text
 }

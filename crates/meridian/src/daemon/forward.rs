@@ -58,6 +58,17 @@ pub struct Addressee {
 }
 
 impl Daemon {
+    /// A trusted machine by its name or ID here, or `None` for this one.
+    pub fn machine_called(&self, who: &str) -> io::Result<Option<TrustedPeer>> {
+        let own = self.own()?;
+        if who == own.machine_id || who == own.name {
+            return Ok(None);
+        }
+        let mut trusted = self.hub_files().trusted()?.into_iter();
+        let peer = trusted.find(|it| it.is_meant_by(who));
+        peer.map(Some).ok_or_else(|| not_trusted(who))
+    }
+
     /// The other machine that a request is for, if it is for one. What names it is taken out of the request.
     ///
     /// **A spawn that was started from here has one name here.** What the machine that runs it calls it, `desk/p7`, means
@@ -113,21 +124,13 @@ impl Daemon {
         if hello.machine.is_none() && named.is_none() {
             return Ok(None);
         }
-        let own = self.own()?;
-        let trusted = self.hub_files().trusted()?;
-        let find = |who: &str| {
-            if who == own.machine_id || who == own.name {
-                return Ok(None);
-            }
-            let peer = trusted.iter().find(|it| it.is_meant_by(who)).cloned();
-            peer.map(Some).ok_or_else(|| not_trusted(who))
-        };
         let option = hello.machine.take();
-        let meant = option.as_deref().map(find).transpose()?;
+        let meant = option.as_deref().map(|it| self.machine_called(it));
+        let meant = meant.transpose()?;
         let Some((machine, handle)) = named else {
             return Ok(meant.flatten());
         };
-        let peer = find(&machine)?;
+        let peer = self.machine_called(&machine)?;
         let id = |it: &Option<TrustedPeer>| it.as_ref().map(|it| it.machine_id.clone());
         if let (Some(option), Some(meant)) = (option, meant)
             && id(&meant) != id(&peer)
@@ -343,13 +346,20 @@ impl Daemon {
 
     /// Name threads so that a command here means the same ones. Machines tell each other of their own by the handle
     /// alone, and of another's with that one's ID before it.
+    ///
+    /// One that it runs for this machine now has its own thread here, and is called by that.
     pub fn name_threads(&self, response: &mut ClientResponse, from: Option<&TrustedPeer>) {
-        let (mut own, mut trusted) = (None, None);
+        let (mut own, mut trusted, mut started) = (None, None, None);
         for name in response.names_mut() {
             let of_other = name.split_once('/').filter(|(id, _)| is_machine_id(id));
             let Some((id, handle)) = of_other else {
                 if let Some(from) = from {
-                    *name = format!("{}/{name}", from.name);
+                    let id = &from.machine_id;
+                    let started = started.get_or_insert_with(|| self.started_there(id));
+                    *name = match started.get(name.as_str()) {
+                        Some(own) => own.clone(),
+                        None => format!("{}/{name}", from.name),
+                    };
                 }
                 continue;
             };
