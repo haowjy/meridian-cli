@@ -56,8 +56,8 @@ from meridian.lib.harness.connections.codex_ws import CodexConnection
 from meridian.lib.harness.extractors.codex import CODEX_EXTRACTOR
 from meridian.lib.harness.launch_types import (
     PORT_PLACEHOLDER,
-    BackendRequest,
     ManagedPrimaryPreview,
+    OutgoingRequest,
 )
 from meridian.lib.harness.legacy_native_stores import codex_session_evidence
 from meridian.lib.harness.model_observation import iter_json_objects, nested_str
@@ -186,7 +186,7 @@ def project_codex_spawn_requests(
     spec: ResolvedLaunchSpec,
     *,
     project_root: Path,
-) -> tuple[BackendRequest, ...]:
+) -> tuple[OutgoingRequest, ...]:
 
     spec = _previewed_session(spec)
     thread_id = spec.continue_session_id or "<thread>"
@@ -196,7 +196,7 @@ def project_codex_spawn_requests(
             project_codex_inject_request(thread_id, spec.codex_runtime.resume_append_instructions)
         )
     requests.append(project_codex_turn_request(thread_id, spec.prompt))
-    return tuple(BackendRequest(method=method, params=params) for method, params in requests)
+    return tuple(OutgoingRequest(method=method, params=params) for method, params in requests)
 
 
 def project_codex_primary_preview(
