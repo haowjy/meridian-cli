@@ -10,7 +10,11 @@ use meridian::wire::{
 use meridian_engine::events::HarnessEvent;
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 use tokio::sync::mpsc;
+
+/// While the machine that runs it can't be reached.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Until its input has ended and the spawn has nothing more to do. A person ends it with Ctrl-C.
 pub async fn attach(
@@ -30,6 +34,7 @@ pub async fn attach(
     let mut typing = true;
     // The assignment that was last when a message began another: the spawn isn't over with that one.
     let mut before = None;
+    let mut is_away = false;
     loop {
         let request = ClientRequest::Attach {
             handle: handle.clone(),
@@ -43,10 +48,24 @@ pub async fn attach(
                     Ok(Some(ClientResponse::Thread(state))) => {
                         // What it was called by at first may name another thread by the next time that it is asked for.
                         (client.machine, handle) = (None, state.handle.clone());
+                        // Once it is over, this machine answers by itself.
+                        if std::mem::take(&mut is_away) && !state.ended {
+                            view.note("connected again")?;
+                        }
                         view.show_thread(*state)?;
                     }
                     Ok(Some(ClientResponse::Line { proc_num, line })) => {
                         view.show_line(proc_num, line)?;
+                    }
+                    Ok(Some(ClientResponse::Away { why })) => {
+                        if !std::mem::replace(&mut is_away, true) {
+                            let why = why.lines().next().unwrap_or_default();
+                            view.note(&format!(
+                                "{why}. This goes on by itself once there is a connection. Ctrl-C leaves, and the spawn runs on"
+                            ))?;
+                        }
+                        tokio::time::sleep(ASK_AGAIN).await;
+                        break;
                     }
                     Ok(Some(ClientResponse::Error { message, code })) => {
                         return Err(refusal(message, code));

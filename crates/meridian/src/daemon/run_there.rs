@@ -101,6 +101,14 @@ fn end_cancelled(thread: &mut Thread) -> io::Result<()> {
 /// The code of a spawn that the machine which had it doesn't know any more.
 const FORGOTTEN: &str = "forgotten_there";
 
+/// What it is called there. A machine that has forgotten it may have given that name to something else.
+fn name_there(process: &ProcessState) -> Option<&String> {
+    let end = process.ended.as_ref();
+    let is_forgotten = end.is_some_and(|it| it.code.as_deref() == Some(FORGOTTEN));
+    let remote = process.remote().filter(|_| !is_forgotten)?;
+    remote.handle.as_ref()
+}
+
 /// What came of asking.
 enum Told {
     Heard,
@@ -688,7 +696,7 @@ impl Daemon {
         }
         state.runs_on = Some(RunsOn {
             machine: name.clone(),
-            handle: remote.handle.as_ref().map(|it| format!("{id}/{it}")),
+            handle: name_there(process).map(|it| format!("{id}/{it}")),
             silence: self.silence(id).filter(|_| !is_over || remote.owes_cancel),
             owes_cancel: remote.owes_cancel,
             said_seconds_ago: said.map(|it| it.at.elapsed().as_secs()),
@@ -704,10 +712,11 @@ impl Daemon {
             return Ok(());
         };
         let name = self.machine_name(&remote.asked.machine);
-        Err(match (&remote.handle, &thread.state.process.ended) {
+        let process = &thread.state.process;
+        Err(match (name_there(process), &process.ended) {
             (_, None) => invalid(format!("{handle} is running on {name}")),
             (None, _) => invalid(format!(
-                "{handle} never started on {name}, so there is nothing to continue"
+                "{name} has nothing of {handle}, so there is nothing to continue"
             )),
             (Some(there), _) => invalid(format!(
                 "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: meridian-next spawn \

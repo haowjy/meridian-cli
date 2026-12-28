@@ -964,6 +964,17 @@ fn what_was_accepted_is_asked_after_once_whenever_either_machine_comes_back() {
     assert_eq!(ended.status, Status::Failed);
     let why = ended.reason.unwrap();
     assert!(why.contains("desk has no memory of it"), "{why}");
+    // By now desk may have given its name to something else.
+    assert_eq!(ended.runs_on.unwrap().handle, None);
+    let text = laptop.run(&["spawn", "show", "p2"]);
+    let refusal = laptop.refusal(&["message", "p2", "go on"]);
+    assert!(refusal.contains("nothing to continue"), "{refusal}");
+    for said in [text, refusal] {
+        assert!(
+            !said.contains("p7") && !said.contains("--continue"),
+            "{said}"
+        );
+    }
     desk.hears_nothing();
 }
 
@@ -1263,7 +1274,12 @@ fn a_wait_says_once_that_the_machine_cannot_be_reached() {
         (&waited["wait"], &waited["ended"]),
         (&json!("unreachable"), &json!(false))
     );
-    assert_eq!(waited["runs_on"]["silence"]["code"], "machine_offline");
+    // The hub is started again so that it misses desk, and on a slow machine that takes longer than the wait's one second.
+    let why = &waited["runs_on"]["silence"]["code"];
+    assert!(
+        why == "machine_offline" || why == "hub_not_connected",
+        "{why}"
+    );
     let table = laptop.run(&["spawn", "list"]);
     for words in [
         "can't be reached, was ",

@@ -283,7 +283,10 @@ impl Daemon {
         let Some((_, answer)) = begun.map_err(|why| not_yet(&why))? else {
             let guest = self.guests.get(&machine.machine_id);
             guest.has_room()?;
-            let never = refused_as(NEVER_STARTED, "it hadn't started here, and won't");
+            let never = refused_as(
+                NEVER_STARTED,
+                "no such start is known here, and it won't begin any more",
+            );
             guest.settle(start.to_owned(), super::refusal(&never));
             return Err(never);
         };
