@@ -250,6 +250,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   (`platform::private_directory`), never repaired silently. After a change to that command run it on a copied home,
   and then Meridian: on Windows one that looks right can leave the files with no access for anyone. Put links to a
   directory outside in that home, and compare its rights before and after: `icacls /T` goes through links, also with `/L`.
+  Run it as another administrator too, for which a task that runs as SYSTEM will do, and look at the owner of the home
+  itself afterwards: Meridian checks that of the directories in it, and wouldn't tell you.
 - **What a daemon that can't start says goes to `run/daemon.log`, and whoever waits for it passes that on**
   (`transport::DaemonLog`). A person hears of nothing else.
 - **Logging out can end the daemon and its agents**, a service or not (`platform::ends_at_logout`). Meridian says so
