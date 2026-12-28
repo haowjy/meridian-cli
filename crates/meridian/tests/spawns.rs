@@ -1037,7 +1037,12 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     command.env("_MERIDIAN_DEPTH", "0");
     command.env("MERIDIAN_SECRET_KEY", "hush");
     let env = text(&command.output().unwrap().stdout);
-    let names = "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_TOKEN";
+    let names = match cfg!(target_os = "linux") {
+        true => {
+            "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_PID_NAMESPACE MERIDIAN_NEXT_TOKEN"
+        }
+        false => "MERIDIAN_ATTEMPT_ID MERIDIAN_NEXT_HOME MERIDIAN_NEXT_TOKEN",
+    };
     assert_eq!(env, format!("echo: one\n{names}"));
 
     let elsewhere = home.root.path().to_str().unwrap();

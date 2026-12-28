@@ -5,6 +5,7 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment and detaches itself is taken for the owner.
 
+use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
 use meridian_engine::plain_path;
@@ -675,5 +676,6 @@ pub fn child_environment(
     env.push((name, utf8(path)?));
     env.push((HOME_VARIABLE.to_owned(), utf8(home.into())?));
     env.push((TOKEN_VARIABLE.to_owned(), token));
+    env.extend(platform::pid_namespace());
     Ok(env)
 }

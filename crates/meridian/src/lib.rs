@@ -66,8 +66,8 @@ impl ShimLock {
 
 /// Start a daemon outside the tree of whoever starts it, with this environment (on Linux, a
 /// transient systemd user service also inherits the user service manager's environment).
-/// Inside a spawn's CLI on Windows it starts none, as that would die with the CLI's job: the spawn's shim
-/// has to.
+/// It starts none inside a spawn's CLI on Windows, where that would die with the CLI's job, nor on Linux in a sandbox
+/// that hides the CLI from it: the spawn's shim has to.
 pub fn detach_daemon(
     image: &Path,
     args: &[OsString],

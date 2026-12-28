@@ -117,7 +117,8 @@ crate's `AGENTS.md`.
   `agy --conversation` then resumes it. Nothing of the conversation is cached.
 - **`agy` runs commands in a sandbox of its own unless its settings say otherwise**, and an agent in it can't start spawns
   (1.6.4). On Linux it hides the person's home, except the directory it works in, so a `meridian` installed there isn't
-  found. On macOS `meridian` runs, but may not connect to the daemon's socket.
+  found. Where `meridian` is found there, it sees no process outside of the sandbox, so it starts no daemon
+  (`platform::pid_namespace`). On macOS `meridian` runs, but may not connect to the daemon's socket.
 
 ## Agent Client Protocol
 
