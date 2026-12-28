@@ -284,7 +284,33 @@ fn run_quint(root: &Path, args: &[&str]) -> Result<(), String> {
         .to_owned())
 }
 
-/// Runs the model: types, its scenarios, a random search for a broken invariant, and maybe Apalache.
+/// Both of `quint verify`'s backends run on Java. Without it quint fails and prints nothing.
+fn needs_java() -> Result<(), String> {
+    let found = Command::new("java").arg("-version").output();
+    if found.is_ok_and(|it| it.status.success()) {
+        return Ok(());
+    }
+    Err("the models can't be verified: there is no working `java` on PATH".to_owned())
+}
+
+/// What `quint verify` runs for a manifest. Apalache checks every history of the first `maxSteps`
+/// steps, from the model's own `init`. With `"backend": "tlc"`, TLC visits every state there is, from
+/// the `init` and with the `step` of a version that is small enough for that.
+fn verification(manifest: &Json) -> Result<Vec<String>, String> {
+    let verify = manifest.field("verify")?;
+    match verify.get("backend").map(|_| verify.text("backend")) {
+        None => Ok(vec![format!("--max-steps={}", verify.number("maxSteps")?)]),
+        Some(Ok("tlc")) => Ok(vec![
+            "--backend=tlc".to_owned(),
+            format!("--init={}", verify.text("init")?),
+            format!("--step={}", verify.text("step")?),
+        ]),
+        Some(Ok(other)) => Err(format!("verify: unknown backend `{other}`; there is: tlc")),
+        Some(Err(error)) => Err(error),
+    }
+}
+
+/// Runs the model: types, its scenarios, a random search for a broken invariant, and maybe `verification`.
 /// Returns how many milliseconds that took.
 fn run_model(root: &Path, spec: &Spec, verify: bool) -> Result<u128, String> {
     let started = Instant::now();
@@ -307,9 +333,10 @@ fn run_model(root: &Path, spec: &Spec, verify: bool) -> Result<u128, String> {
         &[&["run"], &search[..], &[&samples, &steps, model]].concat(),
     )?;
     if verify {
-        let steps = manifest.field("verify")?.number("maxSteps")?;
-        let steps = format!("--max-steps={steps}");
-        let verified = run_quint(root, &[&["verify"], &search[..], &[&steps, model]].concat());
+        needs_java()?;
+        let how = verification(manifest)?;
+        let how: Vec<&str> = how.iter().map(String::as_str).collect();
+        let verified = run_quint(root, &[&["verify"], &search[..], &how, &[model]].concat());
         // Apalache's own files; there are none when it didn't start.
         let _ = std::fs::remove_dir_all(root.join("_apalache-out"));
         verified?;
@@ -496,6 +523,22 @@ mod tests {
             drift[0].contains("imports specs/e.qnt: add it to extraSpecs"),
             "{drift:?}"
         );
+    }
+
+    #[test]
+    fn a_manifest_says_how_its_model_is_verified() {
+        let how = |verify: &str| {
+            let manifest = format!(r#"{{ "verify": {verify} }}"#);
+            verification(&Json::parse(&manifest).unwrap())
+        };
+        assert_eq!(how(r#"{ "maxSteps": 3 }"#).unwrap(), ["--max-steps=3"]);
+        assert_eq!(
+            how(r#"{ "backend": "tlc", "init": "initSmall", "step": "stepSmall" }"#).unwrap(),
+            ["--backend=tlc", "--init=initSmall", "--step=stepSmall"]
+        );
+        // Neither may turn into the other check, or into none.
+        assert!(how(r#"{ "backend": "tlc", "maxSteps": 3 }"#).is_err());
+        assert!(how(r#"{ "backend": "tcl", "maxSteps": 3 }"#).is_err());
     }
 
     #[test]

@@ -1,8 +1,9 @@
-# Rust shim contract model
+# Quint models
 
-`shim_protocol.spec.json` ties the model to the Rust it describes. It names the functions and
-types of the engine's core and the daemon's state, and records a hash of each and of the model.
-`check-specs` fails when either changed since, comments and formatting aside, and runs the model:
+Each model is a protocol that is hard to test, written down so that a machine can try every order of
+events. `<name>.spec.json` ties it to the Rust it describes. It names the functions and types, and
+records a hash of each and of the model. `check-specs` fails when either changed since, comments and
+formatting aside, and runs the model:
 
 ```sh
 cargo xtask check-specs --all      # what CI runs; without --all, only models the branch touches
@@ -10,13 +11,28 @@ cargo xtask spec-approve shim_protocol --no-verify
 ```
 
 When it fails, compare the model with the code and change the one that is wrong. Only then approve:
-that records that you compared them. Without `--no-verify` the approval also checks every history of
-the first few steps with Apalache, which takes minutes and needs Java; so does `check-specs --verify`.
+that records that you compared them.
+
+What runs, and what it covers:
+
+- **Always, in CI too: the scenarios and a random search.** It takes seconds and goes many steps deep, but
+  a rare order of events can escape it.
+- **At an approval without `--no-verify`, and with `check-specs --verify`: a check that misses nothing within its
+  bounds.** It takes minutes and needs Java. Without Java it fails. The manifest's `verify` says which one:
+  - `maxSteps`: Apalache checks every history of the first few steps, and none that is longer.
+  - `"backend": "tlc"`, with an `init` and a `step`: TLC visits every state, however many steps away, of a smaller
+    version that the model defines for it. What only happens in the larger one, it can't find.
+
+| Model | What it is about |
+|---|---|
+| `shim_protocol` | a daemon, its shims and their CLIs, on one machine |
+
+## A daemon and its shims
 
 The engine's tests replay histories that this model made. After a change to the model, make them again
 (`crates/meridian-engine/tests/fixtures/README.md`), or they go on testing the old one.
 
-This model checks Step 2 before the wire is implemented. To run it by hand, from the
+To run it by hand, from the
 repository root with Quint 0.35.1:
 
 ```sh

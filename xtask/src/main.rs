@@ -24,8 +24,8 @@ usage: cargo xtask <command>
   check-context [--base <ref>]        the guides' links, and names the branch removed since
                                       <ref>; origin/main if it is there
   check-specs [--all] [--verify]      the Quint models against the code they describe; runs those
-                                      the branch touches, or --all; --verify adds Apalache, which
-                                      takes minutes and needs Java
+                                      the branch touches, or --all; --verify also searches without
+                                      gaps, within bounds; it takes minutes and needs Java
   check-pr-body [<file> | -] [--base <branch>] [--head <ref>] [--draft]
                                       a PR body against .github/PULL_REQUEST_TEMPLATE.md: a file,
                                       standard input (-), or the branch's open PR; the base is that
