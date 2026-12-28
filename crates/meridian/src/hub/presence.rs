@@ -1,5 +1,21 @@
 //! Which machines a hub has, what they are called and which are there. It decides and does no I/O:
 //! `server.rs` tells it what happened and carries out the [`Outcome`].
+//!
+//! **`hub/presence.rs` decides and does no I/O.** `Hub::settle` carries out what it says. An enrollment is one file:
+//! how often a token was used is counted from the machines' files, so never keep a count beside them.
+//!
+//! **What a machine still has to be told of the others is a set of their IDs, not a queue of frames.** The frame is
+//! made when it can be sent, so a machine that reads slowly takes no memory. Don't queue frames for it.
+//!
+//! **Leaving marks a machine and ends no key** (`Machines::leave`). A copy of its home may still have that key, and
+//! the hub can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a
+//! key because it left, never remove such an entry after a while, and don't look for signs of a copy: each guess has
+//! locked an original out. Only `hub revoke` ends a key, and only the hub's owner a quarantine, whoever leaves.
+//!
+//! **A name that several machines of a hub have or had means none of them** (`Machines::find`): the owner's command
+//! lists them and wants an ID. A machine that left or was revoked gives up its name, so another often has it. If one
+//! of them were preferred, `hub revoke <name>` given twice could end the keys of two. For the same reason a next step
+//! that is printed on one computer for another names a machine by its ID.
 
 use super::frame::{
     HubFrame, LEASE, Named, Names, Peer, Refusal, Status, Tombstone, from_now, until,
@@ -233,6 +249,12 @@ impl Machines {
         self.machines.get(id).map(|machine| &machine.record)
     }
 
+    /// Whether there is such a machine, connected or not.
+    pub fn is_known(&self, id: &str) -> bool {
+        let machine = self.machines.get(id);
+        machine.is_some_and(|it| it.is_here() && it.pending.is_none())
+    }
+
     pub fn has(&self, file: &File) -> bool {
         match file {
             File::Machine(id) => self.machines.contains_key(id),
@@ -278,6 +300,10 @@ impl Machines {
                 was: record.was.clone(),
             },
             online,
+            connection: match link {
+                Link::Connected { conn, .. } => Some(*conn),
+                Link::Offline | Link::Lost { .. } => None,
+            },
             seen_ago: record
                 .last_seen
                 .filter(|_| !online)
@@ -438,7 +464,6 @@ impl Machines {
             return Err(Refusal::Duplicate);
         }
         let link = std::mem::replace(&mut machine.link, Link::Offline);
-        let was_online = link != Link::Offline;
         if let Link::Connected {
             conn: old,
             instance: other,
@@ -466,10 +491,9 @@ impl Machines {
         record.was = names.was;
         record.status = status;
         record.retire_at = retire_at;
-        if !is_same {
-            self.change(id);
-        } else if !was_online {
-            self.outcome.changed.insert(id.clone());
+        match is_same {
+            true => drop(self.outcome.changed.insert(id.clone())),
+            false => self.change(id),
         }
         Ok(Named {
             name,

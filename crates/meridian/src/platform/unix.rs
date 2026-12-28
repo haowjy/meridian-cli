@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod linux;
+#[path = "login.rs"]
+mod login;
 #[path = "no_directory.rs"]
 mod no_directory;
 #[cfg(target_os = "linux")]
@@ -10,6 +12,7 @@ pub mod service;
 #[path = "launchd.rs"]
 pub mod service;
 
+pub use login::LoginShell;
 use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
@@ -19,7 +22,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpStream, UnixListener, UnixStream};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
 fn check(result: i32) -> io::Result<i32> {
@@ -298,6 +301,20 @@ pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()
 }
 
 /// Names this boot of the machine.
+/// Have the connection say that it is full once a little waits to be sent. By itself the system takes megabytes, and
+/// what must go first can't pass those: on a slow link a ping would be answered too late.
+#[cfg(target_os = "linux")]
+pub fn limit_unsent(tcp: &TcpStream) -> io::Result<()> {
+    socket2::SockRef::from(tcp).set_tcp_notsent_lowat(32 << 10)
+}
+
+/// macOS goes by that limit only when it wakes a writer, and not when one writes, so here it is all that isn't
+/// acknowledged yet.
+#[cfg(target_os = "macos")]
+pub fn limit_unsent(tcp: &TcpStream) -> io::Result<()> {
+    socket2::SockRef::from(tcp).set_send_buffer_size(128 << 10)
+}
+
 #[cfg(target_os = "linux")]
 pub fn boot_id() -> Option<String> {
     let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;

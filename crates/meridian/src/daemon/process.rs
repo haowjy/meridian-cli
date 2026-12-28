@@ -1,5 +1,14 @@
 //! A process from its journaled start to its proven end: starting its shim, telling it what to do,
 //! and cleaning up after it.
+//!
+//! **A shim is started from the daemon's own running file** (`platform::running_image`), never from the installed
+//! path, which may hold another build by then. macOS can't run a file that was replaced, so there it can still
+//! happen. The shim is told the installed path only to start a daemon from.
+//!
+//! **The daemon waits for the process that a chat's record names** (`follow_tui`) and never ends it. How it exited
+//! only `meridian-next` can say, being its parent, so without that the code stays unknown, and the chat's end counts
+//! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
+//! for days, and would use up the runtime's few blocking ones.
 
 use super::state::{
     Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,
@@ -180,9 +189,18 @@ impl Daemon {
             let mut thread = thread.borrow_mut();
             // Decided here, with no `await` between: once given up, an attempt never starts.
             let process = thread.state.running_process(proc_num);
-            let process = process.filter(|_| !thread.given_up.contains(&proc_num));
-            let is_authorized = process.ok_or_else(refused)?.authorized;
-            if !is_authorized {
+            let process = process.filter(|_| !thread.given_up.contains_key(&proc_num));
+            let process = process.ok_or_else(refused)?;
+            if !process.authorized {
+                // The owner here may have shut the machine out that it is for while its shim was starting.
+                if let (Some(started_for), Some(limits)) =
+                    (thread.state.runs_for(proc_num), process.limits())
+                    && let Err(why) = self.may_run_for(&started_for.machine, limits)
+                {
+                    thread.given_up.insert(proc_num, Some(why.to_string()));
+                    thread.wake();
+                    return Err(why);
+                }
                 let build = hello.build;
                 thread.record_of(proc_num, vec![Fact::CliAuthorized { build }])?;
             }
@@ -291,7 +309,7 @@ impl Daemon {
         }
         let (attempt_id, record_path, log_path) = {
             let mut thread = thread.borrow_mut();
-            thread.given_up.insert(proc_num);
+            thread.given_up.entry(proc_num).or_default();
             let process = thread.state.running_process(proc_num);
             let attempt_id = process.map(|it| it.attempt_id.clone()).unwrap_or_default();
             let file = |extension| thread.process_file(proc_num, extension);
@@ -379,8 +397,8 @@ impl Daemon {
             }
             {
                 let thread = thread.borrow();
-                if thread.given_up.contains(&proc_num) {
-                    return None;
+                if let Some(why) = thread.given_up.get(&proc_num) {
+                    return why.clone();
                 }
                 let running = thread.state.running_process(proc_num)?;
                 // Its log may say that it has taken it.

@@ -3,23 +3,22 @@
 
 #[path = "support/home.rs"]
 mod home;
+#[path = "support/machines.rs"]
+mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
 use home::{Home, LIMIT};
+use machines::{Relay, call_it, machine};
 use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, Tombstone};
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket;
-use meridian::machine::Machine;
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -29,149 +28,11 @@ use tokio::time::sleep;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
 
-/// A home whose machine has this name.
-fn machine(name: &str) -> Home {
-    let home = Home::new();
-    let opened = transport::Home::open(home.root.path()).unwrap();
-    Machine::read_or_create(&opened).unwrap();
-    call_it(&home, name);
-    home
-}
-
-fn call_it(home: &Home, name: &str) {
-    let path = home.root.path().join("machine.json");
-    let mut machine: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    machine["name"] = json!(name);
-    std::fs::write(&path, machine.to_string()).unwrap();
-}
-
-impl Home {
-    fn hub(&self, args: &[&str]) -> Value {
-        let args = [&["hub"], args, &["--json"]].concat();
-        serde_json::from_str(&self.run(&args)).unwrap()
-    }
-
-    fn hub_refusal(&self, args: &[&str]) -> String {
-        self.refusal(&[&["hub"], args].concat())
-    }
-
-    fn join(&self, hub: &Hub) -> Value {
-        self.join_with(&hub.url(), &hub.token(&[]))
-    }
-
-    fn join_with(&self, url: &str, token: &Token) -> Value {
-        let status = self.hub(&["join", url, "--token", &token.text(), "--no-service"]);
-        assert_eq!(status["connection"], "connected", "{status}");
-        status
-    }
-
-    fn status(&self) -> Value {
-        self.hub(&["status"])
-    }
-
-    fn id(&self) -> String {
-        self.status()["machine_id"].as_str().unwrap().to_owned()
-    }
-
-    fn fingerprint(&self) -> String {
-        self.status()["fingerprint"].as_str().unwrap().to_owned()
-    }
-
-    fn until(&self, args: &[&str], check: impl Fn(&Value) -> bool) -> Value {
-        let begun = Instant::now();
-        loop {
-            let answer = self.hub(args);
-            if check(&answer) {
-                return answer;
-            }
-            assert!(begun.elapsed() < LIMIT, "timed out at {answer}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// The row of another machine, once it is as it should be.
-    fn sees(&self, machine_id: &str, check: impl Fn(&Value) -> bool) -> Value {
-        let find = |list: &Value| {
-            let mut rows = list["machines"].as_array().unwrap().iter();
-            rows.find(|it| it["machine_id"] == machine_id && check(it))
-                .cloned()
-        };
-        find(&self.until(&["list"], |list| find(list).is_some())).unwrap()
-    }
-
-    fn trust(&self, other: &Home) -> Value {
-        let (id, fingerprint) = (other.id(), other.fingerprint());
-        self.sees(&id, |it| it["presence"] == "online");
-        self.hub(&["trust", &id, "--fingerprint", &fingerprint])
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-}
-
 /// But not that agents end at a logout, which is so in some of the sessions that these tests can run in.
 fn problem_codes(status: &Value) -> Vec<&str> {
     let problems = status["problems"].as_array().unwrap().iter();
     let codes = problems.map(|it| it["code"].as_str().unwrap());
     codes.filter(|it| *it != "ends_at_logout").collect()
-}
-
-/// Passes on what a machine and its hub say, piece by piece, and after so many pieces no more.
-struct Relay {
-    url: String,
-    left: Arc<AtomicUsize>,
-    /// Something is held back: all that comes before it has been done.
-    held: Receiver<()>,
-}
-
-impl Relay {
-    fn start(hub: &Hub, pieces: usize) -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let left = Arc::new(AtomicUsize::new(pieces));
-        let (say, held) = channel();
-        let (hub, may) = (hub.url().replace("ws://", ""), left.clone());
-        std::thread::spawn(move || {
-            for machine in listener.incoming() {
-                let machine = machine.unwrap();
-                let Ok(hub) = TcpStream::connect(&hub) else {
-                    continue;
-                };
-                let back = (hub.try_clone().unwrap(), machine.try_clone().unwrap());
-                for (from, to) in [(machine, hub), back] {
-                    let (may, say) = (may.clone(), say.clone());
-                    std::thread::spawn(move || pass_on(from, to, &may, &say));
-                }
-            }
-        });
-        Self { url, left, held }
-    }
-
-    fn let_all_pass(&self) {
-        self.left.store(usize::MAX, Ordering::SeqCst);
-    }
-}
-
-fn pass_on(mut from: TcpStream, mut to: TcpStream, left: &AtomicUsize, say: &Sender<()>) {
-    let mut piece = [0; 16 << 10];
-    while let Ok(length @ 1..) = from.read(&mut piece) {
-        let one_less = |it: usize| it.checked_sub(1);
-        if left
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
-            .is_err()
-        {
-            let _ = say.send(());
-            // Neither side hears that the connection is over.
-            loop {
-                std::thread::park();
-            }
-        }
-        if to.write_all(&piece[..length]).is_err() {
-            break;
-        }
-    }
-    let _ = to.shutdown(Shutdown::Both);
 }
 
 #[test]
@@ -246,6 +107,63 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         "[HUB] kills before there was a key, with one, once enrolled, once configured: {kills:?}"
     );
     assert!(kills.iter().all(|it| *it > 0), "{kills:?}");
+}
+
+#[test]
+fn trusted_machines_reach_each_other_through_a_hub() {
+    for mut hub in [Hub::start(), Hub::start_with_tls()] {
+        let url = hub.url();
+        let [laptop, desk, other] = ["laptop", "desk", "other"].map(machine);
+        let ca = serving::certificate();
+        let desk_id = desk.id();
+        for home in [&laptop, &desk, &other] {
+            let token = hub.token(&[]).text();
+            let mut join = vec!["join", &url, "--token", &token, "--no-service"];
+            if url.starts_with("wss") {
+                join.extend(["--ca-cert", ca.to_str().unwrap()]);
+            }
+            assert_eq!(home.hub(&join)["connection"], "connected");
+        }
+        laptop.trust(&desk);
+        other.trust(&desk);
+        // Only one of the two trusts the other.
+        assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unreachable");
+        desk.trust(&laptop);
+        assert_eq!(laptop.ping("desk"), Ok(()));
+        assert_eq!(desk.ping(&laptop.id()), Ok(()));
+        assert_eq!(other.ping("desk").unwrap_err(), "machine_unreachable");
+        assert!(laptop.ping("other").is_err());
+
+        // The moment after it has come back, and after this one has, and the hub.
+        desk.kill_daemon();
+        desk.status();
+        assert_eq!(laptop.ping("desk"), Ok(()));
+        laptop.kill_daemon();
+        laptop.status();
+        assert_eq!(laptop.ping("desk"), Ok(()));
+        hub.restart();
+        laptop.until(&["status"], |it| it["connection"] == "connected");
+        desk.until(&["status"], |it| it["connection"] == "connected");
+        assert_eq!(laptop.ping("desk"), Ok(()));
+
+        desk.hub(&["trust", "--remove", "laptop"]);
+        assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unreachable");
+        // It has another key now, though the hub shows the right one.
+        let wrong = laptop.fingerprint();
+        let path = laptop.file("hub/trusted-peers.json");
+        let trusted = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, trusted.replace(&desk.fingerprint(), &wrong)).unwrap();
+        desk.trust(&laptop);
+        assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unproven");
+        std::fs::write(&path, trusted).unwrap();
+
+        // It has left, which nobody waits for.
+        desk.hub(&["leave"]);
+        laptop.sees(&desk_id, |it| it["presence"] == "left");
+        let begun = Instant::now();
+        laptop.ping("desk").unwrap_err();
+        assert!(begun.elapsed() < Duration::from_secs(2), "{begun:?}");
+    }
 }
 
 #[test]
@@ -510,7 +428,7 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
         "--replace",
         "desk",
         "--fingerprint",
-        &old.replace('0', "1"),
+        &"0".repeat(64),
     ]);
     assert_eq!(laptop.sees(&id, |_| true)["fingerprint"], json!(old));
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &new]);
@@ -551,6 +469,16 @@ fn two_machines_that_want_one_name_get_two() {
     first.trust(&second);
     let row = first.sees(&second.id(), |_| true);
     assert_eq!(row["name"], "laptop-2");
+    assert_eq!(first.ping("laptop-2"), Ok(()));
+    // What the hub calls this machine means nothing here, and its own name may be that of either.
+    for (name, says) in [
+        ("laptop-2", "only what the hub calls this machine"),
+        ("laptop", &*first.id()),
+    ] {
+        let why = second.refusal(&["spawn", "show", "p1", "--machine", name]);
+        assert!(why.contains(says) && why.contains(&second.id()), "{why}");
+    }
+    assert_eq!(second.ping(&first.id()), Ok(()));
     // It is trusted under the name that was approved, whatever it is called later.
     call_it(&second, "desk");
     assert_eq!(second.hub(&["reconnect"])["name"], "desk");
@@ -654,6 +582,11 @@ struct Late {
 }
 
 fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
+    hub_calling(None, frames)
+}
+
+/// It calls every machine so, or as each of them wants.
+fn hub_calling(called: Option<&'static str>, frames: Vec<HubFrame>) -> (String, Token, Late) {
     let (say, came) = channel();
     let may_answer = Arc::new(Semaphore::new(0));
     let late = Late {
@@ -672,7 +605,7 @@ fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let late = (say.clone(), may_answer.clone());
-                spawn_local(lie(tcp, key.clone(), frames.clone(), late));
+                spawn_local(lie(tcp, key.clone(), frames.clone(), called, late));
             }
         });
     });
@@ -683,6 +616,7 @@ async fn lie(
     tcp: tokio::net::TcpStream,
     key: Arc<SigningKey>,
     frames: Vec<HubFrame>,
+    called: Option<&str>,
     (say, may_answer): (Sender<&'static str>, Arc<Semaphore>),
 ) {
     let mut socket = socket::accept(tcp, None).await.unwrap();
@@ -724,8 +658,11 @@ async fn lie(
                 socket.sender.send(&HubFrame::Left).await.unwrap();
             }
         }
-        Ok(MachineFrame::Hello { names, .. }) => {
+        Ok(MachineFrame::Hello { mut names, .. }) => {
             let _ = say.send("hello");
+            if let Some(called) = called {
+                called.clone_into(&mut names.name);
+            }
             let welcome = HubFrame::Welcome(named(names));
             socket.sender.send(&welcome).await.unwrap();
             for frame in &frames {
@@ -749,9 +686,38 @@ fn peer(identity: Identity, name: &str) -> HubFrame {
             was: Vec::new(),
         },
         online: true,
+        connection: None,
         seen_ago: None,
         status: Status::default(),
     }))
+}
+
+/// Whom a name means is on this machine's disk.
+#[test]
+fn a_hub_that_calls_this_machine_by_anothers_name_has_nothing_done_here() {
+    let hub = Hub::start();
+    let (laptop, desk) = (machine("laptop"), machine("desk"));
+    laptop.join(&hub);
+    desk.join(&hub);
+    laptop.trust(&desk);
+    laptop.hub(&["leave"]);
+    let (url, token, _) = hub_calling(Some("desk"), vec![HubFrame::PeersEnd]);
+    assert_eq!(laptop.join_with(&url, &token)["name"], "desk");
+    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    args.extend(["--prompt", "x", "--arg", "--hold-ms", "--arg", "600000"]);
+    assert_eq!(laptop.run(&args), "p1");
+    laptop.wait_until("p1", |it| !it.unfinished_text.is_empty());
+    laptop.refusal(&["spawn", "cancel", "desk/p1"]);
+    assert_eq!(laptop.show("p1").status, meridian::wire::Status::Running);
+    let place = [
+        "--machine",
+        "desk",
+        "--cwd",
+        laptop.work.path().to_str().unwrap(),
+    ];
+    laptop.refusal(&[&args[..], &place].concat());
+    let list = laptop.json(&["live", "--global", "--local"]);
+    assert_eq!(list["spawns"].as_array().unwrap().len(), 1, "{list}");
 }
 
 #[test]

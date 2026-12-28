@@ -1,6 +1,9 @@
 //! Every setting Meridian has, and how files that set it are read together. No I/O: `load.rs` reads
 //! the files. `KEY_CATALOG` alone says what a key takes, who may set it, how layers combine and when
 //! a change applies; the typed `MeridianConfig` is read out of the merged result.
+//!
+//! **Where a `[context.*]` path leads is decided by `schema::place_context`** and nowhere else. The user's own may
+//! lead anywhere, a project's only to what is below its root, and one in a clone only to what is in that clone.
 
 use std::collections::BTreeMap;
 use std::fmt;
