@@ -22,13 +22,21 @@ person's TUI needs, which a CLI without one leaves alone.
 `http::run`, which turns each line into a request and back. The adapter still only reads and writes lines
 (`HttpRequest`, `HttpLine`), and the server's process still ends when the host closes its stdin.
 
+**What a launch may touch is `LaunchRequest::sandbox`** (`sandbox.rs`), and each CLI's module turns it into its settings and an
+`EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`), so that the report can't say more
+than the settings do. The host gives the facts it depends on: the version, and what `setup::read_user_setup` finds in the
+user's files. It decides by the report before the launch, and an adapter checks the rest (`checked_later`) before it opens
+a conversation. The engine never refuses for a weak report. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
+on that system and from that version on; for anything else say why not, to a person. What holds and why the settings are
+as they are: "What a sandbox policy holds" in [.context/clis.md](.context/clis.md). A person's TUI takes no policy yet.
+
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.
 
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
-it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+it) and `pure_files` (no I/O). A policy that it can't hold is `Unsupported` by itself. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 
 - **An adapter never sees a `\\?\` directory of Windows that works without it.** `adapter.rs` and `start_cli` take it off
@@ -145,6 +153,9 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
   on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and a cleanup only while there is something left to kill.
+- **Stand-ins for protected files outlive the CLI's process, not its program's end alone** (`mount_points.rs`): whoever finds the
+  CLI gone takes them away, `end` or a cleanup, but only what is still as empty as it was laid and while no other start holds
+  its lock there.
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - **On Linux a process whose first thread has exited reads as a zombie** while its other threads
   run. It is dead only when no other thread is left.

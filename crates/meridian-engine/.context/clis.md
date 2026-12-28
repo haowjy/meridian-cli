@@ -80,7 +80,7 @@ crate's `AGENTS.md`.
 - **Pi says nothing of a system prompt file or a skill that it can't read.** The host reads the file before it plans the
   launch, and a file without its text is refused. The adapter asks Pi which skills it loaded before the first
   message. Launches that name skills leave out the user's own, since of two with one name Pi drops the later.
-- **Pi has no permissions of its own**, so a lockdown needs an extension that asks. It runs with `--no-extensions`
+- **Pi has no permissions of its own**, so a policy that asks needs an extension that does. It runs with `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
 
 ## Antigravity (`agy`)
@@ -158,24 +158,96 @@ crate's `AGENTS.md`.
 - **OpenCode's system prompt is an instruction entry of the session** (`…/instructions/entries/meridian`), so the
   conversation keeps it in the bare CLI, a resume and a fork, as with Codex. A config agent would be missing in the bare
   CLI, and the `instructions` of a config are declared void there, after which the model distrusts them.
-- **A lockdown of OpenCode is a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
-  user's `deny` rules. A session's own `permissions` would override those, and stay. Under a lockdown the project's
+- **OpenCode is made to ask by a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
+  user's `deny` rules. A session's own `permissions` would override those, and stay. Then the project's
   config is left out, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first
-  and could allow everything. The user's own config can still lift the lockdown with an `experimental.tool.auto`
-  policy. What the variable held in the host's environment is replaced.
+  and could allow everything. The user's own config could still lift it, so the adapter
+  reads that first. What the variable held in the host's environment is replaced.
 
-## What a lockdown leaves open
+## What a sandbox policy holds
 
-A lockdown (`LaunchRequest::lockdown`) is to make the CLI ask before each action, by the settings that a launch can
-give. No command sets it yet. The following can still act without asking. Before a host relies on a lockdown, these
-have to be closed, or told to the person:
+A launch with a `SandboxPolicy` reports for each axis what holds (`EnforcementReport`). `tests/live_sandbox.rs` is what
+`Native` rests on: it runs the real Claude and Codex with a scripted model on Linux and macOS, each denial with a
+control.
 
-- **Claude**: by its documentation, settings that an administrator manages always load, with their allow rules and
-  hooks. Not tried.
-- **Codex**: the user's own hooks and the `allow` rules in their `rules/` approve without asking, and so do those in the
-  `.codex/rules` of a project that the user trusts. No setting stops them.
-- **OpenCode**: an `experimental.tool.auto` policy in the user's global config lifts it.
-- **Pi**: the extension that the host names is the only gate, and only as good as it is. A launch checks that there is
-  one, and not that it asks before every tool.
-- **Antigravity** asks nobody: it denies what its strict mode doesn't allow.
-- **An ACP agent** can't be held to one, so a launch with it is refused.
+| | Linux, macOS | Windows |
+|---|---|---|
+| Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory | nothing |
+| Codex 0.180.0 | all native with a `deny_read`, but the sockets where the network is open | nothing |
+| Claude, `Confirm` | it asks (`Approvals`), without a sandbox | nothing |
+| Antigravity | in part | nothing |
+| OpenCode, Pi | with `Confirm` they ask, in part. No sandbox | the same |
+| ACP | refused with `Confirm`, else nothing | the same |
+
+**After an update of Claude or Codex, run that test on both systems, and only then raise `SHOWN` in its `sandbox.rs`.** An
+older version than that is never native.
+
+What no policy promises, whatever the report says: a protected name deeper down (`sub/.claude/`), a script in a writable
+directory that a committed hook runs, a hard link into a denied directory from before the launch, and the hooks and MCP
+servers of the user or of a project that they trust, which run outside of the sandbox.
+
+### Claude's sandbox
+
+- **The sandbox confines the shell alone, and the rules the other tools alone**, so every path and host is in both. A
+  `Write` rule does nothing: `Edit` stands for all tools that write.
+- **A denial wins at any depth.** What a policy grants inside something closed can't be written, and is reported. So the
+  start directory has to be writable as a whole for a task in `crates/foo`.
+- **It keeps `<start>/.git/worktrees` read-only by itself**, so an agent that starts in the main checkout can't commit in a
+  linked worktree. `additionalDirectories` would open that, and with it the whole main checkout.
+- **It joins the lists of all settings.** A user's `allowRead` reads what the policy denies, `allowWrite`,
+  `additionalDirectories` or a bare `Edit` rule write outside of the roots, and `excludedCommands` runs outside of it all.
+  The report says `Reopened` and by which key. A trusted project's `Edit` rule does it too. Single values such as
+  `allowAllUnixSockets` are the launch's.
+- **Without a screen it takes the settings of a project that nobody trusts**, and their `BASH_ENV` ran outside of the sandbox.
+  So such a project's are left out (`--setting-sources user`). It counts as trusted by its own path in `.claude.json` alone:
+  a trusted directory above it says nothing.
+- **`git add -A` fails on Linux in the directory it starts in**, with or without a policy of ours: it lays devices over
+  `.bashrc`, `.mcp.json` and others, and git adds none. Adding files by name works.
+- **On macOS a program that asks the system about certificates, such as curl, fails inside the sandbox** at hosts that are
+  allowed. `enableWeakerNetworkIsolation` would mend that and open a way out, so it stays off.
+- **`/tmp/claude-<uid>` is always writable**, and it is the shell's `TMPDIR`.
+- Settings that an administrator manages always load. The report reads their `managed-settings.json`, which was never tried.
+
+### Codex's sandbox
+
+- **The profile is in the thread's `config`, never beside `sandbox`**, which would take its place. The process gets
+  `default_permissions` too, or `config/read` fails for a user who has profiles and no default.
+- **Codex merges a second `permissions.meridian` with ours, key by key**, and so could open anything. The adapter asks for all
+  layers of the configuration before the thread, and gives up with `sandbox_unsafe` if one of the user's or the project's has that
+  name. It also compares the profile that the thread says it runs under.
+- **A saved thread names its profile, and the bare CLI can't resume it without one of that name.** So a policy that needs no
+  paths takes Codex's own `:read-only`.
+- **An `allow` rule in the user's `rules/` runs a command outside of the sandbox, unless the profile denies reading something.**
+  So without a `deny_read` nothing is native.
+- **`thread/start` writes into the user's configuration that they trust a directory that it may write in**, and loads that
+  project's settings at once. A project that they haven't trusted is `untrusted` for the launch.
+- **It keeps `.git` closed in every root**, so a git directory that is to be written is a root of its own.
+- **`/tmp` is closed.** A program that needs it gets a granted directory as `TMPDIR` from the host.
+- **Hosts are filtered only with `--enable network_proxy`**, and a command that asks for another host is ended whole.
+- **With an open network it leaves local sockets open too.**
+- Under `Confirm` its hooks are off, since one of the user's can approve, and so are the user's MCP servers, of which one may
+  be set to approve its own tools.
+- On Windows it gets no profile: that would change the permissions of the directories themselves, for good.
+
+### Protected files that aren't there
+
+On Linux the CLIs hold the place of a missing protected path with an empty file while a command runs. `git add -A` commits
+Codex's, a killed CLI leaves them, and git stops at an empty `.git/commondir`. So `start_cli` lays stand-ins of its own before
+(`MountPoints`): empty directories, which git doesn't see, an empty `config.worktree`, and a `commondir` that says `.`. It takes
+them away after the CLI, with what the CLI left. A cleanup does it for a program that died. **While one CLI still runs there they
+stay**: each start holds a shared lock on the directories. Meanwhile their owner sees them, and Claude warns of an `.mcp.json`
+that isn't a file.
+
+Claude leaves some empty directories in `.git` and `.claude/.cc-writes/` in any case. A new version may leave a name that `LEFT`
+in `claude/sandbox.rs` or `HELD` in `codex/sandbox.rs` doesn't have: `live_sandbox_leaves_nothing` finds it.
+
+### The others
+
+- **Antigravity** has a sandbox with these holes. On Linux its shell creates protected files that aren't there, and reaches
+  sockets in `/tmp`. On macOS its file tools take `.CLAUDE` for another directory than `.claude`. It can't commit in a linked
+  worktree while the main checkout is closed, and has no network whatever the policy says. Under `Confirm` it asks nobody: it
+  denies what its strict mode doesn't allow.
+- **OpenCode** asks first under `Confirm`, unless the user's configuration has an `experimental.tool.auto` policy. The adapter
+  looks for one before it opens a session. One that is added later lifts it within a second.
+- **Pi** has only the extension that the launch names, and nothing checks that it asks before every tool.
+- **An ACP agent** asks only for what its own configuration says.
