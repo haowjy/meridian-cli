@@ -49,8 +49,10 @@ pub const USAGE: &str = "\
       takes longer than a moment is shown as last heard: look again, or use --refresh.
       Outside of any project it lists every project, of this machine alone.
       --global                     every project, on every machine
-      --local                      only this machine
-      --machine <machine>          only that machine
+      --local                      only what runs on this machine
+      --machine <machine>          only what runs on that machine
+      A spawn that you started here and that another machine runs is in the list by its handle here, with that
+      machine under MACHINE. It is left out by --local. `spawn show <handle>` says where it runs, too.
       --refresh                    wait until the others have answered, up to 10 seconds
       --details                    more about each
   meridian-next spawn show <handle>
@@ -69,7 +71,8 @@ pub const USAGE: &str = "\
 
   Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
   spawns are <machine>/<handle>, such as desk/p42, as `live` lists them,
-  for spawn show, wait, cancel and done, message and attach.
+  for spawn show, wait, cancel and done, message and attach. While it runs a spawn that you started from here,
+  its name there means that spawn; once that has ended, it means what that machine has by it.
 
   meridian-next work list [--done]
       This project's work items, or with --done those that are finished.

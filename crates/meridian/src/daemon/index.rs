@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -164,8 +164,8 @@ pub struct Summary<'a> {
     pub native_id: Option<&'a str>,
     pub waiting_permission: bool,
     pub terminal_label: Option<&'a str>,
-    /// The ID of the machine that runs it, and what it is called there once that is known.
-    pub runs_on: Option<(&'a str, Option<&'a str>)>,
+    /// The ID of the machine that runs it, when that is another.
+    pub runs_on: Option<&'a str>,
     pub old_ids: &'a [String],
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
@@ -501,19 +501,12 @@ impl Index {
             thread.native_id,
             thread.waiting_permission,
             thread.terminal_label,
-            thread.runs_on.map(|(machine, _)| machine),
+            thread.runs_on,
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
             let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?)";
             let done = self.database.execute(statement, [old_id, thread.handle]);
-            done.map_err(failed)?;
-        }
-        if let Some((machine, Some(handle))) = thread.runs_on {
-            // It may have lost its last days and given the name again, so the latest counts.
-            let statement = "INSERT OR REPLACE INTO thread_aliases VALUES (?, ?)";
-            let alias = format!("{machine}/{handle}");
-            let done = self.database.execute(statement, [&alias, thread.handle]);
             done.map_err(failed)?;
         }
         if let Some(shows) = &thread.shows {
@@ -675,8 +668,7 @@ impl Index {
             .map_err(failed)
     }
 
-    /// The thread that an ID means: its handle, what Python Meridian called it, or what another machine calls it that
-    /// runs it, after that machine's ID.
+    /// The thread that an ID means: its handle, or what Python Meridian called it.
     pub fn resolve_handle(&self, id: &str) -> io::Result<Option<String>> {
         let query = "SELECT handle FROM threads WHERE handle = ?1
             UNION ALL SELECT handle FROM thread_aliases WHERE old_id = ?1 LIMIT 1";

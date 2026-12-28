@@ -24,10 +24,14 @@ pub struct TrustedPeer {
 
 impl TrustedPeer {
     pub fn is_meant_by(&self, who: &str) -> bool {
-        match is_machine_id(who) {
-            true => self.machine_id == who,
-            false => self.name == who,
-        }
+        is_meant(who, &self.machine_id, &self.name)
+    }
+}
+
+fn is_meant(who: &str, machine_id: &str, name: &str) -> bool {
+    match is_machine_id(who) {
+        true => machine_id == who,
+        false => name == who,
     }
 }
 
@@ -88,6 +92,12 @@ pub struct Own {
     pub name: String,
 }
 
+impl Own {
+    pub fn is_meant_by(&self, who: &str) -> bool {
+        is_meant(who, &self.machine_id, &self.name)
+    }
+}
+
 /// Whose a word is, that a machine can't be called by or have as its ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holder<'a> {
@@ -97,8 +107,7 @@ pub enum Holder<'a> {
     Another,
 }
 
-/// What each word means here, where the hub's word doesn't count: this machine's own ID and name, and those of the
-/// trusted ones.
+/// Whose each word is that no other machine may be trusted by: this machine's own, and those of the trusted ones.
 pub struct Meanings<'a>(HashMap<&'a str, Holder<'a>>);
 
 impl<'a> Meanings<'a> {

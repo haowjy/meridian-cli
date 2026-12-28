@@ -123,15 +123,16 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     let place = desk.show("p2").cwd.unwrap();
     assert_eq!(place, desk.work.path().canonicalize().unwrap());
 
-    // Either name is the one spawn here, which only desk goes on with.
-    for name in ["p1", "desk/p2"] {
-        let (_, message) = laptop.error(&["spawn", "--continue", name, "--prompt", "x"]);
-        let expected = "On desk: meridian-next spawn --continue p2";
+    // Only desk goes on with it.
+    let expected = "On desk: meridian-next spawn --continue p2";
+    for args in [
+        &["spawn", "--continue", "p1", "--prompt", "x"][..],
+        &["message", "p1", "x"],
+    ] {
+        let (_, message) = laptop.error(args);
         assert!(message.contains(expected), "{message}");
-        let (_, message) = laptop.error(&["message", name, "x"]);
-        assert!(message.contains(expected), "{message}");
-        assert_eq!(laptop.json(&["spawn", "show", name])["handle"], "p1");
     }
+    assert_eq!(laptop.json(&["spawn", "show", "p1"])["handle"], "p1");
 
     // Any directory there, by its path.
     let elsewhere = desk.root.path().canonicalize().unwrap();
@@ -349,6 +350,65 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     laptop.run(&["spawn", "done", &handle]);
     assert_eq!(laptop.end(&handle).status, Status::Ok);
     assert_eq!(desk.end("p5").status, Status::Cancelled);
+}
+
+/// What desk has by a name is one thing for `live`, for `spawn show` and for what is done to it.
+#[test]
+fn a_name_on_desk_is_the_spawn_here_only_while_that_runs() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let name = "desk/p2";
+    let rows = || {
+        let live = laptop.json(&["live", "--global", "--refresh"]);
+        let rows = live["spawns"].as_array().unwrap().clone();
+        rows.into_iter()
+            .map(|it| it["handle"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        laptop.json(&["spawn", "show", name])["error"]["code"],
+        "not_found"
+    );
+    let [handle, there] = laptop.start_long(&desk);
+    assert_eq!((&*handle, &*there), ("p1", "p2"));
+    assert_eq!(laptop.json(&["spawn", "show", name])["handle"], "p1");
+    assert_eq!(rows(), ["p1"]);
+    // Somebody who wonders where it is. What runs here is something else.
+    for args in [&["--local"][..], &["--machine", "laptop"]] {
+        let here = laptop.json(&[&["live", "--global"], args].concat());
+        assert_eq!(here["spawns"], json!([]), "{args:?}");
+    }
+    // By that name it is the spawn here that is cancelled.
+    assert_eq!(laptop.json(&["spawn", "cancel", name])["handle"], "p1");
+    desk.wait_for("p2", "report.taken");
+
+    let again = [
+        "spawn",
+        "--continue",
+        "p2",
+        "--bg",
+        "--prompt",
+        "second",
+        "--arg",
+        "--hold-ms",
+    ];
+    desk.run(&[&again[..], &["--arg", "600000"]].concat());
+    desk.wait_until("p2", |it| it.unfinished_text.contains("second"));
+    assert_eq!(rows(), [name]);
+    let shown = laptop.json(&["spawn", "show", name]);
+    assert_eq!(
+        (&shown["handle"], &shown["status"]),
+        (&json!(name), &json!("running")),
+        "{shown}"
+    );
+    assert_eq!(laptop.show("p1").status, Status::Cancelled);
+    assert_eq!(laptop.json(&["message", name, "more"])["handle"], name);
+    let ended = laptop.json(&["spawn", "cancel", name]);
+    assert_eq!(
+        (&ended["handle"], &ended["status"]),
+        (&json!(name), &json!("cancelled"))
+    );
+    assert_eq!(desk.show("p2").status, Status::Cancelled);
 }
 
 #[test]

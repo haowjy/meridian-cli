@@ -368,8 +368,8 @@ fn an_agent_looks_and_sends_notes_and_nobody_takes_it_for_another_of_its_name() 
     for refused in [cancelled, done] {
         assert_eq!(refused["error"]["code"], "refused", "{refused}");
         let message = refused["error"]["message"].as_str().unwrap();
-        // This daemon says so, before it asks the other.
-        assert_eq!(message, "desk/p1 isn't one of your spawns");
+        // The one that has it says whose it is.
+        assert_eq!(message, "desk answers: desk/p1 isn't one of your spawns");
     }
     let state = desk.show("p1");
     assert_eq!(state.status, Status::Running);

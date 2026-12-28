@@ -12,7 +12,7 @@ use meridian::limits::{Claim, Origin, Sandbox, Who};
 use meridian::transport::Connection;
 use meridian::wire::{
     Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, Opening, PortableLimits,
-    RemoteStart, SpawnRequest, Status, ThreadState,
+    RemoteStart, SpawnRequest, Status, ThreadList, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -859,6 +859,45 @@ fn a_report_of_another_start_is_taken_and_changes_nothing() {
     assert!(matches!(refused, ClientResponse::Error { .. }));
     assert!(!laptop.show("p2").ended);
     desk.ask(None, cancelled("nothing"));
+}
+
+/// But for those that it runs for this one, which are this one's by their names here.
+#[test]
+fn a_machine_tells_only_of_its_own_threads() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let id = laptop.id();
+    let list = laptop.json(&["spawn", "list", "--view", "all"]);
+    let of = |handle: &str, spawn: &str| {
+        let mut row = list["spawns"][0].clone();
+        (row["handle"], row["spawn_id"]) = (json!(handle), json!(spawn));
+        row["status"] = json!("running");
+        serde_json::from_value(row).unwrap()
+    };
+    let own = format!("{id}/p1");
+    let threads = vec![
+        of(&own, &own),
+        of("p7", &own),
+        of("p1", "p1"),
+        of("aaaaaaaaaaaa/p1", "p1"),
+    ];
+    let list = ThreadList {
+        threads,
+        ..ThreadList::default()
+    };
+    let looks = laptop.in_background(&["live", "--global", "--refresh", "--json"]);
+    desk.next().answer(ClientResponse::Threads(list));
+    let live = answer_of(looks);
+    let rows = live["spawns"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{live}");
+    assert_eq!(rows[0]["handle"], "desk/p1");
+
+    let mut state = laptop.show("p1");
+    state.handle = own;
+    let shows = laptop.in_background(&["spawn", "show", "desk/p1", "--json"]);
+    desk.next().answer(ClientResponse::Thread(Box::new(state)));
+    assert_eq!(answer_of(shows)["error"]["code"], "unreadable_answer");
 }
 
 /// `ToldKept`.

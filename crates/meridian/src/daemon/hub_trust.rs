@@ -123,19 +123,30 @@ fn describe(judged: &Judged, is_connected: bool) -> HubMachine {
 }
 
 impl Daemon {
-    /// What this machine goes by: what the hub calls it, once it has said so.
-    pub fn own(&self) -> io::Result<Own> {
-        let Machine { id, name, .. } = Machine::read_or_create(&self.home)?;
+    /// What this machine goes by at the hub, for its owner to see, and to find a hub that calls two machines the same.
+    /// **No request is resolved by it** ([`machine_called`](Self::machine_called)): a hub that gave this machine
+    /// another's name would have what is meant for that one done here.
+    pub fn own_at_hub(&self) -> io::Result<Own> {
+        let own = self.own()?;
         let view = self.link.view();
         Ok(Own {
+            name: view.named.as_ref().map_or(own.name, |it| it.name.clone()),
+            ..own
+        })
+    }
+
+    /// What this machine goes by here.
+    pub fn own(&self) -> io::Result<Own> {
+        let Machine { id, name, .. } = Machine::read_or_create(&self.home)?;
+        Ok(Own {
             machine_id: id,
-            name: view.named.as_ref().map_or(name, |it| it.name.clone()),
+            name,
         })
     }
 
     pub fn list_machines(&self) -> io::Result<ClientResponse> {
         let trusted = self.hub_files().trusted()?;
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let view = self.link.view();
         let is_connected = self.link.is_connected();
         let judged = judge(&own, &trusted, &view.known);
@@ -266,7 +277,7 @@ impl Daemon {
         machine_id: &str,
         trusted: &[TrustedPeer],
     ) -> io::Result<()> {
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let meanings = Meanings::new(&own, trusted);
         let Some((word, holder)) = meanings.taken(machine_id, name) else {
             return Ok(());
@@ -350,7 +361,7 @@ impl Daemon {
         if !self.link.is_connected() {
             return Err(self.not_connected());
         }
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let view = self.link.view();
         let judged = judge(&own, &trusted, &view.known);
         let approved: Vec<_> = judged

@@ -532,7 +532,8 @@ impl Daemon {
         Some((remote.asked.machine.clone(), remote.handle.clone()))
     }
 
-    /// The threads here of all that a machine runs for this one now, by what they are called there.
+    /// The threads here of all that a machine runs for this one now, by what they are called there. **This alone says when
+    /// `desk/p7` means a thread here**: before and after, it is desk's own to speak of.
     pub fn started_there(&self, machine_id: &str) -> HashMap<String, String> {
         let mut started = HashMap::new();
         for thread in self.in_memory() {
@@ -540,7 +541,11 @@ impl Daemon {
             if let Some((machine, Some(there))) = self.runs_there(&own)
                 && machine == machine_id
             {
-                started.insert(there, own);
+                // A machine that was set back to an older copy gives a name again, and means the later one by it.
+                let is_later = |it: &String| (it.len(), it) > (own.len(), &own);
+                if !started.get(&there).is_some_and(is_later) {
+                    started.insert(there, own);
+                }
             }
         }
         started

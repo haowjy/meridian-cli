@@ -469,6 +469,16 @@ fn two_machines_that_want_one_name_get_two() {
     first.trust(&second);
     let row = first.sees(&second.id(), |_| true);
     assert_eq!(row["name"], "laptop-2");
+    assert_eq!(first.ping("laptop-2"), Ok(()));
+    // What the hub calls this machine means nothing here, and its own name may be that of either.
+    for (name, says) in [
+        ("laptop-2", "only what the hub calls this machine"),
+        ("laptop", &*first.id()),
+    ] {
+        let why = second.refusal(&["spawn", "show", "p1", "--machine", name]);
+        assert!(why.contains(says) && why.contains(&second.id()), "{why}");
+    }
+    assert_eq!(second.ping(&first.id()), Ok(()));
     // It is trusted under the name that was approved, whatever it is called later.
     call_it(&second, "desk");
     assert_eq!(second.hub(&["reconnect"])["name"], "desk");
@@ -572,6 +582,11 @@ struct Late {
 }
 
 fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
+    hub_calling(None, frames)
+}
+
+/// It calls every machine so, or as each of them wants.
+fn hub_calling(called: Option<&'static str>, frames: Vec<HubFrame>) -> (String, Token, Late) {
     let (say, came) = channel();
     let may_answer = Arc::new(Semaphore::new(0));
     let late = Late {
@@ -590,7 +605,7 @@ fn late_hub(frames: Vec<HubFrame>) -> (String, Token, Late) {
             loop {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let late = (say.clone(), may_answer.clone());
-                spawn_local(lie(tcp, key.clone(), frames.clone(), late));
+                spawn_local(lie(tcp, key.clone(), frames.clone(), called, late));
             }
         });
     });
@@ -601,6 +616,7 @@ async fn lie(
     tcp: tokio::net::TcpStream,
     key: Arc<SigningKey>,
     frames: Vec<HubFrame>,
+    called: Option<&str>,
     (say, may_answer): (Sender<&'static str>, Arc<Semaphore>),
 ) {
     let mut socket = socket::accept(tcp, None).await.unwrap();
@@ -642,8 +658,11 @@ async fn lie(
                 socket.sender.send(&HubFrame::Left).await.unwrap();
             }
         }
-        Ok(MachineFrame::Hello { names, .. }) => {
+        Ok(MachineFrame::Hello { mut names, .. }) => {
             let _ = say.send("hello");
+            if let Some(called) = called {
+                called.clone_into(&mut names.name);
+            }
             let welcome = HubFrame::Welcome(named(names));
             socket.sender.send(&welcome).await.unwrap();
             for frame in &frames {
@@ -670,6 +689,34 @@ fn peer(identity: Identity, name: &str) -> HubFrame {
         seen_ago: None,
         status: Status::default(),
     }))
+}
+
+/// Whom a name means is on this machine's disk.
+#[test]
+fn a_hub_that_calls_this_machine_by_anothers_name_has_nothing_done_here() {
+    let hub = Hub::start();
+    let (laptop, desk) = (machine("laptop"), machine("desk"));
+    laptop.join(&hub);
+    desk.join(&hub);
+    laptop.trust(&desk);
+    laptop.hub(&["leave"]);
+    let (url, token, _) = hub_calling(Some("desk"), vec![HubFrame::PeersEnd]);
+    assert_eq!(laptop.join_with(&url, &token)["name"], "desk");
+    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    args.extend(["--prompt", "x", "--arg", "--hold-ms", "--arg", "600000"]);
+    assert_eq!(laptop.run(&args), "p1");
+    laptop.wait_until("p1", |it| !it.unfinished_text.is_empty());
+    laptop.refusal(&["spawn", "cancel", "desk/p1"]);
+    assert_eq!(laptop.show("p1").status, meridian::wire::Status::Running);
+    let place = [
+        "--machine",
+        "desk",
+        "--cwd",
+        laptop.work.path().to_str().unwrap(),
+    ];
+    laptop.refusal(&[&args[..], &place].concat());
+    let list = laptop.json(&["live", "--global", "--local"]);
+    assert_eq!(list["spawns"].as_array().unwrap().len(), 1, "{list}");
 }
 
 #[test]

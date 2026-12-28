@@ -9,13 +9,14 @@ use super::requests::{Asked, goes_to_runner, may_control};
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
 use crate::hub::peer::{self, Failed, Peer};
-use crate::limits::{Origin, Who, is_handle};
+use crate::limits::{Origin, Who, is_handle, refused};
 use crate::machine::is_machine_id;
 use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, now_ms, refused_as, unix,
+    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, ThreadSummary, now_ms,
+    refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -54,6 +55,27 @@ pub fn answered(name: &str, message: &str) -> String {
     format!("{name} answers: {}", with_names(message, name))
 }
 
+/// A machine speaks for its own threads, which it names by the handle alone. Those of others are left out of a list, and an
+/// answer about one is none. What it says of its own may name others, such as their parents.
+fn keep_its_own(response: &mut ClientResponse) {
+    let handle = match response {
+        ClientResponse::Threads(list) => {
+            let is_its_own = |it: &ThreadSummary| {
+                let mut ids = [&it.spawn_id, &it.chat_id].into_iter().flatten();
+                is_handle(&it.handle) && ids.all(|id| *id == it.handle)
+            };
+            return list.threads.retain(is_its_own);
+        }
+        ClientResponse::Accepted(accepted) => &accepted.handle,
+        ClientResponse::Thread(thread) | ClientResponse::Waited { thread, .. } => &thread.handle,
+        _ => return,
+    };
+    if !is_handle(handle) {
+        let why = "about a thread that isn't its own, which only that one's machine can tell of";
+        *response = refusal(&refused_as("unreadable_answer", why));
+    }
+}
+
 /// Who is to see to a request.
 pub enum Route {
     Here,
@@ -71,21 +93,38 @@ pub struct Addressee {
 }
 
 impl Daemon {
-    /// A trusted machine by its name or ID here, or `None` for this one.
+    /// A trusted machine by its name or ID here, or `None` for this one. **Only what this machine holds itself says which
+    /// one is meant**, never what the hub calls any of them.
     pub fn machine_called(&self, who: &str) -> io::Result<Option<TrustedPeer>> {
         let own = self.own()?;
-        if who == own.machine_id || who == own.name {
-            return Ok(None);
-        }
         let mut trusted = self.hub_files().trusted()?.into_iter();
         let peer = trusted.find(|it| it.is_meant_by(who));
-        peer.map(Some).ok_or_else(|| not_trusted(who))
+        match (own.is_meant_by(who), peer) {
+            (true, None) => Ok(None),
+            (false, Some(peer)) => Ok(Some(peer)),
+            (true, Some(peer)) => Err(invalid(format!(
+                "{who} is this machine's own name and that of the trusted machine {}. Name the one you mean by its ID; \
+                 this one's is {}",
+                peer.machine_id, own.machine_id
+            ))),
+            (false, None) => {
+                let view = self.link.view();
+                if view.named.as_ref().is_some_and(|it| it.name == who) {
+                    return Err(invalid(format!(
+                        "{who} is only what the hub calls this machine. Here it is {}, or {}",
+                        own.name, own.machine_id
+                    )));
+                }
+                Err(not_trusted(who))
+            }
+        }
     }
 
     /// Where a request goes. What names a machine is taken out of it.
     ///
-    /// **A spawn that was started from here has one name here.** What the machine that runs it calls it, `desk/p7`, means
-    /// the thread here from this point on. That machine is asked only for what it alone knows or can do.
+    /// **A spawn that another machine runs for this one has one name here.** What that machine calls it, `desk/p7`, means
+    /// the thread here from this point on, for as long as it runs. That machine is asked only for what it alone knows or
+    /// can do.
     pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Route> {
         if let Some(machine) = self.named_machine(hello)? {
             let id = &machine.machine_id;
@@ -95,7 +134,7 @@ impl Daemon {
                 return Ok(Route::StartOn(id.clone()));
             }
             let own = match hello.request.target_mut() {
-                Some(target) => self.index.resolve_handle(&format!("{id}/{target}"))?,
+                Some(target) => self.started_there(id).remove(target),
                 None => None,
             };
             let (Some(own), Some(target)) = (own, hello.request.target_mut()) else {
@@ -176,8 +215,8 @@ impl Daemon {
             sent = self.pass_on(hello, to) => sent,
             _ = connection.receive::<IgnoredAny>() => return Ok(()),
         };
-        let mut asking = match sent {
-            Ok(asking) => asking,
+        let (asked, mut asking) = match sent {
+            Ok(sent) => sent,
             Err(error) => return connection.send(&refusal(&error)).await,
         };
         loop {
@@ -188,6 +227,11 @@ impl Daemon {
             };
             let response = match answer {
                 Ok(Some(mut response)) => {
+                    if let ClientResponse::Error { message, code } = &response
+                        && code.as_deref() == Some("refused")
+                    {
+                        self.note_refusal(&asked, &refused(answered(&machine.name, message)));
+                    }
                     if let Some(spawn) = spawn {
                         self.say_of(&machine.name, spawn, &mut response)?;
                     }
@@ -233,7 +277,7 @@ impl Daemon {
         &self,
         mut hello: ClientHello,
         Addressee { machine, spawn }: &Addressee,
-    ) -> io::Result<Connection<Peer>> {
+    ) -> io::Result<(Asked, Connection<Peer>)> {
         let name = &machine.name;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         if operation.remote_scope == RemoteScope::None {
@@ -247,9 +291,10 @@ impl Daemon {
         if let Some(handle) = asked.target.as_mut().filter(|_| spawn.is_none()) {
             *handle = format!("{name}/{handle}");
         }
+        // Of its own threads that machine knows whose they are.
         let permit = |asked: &Asked| match spawn {
             Some(spawn) => self.permit_there(asked, spawn),
-            None => self.permit(asked).map(|()| asked.caller.who.clone()),
+            None => Ok(asked.caller.who.clone()),
         };
         permit(&asked).inspect_err(|error| self.note_refusal(&asked, error))?;
         if let Some(spawn) = spawn
@@ -268,7 +313,7 @@ impl Daemon {
         match asking.send(&opening).await {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
             // What it got of that, reading its answer shows.
-            _ => Ok(asking),
+            _ => Ok((asked, asking)),
         }
     }
 
@@ -352,6 +397,9 @@ impl Daemon {
     ///
     /// One that it runs for this machine now has its own thread here, and is called by that.
     pub fn name_threads(&self, response: &mut ClientResponse, from: Option<&TrustedPeer>) {
+        if from.is_some() {
+            keep_its_own(response);
+        }
         let (mut own, mut trusted, mut started) = (None, None, None);
         for name in response.names_mut() {
             let of_other = name.split_once('/').filter(|(id, _)| is_machine_id(id));

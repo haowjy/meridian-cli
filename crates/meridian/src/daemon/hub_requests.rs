@@ -263,7 +263,7 @@ impl Daemon {
 
     fn status(&self) -> io::Result<ClientResponse> {
         let files = self.hub_files();
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let config = self.hub_config();
         let mut problems = Vec::new();
         let view = self.link.view();
@@ -284,8 +284,8 @@ impl Daemon {
                 "name_conflict",
                 format!("another machine in this hub is called {taken}, as this one is"),
                 format!(
-                    "The others know this one by the name above. To choose another, change `name` in {} and run \
-                     `meridian-next hub reconnect`.",
+                    "The others know this one by the name above. Here {taken} may mean either, so name both by their IDs. \
+                     Or choose another name for this one: change `name` in {} and run `meridian-next hub reconnect`.",
                     self.home.root.join("machine.json").display()
                 ),
             ));

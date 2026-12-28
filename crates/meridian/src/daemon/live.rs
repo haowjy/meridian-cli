@@ -172,18 +172,17 @@ impl Daemon {
                 ));
             }
         }
-        let mut list = match named.flatten() {
-            None => self.list_live(&scope)?,
-            Some(peer) => {
-                let mut list = self.list_live(&scope)?;
-                let is_there = |it: &ThreadSummary| it.machine.as_ref() == Some(&peer.name);
-                list.threads.retain(is_there);
-                ThreadList {
-                    machine: peer.name,
-                    ..list
-                }
+        let mut list = self.list_live(&scope)?;
+        match named {
+            Some(Some(peer)) => {
+                list.threads
+                    .retain(|it| it.machine.as_ref() == Some(&peer.name));
+                list.machine = peer.name;
             }
-        };
+            Some(None) => list.threads.retain(|it| it.machine.is_none()),
+            None if look.local => list.threads.retain(|it| it.machine.is_none()),
+            None => {}
+        }
         list.problems = problems;
         self.join_others(&mut list, shown, &scope);
         Ok(list)

@@ -286,7 +286,7 @@ impl Thread {
                 native_id: state.native_id.as_deref(),
                 waiting_permission: !state.process.permissions.is_empty(),
                 terminal_label: terminal.and_then(terminal_label),
-                runs_on: remote.map(|it| (it.asked.machine.as_str(), it.handle.as_deref())),
+                runs_on: remote.map(|it| it.asked.machine.as_str()),
                 old_ids: &state.old_ids,
                 shows,
             },
