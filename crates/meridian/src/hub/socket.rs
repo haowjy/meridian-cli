@@ -41,6 +41,8 @@ use tokio_tungstenite::{WebSocketStream, accept_hdr_async_with_config, client_as
 
 /// How long the other side has to say that it closes too.
 const CLOSE_LIMIT: Duration = Duration::from_secs(2);
+/// How long the other side may take for one frame. It has [`MAX_FRAME`] at most, so whoever needs longer takes nothing.
+const SEND_LIMIT: Duration = Duration::from_secs(60);
 
 trait Duplex: AsyncRead + AsyncWrite + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Unpin> Duplex for T {}
@@ -235,21 +237,30 @@ impl Sender {
     }
 
     /// Send what is put in the outbox, and between that one frame of `data` at a time, which is asked for only
-    /// once it can go. Returns why to close, once that is there.
+    /// once it can go. Returns why to close as soon as that is there, also in the middle of a frame, since the
+    /// other side may have stopped reading.
     pub async fn work(
         &mut self,
         outbox: &Outbox,
         mut data: impl FnMut() -> Option<Data>,
     ) -> Result<Refusal, Ended> {
-        loop {
-            if let Some(refusal) = outbox.closing.get() {
-                return Ok(refusal);
+        let send = async {
+            loop {
+                let first = outbox.first.borrow_mut().pop_front();
+                let Some(message) = first.or_else(|| Some(data()?.0)) else {
+                    outbox.wake.notified().await;
+                    continue;
+                };
+                match timeout(SEND_LIMIT, self.0.send(message)).await {
+                    Ok(sent) => sent?,
+                    Err(_) => return Ok(Refusal::TooSlow),
+                }
             }
-            let first = outbox.first.borrow_mut().pop_front();
-            match first.or_else(|| Some(data()?.0)) {
-                Some(message) => self.0.send(message).await?,
-                None => outbox.wake.notified().await,
-            }
+        };
+        tokio::select! {
+            biased;
+            refusal = outbox.closed() => Ok(refusal),
+            ended = send => ended,
         }
     }
 }
@@ -259,6 +270,7 @@ impl Sender {
 pub struct Outbox {
     first: RefCell<VecDeque<Message>>,
     closing: Cell<Option<Refusal>>,
+    closes: Notify,
     wake: Notify,
 }
 
@@ -279,7 +291,16 @@ impl Outbox {
     pub fn close(&self, refusal: Refusal) {
         let first = self.closing.get().unwrap_or(refusal);
         self.closing.set(Some(first));
-        self.wake.notify_one();
+        self.closes.notify_one();
+    }
+
+    async fn closed(&self) -> Refusal {
+        loop {
+            if let Some(refusal) = self.closing.get() {
+                return refusal;
+            }
+            self.closes.notified().await;
+        }
     }
 
     /// There is new data.
@@ -504,4 +525,27 @@ pub async fn connect(address: &Address, certificates: Option<&Path>) -> Result<S
     let url = format!("{scheme}://{host}:{port}{path}{PATH}");
     let (stream, _) = client_async_with_config(url, stream, Some(config())).await?;
     Ok(Socket::new(stream, heard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    /// Tokio's clock is stopped, and goes on by itself while nothing but time is waited for.
+    #[tokio::test(start_paused = true)]
+    async fn whoever_takes_nothing_is_given_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("ws://{}", listener.local_addr().unwrap());
+        let address = Address::parse(&address).unwrap();
+        let hub = async { accept(listener.accept().await.unwrap().0, None).await };
+        let (hub, machine) = tokio::join!(hub, connect(&address, None));
+        let (mut hub, _reads_nothing) = (hub.unwrap(), machine.unwrap());
+        let begun = tokio::time::Instant::now();
+        let text = "a".repeat(MAX_FRAME / 2);
+        let outbox = Outbox::default();
+        let ended = hub.sender.work(&outbox, || Some(data(&text))).await;
+        assert_eq!(ended.unwrap(), Refusal::TooSlow);
+        assert!(begun.elapsed() >= SEND_LIMIT);
+    }
 }

@@ -294,7 +294,7 @@ impl Refusal {
                 4403,
                 "identity_revoked: this key was revoked; enroll with a new one",
             ),
-            Self::TooSlow => (4408, "too_slow: nothing came in time"),
+            Self::TooSlow => (4408, "too_slow: nothing came or went in time"),
             Self::Duplicate => (
                 4409,
                 "duplicate_machine: two copies of this machine connect; see hub unquarantine",

@@ -334,6 +334,40 @@ fn a_revoked_machine_is_cut_off_and_the_others_hear_of_it() {
 }
 
 #[test]
+fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let (deaf, busy) = (Mine::new("deaf"), Mine::new("busy"));
+        let token = hub.token(&["--uses", "2"]);
+        for machine in [&deaf, &busy] {
+            machine.enroll(&hub, &token).await.unwrap();
+        }
+        let mut deaf_link = deaf.connect(&hub).await.unwrap();
+        let mut busy_link = busy.connect(&hub).await.unwrap();
+        // Each is told to the other in some 10 KB, which is more than the system keeps for it.
+        for turn in 0..500 {
+            let status = Status {
+                retire_at: Some(10_000 + turn * 60),
+                ..Status::default()
+            };
+            let status = MachineFrame::Status(status);
+            busy_link.socket.sender.send(&status).await.unwrap();
+            sleep(Duration::from_millis(1)).await;
+        }
+        hub.admin(&["revoke", "deaf"]);
+        let still_there = async {
+            let status = MachineFrame::Status(Status::default());
+            while deaf_link.socket.sender.send(&status).await.is_ok() {
+                sleep(Duration::from_millis(50)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), still_there)
+            .await
+            .expect("the hub ends it");
+    });
+}
+
+#[test]
 fn a_restarted_hub_knows_its_machines() {
     in_runtime(async {
         let mut hub = Hub::start();
