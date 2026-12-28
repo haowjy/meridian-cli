@@ -141,9 +141,8 @@ fn parse(said: &[u8]) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::LoginShell;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     /// A shell whose start-up files do this, for whoever has this home.
@@ -152,8 +151,12 @@ mod tests {
         let script = format!(
             "#!/bin/sh\n{startup}\n[ \"$1\" = -l ] || exit 9\nshift\nexec /bin/sh \"$@\"\n"
         );
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another process: what a test beside this one starts would inherit the open file, and a file that
+        // is open for writing can't be run.
+        let write = r#"printf %s "$1" > "$0" && chmod 755 "$0""#;
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", write]).arg(&path).arg(script);
+        assert!(command.status().unwrap().success());
         LoginShell {
             shell: path,
             home: home.into(),

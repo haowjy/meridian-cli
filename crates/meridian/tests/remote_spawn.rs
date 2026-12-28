@@ -507,7 +507,9 @@ fn kill_at_each_step(killed: Killed, cancels: bool) -> usize {
         let there = there.strip_prefix("desk/").unwrap();
         desk.wait_for(there, "report.taken");
         let run = desk.said(there);
-        assert_eq!(count(&run, "cli.authorized"), 1, "{words} {run}");
+        // A cancel may be there before its CLI begins.
+        let begun = count(&run, "cli.authorized");
+        assert!(begun == 1 || cancels && begun == 0, "{words} {run}");
         assert_eq!(count(&run, "report.taken"), 1, "{words} {run}");
         let expected = if cancels {
             Status::Cancelled
