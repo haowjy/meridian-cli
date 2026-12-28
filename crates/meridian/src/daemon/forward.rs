@@ -6,11 +6,11 @@ use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::remote::{Via, finish};
 use super::requests::{Asked, Reader, goes_to_runner, may_control};
-use super::state::{Fact, State};
+use super::state::Fact;
 use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
 use crate::hub::peer::{self, Failed, Peer};
-use crate::limits::{Origin, Who, is_handle, refused};
+use crate::limits::{Audience, Origin, Who, is_handle, refused};
 use crate::machine::is_machine_id;
 use crate::platform::ServerStream;
 use crate::registry::lookup;
@@ -94,8 +94,15 @@ pub struct Addressee {
     spawn: Option<Shared>,
 }
 
+struct There {
+    asked: Asked,
+    asking: Connection<Peer>,
+    /// What takes back that the caller is owed the report, should its message not be taken.
+    not_owed: Option<Fact>,
+}
+
 enum Sent {
-    There(Box<(Asked, Connection<Peer>)>),
+    There(Box<There>),
     /// No connection with a machine that is trusted, and why.
     Nowhere(io::Error),
 }
@@ -239,7 +246,11 @@ impl Daemon {
             sent = self.pass_on(hello, to) => sent,
             _ = connection.receive::<IgnoredAny>() => return Ok(()),
         };
-        let (asked, mut asking) = match sent {
+        let There {
+            asked,
+            mut asking,
+            mut not_owed,
+        } = match sent {
             Ok(Sent::There(both)) => *both,
             Ok(Sent::Nowhere(error)) if goes_on => {
                 let why = error.to_string();
@@ -269,6 +280,12 @@ impl Daemon {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
                     }
                     if let Some(spawn) = spawn {
+                        if let Some(not_owed) = not_owed.take()
+                            && !matches!(response, ClientResponse::Accepted(_))
+                        {
+                            spawn.borrow_mut().record(vec![not_owed])?;
+                            self.follow_up();
+                        }
                         if matches!(response, ClientResponse::Done)
                             && let Some(id) = answers.take()
                         {
@@ -298,7 +315,7 @@ impl Daemon {
                     ))
                 }
                 Ok(None) | Err(_) if !operation.idempotent => {
-                    refusal(&operation.unknown_outcome(target.as_deref()))
+                    refusal(&operation.unknown_outcome(target.as_deref(), asked.caller.program()))
                 }
                 // The end of the answers, or a cut.
                 Ok(None) => {
@@ -333,11 +350,13 @@ impl Daemon {
                 ..
             }) = &hello.request
             {
+                let person = Audience::Person.program();
+                let caller = hello.origin.claim.audience().program();
                 return Err(refused_as(
                     "not_remote",
                     format!(
-                        "so far a spawn is continued only on its own machine. Run it on {name}: meridian-next spawn --continue \
-                         {there} --prompt <text>. From here `meridian-next spawn show {name}/{there}` has its report, \
+                        "so far a spawn is continued only on its own machine. Run it on {name}: {person} spawn --continue \
+                         {there} --prompt <text>. From here `{caller} spawn show {name}/{there}` has its report, \
                          and `spawn --machine {name}` starts a new one there"
                     ),
                 ));
@@ -374,13 +393,51 @@ impl Daemon {
         };
         self.identify_again(&mut asked)?;
         let who = permit(&asked)?;
+        let not_owed = match (spawn, &hello.request) {
+            (Some(spawn), ClientRequest::Message { .. }) => self.owe_ahead(&asked, spawn)?,
+            _ => None,
+        };
         let opening = Opening::client(Origin::elsewhere(who), hello.key, hello.request);
         let mut asking = Connection::new(peer);
         match asking.send(&opening).await {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
             // What it got of that, reading its answer shows.
-            _ => Ok(Sent::There(Box::new((asked, asking)))),
+            _ => Ok(Sent::There(Box::new(There {
+                asked,
+                asking,
+                not_owed,
+            }))),
         }
+    }
+
+    /// Only this machine knows which of its threads asks, and so whom it owes the report of what the message joins. It
+    /// says so before the message goes: an answer that is lost then costs nobody a report. Returns what takes it back.
+    fn owe_ahead(&self, asked: &Asked, spawn: &Shared) -> io::Result<Option<Fact>> {
+        let handle = spawn.borrow().handle.clone();
+        let Some(caller) = asked.caller.handle() else {
+            return Ok(None);
+        };
+        if !self.is_below(&handle, caller)? {
+            return Ok(None);
+        }
+        let mut spawn = spawn.borrow_mut();
+        let Some(joined) = spawn.state.open_assignment() else {
+            return Ok(None);
+        };
+        let is_owed = joined
+            .messages
+            .iter()
+            .any(|it| it.owed && it.from == caller);
+        if is_owed {
+            return Ok(None);
+        }
+        let (assignment, to) = (joined.id.clone(), caller.to_owned());
+        let not_owed = Fact::ReportNotOwedTo {
+            assignment: assignment.clone(),
+            to: to.clone(),
+        };
+        spawn.record(vec![Fact::ReportOwedTo { assignment, to }])?;
+        Ok(Some(not_owed))
     }
 
     /// Whether the caller may do this to a spawn there, and in whose name that machine is asked: it knows the spawn by
@@ -441,28 +498,10 @@ impl Daemon {
             }
             ClientResponse::Held(held) => held.handle.clone_from(&spawn.borrow().handle),
             ClientResponse::Accepted(accepted) => {
-                let (handle, joined, owed_to) = {
-                    let spawn = spawn.borrow();
-                    let joined = spawn.state.assignments.last();
-                    let owed_to = joined.map(State::owed_to).unwrap_or_default();
-                    let owed_to: Vec<_> = owed_to.into_iter().map(str::to_owned).collect();
-                    let joined = joined.map_or(String::new(), |it| it.id.clone());
-                    (spawn.handle.clone(), joined, owed_to)
-                };
-                // Only this machine knows which of its threads asked, and so whom it owes the report. It may be over
-                // already.
-                if let Some(caller) = asked.caller.handle()
-                    && self.is_below(&handle, caller)?
-                    && !owed_to.iter().any(|it| it == caller)
-                {
-                    let owed = Fact::ReportOwedTo {
-                        assignment: joined.clone(),
-                        to: caller.to_owned(),
-                    };
-                    spawn.borrow_mut().record(vec![owed])?;
-                    self.follow_up();
-                }
-                (accepted.handle, accepted.assignment) = (handle, joined);
+                let spawn = spawn.borrow();
+                let joined = spawn.state.assignments.last();
+                accepted.assignment = joined.map_or(String::new(), |it| it.id.clone());
+                accepted.handle.clone_from(&spawn.handle);
             }
             ClientResponse::Error { message, .. } => *message = answered(machine, message),
             _ => {}
@@ -658,7 +697,7 @@ impl Daemon {
 
 pub fn not_trusted(who: &str) -> io::Error {
     invalid(format!(
-        "no machine {who} is trusted here. `meridian-next hub list` shows those that are"
+        "no machine {who} is trusted here. `hub list` shows those that are"
     ))
 }
 

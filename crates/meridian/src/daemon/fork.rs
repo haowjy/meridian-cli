@@ -8,7 +8,7 @@ use super::Daemon;
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::state::Recipe;
-use crate::limits::{Caller, Limits, refused};
+use crate::limits::{Audience, Caller, Limits, refused};
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{forks_cold, headless_args};
@@ -137,8 +137,9 @@ impl Daemon {
                     format!("{name} has nothing of {handle}, so there is nothing to fork")
                 }
                 _ => format!(
-                    "{handle}'s conversation is on {name}, and can be forked only there. On {name}: meridian-next \
-                     spawn --fork {} --prompt <text>",
+                    "{handle}'s conversation is on {name}, and can be forked only there. On {name}: {} spawn \
+                     --fork {} --prompt <text>",
+                    Audience::Person.program(),
                     there.map_or("<its handle there>", String::as_str)
                 ),
             }));

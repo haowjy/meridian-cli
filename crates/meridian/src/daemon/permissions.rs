@@ -14,7 +14,7 @@ use super::requests::{Asked, invalid};
 use super::state::{Ask, Fact, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::refused;
+use crate::limits::{Audience, refused};
 use crate::wire::{ClientResponse, CommandKind, Permission, now_ms, utc};
 use meridian_engine::adapter::may_hold_back;
 use std::io;
@@ -33,6 +33,7 @@ pub struct Decision {
 pub fn text_of(asks: &[(String, Permission)]) -> String {
     let mut text = "[Meridian] A spawn of yours asks for permission. Decide as you would for a step of your own."
         .to_owned();
+    let program = Audience::Agent.program();
     for (
         spawn,
         Permission {
@@ -47,12 +48,12 @@ pub fn text_of(asks: &[(String, Permission)]) -> String {
         let mut detail = detail.to_string();
         if detail.len() > LONGEST_DETAIL {
             detail.truncate(detail.floor_char_boundary(LONGEST_DETAIL));
-            detail += &format!("… [cut here. All of it: meridian-next spawn show {spawn}]");
+            detail += &format!("… [cut here. All of it: {program} spawn show {spawn}]");
         }
         let until = utc(opened_ms + ANSWER_LIMIT_MS);
         text += &format!(
-            "\n\n## {spawn} asks to use {tool}\n{detail}\nmeridian-next spawn answer {spawn} {id} --allow\n\
-             meridian-next spawn answer {spawn} {id} --deny \"<why>\"\nUnanswered, it is declined at {until}."
+            "\n\n## {spawn} asks to use {tool}\n{detail}\n{program} spawn answer {spawn} {id} --allow\n\
+             {program} spawn answer {spawn} {id} --deny \"<why>\"\nUnanswered, it is declined at {until}."
         );
     }
     text
@@ -101,8 +102,9 @@ impl Daemon {
             Some(true) => Ok(()),
             _ => Err(refused(format!(
                 "what {} asks for is for the person to allow: this session might have to ask for it itself. They answer \
-                 with `meridian-next spawn answer` or `attach`, and unanswered it is declined after 4 minutes",
-                spawn.handle
+                 with `{} spawn answer` or `attach`, and unanswered it is declined after 4 minutes",
+                spawn.handle,
+                Audience::Person.program()
             ))),
         }
     }
@@ -127,7 +129,8 @@ impl Daemon {
         let request = open.find(is_open).ok_or_else(|| {
             invalid(format!(
                 "{handle} has no open permission request {id}. One is over once it was answered, or after 4 minutes: \
-                 `meridian-next spawn show {handle}` shows what it asks for now"
+                 `{} spawn show {handle}` shows what it asks for now",
+                asked.caller.program()
             ))
         })?;
         let command = CommandKind::Answer {

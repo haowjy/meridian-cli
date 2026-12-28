@@ -13,7 +13,7 @@ use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be
 use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, State};
 use super::{Daemon, Shared};
-use crate::limits::{Caller, refused, with_configured};
+use crate::limits::{Audience, Caller, refused, with_configured};
 use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause};
 use std::io;
 use std::path::PathBuf;
@@ -126,7 +126,8 @@ impl Daemon {
         if thread.borrow().state.is_chat() {
             return Err(invalid(format!(
                 "{handle} is a person's chat, which takes no messages yet. They continue it with \
-                 `meridian-next --continue {handle}`"
+                 `{} --continue {handle}`",
+                Audience::Person.program()
             )));
         }
         self.stays_there(&thread.borrow())?;
@@ -376,8 +377,9 @@ fn may_wake(asked: &Asked, state: &State, delivery: &Delivery) -> io::Result<()>
     if asked.caller.machine.is_some() {
         return Err(invalid(format!(
             "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
-             machine's: meridian-next spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one \
-             there from here"
+             machine's: {} spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one there from \
+             here",
+            Audience::Person.program()
         )));
     }
     let end = state.process.ended.as_ref();
@@ -406,7 +408,8 @@ fn held_for(caller: &Caller, state: &State, id: &str) -> io::Result<String> {
         let handle = &state.handle;
         invalid(format!(
             "no message of yours is held for {handle} as {id}. It may have gone with another one meanwhile: \
-             `meridian-next spawn show {handle}` lists those that are held"
+             `{} spawn show {handle}` lists those that are held",
+            caller.program()
         ))
     })?;
     Ok(match held.from == caller.key() {

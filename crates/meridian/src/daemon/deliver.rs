@@ -15,7 +15,7 @@ use super::thread::Thread;
 use super::waits::is_of_wait;
 use super::{Daemon, Shared};
 use crate::limits::Caller;
-use crate::wire::{Permission, Status, ThreadState};
+use crate::wire::{Awaited, Permission, Status, ThreadState};
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -147,6 +147,19 @@ fn body_of(state: ThreadState) -> String {
         format!("Still running and may change files: {name} (PID {pid})")
     });
     parts.extend(leftovers);
+    let uncertain = state.uncertain_reports.into_iter().map(|it| {
+        let Awaited { handle, assignment } = it;
+        let debt = Debt {
+            spawn: handle,
+            assignment,
+        };
+        let command = debt.show_command();
+        format!(
+            "The report of {} may not have reached it: {command}",
+            debt.spawn
+        )
+    });
+    parts.extend(uncertain);
     parts.retain(|it| !it.is_empty());
     match parts.is_empty() {
         true => "It wrote no report.".to_owned(),
@@ -303,7 +316,8 @@ impl Daemon {
             }
         }
         for (thread, step) in self.next_steps(&note) {
-            if let Some(message) = self.message_of(&thread.borrow(), step) {
+            let message = self.message_of(&thread.borrow(), step);
+            if let Some(message) = message {
                 let mut thread = thread.borrow_mut();
                 if let Err(error) = thread.record(vec![Fact::Message(message)]) {
                     note(&thread.handle, &error);

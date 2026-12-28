@@ -151,7 +151,7 @@ impl Agent {
         if is_told && self.options.has("--allow-spawns") {
             let lines: Vec<_> = text.lines().map(str::to_owned).collect();
             let allow = |line: &String| {
-                line.starts_with("meridian-next spawn answer") && line.ends_with("--allow")
+                line.starts_with("meridian spawn answer") && line.ends_with("--allow")
             };
             for line in lines.iter().filter(|it| allow(it)) {
                 let words: Vec<_> = line.split(' ').skip(1).collect();

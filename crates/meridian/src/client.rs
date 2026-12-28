@@ -3,7 +3,7 @@
 use meridian::config::load::{CompiledConfig, load, resolve_project_root};
 use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
-use meridian::limits::Origin;
+use meridian::limits::{Audience, Claim, Origin};
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
@@ -58,6 +58,18 @@ impl Preferences {
             wait: Duration::from_secs(config.timeouts.wait_seconds),
         })
     }
+}
+
+/// What this program is called for whoever reads what it prints.
+pub fn program() -> &'static str {
+    let claim = Claim::from_environment();
+    let audience = claim.map_or(Audience::Person, |it| it.audience());
+    audience.program()
+}
+
+/// A usage text, all of whose commands are written as a person gives them.
+pub fn usage_here(usage: &str) -> String {
+    usage.replace(Audience::Person.program(), program())
 }
 
 fn gone() -> io::Error {
@@ -136,7 +148,7 @@ impl Client {
             let machine = machine.map_or(String::new(), |it| format!("{it}/"));
             format!("{machine}{handle}")
         });
-        operation.unknown_outcome(handle.as_deref())
+        operation.unknown_outcome(handle.as_deref(), program())
     }
 
     /// Send one request, starting the daemon if need be.

@@ -5,7 +5,7 @@
 //! the server in, for good. Codex names it in the call's `_meta`. Claude names only the call there
 //! (`claudecode/toolUseId`), and its `PreToolUse` hook has reported before which conversation that call is from.
 
-use crate::client::{Client, Preferences, code_of};
+use crate::client::{Client, Preferences, code_of, usage_here};
 use crate::command::{Command, JSON_USAGE, Reply, USAGE, asks_for_help, asks_for_json, error_json};
 use crate::hub_commands;
 use meridian::limits::Origin;
@@ -178,5 +178,6 @@ enum Program {
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE)
+    let usage = format!("{USAGE}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE);
+    usage_here(&usage)
 }

@@ -1143,7 +1143,8 @@ impl Daemon {
             (state.process.recipe(), &state.granted, state.is_chat())
         else {
             return Err(invalid(format!(
-                "{handle} is a spawn; `meridian-next spawn --continue {handle}` wakes it"
+                "{handle} is a spawn; `{} spawn --continue {handle}` wakes it",
+                asked.caller.program()
             )));
         };
         self.must_be_free(handle)?;

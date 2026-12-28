@@ -21,7 +21,7 @@ use super::run_for::is_final;
 use super::state::{Created, Fact, Outcome, ProcessEnd, ProcessState, There};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Limits, is_handle, refused};
+use crate::limits::{Audience, Limits, is_handle, refused};
 use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
@@ -713,8 +713,9 @@ impl Daemon {
                 "{name} has nothing of {handle}, so there is nothing to continue"
             )),
             (Some(there), _) => invalid(format!(
-                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: meridian-next spawn \
-                 --continue {there} --prompt <text>"
+                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: {} spawn --continue \
+                 {there} --prompt <text>",
+                Audience::Person.program()
             )),
         })
     }

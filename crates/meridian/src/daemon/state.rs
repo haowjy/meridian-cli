@@ -6,7 +6,7 @@
 
 use super::held::{HeldMessage, HeldMessages};
 use super::receipts::{Fate, Receipts};
-use crate::limits::{Limits, Who, is_handle};
+use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
     TerminalInfo, Undelivered,
@@ -363,9 +363,13 @@ pub enum Fact {
         /// Spawns it had started that still ran.
         running: Vec<String>,
     },
-    /// A thread here that joined the assignment on the machine where it runs gets its report too.
+    /// A thread here that joins the assignment on the machine where it runs gets its report too. Journaled before that
+    /// machine is asked, as its answer may never come.
     #[serde(rename = "report.owed_to")]
     ReportOwedTo { assignment: String, to: String },
+    /// Once for each of those whose message that machine didn't take.
+    #[serde(rename = "report.not_owed_to")]
+    ReportNotOwedTo { assignment: String, to: String },
     /// An answer to this thread's `spawn wait` gives it these reports. The two after it say whether that was printed.
     #[serde(rename = "reports.given")]
     ReportsGiven { id: String, debts: Vec<Debt> },
@@ -441,10 +445,11 @@ pub struct Debt {
 }
 
 impl Debt {
-    /// Without the assignment it could show a later one.
+    /// For the agent that is owed it. Without the assignment it could show a later one.
     pub fn show_command(&self) -> String {
         let Self { spawn, assignment } = self;
-        format!("meridian-next spawn show {spawn} --assignment {assignment}")
+        let program = Audience::Agent.program();
+        format!("{program} spawn show {spawn} --assignment {assignment}")
     }
 
     /// Each once.
@@ -685,7 +690,7 @@ pub struct Assignment {
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
     pub running: Vec<String>,
-    /// Threads that joined it where it runs, on another machine.
+    /// Threads that joined it where it runs, on another machine, or may have: once for each message.
     joined_there: Vec<String>,
     /// The process that it was opened in.
     pub proc_num: u32,
@@ -1113,6 +1118,14 @@ impl State {
                 let mut assignments = self.assignments.iter_mut();
                 if let Some(it) = assignments.find(|it| it.id == assignment) {
                     it.joined_there.push(to);
+                }
+            }
+            Fact::ReportNotOwedTo { assignment, to } => {
+                let mut assignments = self.assignments.iter_mut();
+                if let Some(it) = assignments.find(|it| it.id == assignment)
+                    && let Some(at) = it.joined_there.iter().position(|it| *it == to)
+                {
+                    it.joined_there.remove(at);
                 }
             }
             Fact::ReportsGiven { id, debts } => self.receipts.intend(&id, &debts),

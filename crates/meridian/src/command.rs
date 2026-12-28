@@ -1,9 +1,10 @@
 //! The commands that ask the daemon for something and print an answer. They print nothing themselves, since
 //! an agent also gives them through its `meridian` tool.
 
-use crate::client::{Client, Preferences, unexpected};
+use crate::client::{Client, Preferences, program, unexpected};
 use crate::listing;
 use crate::plain::plain;
+use meridian::limits::Audience;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
@@ -886,7 +887,10 @@ pub fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
         let Ok(value) = value.into_string() else {
-            eprintln!("meridian-next: {name} isn't UTF-8, so the agent runs without it");
+            eprintln!(
+                "{}: {name} isn't UTF-8, so the agent runs without it",
+                program()
+            );
             return None;
         };
         Some((name, value))
@@ -1020,6 +1024,9 @@ async fn wait_for_owed(client: &Client, timeout: Duration, json: bool) -> io::Re
         left = waited.left;
         givers.push(waited.giver);
     }
+    if !left.is_empty() {
+        texts.push(left_text(&left));
+    }
     let is_bad = |it: &ThreadState| it.status.is_over() && it.status != Status::Ok;
     let code = match end {
         WaitEnd::Finished if states.iter().any(is_bad) => FAILED,
@@ -1027,13 +1034,25 @@ async fn wait_for_owed(client: &Client, timeout: Duration, json: bool) -> io::Re
         _ => UNFINISHED,
     };
     let text = match json {
-        true => json!({ "wait": end, "spawns": states, "on_their_way": coming }).to_string(),
+        true => json!({
+            "wait": end, "spawns": states, "left": left, "on_their_way": coming
+        })
+        .to_string(),
         false => texts.join("\n\n"),
     };
     Ok(Reply {
         givers,
         ..Reply::new(text, json, code)
     })
+}
+
+/// Of a wait that something ended while there was more than one answer has room for.
+fn left_text(left: &[Awaited]) -> String {
+    let left: Vec<_> = left.iter().map(|it| it.handle.as_str()).collect();
+    format!(
+        "Not shown, as one answer has no room for more: {}. You are still owed what they report.",
+        left.join(", ")
+    )
 }
 
 async fn spawn(
@@ -1085,7 +1104,8 @@ fn accepted_text(accepted: &Accepted, may_join: bool, json: bool) -> String {
         ));
     }
     lines.push(format!(
-        "To wait for the report: meridian-next spawn wait {handle}"
+        "To wait for the report: {} spawn wait {handle}",
+        program()
     ));
     lines.join("\n")
 }
@@ -1125,7 +1145,8 @@ fn held_text(held: &HeldBack, json: bool) -> String {
         }
     };
     format!(
-        "{how}, and {why}. {when}.\nTo wake it with the message now: meridian-next message {handle} --wake --held {id}"
+        "{how}, and {why}. {when}.\nTo wake it with the message now: {} message {handle} --wake --held {id}",
+        program()
     )
 }
 
@@ -1183,7 +1204,8 @@ impl Waited {
 }
 
 pub fn how_to_continue(handle: &str) -> String {
-    format!("To continue with meridian:\nmeridian-next --continue {handle}")
+    let program = Audience::Person.program();
+    format!("To continue with meridian:\n{program} --continue {handle}")
 }
 
 /// Where a command about this thread has to be given that no other machine takes, and what it is called there.
@@ -1238,7 +1260,10 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
     } else if *owes_cancel {
         let there = handle.as_deref().and_then(|it| it.split_once('/'));
         let how = there.map_or(String::new(), |(_, it)| {
-            format!(". To end it on {machine}: meridian-next spawn cancel {it}")
+            format!(
+                ". To end it on {machine}: {} spawn cancel {it}",
+                Audience::Person.program()
+            )
         });
         lines.push(format!(
             "It may still run there, and {machine} can't be told to cancel it{how}"
@@ -1265,14 +1290,17 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
     if !is_silent {
         return lines;
     }
-    let give_up =
-        format!("To end it here without waiting: meridian-next spawn cancel {own} --give-up");
+    let give_up = format!(
+        "To end it here without waiting: {} spawn cancel {own} --give-up",
+        program()
+    );
     match (state.status, may_pass) {
         (Status::Cancelling, true) => lines.push(format!(
             "It is cancelled once {machine} can be reached. {give_up}"
         )),
         (_, true) => lines.push(format!(
-            "It isn't over. To wait on: meridian-next spawn wait {own}"
+            "It isn't over. To wait on: {} spawn wait {own}",
+            program()
         )),
         (_, false) => lines.push(format!("It isn't over. {give_up}")),
     }
@@ -1288,7 +1316,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         }
         return Ok(value.to_string());
     }
-    let handle = &state.handle;
+    let (handle, program) = (&state.handle, program());
     let mut lines = Vec::new();
     if waited.is_none() || state.status != Status::Ok {
         lines.push(describe(state));
@@ -1297,6 +1325,12 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         && let (Some(harness), Some(native)) = (state.harness, &state.native_id)
     {
         lines.push(format!("{} session {native}", harness.name()));
+    }
+    if state.may_not_have_arrived {
+        lines.push(
+            "You were sent this report before, and nobody can tell whether it reached you"
+                .to_owned(),
+        );
     }
     match (&state.machine, &state.runs_on) {
         (_, Some(runs_on)) => lines.extend(where_it_runs(state, runs_on, waited)),
@@ -1342,7 +1376,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         let (id, tool, detail) = (&permission.id, &permission.tool, &permission.detail);
         lines.push(format!("It asks to use {tool} {detail}"));
         lines.push(format!(
-            "  meridian-next spawn answer {handle} {id} --allow    (or --deny \"<why>\")"
+            "  {program} spawn answer {handle} {id} --allow    (or --deny \"<why>\")"
         ));
     }
     for message in &state.undelivered {
@@ -1355,19 +1389,22 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         let (id, from, at, text) = (&it.id, &it.from, &it.at, &it.text);
         lines.push(match (it.may_have_arrived, it.goes_along) {
             (true, _) => format!("It may or may not have read, from {from} at {at}: {text}"),
+            (false, _) if let Some(why) = &it.refusal => {
+                format!("Its CLI refused this, so it is only kept ({id}, from {from} at {at}: {why}): {text}")
+            }
             (false, true) => format!("Held for its next turn ({id}, from {from} at {at}): {text}"),
             (false, false) => format!("Kept, not sent ({id}, from {from} at {at}): {text}"),
         });
-        if !it.may_have_arrived {
+        if it.may_wake && !it.may_have_arrived {
             lines.push(format!(
-                "  To wake it with that: meridian-next message {handle} --wake --held {id}"
+                "  To wake it with that: {program} message {handle} --wake --held {id}"
             ));
         }
     }
     for it in &state.uncertain_reports {
         let Awaited { handle, assignment } = it;
         lines.push(format!(
-            "The report of {handle} may not have reached it: meridian-next spawn show {handle} --assignment {assignment}"
+            "The report of {handle} may not have reached it: {program} spawn show {handle} --assignment {assignment}"
         ));
     }
     if let Some(other) = &state.moved_to {
@@ -1388,8 +1425,12 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.push(match state.native_id {
             Some(_) => {
                 let (place, handle) = at_home(state);
+                let program = match place.is_empty() {
+                    true => program,
+                    false => Audience::Person.program(),
+                };
                 format!(
-                    "{place}To go on with it: meridian-next spawn --continue {handle} --prompt <text>"
+                    "{place}To go on with it: {program} spawn --continue {handle} --prompt <text>"
                 )
             }
             None => "There is no conversation to go on with, so start a new spawn".to_owned(),
