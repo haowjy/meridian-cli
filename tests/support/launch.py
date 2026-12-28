@@ -185,6 +185,7 @@ def _direct_prepared_surface(
         ),
         profile_tool_rules=(),
         spawn_access=SpawnAccess(mode="subagent", offer=None),
+        standing_context=True,
         model_selection=None,
         native_agent_copy=False,
         launch_request=resolved_request,

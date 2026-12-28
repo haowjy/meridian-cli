@@ -52,6 +52,7 @@ You summarize documents. Be concise. Return only the summary.
 | `model-policies` | list | `[]` | Per-model override rules. With `models`, only glob rules belong here. See [`model-policies`](#model-policies) |
 | `harness` | str | none | Force a harness: `claude`, `codex`, `opencode`, `pi` or `agy` (agy supports headless spawns and plugin-held interactive sessions) |
 | `mode` | str | launch decides | `primary` or `subagent`; see [`mode`](#mode) |
+| `standing-context` | bool | `true` | `false` launches the agent knowing only its brief: it is not told to run `meridian standing`, so it never sees standing orders or the work item's goal. See [`standing-context`](#standing-context) |
 | `model-invocable` | bool | `true` | `false` hides the agent from `meridian spawn subagents` unless `--all` is given; `-a NAME` still works |
 | `user-invocable` | bool | `true` | Accepted, with no effect on an agent: no harness's agent file carries it, and Meridian doesn't read it |
 | `subagents` | list[str] | `[]` | The agents to offer in `meridian spawn subagents`. A non-empty list grants spawn capability unless explicitly denied. A spawner with no list is offered the built-in `session-miner`. The list is advisory; a spawner can launch any installed agent by name |
@@ -88,6 +89,31 @@ primary-mode profile launched as a spawn. On Claude, a primary-mode spawn gets n
 override from Meridian: its cache lifetime comes from the session's environment or Claude's own
 default, because these roles can wait on children longer than the spawn default. See Claude prompt
 caching in [harnesses.md](../harnesses.md).
+
+### `standing-context`
+
+```yaml
+# agents/reader-sim.md
+standing-context: false
+```
+
+Some agents are only useful if they know nothing but their brief: a reader that must judge a
+draft blind would be spoiled by the work item's goal ("fix chapter 3 so the betrayal feels
+earned"). Every session Meridian launches is told to run `meridian standing` when it starts,
+which prints the project's [standing orders](../work.md#standing-orders) and the work item's goal
+and status. With `standing-context: false`, that line is left out of the agent's launch guidance.
+
+Everything else stays: the work and task directory links, the knowledge base and context paths,
+the chat and spawn IDs, and anything the caller passes on purpose, such as `--goal`, `--from` or
+files named in the brief. A `--from` block still names the source's work item and goal, so leave it
+off a blind spawn.
+
+The harness itself still loads the repository's own `AGENTS.md` or `CLAUDE.md` (and Codex,
+OpenCode and Pi their equivalents); this key can't stop that. Keep a goal you want hidden out of
+those files.
+
+The key is defined by Mars and read by every host that launches the profile, so set it at the
+top level, not under `harness-overrides.meridian-cli`.
 
 ### `models`
 
