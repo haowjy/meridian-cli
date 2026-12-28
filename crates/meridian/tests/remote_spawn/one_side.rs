@@ -393,6 +393,8 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
     assert_eq!(desk.spawns(), 1);
 
     let there = handle_of(laptop.ask(Some("l"), started(&LONG)));
+    // Without a conversation there would be nothing for its owner to continue.
+    desk.wait_until(&there, |it| it.native_id.is_some());
     for _ in 0..2 {
         assert!(matches!(
             laptop.ask(None, cancelled("l")),
