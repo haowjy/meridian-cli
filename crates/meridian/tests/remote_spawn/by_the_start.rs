@@ -17,6 +17,7 @@ use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// One of each. An operation that needs a field which isn't here has to be given it.
 fn all_about(target: &str) -> Vec<ClientRequest> {
@@ -216,4 +217,32 @@ fn a_command_that_asks_twice_asks_twice_about_the_same() {
     let shown = answer_of(done);
     assert_eq!(shown["handle"], "p2", "{shown}");
     assert_eq!(shown["report"], "all of it", "{shown}");
+}
+
+/// Desk says on one connection that it is over, and brings the report on another. That one may be the slower.
+#[test]
+fn whoever_is_attached_hears_of_the_end_also_when_the_report_comes_last() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    // Its stdin has ended, so it stays only until the spawn is over.
+    let mut attached = laptop.in_background(&["attach", "p2"]);
+    let heard = desk.next();
+    assert!(matches!(heard.request, ClientRequest::Attach { .. }));
+    let state = ended(&laptop, "all of it");
+    heard.says(ClientResponse::Thread(Box::new(state.clone())));
+    std::thread::sleep(Duration::from_secs(1));
+    let taken = desk.ask(None, report("p2", &key, &state));
+    assert!(matches!(taken, ClientResponse::Done), "{taken:?}");
+    // Later the hub gives up desk, which says nothing more, and it would ask again.
+    let begun = Instant::now();
+    until("its end", || attached.try_wait().unwrap().is_some());
+    assert!(begun.elapsed() < Duration::from_secs(30));
+    let output = attached.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
 }
