@@ -40,10 +40,10 @@ it) and `pure_files` (no I/O). Its tests are a module of `tests/adapters/`, its 
   resume, or go on in the
   one to fork. If it returns a reason, fail with that and take nothing more from the process.
 - **Every CLI can fork, one of them in two runs** (`HarnessCapabilities::forks_apart`): `agy` forks only as an ACP
-  server. `Harness::stand_in` gives the launch to plan for that. It calls no model, and what it binds is the fork. The
-  host ends it, and starts the CLI itself with a resume (`shim/fork.rs` in `crates/meridian`).
-- **A fork keeps all that goes into its prompt's beginning**, or the provider's cache misses. What is cold whatever the
-  host does is said by `Harness::forks_cold`, so that no host needs a list of CLIs.
+  server. `Harness::stand_in` gives the launch to plan for that server. The server calls no model, and the session that it
+  binds is the fork. The host then ends the server, and starts the CLI itself to resume that session (`shim/fork.rs` in `crates/meridian`).
+- **A fork keeps all that goes into its prompt's beginning**, or the provider's cache misses. `Harness::forks_cold`
+  says for which CLIs and models it misses whatever the host does.
 - **A CLI with no setting for a system prompt** puts it ahead of the first message with `Preamble`.
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
