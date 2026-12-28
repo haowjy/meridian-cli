@@ -37,7 +37,8 @@ def split_init_link_and_path(
     if path is None and link is not None and len(link) > 1:
         last = link[-1]
         if _is_path_like_target(last) or (
-            not last.startswith(".")
+            bool(last.strip())
+            and not last.startswith(".")
             and last.lower() not in _KNOWN_LINK_NAMES
             and Path(last).is_dir()
         ):
