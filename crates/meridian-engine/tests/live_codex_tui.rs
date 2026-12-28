@@ -41,7 +41,7 @@ impl Person {
     fn new() -> Self {
         let live = LiveCli::new("codex");
         let (_, account) = live.account.clone().unwrap();
-        let directory = live.work().canonicalize().unwrap();
+        let directory = live.work();
         let config = format!(
             "model = \"gpt-5.6-luna\"\nmodel_reasoning_effort = \"low\"\n\
              approval_policy = \"on-request\"\napprovals_reviewer = \"user\"\n\

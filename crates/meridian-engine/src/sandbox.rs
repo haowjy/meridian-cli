@@ -100,6 +100,17 @@ impl SandboxPolicy {
         nearest.is_some_and(|root| root.mode == RootMode::Rw)
     }
 
+    /// A directory above a writable root that can be replaced by a link, since it lies in another one and is none itself.
+    pub(crate) fn replaceable_above_root(&self) -> Option<&Path> {
+        let is_root = |path: &Path| self.extra_roots.iter().any(|it| it.real_path == path);
+        let is_replaceable =
+            |path: &&Path| !is_root(path) && path.parent().is_some_and(|it| self.is_writable(it));
+        let mut above = self
+            .roots(RootMode::Rw)
+            .flat_map(|root| root.ancestors().skip(1));
+        above.find(is_replaceable)
+    }
+
     /// The directories that can only be read inside one that can be written.
     pub(crate) fn read_only_inside(&self) -> impl Iterator<Item = &Path> {
         self.roots(RootMode::Ro)

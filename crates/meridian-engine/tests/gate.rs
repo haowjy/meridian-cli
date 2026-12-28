@@ -166,12 +166,22 @@ impl Scene {
         attempt: &str,
         mode: &[&str],
     ) -> Result<Cli, EngineError> {
+        self.start_in(self.0.path().canonicalize().unwrap(), launch, attempt, mode)
+    }
+
+    fn start_in(
+        &self,
+        cwd: PathBuf,
+        launch: LaunchMode,
+        attempt: &str,
+        mode: &[&str],
+    ) -> Result<Cli, EngineError> {
         let (cli, mut stdio) = start_cli(AttemptSpec {
             attempt_id: self.id(attempt),
             record_path: self.record(attempt),
             program: FAKE_CLI.into(),
             args: self.cli_args(mode),
-            cwd: Some(self.0.path().to_owned()),
+            cwd: Some(cwd),
             env: self.cli_env(),
             mode: launch,
             mount_points: Default::default(),
@@ -990,5 +1000,20 @@ fn gate_launcher_resolution_codex_and_cmd_shims() {
         put(&shim, unknown);
         let refused = resolve_executable(&shim, None).expect_err("an unknown shim");
         assert!(matches!(refused, EngineError::UnresolvableLauncher { .. }));
+    }
+}
+
+/// Whoever may write around the directory that was checked could put a link in its place.
+#[test]
+#[cfg(unix)]
+fn no_cli_starts_through_a_link() {
+    let scene = Scene::new();
+    let root = scene.0.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("elsewhere/in")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), root.join("own")).unwrap();
+    for cwd in [root.join("own"), root.join("own/in")] {
+        let refused = scene.start_in(cwd, LaunchMode::Contained, "a", &["normal"]);
+        println!("{}", refused.err().unwrap());
+        assert!(!scene.path("started").exists());
     }
 }

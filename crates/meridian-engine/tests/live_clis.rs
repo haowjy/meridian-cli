@@ -86,7 +86,7 @@ fn live_version_and_contain_all_clis() {
             record_path: record_path.clone(),
             program: name.into(),
             args: vec!["--version".into()],
-            cwd: Some(dir.path().to_path_buf()),
+            cwd: Some(dir.path().canonicalize().unwrap()),
             env: std::env::vars_os().collect(),
             mode: LaunchMode::Contained,
             mount_points: Default::default(),

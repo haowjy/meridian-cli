@@ -240,6 +240,16 @@ fn litter(policy: &SandboxPolicy) -> Vec<PathBuf> {
 fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> EnforcementReport {
     let mut report = request.report_from("Codex", SHOWN);
     let partial = |why: &str| Enforcement::Partial(why.into());
+    if request.system == System::Linux
+        && let Some(path) = policy.replaceable_above_root()
+    {
+        let path = path.display();
+        let why = format!(
+            "{path} can be replaced by a link, and Codex lets the agent write wherever that leads, unless it is a root too"
+        );
+        report.limit(Axis::ExtraRoots, partial(&why));
+        report.limit(Axis::DenyWrite, partial(&why));
+    }
     if request.user.is_none() {
         report.limit_all(&partial("the user's Codex configuration wasn't read"));
     }

@@ -46,7 +46,7 @@ struct Child {
     program: CString,
     argv: Vec<CString>,
     envp: Vec<CString>,
-    cwd: Option<CString>,
+    cwd: Option<File>,
     contained: bool,
 }
 
@@ -55,7 +55,7 @@ fn c_string(text: impl AsRef<OsStr>) -> io::Result<CString> {
 }
 
 impl Child {
-    fn new(spec: &AttemptSpec) -> io::Result<Self> {
+    fn new(spec: &AttemptSpec, cwd: Option<File>) -> io::Result<Self> {
         let mut argv = vec![c_string(&spec.program)?];
         for arg in &spec.args {
             argv.push(c_string(arg)?);
@@ -70,7 +70,7 @@ impl Child {
             program: c_string(&spec.program)?,
             argv,
             envp: entries.collect::<io::Result<_>>()?,
-            cwd: spec.cwd.as_ref().map(c_string).transpose()?,
+            cwd,
             contained: spec.mode == LaunchMode::Contained,
         })
     }
@@ -97,7 +97,11 @@ const STEPS: [&str; 2] = ["prepare the CLI's process", "execute the CLI"];
 const GO: u8 = b'G';
 
 pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
-    let child = Child::new(spec).map_err(at(STEPS[0]))?;
+    let cwd = spec.cwd.as_deref().map(os::open_directory).transpose();
+    let cwd = cwd.map_err(at(
+        "open the directory to start in, without following a link",
+    ))?;
+    let child = Child::new(spec, cwd).map_err(at(STEPS[0]))?;
     let pointers = |strings: &[CString]| -> Vec<*const libc::c_char> {
         strings
             .iter()
@@ -236,6 +240,10 @@ unsafe fn try_become_cli(
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
 
+        if let Some(cwd) = &child.cwd {
+            check(libc::fchdir(cwd.as_raw_fd()))?;
+        }
+
         // First out of the way of 0 to 4, where the caller's own may be.
         let mut moved = [None; 5];
         for (to, from) in moved.iter_mut().zip(descriptors) {
@@ -276,9 +284,6 @@ unsafe fn try_become_cli(
 
         if child.contained {
             check(libc::setsid())?;
-        }
-        if let Some(cwd) = &child.cwd {
-            check(libc::chdir(cwd.as_ptr()))?;
         }
 
         *step = 1;

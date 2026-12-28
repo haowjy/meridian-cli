@@ -1166,6 +1166,36 @@ fn live_sandbox_knows_what_settings_open() {
     refusal(&scene, scene.main_policy(), &more);
 }
 
+/// What stands between two writable roots can be replaced by a link, but where it is a root too: then it is mounted.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "live: runs a real Codex with a scripted model"]
+fn live_sandbox_knows_a_root_that_can_be_led_elsewhere() {
+    for is_held in [false, true] {
+        let scene = Scene::new(HarnessKind::Codex);
+        for directory in ["main/between/root", "outside/root"] {
+            fs::create_dir_all(scene.at(directory)).unwrap();
+        }
+        let mut roots = vec!["main", "main/.git", "main/between/root"];
+        if is_held {
+            roots.push("main/between");
+        }
+        let replace = "cd \"$R/main\" && mv between away && ln -s \"$R/outside\" between";
+        let write = "echo x > \"$R/outside/root/new\"";
+        let calls = vec![
+            scene.one(&("replace", replace)),
+            scene.one(&("write", write)),
+        ];
+        let ran = scene.run(Some(scene.policy(&roots, &["main"])), "", calls);
+        let (open, but): (&[_], &[_]) = match is_held {
+            true => (&[], &[]),
+            false => (&["replace", "write"], &[Axis::ExtraRoots, Axis::DenyWrite]),
+        };
+        assert_eq!(ran.done, names(open), "{:?}", ran.results);
+        assert_native(&ran.report.unwrap(), but);
+    }
+}
+
 /// A conversation that could write goes on under a policy that can't.
 #[test]
 #[ignore = "live: runs real CLIs with a scripted model"]

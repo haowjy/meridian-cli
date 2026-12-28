@@ -182,6 +182,9 @@ control.
 **After an update of Claude or Codex, run that test on both systems, and only then raise `SHOWN` in its `sandbox.rs`.** An
 older version than that is never native.
 
+**A CLI starts in the directory that the host checked, or not at all**: on Linux and macOS `start_cli` opens it without following a link,
+and the CLI starts from that. So a host gives its canonical path.
+
 What no policy promises, whatever the report says: a protected name deeper down (`sub/.claude/`), a script in a writable
 directory that a committed hook runs, a hard link into a denied directory from before the launch, and the hooks and MCP
 servers of the user or of a project that they trust, which run outside of the sandbox.
@@ -265,6 +268,13 @@ servers of the user or of a project that they trust, which run outside of the sa
 - **A `network_rule` in a rules file opens its host**, and only the files say so: the user's, `/etc/codex`'s and a trusted
   project's. The report says `Reopened` where hosts are filtered. Without a network it opens nothing, unless the requirements
   turn the filter on: then the launch is given up.
+- **On Linux it follows a link in a writable root's path, at each command**, and then everything can be written that the link leads to. So an
+  agent that may write in a directory above another agent's root can put a link there, and gains whatever it gets that agent to
+  write: any file of the person's. A host mustn't grant a Codex agent a root of which a directory above, or the root itself, can
+  be renamed by another agent. In a sandbox on Linux what is itself a root can't be renamed, so it helps to name the path in the
+  other agent's policy too: `.git/objects`, `.git/refs` and `.git/logs` for one that may write in the main checkout's `.git` while
+  others work in its worktrees. Within one policy the report looks for that (`replaceable_above_root`). Claude, and Codex on macOS,
+  refuse to write through such a link.
 - **It takes up neither the network's settings nor rules while it runs.** Nobody looked at a remote exec server, or at what further
   tools a user's features add.
 - **With an open network it leaves local sockets open too.**

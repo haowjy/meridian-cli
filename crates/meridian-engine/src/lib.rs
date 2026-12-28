@@ -65,6 +65,7 @@ pub struct AttemptSpec {
     /// Resolved as [`resolve_executable`] does, on `env`'s `PATH` if it has one.
     pub program: PathBuf,
     pub args: Vec<OsString>,
+    /// By its canonical path, which the host has checked. On Unix the CLI isn't started if a link is in it by then.
     pub cwd: Option<PathBuf>,
     /// The CLI's whole environment, to which only [`ATTEMPT_VARIABLE`] is added.
     pub env: Vec<(OsString, OsString)>,

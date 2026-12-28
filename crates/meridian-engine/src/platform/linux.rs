@@ -155,7 +155,7 @@ pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// For what is in it, by `/proc/self/fd`. Fails where a link is anywhere in the path.
+/// To start in, or for what is in it, by `/proc/self/fd`. Fails where a link is anywhere in the path.
 pub fn open_directory(path: &Path) -> io::Result<File> {
     let path = CString::new(path.as_os_str().as_bytes())?;
     // SAFETY: plain numbers, of which zero means nothing.
