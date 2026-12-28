@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.16] - 2026-12-28
+
+### Changed
+- A message or a finished spawn now wakes an Antigravity (`agy`) session after you stop a turn with Esc. The screen shows a `[Meridian] The user pressed Esc…` line, which tells the model to leave the stopped work alone until you ask for it again. With `agy`'s terminal sandbox on (its default), the message still waits for your next prompt. See [agy](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#agy-antigravity).
+
+### Fixed
+- Pressing Esc just as an `agy` turn finished, or within a second of a model call, could leave the session marked as busy until you typed again.
+- A message waiting for an `agy` session was lost when you typed `/compact` before the model had seen it.
+- Typing `/compact` in an `agy` session with no watcher running no longer starts a model turn.
+
 ## [0.44.15] - 2026-12-28
 
 ### Added
