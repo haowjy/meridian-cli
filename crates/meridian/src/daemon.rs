@@ -1,6 +1,7 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod callers;
 mod context;
 mod hub_files;
 mod hub_problems;
@@ -23,12 +24,12 @@ use crate::ShimLock;
 use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::limits::Origin;
-use crate::platform::{self, ServerStream, private_directory};
+use crate::platform::{self, ServerStream, client_pid, private_directory};
 use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
-use crate::wire::{ClientResponse, Opening, Refusal};
+use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use index::{Found, Index};
 use link::Link;
 use state::{Fact, ProcessState, State};
@@ -257,7 +258,21 @@ impl Daemon {
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
         match connection.receive().await {
-            Ok(Some(Opening::Client(hello))) => self.serve_client(connection, *hello).await,
+            Ok(Some(Opening::Client(hello))) => match hello.request {
+                ClientRequest::ReportConversation {
+                    native_id,
+                    shown,
+                    tool_use_id,
+                } => {
+                    let reporter = client_pid(connection.stream())?;
+                    let call = tool_use_id.as_deref();
+                    let reported =
+                        self.report_conversation(&hello.origin, reporter, native_id, shown, call);
+                    let answer = reported.unwrap_or_else(|error| refusal(&error));
+                    connection.send(&answer).await
+                }
+                _ => self.serve_client(connection, *hello).await,
+            },
             Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,
             Ok(None) => Ok(()),
             // Perhaps an operation from a newer build.
