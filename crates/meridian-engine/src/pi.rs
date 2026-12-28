@@ -84,8 +84,9 @@ impl Harness for Pi {
     }
 
     /// It gives OpenAI's API the session's ID as the key for the cache, and a fork has a new one.
+    /// A model may come without its provider, as `gpt-5.4`. Of Pi's own default nothing is known here.
     fn forks_cold(&self, model: Option<&str>) -> bool {
-        model.is_some_and(|model| model.starts_with("openai"))
+        model.is_some_and(|model| model.starts_with("openai") || model.contains("gpt"))
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

@@ -90,7 +90,9 @@ crate's `AGENTS.md`.
 - **Pi says nothing of a system prompt file or a skill that it can't read.** The host reads the file before it plans the
   launch, and a file without its text is refused. The adapter asks Pi which skills it loaded before the first
   message. Launches that name skills leave out the user's own, since of two with one name Pi drops the later.
-- **A Pi fork's cache is cold on OpenAI's models alone**, where Pi's cache key is the session's ID.
+- **A Pi fork's cache is cold on OpenAI's models**, where Pi's cache key is the session's ID. Pi takes `gpt-5.4` for
+  `openai/gpt-5.4`, and a host knows only what was asked for. So a fork on Pi's own default gets no warning, though that
+  may be OpenAI's: only `get_state` says which it is.
 - **Pi has no permissions of its own**, so a lockdown needs an extension that asks. It runs with `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
 
