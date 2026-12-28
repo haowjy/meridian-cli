@@ -1,53 +1,39 @@
 //! Lays the [`MountPoints`] of a launch and takes them away again. Only Linux needs any.
 //!
-//! What is Meridian's and who needs it is on the disk alone, in extended attributes, so a kill at any point leaves
-//! nothing that a later launch or cleanup can't judge. A stand-in has [`STAND_IN`], and is never there without it. A
-//! directory with stand-ins, or with what a CLI may leave, has [`USED_BY`]. Each lists the CLIs that need it, and one
-//! that is dead counts for nothing. The list of a stand-in is on itself, since an agent may write the attributes of a
-//! directory that it may write in, but not those of what its sandbox protects.
+//! The ledger says what is laid, and which CLIs need it. It is outside of every repository, in a directory that no CLI with
+//! a policy may read, since whatever lies beside the agents' work they can change, lock or fake. It has each path before
+//! anything is laid there, and until that is gone. So a program that is killed leaves nothing that whoever opens the
+//! ledger next doesn't know of, and one of its CLIs that is dead counts for nothing.
 //!
-//! This runs outside of every sandbox, in directories that agents write in. So it never writes through a link: one
-//! may have been put there to lead it elsewhere.
+//! This runs outside of every sandbox, in directories that agents write in. So it follows no link on its way: each
+//! directory is opened as the policy spells it, and used by its descriptor.
 
+use super::is_running;
 use super::unix::os;
-use super::{is_running, poll};
 use crate::record::AttemptRecord;
-use crate::sandbox::{Exclusion, MountPoints, StandIn};
+use crate::sandbox::MountPoints;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use std::fs::{self, File, Permissions};
-use std::io::{self, ErrorKind, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
-const STAND_IN: &str = "user.meridian.stand-in";
-const USED_BY: &str = "user.meridian.used-by";
-
-/// A stand-in on its way to its name, which it gets once it is marked. The directory's lock keeps it to one at a time.
-const UNFINISHED: &str = ".meridian-stand-in";
-
-/// The lock is only held to change lists, so whoever keeps it longer isn't Meridian.
-const LOCK_WAIT: Duration = Duration::from_secs(3);
+/// No person's `info/exclude` is that long.
+const LONGEST_EXCLUSIONS: u64 = 1 << 20;
 
 const BLOCK_BEGINS: &str =
     "# Meridian holds the place of these while an agent runs, and removes this again.";
 const FILE_WAS_MISSING: &str = "# Meridian also made this file.";
 const BLOCK_ENDS: &str = "# End of Meridian's lines.";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct User {
     pid: u32,
     birth: String,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Mark {
-    /// What a file was laid with. If it says anything else, it is somebody's.
-    text: String,
-    needed_by: Vec<User>,
 }
 
 impl User {
@@ -59,266 +45,263 @@ impl User {
     }
 }
 
-/// Of `users`, the others that live.
-fn others(mut users: Vec<User>, me: &User) -> Vec<User> {
-    // One that can't be looked at may live.
-    users.retain(|it| it != me && is_running(it.pid, &it.birth).unwrap_or(true));
-    users
+/// A path that was missing when the first of these CLIs was started. What is there is Meridian's stand-in, or the empty
+/// one that a CLI makes itself, or somebody's.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Entry {
+    /// What a file was laid with.
+    text: String,
+    hidden_by: Option<Exclusion>,
+    needed_by: Vec<User>,
 }
 
-fn with(users: Vec<User>, me: &User) -> Vec<User> {
-    let mut users = others(users, me);
-    users.push(me.clone());
-    users
+/// A line of the `info/exclude` that a repository's worktrees share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Exclusion {
+    git_directory: PathBuf,
+    line: String,
 }
 
-fn read<T: for<'a> Deserialize<'a>>(path: &Path, name: &str) -> io::Result<Option<T>> {
-    let value = os::attribute(path, name)?;
-    // What isn't readable isn't Meridian's.
-    Ok(value.and_then(|it| serde_json::from_slice(&it).ok()))
+/// Locked for as long as it lives.
+struct Ledger {
+    path: PathBuf,
+    entries: BTreeMap<PathBuf, Entry>,
+    _lock: File,
 }
 
-fn write(path: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
-    os::set_attribute(path, name, &serde_json::to_vec(value)?)?;
+impl Ledger {
+    fn open(directory: &Path) -> io::Result<Self> {
+        let mut options = File::options();
+        let lock = options.create(true).truncate(false).write(true);
+        let lock = lock.open(directory.join("lock"))?;
+        lock.lock()?;
+        let path = directory.join("stand-ins.json");
+        let entries = match fs::read(&path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => BTreeMap::new(),
+            text => serde_json::from_slice(&text?)?,
+        };
+        Ok(Self {
+            path,
+            entries,
+            _lock: lock,
+        })
+    }
+
+    fn save(&self) -> io::Result<()> {
+        let new = self.path.with_extension("new");
+        let mut file = File::create(&new)?;
+        file.write_all(&serde_json::to_vec(&self.entries)?)?;
+        file.sync_all()?;
+        fs::rename(&new, &self.path)?;
+        at_step();
+        Ok(())
+    }
+
+    /// Strike off `ended` and whichever CLI is dead, and take away what then nobody needs, in any repository.
+    fn settle(&mut self, ended: Option<&User>) -> io::Result<()> {
+        let mut lives = BTreeMap::new();
+        let mut is_needed_by = |user: &User| {
+            // One that can't be looked at may live.
+            let look = || is_running(user.pid, &user.birth).unwrap_or(true);
+            Some(user) != ended && *lives.entry(user.clone()).or_insert_with(look)
+        };
+        let mut is_changed = false;
+        for entry in self.entries.values_mut() {
+            let before = entry.needed_by.len();
+            entry.needed_by.retain(&mut is_needed_by);
+            is_changed |= entry.needed_by.len() != before;
+        }
+        // What is in a directory goes before it, and a file before the line that hides it from git.
+        let unneeded = self.entries.iter().rev();
+        let unneeded = unneeded.filter(|(_, entry)| entry.needed_by.is_empty());
+        let gone = unneeded.filter(|(path, entry)| take_away(path, &entry.text));
+        let gone: Vec<_> = gone.map(|(path, _)| path.clone()).collect();
+        is_changed |= !gone.is_empty();
+        let gone = gone.iter().filter_map(|path| self.entries.remove(path));
+        let hidden: Vec<_> = gone.filter_map(|entry| entry.hidden_by).collect();
+        for exclusion in hidden {
+            // One that can't be read has no block of ours.
+            let _ = self.hide(&exclusion.git_directory);
+        }
+        if is_changed {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    /// Bring the block in a repository's `info/exclude` up to what the ledger says.
+    fn hide(&self, git_directory: &Path) -> io::Result<()> {
+        let all = self.entries.values().filter_map(|it| it.hidden_by.as_ref());
+        let here = all.filter(|it| it.git_directory == git_directory);
+        exclude(git_directory, here.map(|it| it.line.as_str()).collect())
+    }
+}
+
+// --- Before and after the CLI ---
+
+/// Lay what the recorded CLI needs, before it may run. An error where that can't be written down: then it may not. Else
+/// why something can't be laid, which is no reason, since the CLI then holds the place by itself.
+pub fn lay(planned: &MountPoints, record: &AttemptRecord) -> io::Result<Vec<String>> {
+    let me = User::of(record);
+    let mut problems = Vec::new();
+    let mut complain =
+        |path: &Path, why: String| problems.push(format!("{}: {why}", path.display()));
+    // What git says comes first: it may be slow, and all launches wait for the ledger.
+    let mut wanted = Vec::new();
+    for stand_in in &planned.stand_ins {
+        let path = &stand_in.path;
+        let tracking = match stand_in.is_excluded {
+            true => tracking(path),
+            false => Ok(Tracking::NoRepository),
+        };
+        match tracking {
+            Ok(Tracking::Tracked) => {}
+            Ok(Tracking::NoRepository) => wanted.push((path, Some(stand_in), None)),
+            Ok(Tracking::Untracked(line)) => wanted.push((path, Some(stand_in), Some(line))),
+            Err(why) => complain(path, why.to_string()),
+        }
+    }
+    let litter = planned.litter.iter().filter(|it| it.to_str().is_some());
+    wanted.extend(litter.map(|path| (path, None, None)));
+
+    let mut ledger = Ledger::open(&planned.ledger)?;
+    ledger.settle(None)?;
+    wanted.retain(|(path, stand_in, hidden_by)| {
+        let is_known = ledger.entries.contains_key(*path);
+        let is_free = is_known
+            || is_missing(path).unwrap_or_else(|error| {
+                if stand_in.is_some() {
+                    complain(path, error.to_string());
+                }
+                false
+            });
+        if is_free {
+            let entry = ledger.entries.entry((*path).clone()).or_default();
+            // It may have been only the litter of another CLI so far.
+            if let Some(text) = stand_in.and_then(|it| it.text.clone()) {
+                entry.text = text;
+            }
+            if hidden_by.is_some() {
+                entry.hidden_by = hidden_by.clone();
+            }
+            if !entry.needed_by.contains(&me) {
+                entry.needed_by.push(me.clone());
+            }
+        }
+        is_free
+    });
+    ledger.save()?;
+    for (path, stand_in, hidden_by) in wanted {
+        let Some(stand_in) = stand_in else { continue };
+        let hidden = hidden_by.map_or(Ok(()), |it| ledger.hide(&it.git_directory));
+        let hidden =
+            hidden.map_err(|it| io::Error::new(it.kind(), format!(".git/info/exclude: {it}")));
+        match hidden.and_then(|()| create(path, stand_in.text.as_deref())) {
+            // It is there. Or its directory isn't, and the CLI makes that, if at all.
+            Err(error)
+                if ![ErrorKind::AlreadyExists, ErrorKind::NotFound].contains(&error.kind()) =>
+            {
+                complain(path, error.to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok(problems)
+}
+
+/// The recorded CLI has ended. What fails is left for whoever opens the ledger next.
+pub fn sweep(record: &AttemptRecord) {
+    if let Some(directory) = &record.ledger {
+        let ledger = Ledger::open(directory);
+        let _ = ledger.and_then(|mut it| it.settle(Some(&User::of(record))));
+    }
+}
+
+// --- In directories that agents write in ---
+
+/// A name in a directory that is held open.
+struct Place {
+    path: PathBuf,
+    directory: File,
+}
+
+impl Place {
+    fn of(path: &Path) -> io::Result<Self> {
+        let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        let directory = os::open_directory(directory)?;
+        let held = format!("/proc/self/fd/{}", directory.as_raw_fd());
+        Ok(Self {
+            path: Path::new(&held).join(name),
+            directory,
+        })
+    }
+
+    /// Only a plain file, of at most `limit` bytes.
+    fn read(&self, limit: u64) -> io::Result<(Vec<u8>, Permissions)> {
+        let mut options = File::options();
+        // Without the second, a pipe would make it wait.
+        let options = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.read(true).open(&self.path)?;
+        let found = file.metadata()?;
+        if !found.is_file() || found.len() > limit {
+            return Err(io::Error::other("it is no file, or too long"));
+        }
+        let mut text = Vec::new();
+        file.take(limit).read_to_end(&mut text)?;
+        Ok((text, found.permissions()))
+    }
+}
+
+fn is_missing(path: &Path) -> io::Result<bool> {
+    let found = Place::of(path).and_then(|it| fs::symlink_metadata(&it.path));
+    match found {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(error) if error.kind() != ErrorKind::NotADirectory => Err(error),
+        _ => Ok(false),
+    }
+}
+
+/// With modes that a person's own seldom have.
+fn create(path: &Path, text: Option<&str>) -> io::Result<()> {
+    let place = Place::of(path)?;
+    match text {
+        None => DirBuilder::new().mode(0o700).create(&place.path)?,
+        Some(text) => write_new(&place.path, text.as_bytes(), Permissions::from_mode(0o600))?,
+    }
     at_step();
     Ok(())
 }
 
-fn erase(path: &Path, name: &str) {
-    let _ = os::remove_attribute(path, name);
-    at_step();
-}
-
-fn is_missing(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
-}
-
-fn git_directories(mount_points: &MountPoints) -> BTreeSet<&Path> {
-    let all = mount_points.exclusions.iter();
-    all.map(|it| it.git_directory.as_path()).collect()
-}
-
-/// All in which something is laid, may be left or is changed, each before what is in it.
-fn directories(mount_points: &MountPoints) -> BTreeSet<&Path> {
-    let stand_ins = mount_points.stand_ins.iter().map(|it| &it.path);
-    let all = stand_ins.chain(&mount_points.litter);
-    let mut all: BTreeSet<_> = all.filter_map(|path| path.parent()).collect();
-    all.extend(git_directories(mount_points));
-    all
-}
-
-// --- Before the CLI runs ---
-
-/// What there is to lay and to remove as things stand now, for the record: only what is missing before a launch may be
-/// removed after it. Also why something can't be laid.
-pub fn look(planned: &MountPoints) -> (MountPoints, Vec<String>) {
-    let mut found = MountPoints::default();
-    let mut problems = Vec::new();
-    for stand_in in &planned.stand_ins {
-        let Some(directory) = stand_in.path.parent().filter(|it| it.is_dir()) else {
-            // Its directory may be a stand-in itself, and nothing gets into that one.
-            continue;
-        };
-        if !is_missing(&stand_in.path)
-            && !matches!(read::<Mark>(&stand_in.path, STAND_IN), Ok(Some(_)))
-        {
-            continue;
-        }
-        if stand_in.is_excluded {
-            match exclusion(directory, &stand_in.path) {
-                Ok(Tracking::Tracked) => continue,
-                Ok(Tracking::Untracked(exclusion)) => found.exclusions.push(exclusion),
-                Ok(Tracking::NoRepository) => {}
-                Err(why) => {
-                    problems.push(format!("{}: {why}", stand_in.path.display()));
-                    continue;
+/// If it is still as Meridian or a CLI made it, and not somebody's by now. Whether there is nothing left to do.
+fn take_away(path: &Path, text: &str) -> bool {
+    let removed = Place::of(path).and_then(|place| {
+        let found = fs::symlink_metadata(&place.path)?;
+        match found.permissions().mode() & 0o777 {
+            0o700 if found.is_dir() => fs::remove_dir(&place.path),
+            0o600 | 0o444 if found.is_file() => {
+                let now = place.read(text.len() as u64);
+                // A kill may have come before the text.
+                match now.is_ok_and(|(now, _)| now.is_empty() || now == text.as_bytes()) {
+                    true => fs::remove_file(&place.path),
+                    false => Ok(()),
                 }
             }
+            _ => Ok(()),
         }
-        found.stand_ins.push(stand_in.clone());
-    }
-    let litter = planned.litter.iter().filter(|it| is_missing(it));
-    found.litter = litter.cloned().collect();
-    (found, problems)
-}
-
-/// Lay what the record says, before its CLI runs. What can't be is no reason not to run it, since the CLI then holds
-/// the place by itself. Returns why.
-pub fn lay(record: &AttemptRecord) -> Vec<String> {
-    let me = User::of(record);
-    let mount_points = &record.mount_points;
-    let mut problems = Vec::new();
-    for git in git_directories(mount_points) {
-        let lines = mount_points.exclusions.iter();
-        let lines = lines.filter(|it| it.git_directory == git);
-        let lines: Vec<_> = lines.map(|it| it.line.as_str()).collect();
-        if let Err(error) = lay_in(git, &me, || exclude(git, &lines)) {
-            problems.push(format!("{}: {error}", git.display()));
-        }
-    }
-    let are_excluded = problems.is_empty();
-    for directory in directories(mount_points) {
-        let here = mount_points.stand_ins.iter();
-        let here = here.filter(|it| it.path.parent() == Some(directory));
-        let here: Vec<_> = here.filter(|it| are_excluded || !it.is_excluded).collect();
-        let laid = lay_in(directory, &me, || {
-            here.iter().try_for_each(|it| hold(it, &me))
-        });
-        if let Err(error) = laid
-            && !here.is_empty()
-        {
-            problems.push(format!("{}: {error}", directory.display()));
-        }
-    }
-    problems
-}
-
-/// `lay` runs once the directory lists the CLI. One that isn't there is made by the CLI, if at all.
-fn lay_in(directory: &Path, me: &User, lay: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
-    let laid = locked(directory, || {
-        let users = read(directory, USED_BY)?.unwrap_or_default();
-        write(directory, USED_BY, &with(users, me))?;
-        lay()
     });
-    laid.or_else(|error| match error.kind() {
-        ErrorKind::NotFound => Ok(()),
-        _ => Err(error),
-    })
-}
-
-fn hold(stand_in: &StandIn, me: &User) -> io::Result<()> {
-    let path = &stand_in.path;
-    if !is_missing(path) {
-        return match read::<Mark>(path, STAND_IN)? {
-            Some(mut mark) => {
-                mark.needed_by = with(mark.needed_by, me);
-                write(path, STAND_IN, &mark)
-            }
-            None => Ok(()),
-        };
-    }
-    let unfinished = path.with_file_name(UNFINISHED);
-    remove(&unfinished);
-    let made = (|| {
-        match &stand_in.text {
-            Some(text) => write_new(&unfinished, text.as_bytes())?,
-            None => fs::create_dir(&unfinished)?,
-        }
-        at_step();
-        let mark = Mark {
-            text: stand_in.text.clone().unwrap_or_default(),
-            needed_by: vec![me.clone()],
-        };
-        write(&unfinished, STAND_IN, &mark)?;
-        os::rename_to_new(&unfinished, path)
-    })();
     at_step();
-    if made.is_err() {
-        remove(&unfinished);
-    }
-    // Somebody was faster.
-    made.or_else(|error| match error.kind() {
-        ErrorKind::AlreadyExists => Ok(()),
-        _ => Err(error),
-    })
+    use ErrorKind::{DirectoryNotEmpty, NotADirectory, NotFound};
+    let is_nothing =
+        |error: &io::Error| matches!(error.kind(), DirectoryNotEmpty | NotADirectory | NotFound);
+    removed.as_ref().err().is_none_or(is_nothing)
 }
 
-/// A file, or a directory with nothing in it.
-fn remove(path: &Path) -> bool {
-    let is_removed = fs::remove_file(path).is_ok() || fs::remove_dir(path).is_ok();
-    at_step();
-    is_removed
-}
-
-fn locked<T>(directory: &Path, change: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let lock = File::open(directory)?;
-    let is_locked = poll(LOCK_WAIT, || match lock.try_lock() {
-        Ok(()) => Ok(Some(())),
-        Err(fs::TryLockError::WouldBlock) => Ok(None),
-        Err(fs::TryLockError::Error(error)) => Err(error),
-    })?;
-    is_locked.ok_or_else(|| io::Error::other("another program holds its lock"))?;
-    change()
-}
-
-// --- After the CLI ---
-
-/// Take the recorded CLI, which has ended, off all lists, and take away what then nobody needs. What fails is left for
-/// whoever sweeps there next.
-pub fn sweep(record: &AttemptRecord) {
-    let me = User::of(record);
-    let mount_points = &record.mount_points;
-    // What is in a stand-in goes before it, and a file before the line that hides it from git.
-    let all = directories(mount_points).into_iter().rev();
-    let (git, others): (Vec<_>, Vec<_>) = all.partition(|it| it.join("info/exclude").exists());
-    for directory in others.into_iter().chain(git) {
-        let _ = locked(directory, || sweep_in(directory, &mount_points.litter, &me));
-    }
-}
-
-fn sweep_in(directory: &Path, litter: &[PathBuf], me: &User) -> io::Result<()> {
-    let users = others(read(directory, USED_BY)?.unwrap_or_default(), me);
-    for path in litter {
-        if path.parent() == Some(directory) && is_placeholder(path) {
-            hand_on(path, &users)?;
-        }
-    }
-    remove(&directory.join(UNFINISHED));
-    for entry in fs::read_dir(directory)? {
-        let path = entry?.path();
-        let Some(mark) = read::<Mark>(&path, STAND_IN).ok().flatten() else {
-            continue;
-        };
-        let needed_by = others(mark.needed_by.clone(), me);
-        if needed_by.is_empty() {
-            take_away(&path, &mark);
-        } else if needed_by != mark.needed_by {
-            write(&path, STAND_IN, &Mark { needed_by, ..mark })?;
-        }
-    }
-    if users.is_empty() {
-        // One that can't be read has no block of ours.
-        let _ = include(directory);
-        erase(directory, USED_BY);
-        return Ok(());
-    }
-    write(directory, USED_BY, &users)
-}
-
-/// As the CLIs lay them. They may be in use by another CLI of the directory, whose protection their removal would end.
-fn is_placeholder(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|found| {
-        let mode = found.permissions().mode() & 0o777;
-        (found.is_dir() && mode == 0o700)
-            || (found.is_file() && found.len() == 0 && [0o444, 0o600].contains(&mode))
-    }) && matches!(os::attribute(path, STAND_IN), Ok(None))
-}
-
-/// From now on it is a stand-in of whoever is left. The sweep removes it at once if that is nobody.
-fn hand_on(path: &Path, users: &[User]) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_file() {
-        // The attributes of a file that can only be read can't be written.
-        let mut options = File::options();
-        let file = options
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        file.set_permissions(Permissions::from_mode(0o600))?;
-        at_step();
-    }
-    let mark = Mark {
-        text: String::new(),
-        needed_by: users.to_vec(),
-    };
-    write(path, STAND_IN, &mark)
-}
-
-fn take_away(path: &Path, mark: &Mark) {
-    let is_as_laid = path.is_dir() || fs::read(path).is_ok_and(|text| text == mark.text.as_bytes());
-    if !is_as_laid || !remove(path) {
-        // Somebody put something into it, so it is theirs.
-        erase(path, STAND_IN);
-    }
+fn write_new(path: &Path, text: &[u8], permissions: Permissions) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    file.set_permissions(permissions)?;
+    file.write_all(text)
 }
 
 // --- What git sees ---
@@ -330,21 +313,25 @@ enum Tracking {
 }
 
 /// Without git nobody commits a stand-in either.
-fn exclusion(directory: &Path, path: &Path) -> Result<Tracking, String> {
+fn tracking(path: &Path) -> io::Result<Tracking> {
+    let place = match Place::of(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Tracking::NoRepository),
+        place => place?,
+    };
     let asked = [
         "rev-parse",
         "--path-format=absolute",
         "--git-common-dir",
         "--show-prefix",
     ];
-    let Some(answer) = git(directory, &asked)? else {
+    let Some(answer) = git(&place, &asked)? else {
         return Ok(Tracking::NoRepository);
     };
     let mut lines = answer.lines();
     let git_directory = lines.next().map(PathBuf::from).unwrap_or_default();
     let prefix = lines.next().unwrap_or_default();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let tracked = git(directory, &["ls-files", "--", &name])?;
+    let tracked = git(&place, &["ls-files", "--", &name])?;
     if tracked.is_some_and(|it| !it.is_empty()) {
         return Ok(Tracking::Tracked);
     }
@@ -356,19 +343,19 @@ fn exclusion(directory: &Path, path: &Path) -> Result<Tracking, String> {
 }
 
 /// Outside of a repository, or without a git, it has no answer.
-fn git(directory: &Path, args: &[&str]) -> Result<Option<String>, String> {
+fn git(place: &Place, args: &[&str]) -> io::Result<Option<String>> {
     let mut command = Command::new("git");
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("GIT_") {
             command.env_remove(name);
         }
     }
+    command.current_dir(format!("/proc/self/fd/{}", place.directory.as_raw_fd()));
     // The settings of the repository may run a program.
-    command.args(["-c", "core.fsmonitor=false", "-C"]);
-    command.arg(directory).args(args).env("LC_ALL", "C");
-    let output = match command.output() {
+    command.args(["-c", "core.fsmonitor=false"]).args(args);
+    let output = match command.env("LC_ALL", "C").output() {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        output => output.map_err(|error| format!("can't run git: {error}"))?,
+        output => output?,
     };
     if output.status.success() {
         return Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()));
@@ -376,59 +363,52 @@ fn git(directory: &Path, args: &[&str]) -> Result<Option<String>, String> {
     let why = String::from_utf8_lossy(&output.stderr);
     match why.contains("not a git repository") {
         true => Ok(None),
-        false => Err(format!("git says: {}", why.trim())),
+        false => Err(io::Error::other(format!("git says: {}", why.trim()))),
     }
 }
 
-/// Add lines to Meridian's block. It comes first, so that whatever follows stays as it is to the last byte.
-fn exclude(git_directory: &Path, lines: &[&str]) -> io::Result<()> {
+/// Make these the lines of Meridian's block, or remove it if there are none. It comes first, so that whatever follows
+/// stays as it is to the last byte.
+fn exclude(git_directory: &Path, lines: BTreeSet<&str>) -> io::Result<()> {
     let info = git_directory.join("info");
-    let path = info.join("exclude");
-    let text = read_exclusions(&info)?;
-    let (block, rest) = split(text.as_deref().unwrap_or_default());
-    let mut all: BTreeSet<&str> = lines.iter().copied().collect();
-    let is_ours = |it: &&str| !it.starts_with('#');
-    all.extend(block.lines().filter(is_ours));
-    let was_missing = text.is_none() || block.lines().any(|it| it == FILE_WAS_MISSING);
-    let mut head = vec![BLOCK_BEGINS];
-    head.extend(was_missing.then_some(FILE_WAS_MISSING));
-    let new = head.into_iter().chain(all).chain([BLOCK_ENDS]);
-    let new: String = new.map(|line| format!("{line}\n")).collect();
-    if new == block {
+    if !lines.is_empty() && is_missing(&info)? {
+        create(&info, None)?;
+    }
+    let place = Place::of(&info.join("exclude"))?;
+    let new = place.path.with_added_extension("meridian");
+    // A kill may have left it.
+    let _ = fs::remove_file(&new);
+    let found = match place.read(LONGEST_EXCLUSIONS) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        found => Some(found?),
+    };
+    let (text, permissions) = match &found {
+        Some((text, permissions)) => (text.as_slice(), permissions.clone()),
+        None => (&[][..], Permissions::from_mode(0o644)),
+    };
+    let (old, rest) = split(text);
+    let was_missing = found.is_none() || old.lines().any(|it| it == FILE_WAS_MISSING);
+    let mut block = String::new();
+    if !lines.is_empty() {
+        let note = was_missing.then_some(FILE_WAS_MISSING);
+        let all = [BLOCK_BEGINS].into_iter().chain(note).chain(lines);
+        block = all
+            .chain([BLOCK_ENDS])
+            .map(|it| format!("{it}\n"))
+            .collect();
+    }
+    if block == old {
         return Ok(());
     }
-    fs::create_dir_all(&info)?;
-    replace(&path, &[new.as_bytes(), rest].concat())
-}
-
-/// Remove the block.
-fn include(git_directory: &Path) -> io::Result<()> {
-    let info = git_directory.join("info");
-    let path = info.join("exclude");
-    remove(&half_written(&path));
-    let text = read_exclusions(&info)?.unwrap_or_default();
-    let (block, rest) = split(&text);
-    if block.is_empty() {
-        return Ok(());
+    if block.is_empty() && rest.is_empty() && was_missing {
+        fs::remove_file(&place.path)?;
+    } else {
+        write_new(&new, &[block.as_bytes(), rest].concat(), permissions)?;
+        at_step();
+        fs::rename(&new, &place.path)?;
     }
-    if rest.is_empty() && block.lines().any(|it| it == FILE_WAS_MISSING) {
-        remove(&path);
-        return Ok(());
-    }
-    replace(&path, rest)
-}
-
-/// `None` where there are none.
-fn read_exclusions(info: &Path) -> io::Result<Option<Vec<u8>>> {
-    let path = info.join("exclude");
-    if is_missing(&path) {
-        return Ok(None);
-    }
-    let is_plain = fs::symlink_metadata(info)?.is_dir() && fs::symlink_metadata(&path)?.is_file();
-    if !is_plain {
-        return Err(io::Error::other("info/exclude is a link, or no file"));
-    }
-    fs::read(path).map(Some)
+    at_step();
+    Ok(())
 }
 
 /// Meridian's block, and all else.
@@ -446,28 +426,6 @@ fn split(text: &[u8]) -> (&str, &[u8]) {
         Ok(block) => (block, &text[length..]),
         Err(_) => ("", text),
     }
-}
-
-fn half_written(path: &Path) -> PathBuf {
-    path.with_added_extension("meridian")
-}
-
-/// At once.
-fn replace(path: &Path, text: &[u8]) -> io::Result<()> {
-    let new = half_written(path);
-    remove(&new);
-    write_new(&new, text)?;
-    at_step();
-    if let Ok(found) = fs::metadata(path) {
-        fs::set_permissions(&new, found.permissions())?;
-    }
-    fs::rename(&new, path)?;
-    at_step();
-    Ok(())
-}
-
-fn write_new(path: &Path, text: &[u8]) -> io::Result<()> {
-    File::create_new(path)?.write_all(text)
 }
 
 /// After each change on the disk: the gate kills a program there, to see that whoever comes next puts it right. Debug

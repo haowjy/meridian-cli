@@ -221,7 +221,7 @@ pub struct LaunchPlan {
     /// Of a launch with a policy, how much of it holds.
     pub enforcement: Option<EnforcementReport>,
     /// For [`crate::AttemptSpec`].
-    pub mount_points: MountPoints,
+    pub mount_points: Option<MountPoints>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -381,7 +381,7 @@ impl LaunchPlan {
             enforcement: request.sandbox.as_ref().map(|_| {
                 EnforcementReport::unsupported(&format!("{cli} has nothing that confines it"))
             }),
-            mount_points: MountPoints::default(),
+            mount_points: None,
         })
     }
 }

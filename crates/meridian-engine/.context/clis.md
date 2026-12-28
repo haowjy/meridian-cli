@@ -173,7 +173,7 @@ control.
 | | Linux, macOS | Windows |
 |---|---|---|
 | Claude 2.1.358, `Deny` | all native, but `ExtraRoots` where the task is a linked worktree of the start directory | nothing |
-| Codex 0.180.0 | all native with a `deny_read`, but the sockets where the network is open | nothing |
+| Codex 0.180.0 | all native, but the sockets where the network is open | nothing |
 | Claude, `Confirm` | it asks (`Approvals`), without a sandbox | nothing |
 | Antigravity | in part | nothing |
 | OpenCode, Pi | with `Confirm` they ask, in part. No sandbox | the same |
@@ -215,10 +215,12 @@ servers of the user or of a project that they trust, which run outside of the sa
 - **Codex merges a second `permissions.meridian` with ours, key by key**, and so could open anything. The adapter asks for all
   layers of the configuration before the thread, and gives up with `sandbox_unsafe` if one of the user's or the project's has that
   name. It also compares the profile that the thread says it runs under.
-- **A saved thread names its profile, and the bare CLI can't resume it without one of that name.** So a policy that needs no
-  paths takes Codex's own `:read-only`.
+- **A saved thread names its profile, and a bare `codex resume ID` fails without one of that name**, as `codex exec resume ID` does:
+  "Could not load saved permission profile". A person goes on with it by
+  `codex resume --sandbox workspace-write -a on-request ID`, or `codex exec resume -c 'default_permissions=":workspace"' ID`,
+  and from then on without the flags. Without `-a` it keeps the `never` of a `Deny` launch.
 - **An `allow` rule in the user's `rules/` runs a command outside of the sandbox, unless the profile denies reading something.**
-  So without a `deny_read` nothing is native.
+  Every policy denies the ledger, so there is no launch without that. It is also why none runs under Codex's own `:read-only`.
 - **`thread/start` writes into the user's configuration that they trust a directory that it may write in**, and loads that
   project's settings at once. A project that they haven't trusted is `untrusted` for the launch.
 - **It keeps `.git` closed in every root**, so a git directory that is to be written is a root of its own.
@@ -247,20 +249,22 @@ empty directories, which git doesn't see, an empty `config.worktree`, and a `com
 meanwhile reads its own project file, so that one is a file which sets nothing (`empty_project_file`): over a directory
 OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
 
-- **A stand-in is marked, by an extended attribute, before it gets its name.** Nothing without the mark is deleted but what a CLI
-  left, and that only if it was missing at the launch, as the attempt's record says, and is still empty.
-- **The mark lists the CLIs that need it**, by PID and birth, and the directory has such a list for what the CLIs leave. Whoever
-  ends a CLI, or cleans up after one, strikes it off with those that are dead, and removes what nobody needs. A directory's lock
-  covers only that change. So a program that is killed takes nothing from a CLI that lives.
-- **What has something in it by then is somebody's**: it loses the mark and stays.
+- **A ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in the policy's `ledger`, a directory of
+  the host's that `for_cli` closes to every CLI, for reading too. Whatever lay beside the agents' work they could change, lock or
+  lead elsewhere. A launch whose ledger can't be written is refused.
+- **A path is in it before anything is laid there, and until that is gone.** Whoever opens it next, for any repository, strikes off
+  the CLIs that are dead and removes what nobody needs. So a program that is killed leaves only what the next one puts right, and
+  takes nothing from a CLI that lives.
+- **What the CLIs leave themselves is in it too**, if it was missing at the launch, and goes the same way.
+- **What has something in it by then is somebody's**, and stays. So does whatever has a mode that neither Meridian nor a CLI gives.
 - **Git sees the project files**, so a block at the top of the `info/exclude` that all worktrees share names them. While it is
   there, git doesn't show a new `.mcp.json` of the person's either, in any of them. A tracked file gets neither.
-- **What a killed Claude left itself stays, and git sees it, while another CLI runs in that directory**, since that one may use it.
-- **An agent can change the attributes of a directory that it may write in**, but not those of what its sandbox protects. So it can
-  shorten the life of what a CLI left, and not that of a stand-in.
-- **Nothing is written through a link**, since this runs outside of every sandbox and an agent may have put the link there. Where
-  `info/exclude` is one, the project files get no stand-ins, and `RunningCli::warning` says so.
-- **Where a file system has no such attributes, nothing is laid**, and `RunningCli::warning` says so.
+- **What a killed Claude left stays, and git sees it, while another Claude runs in that directory**, since that one may use it.
+- **No link is followed**, since this runs outside of every sandbox and an agent can make one at any time: `openat2` opens each
+  directory without any, and the rest goes by its descriptor. Where one is in the way, nothing is laid, and `RunningCli::warning`
+  says so.
+- **Two Meridian homes have two ledgers.** With agents of both in one checkout, the stand-ins go with the CLIs
+  of the one that laid them, also while the other's still run.
 
 Claude leaves some empty directories in `.git` and `.claude/.cc-writes/` in any case. A new version may leave a name that `LEFT`
 in `claude/sandbox.rs` or `HELD` in `codex/sandbox.rs` doesn't have: `live_sandbox_leaves_nothing` finds it.

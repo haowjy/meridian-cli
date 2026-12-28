@@ -155,63 +155,21 @@ pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
     Ok(())
 }
 
-fn c_strings(path: &Path, name: &str) -> io::Result<(CString, CString)> {
+/// For what is in it, by `/proc/self/fd`. Fails where a link is anywhere in the path.
+pub fn open_directory(path: &Path) -> io::Result<File> {
     let path = CString::new(path.as_os_str().as_bytes())?;
-    Ok((path, CString::new(name)?))
-}
-
-/// An extended attribute of what is at the path itself, a link too. `None` where it has none of that name.
-pub fn attribute(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
-    let (path, name) = c_strings(path, name)?;
-    // No attribute can be longer.
-    let mut value = vec![0u8; 64 << 10];
-    let (start, size) = (value.as_mut_ptr().cast(), value.len());
-    // SAFETY: both strings end in NUL, and the kernel writes at most `size` bytes.
-    let length = unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), start, size) };
-    if length < 0 {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ENODATA) => Ok(None),
-            _ => Err(error),
-        };
+    // SAFETY: plain numbers, of which zero means nothing.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_NO_SYMLINKS;
+    let (here, size) = (libc::AT_FDCWD, size_of_val(&how));
+    // SAFETY: the string ends in NUL, the kernel reads `size` bytes of `how`, and a descriptor returned is new.
+    unsafe {
+        match libc::syscall(libc::SYS_openat2, here, path.as_ptr(), &raw const how, size) {
+            ..0 => Err(io::Error::last_os_error()),
+            fd => Ok(File::from_raw_fd(fd as i32)),
+        }
     }
-    value.truncate(length as usize);
-    Ok(Some(value))
-}
-
-pub fn set_attribute(path: &Path, name: &str, value: &[u8]) -> io::Result<()> {
-    let (path, name) = c_strings(path, name)?;
-    let (start, size) = (value.as_ptr().cast(), value.len());
-    // SAFETY: both strings end in NUL, and the kernel reads `size` bytes.
-    super::check(unsafe { libc::lsetxattr(path.as_ptr(), name.as_ptr(), start, size, 0) })?;
-    Ok(())
-}
-
-pub fn remove_attribute(path: &Path, name: &str) -> io::Result<()> {
-    let (path, name) = c_strings(path, name)?;
-    // SAFETY: both strings end in NUL.
-    super::check(unsafe { libc::lremovexattr(path.as_ptr(), name.as_ptr()) })?;
-    Ok(())
-}
-
-/// Fails where something is at `to` already, which `rename` would replace if it is an empty directory.
-pub fn rename_to_new(from: &Path, to: &Path) -> io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    let (here, new) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
-    // SAFETY: both strings end in NUL. As a plain system call, since musl has no function for it.
-    let renamed = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            here,
-            from.as_ptr(),
-            here,
-            to.as_ptr(),
-            new,
-        )
-    };
-    super::check(renamed as i32)?;
-    Ok(())
 }
 
 /// Async-signal-safe.

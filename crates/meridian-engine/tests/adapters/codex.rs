@@ -32,7 +32,7 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     assert_eq!(written[4]["id"], a);
     let thread = &written[3]["params"];
     assert_eq!(thread["approvalsReviewer"], "user");
-    assert_eq!(thread["config"]["default_permissions"], ":read-only");
+    assert_eq!(thread["config"]["default_permissions"], "meridian");
     let servers = json!({ "theirs": { "enabled": false } });
     assert_eq!(thread["config"]["mcp_servers"], servers);
     run.answer(true);

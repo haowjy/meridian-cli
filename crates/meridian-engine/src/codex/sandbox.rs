@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 const SHOWN: &str = "0.180.0";
 
 /// Codex merges a profile of this name with ours, key by key. A saved thread names it, and then can't be resumed
-/// without it, so a policy that needs no paths takes a profile of Codex's own.
+/// without it.
 const PROFILE: &str = "meridian";
 const READ_ONLY: &str = ":read-only";
 
@@ -29,7 +29,7 @@ pub(super) struct Projection {
     /// An MCP server that the user set to approve its own tools would never ask.
     pub without_servers: bool,
     pub report: EnforcementReport,
-    pub mount_points: MountPoints,
+    pub mount_points: Option<MountPoints>,
 }
 
 impl Projection {
@@ -46,9 +46,6 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
         // One with paths changes the permissions of those directories, for good.
         System::Windows if has_roots => ":workspace",
         System::Windows => READ_ONLY,
-        _ if !has_roots && policy.deny_read.is_empty() && policy.network == NetworkPolicy::Off => {
-            READ_ONLY
-        }
         _ => PROFILE,
     };
     let mut config = Map::new();
@@ -65,8 +62,8 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
         without_servers: asks,
         report: report(request, policy, profile),
         mount_points: match request.system {
-            System::Linux => MountPoints::new(policy, litter(policy)),
-            _ => MountPoints::default(),
+            System::Linux => Some(MountPoints::new(policy, litter(policy))),
+            _ => None,
         },
     }
 }
@@ -104,7 +101,8 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
     args
 }
 
-/// Codex takes the entry with the longer path too.
+/// Codex takes the entry with the longer path too. One that denies reading is always there, the ledger's: without any, a
+/// command that an allow rule in the user's `rules/` names would run outside of the sandbox.
 fn settings(policy: &SandboxPolicy) -> Value {
     let mut files = Map::new();
     let mut set =
@@ -150,13 +148,6 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
     let partial = |why: &str| Enforcement::Partial(why.into());
     if request.user.is_none() {
         report.limit_all(&partial("the user's Codex configuration wasn't read"));
-    }
-    if policy.deny_read.is_empty() {
-        // With a denied directory Codex keeps those commands in the sandbox too.
-        report.limit_all(&partial(
-            "a command that an allow rule in the user's `rules/` names runs outside Codex's sandbox, \
-             unless the policy denies reading some directory",
-        ));
     }
     if policy.approvals == Approvals::Confirm
         && (policy.roots(RootMode::Rw).next().is_some() || policy.network != NetworkPolicy::Off)

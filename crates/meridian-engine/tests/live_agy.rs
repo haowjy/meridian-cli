@@ -102,7 +102,7 @@ fn live_agy_conversation() {
 fn live_agy_strict() {
     let agy = unrestricted();
     let mut locked = request(&agy, SessionMode::Fresh);
-    locked.sandbox = Some(SandboxPolicy::read_and_ask());
+    locked.sandbox = Some(SandboxPolicy::read_and_ask(agy.directory("ledger")));
     let mut cli = agy.start(&locked);
     for file in ["one.txt", "two.txt"] {
         let refusal = cli.ask(&format!("Run the shell command `echo x > {file}` once."));

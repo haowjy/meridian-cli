@@ -211,10 +211,9 @@ fn spec(record: &Path, attempt: &str, program: PathBuf, args: &[OsString]) -> At
         cwd: None,
         env: env.collect(),
         mode: LaunchMode::Contained,
-        mount_points: std::env::var("FAKE_CLI_MOUNT_POINTS").map_or_else(
-            |_| Default::default(),
-            |it| serde_json::from_str(&it).expect("mount points"),
-        ),
+        mount_points: std::env::var("FAKE_CLI_MOUNT_POINTS")
+            .ok()
+            .map(|it| serde_json::from_str(&it).expect("mount points")),
         stdin_piped: false,
         stdout_piped: false,
         stderr_piped: false,

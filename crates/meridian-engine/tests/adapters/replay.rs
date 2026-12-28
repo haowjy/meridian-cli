@@ -1,7 +1,7 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
 use meridian_engine::adapter::{
-    CliAdapter, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, adapter,
+    CliAdapter, HarnessKind, LaunchRequest, SandboxPolicy, SessionMode, System, adapter,
 };
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
@@ -91,10 +91,22 @@ pub struct Run {
     pub signalled: bool,
 }
 
+/// With a whole path, on any system.
+pub fn asks_first() -> SandboxPolicy {
+    let ledger = if cfg!(windows) {
+        r"C:\ledger"
+    } else {
+        "/ledger"
+    };
+    SandboxPolicy::read_and_ask(ledger.into())
+}
+
 impl Run {
     pub fn new(kind: HarnessKind, mode: SessionMode, asks_first: bool, recording: &str) -> Self {
         let mut request = LaunchRequest::new(kind, mode, "/work".into());
-        request.sandbox = asks_first.then(SandboxPolicy::read_and_ask);
+        // The recordings are from there.
+        request.system = System::Linux;
+        request.sandbox = asks_first.then(self::asks_first);
         Self::of(&request, recording)
     }
 

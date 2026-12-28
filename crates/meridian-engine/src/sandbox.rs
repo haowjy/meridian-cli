@@ -22,6 +22,10 @@ pub struct SandboxPolicy {
     /// They needn't exist. Then they can't be created either.
     pub deny_write: Vec<PathBuf>,
     pub network: NetworkPolicy,
+    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it lays among the
+    /// agents' work. It has to be there, and all launches of a host have the same. No CLI may read or write it, which is
+    /// the engine's to add.
+    pub ledger: PathBuf,
 }
 
 /// Who is asked about an action that the CLI doesn't do unasked.
@@ -68,7 +72,7 @@ pub enum NetworkPolicy {
 
 impl SandboxPolicy {
     /// It reads, and asks the host for everything else.
-    pub fn read_and_ask() -> Self {
+    pub fn read_and_ask(ledger: PathBuf) -> Self {
         Self {
             approvals: Approvals::Confirm,
             extra_roots: Vec::new(),
@@ -76,6 +80,7 @@ impl SandboxPolicy {
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             network: NetworkPolicy::Off,
+            ledger,
         }
     }
 
@@ -106,6 +111,10 @@ impl SandboxPolicy {
         let roots = self.extra_roots.iter().map(|root| &root.real_path);
         let links = self.allowed_symlink_patterns.iter().map(|it| &it.base);
         let named = roots.chain(links);
+        // The longer path would open it again.
+        if let Some(path) = named.clone().find(|it| it.starts_with(&self.ledger)) {
+            return Err(format!("{} is in Meridian's ledger", path.display()));
+        }
         for path in named.chain(&self.deny_read).chain(&self.deny_write) {
             let shown = path.display();
             let is_plain = path.components().collect::<PathBuf>().as_os_str() == path.as_os_str()
@@ -293,16 +302,13 @@ pub struct UserSetup {
 /// empty file there and take it away after each command. That ends the protection of a command that another vendor's
 /// CLI still runs, git takes the file for the agent's work, and one that is killed leaves it. So the engine lays its own
 /// before the CLI starts.
-///
-/// What an attempt's record says of them is what there was to do at its launch.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountPoints {
+    /// [`SandboxPolicy::ledger`].
+    pub ledger: PathBuf,
     pub stand_ins: Vec<StandIn>,
     /// Removed at the end where they are empty: the CLI may have been killed before it could.
     pub litter: Vec<PathBuf>,
-    /// Only in a record.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub exclusions: Vec<Exclusion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,18 +320,7 @@ pub struct StandIn {
     pub is_excluded: bool,
 }
 
-/// A line of `info/exclude` in the git directory that a repository's worktrees share.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Exclusion {
-    pub git_directory: PathBuf,
-    pub line: String,
-}
-
 impl MountPoints {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.stand_ins.is_empty() && self.litter.is_empty()
-    }
-
     /// For the policy's protected paths, and with what else the CLI leaves.
     pub(crate) fn new(policy: &SandboxPolicy, litter: impl IntoIterator<Item = PathBuf>) -> Self {
         let protected = policy.deny_write.iter();
@@ -347,9 +342,9 @@ impl MountPoints {
             })
             .collect();
         Self {
+            ledger: policy.ledger.clone(),
             stand_ins,
             litter: litter.into_iter().collect(),
-            exclusions: Vec::new(),
         }
     }
 }

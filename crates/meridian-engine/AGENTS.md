@@ -153,9 +153,10 @@ and what it takes for proof that a message arrived is in `Session` in `codex.rs`
   on. `waitpid` waits for the exit alone.
 - **Looking for tools reads every process on the machine**, 20 to 50 ms for a thousand in a debug
   build. So a grace wait looks every 300 ms, and a cleanup only while there is something left to kill.
-- **A stand-in for a protected file is there until the last CLI that needs it is gone** (`platform/mount_points.rs`). What is
-  Meridian's and who needs it is in extended attributes on the disk, never only in a program, a lock or the file's mode: a person's
-  own empty file looks the same, and a program can be killed. [Why there are any](.context/clis.md#protected-files-that-arent-there).
+- **A stand-in for a protected file is there until the last CLI that needs it is gone** (`platform/mount_points.rs`). What is laid
+  and who needs it is in one ledger, which no agent can reach, and it is written before the disk changes and forgotten after. Keep
+  nothing of that in the repositories, and follow no link there: agents write in them.
+  [Why there are any](.context/clis.md#protected-files-that-arent-there).
 - **A tree is frozen, then killed with the CLI last**, so a cleanup killed halfway can be run again.
 - **On Linux a process whose first thread has exited reads as a zombie** while its other threads
   run. It is dead only when no other thread is left.

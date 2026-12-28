@@ -6,8 +6,8 @@ pub use crate::contract::{
 };
 pub use crate::fake::FakeLine;
 pub use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, Exclusion, ExtraRoot, MountPoints,
-    NetworkPolicy, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
+    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, MountPoints, NetworkPolicy,
+    RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
 pub use crate::tui::{
     ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
@@ -60,7 +60,11 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     let mut plan = request.kind.harness().plan_launch(&for_cli(request))?;
-    for stand_in in &mut plan.mount_points.stand_ins {
+    let stand_ins = plan
+        .mount_points
+        .iter_mut()
+        .flat_map(|it| &mut it.stand_ins);
+    for stand_in in stand_ins {
         // Any CLI may start in the directory meanwhile, and would stumble over a directory in place of its file.
         let mut files = HarnessKind::ALL
             .iter()
@@ -81,6 +85,10 @@ pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     let mut sandbox = request.sandbox.clone();
     if let Some(policy) = &mut sandbox {
+        policy.ledger = plain_path(&policy.ledger);
+        // Even a lock that an agent holds there would stop every launch.
+        policy.deny_read.push(policy.ledger.clone());
+        policy.deny_write.push(policy.ledger.clone());
         let roots = policy.extra_roots.iter_mut().map(|it| &mut it.real_path);
         let links = policy.allowed_symlink_patterns.iter_mut();
         let paths = roots.chain(links.map(|it| &mut it.base));

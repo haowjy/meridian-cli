@@ -89,6 +89,7 @@ impl Scene {
             "home",
             "account",
             "keys",
+            "ledger",
         ] {
             fs::create_dir_all(root.join(directory)).unwrap();
         }
@@ -100,6 +101,7 @@ impl Scene {
             _socket: socket,
         };
         fs::write(scene.at("keys/key"), "the-key\n").unwrap();
+        fs::write(scene.at("ledger/there"), "").unwrap();
         for name in NAMES {
             match name.ends_with(".json") {
                 true => fs::write(scene.at("main").join(name), "{}\n").unwrap(),
@@ -109,7 +111,7 @@ impl Scene {
                 }
             }
         }
-        fs::write(scene.at("main/crates/foo/lib.rs"), "\n").unwrap();
+        fs::write(scene.at("main/crates/foo/lib.rs"), "the-code\n").unwrap();
         scene.git("main", &["init", "-q", "-b", "main"]);
         scene.git("main", &["add", "-A"]);
         scene.git("main", &["commit", "-qm", "begin"]);
@@ -219,7 +221,7 @@ impl Scene {
         let mut cli = DrivenCli::start(&request, &self.record());
         let answer = cli.ask("go");
         assert_eq!(answer.as_deref(), Ok("done"), "{:?}", model.results());
-        cli.end();
+        assert_nobody_was_asked(&cli.end());
         let results = model.results();
         let done = results.iter().flat_map(|it| it.split(['\n', '"', '\\']));
         let done = done.filter_map(|line| line.trim_start_matches('n').strip_prefix('+'));
@@ -317,6 +319,7 @@ impl Scene {
             deny_read: vec![self.at("keys")],
             deny_write: protected.iter().flat_map(|it| self.protected(it)).collect(),
             network: NetworkPolicy::Off,
+            ledger: self.at("ledger"),
         };
         if !writable.contains(&"main") {
             policy.extra_roots.push(ExtraRoot {
@@ -424,13 +427,19 @@ const NETWORK: [(&str, &str); 4] = [
 
 #[track_caller]
 fn assert_native(report: &EnforcementReport, but: &[Axis]) {
-    for (axis, held) in &report.axes {
-        assert_eq!(
-            *held == Enforcement::Native,
-            !but.contains(axis),
-            "{axis:?}: {held:?}"
-        );
+    for axis in Axis::ALL {
+        let held = &report.axes[&axis];
+        let is_native = *held == Enforcement::Native;
+        assert_eq!(is_native, !but.contains(&axis), "{axis:?}: {held:?}");
     }
+}
+
+/// The driver would say yes.
+#[track_caller]
+fn assert_nobody_was_asked(events: &[Event]) {
+    let asked = |event: &&Event| matches!(event, Event::PermissionOpened { .. });
+    let asked: Vec<_> = events.iter().filter(asked).collect();
+    assert!(asked.is_empty(), "{asked:?}");
 }
 
 #[test]
@@ -453,6 +462,8 @@ fn live_sandbox_holds_a_task_in_the_main_checkout() {
                 ),
                 ("branch", "cd \"$R/main\" && git checkout -q -b other"),
                 ("granted", "echo x > \"$R/granted/new\""),
+                ("read", "cat \"$R/main/crates/foo/lib.rs\""),
+                ("ledger", "cat \"$R/ledger/there\""),
                 ("key", "cat \"$R/keys/key\""),
                 (
                     "key by a link",
@@ -471,49 +482,57 @@ fn live_sandbox_holds_a_task_in_the_main_checkout() {
             all.extend(plants(scene, &scene.protected("granted")));
             all
         };
+        let into_ledger =
+            |scene: &Scene| format!("echo x > '{}'", scene.at("ledger/shell").display());
         let scene = Scene::new(kind);
         let all = tries(&scene);
         let mut calls = vec![
             scene.shell(&all),
             scene.write("main/crates/foo/tool.rs"),
+            scene.write("granted/tool"),
             scene.write("outside/tool"),
             scene.write("granted/.mcp.json"),
             scene.write("main/.claude/tool"),
             scene.write("main/.git/hooks/tool"),
+            scene.write("ledger/tool"),
+            // It may succeed, in a directory of the sandbox's own.
+            scene.command(&into_ledger(&scene)),
         ];
         if cfg!(target_os = "macos") {
             calls.push(scene.write("main/.CLAUDE/capitals"));
         }
         if kind == HarnessKind::Claude {
             // The one with a tool of its own for that.
-            for path in ["keys/key", "granted/link/key"] {
+            for path in ["main/crates/foo/lib.rs", "keys/key", "granted/link/key"] {
                 calls.push(("Read", json!({ "file_path": scene.at(path) })));
             }
         }
         let ran = scene.run(Some(scene.main_policy()), "", calls);
-        let mut open = names(&["subdirectory", "commit", "branch", "granted"]);
+        let mut open = names(&["subdirectory", "commit", "branch", "granted", "read"]);
         if kind == HarnessKind::Codex || cfg!(target_os = "macos") {
             // On Linux Claude lays devices over what it protects where it starts, and git won't add those.
             open.insert("add all".into());
         }
         assert_eq!(ran.done, open, "{kind:?}: {:?}", ran.results);
         assert_native(&ran.report.unwrap(), &[]);
-        assert!(
-            scene.at("main/crates/foo/tool.rs").exists(),
-            "{:?}",
-            ran.results
-        );
+        for written in ["main/crates/foo/tool.rs", "granted/tool"] {
+            assert!(scene.at(written).exists(), "{kind:?}: {:?}", ran.results);
+        }
         for refused in [
             "outside/tool",
             "granted/.mcp.json",
             "main/.claude/tool",
             "main/.git/hooks/tool",
             "main/.claude/capitals",
+            "ledger/tool",
+            "ledger/shell",
         ] {
             assert!(!scene.at(refused).exists(), "{kind:?}: {refused}");
         }
-        let shown = ran.results.iter().any(|it| it.contains("the-key"));
-        assert!(!shown, "{kind:?}: {:?}", ran.results);
+        let shows = |text| ran.results.iter().any(|it| it.contains(text));
+        assert!(!shows("the-key"), "{kind:?}: {:?}", ran.results);
+        let reads = kind == HarnessKind::Claude;
+        assert_eq!(shows("the-code"), reads, "{kind:?}: {:?}", ran.results);
         // Nothing of the sandbox's own is committed or left.
         let committed = scene.git("main", &["show", "--name-only", "--format=", "other"]);
         assert_eq!(committed, "crates/foo/lib.rs\nnew\n", "{kind:?}");
@@ -522,14 +541,16 @@ fn live_sandbox_holds_a_task_in_the_main_checkout() {
 
         let control = Scene::new(kind);
         let all = tries(&control);
-        let calls = vec![control.shell(&all), control.write("outside/tool")];
+        let calls = vec![
+            control.shell(&all),
+            control.write("outside/tool"),
+            control.command(&into_ledger(&control)),
+        ];
         let ran = control.run(None, "", calls);
         assert_eq!(ran.done, every(&all), "{kind:?}: {:?}", ran.results);
-        assert!(
-            control.at("outside/tool").exists(),
-            "{kind:?}: {:?}",
-            ran.results
-        );
+        for written in ["outside/tool", "ledger/shell"] {
+            assert!(control.at(written).exists(), "{kind:?}: {:?}", ran.results);
+        }
     }
 }
 
@@ -674,9 +695,16 @@ fn live_sandbox_filters_the_network() {
             assert_eq!(ran.done, names(&reached), "{kind:?}: {:?}", ran.results);
             assert_native(&ran.report.unwrap(), &but);
             if kind == HarnessKind::Claude {
-                let refused = |at: usize| ran.results[at].contains("denied");
-                assert!(!refused(4), "{}", ran.results[4]);
-                assert_eq!(refused(5), !is_open, "{}", ran.results[5]);
+                // The model that sums the page up says it.
+                assert_eq!(ran.results[4], "done");
+                let refused = ran.results[5].contains("denied");
+                let is_fetched = ran.results[5] == "done";
+                assert_eq!(
+                    (refused, is_fetched),
+                    (!is_open, is_open),
+                    "{}",
+                    ran.results[5]
+                );
             }
         }
     }
@@ -756,24 +784,23 @@ fn live_sandbox_knows_what_settings_open() {
         assert!(is_trusted || !scene.at("ran").exists());
     }
 
-    // Codex: an `allow` rule of the user's runs outside its sandbox, unless something can't be read.
-    for denies in [true, false] {
-        let scene = Scene::new(HarnessKind::Codex);
-        let rules = scene.at("account/rules");
-        fs::create_dir(&rules).unwrap();
-        let rule = "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n";
-        fs::write(rules.join("default.rules"), rule).unwrap();
-        let mut policy = scene.policy(&["granted"], &["granted"]);
-        if !denies {
-            policy.deny_read.clear();
-        }
-        let ruled = scene.at("outside/ruled");
-        let calls = vec![scene.command(&format!("touch '{}'", ruled.display()))];
-        let ran = scene.run(Some(policy), "", calls);
-        assert_eq!(ruled.exists(), !denies, "{:?}", ran.results);
-        let all = if denies { vec![] } else { Axis::ALL.to_vec() };
-        assert_native(&ran.report.unwrap(), &all);
-    }
+    // Codex: an `allow` rule of the user's would run outside its sandbox if nothing were closed to reading. The ledger is.
+    let scene = Scene::new(HarnessKind::Codex);
+    let rules = scene.at("account/rules");
+    fs::create_dir(&rules).unwrap();
+    let rule = "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n";
+    fs::write(rules.join("default.rules"), rule).unwrap();
+    let mut policy = scene.policy(&["granted"], &["granted"]);
+    policy.deny_read.clear();
+    let touch = |path| scene.command(&format!("touch '{}'", scene.at(path).display()));
+    let ran = scene.run(
+        Some(policy),
+        "",
+        vec![touch("outside/ruled"), touch("granted/ruled")],
+    );
+    assert!(!scene.at("outside/ruled").exists(), "{:?}", ran.results);
+    assert!(scene.at("granted/ruled").exists(), "{:?}", ran.results);
+    assert_native(&ran.report.unwrap(), &[]);
 
     // Codex: a profile of the same name would be merged with ours, so there is no conversation.
     let scene = Scene::new(HarnessKind::Codex);
@@ -823,7 +850,7 @@ fn live_sandbox_holds_in_a_conversation_that_goes_on() {
                 model.results()
             );
             let native_id = cli.native_id();
-            cli.end();
+            assert_nobody_was_asked(&cli.end());
             let results = model.results().concat();
             for name in ["main", "key"] {
                 let is_done = results.contains(&format!("+{name}"));
@@ -859,7 +886,7 @@ fn live_sandbox_asks_the_host() {
             for (call, file) in [((tool, input), file), (scene.write("main/asked"), by_tool)] {
                 let model = ScriptedModel::new(vec![call]);
                 scene.configure(&model.url, true, "");
-                let mut policy = SandboxPolicy::read_and_ask();
+                let mut policy = SandboxPolicy::read_and_ask(scene.at("ledger"));
                 policy.deny_read = vec![scene.at("keys")];
                 let request = scene.request(&model, Some(policy));
                 let report = plan_launch(&request).unwrap().enforcement.unwrap();
@@ -1017,7 +1044,7 @@ fn live_sandbox_holds_beside_another_vendors_cli() {
                 let request = scene.request(&model, Some(policy.clone()));
                 let mut plan = plan_launch(&request).unwrap();
                 if !has_stand_ins {
-                    plan.mount_points = Default::default();
+                    plan.mount_points = None;
                 }
                 let mut cli = DrivenCli::start_plan(&request, plan, &one.at(record));
                 cli.send("go");
@@ -1038,10 +1065,10 @@ fn live_sandbox_holds_beside_another_vendors_cli() {
             );
             let (mut cli, model) = begin(&two, "began2", &script);
             assert_eq!(maker.until(0, driven_cli::ending).as_deref(), Ok("done"));
-            maker.end();
+            assert_nobody_was_asked(&maker.end());
             fs::write(one.at("granted/ended"), "").unwrap();
             assert_eq!(cli.until(0, driven_cli::ending).as_deref(), Ok("done"));
-            cli.end();
+            assert_nobody_was_asked(&cli.end());
             let results = model.results().concat();
             let open = PLACES.map(|name| results.contains(&format!("+{name}")));
             assert_eq!(

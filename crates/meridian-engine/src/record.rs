@@ -2,7 +2,6 @@
 //! attempt will never run. It is linked into place whole, never replaced and never deleted.
 
 use crate::LaunchMode;
-use crate::sandbox::MountPoints;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -25,9 +24,9 @@ pub struct AttemptRecord {
     /// When the process was born, in the system's own terms. With the PID it names one process,
     /// across reboots too.
     pub birth: String,
-    /// For a cleanup to take away.
-    #[serde(default, skip_serializing_if = "MountPoints::is_empty")]
-    pub mount_points: MountPoints,
+    /// The directory that says what was laid for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

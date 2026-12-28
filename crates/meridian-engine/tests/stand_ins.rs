@@ -5,8 +5,8 @@
 
 use meridian_engine::adapter::{MountPoints, StandIn};
 use meridian_engine::{
-    AttemptFile, AttemptSpec, CliStdio, LaunchMode, RunningCli, cleanup_attempt, read_attempt,
-    start_cli,
+    AttemptFile, AttemptSpec, CliStdio, EngineError, LaunchMode, RunningCli, cleanup_attempt,
+    read_attempt, start_cli,
 };
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
@@ -31,6 +31,9 @@ impl Scene {
     fn new() -> Self {
         let scene = Self(tempfile::tempdir().unwrap());
         fs::create_dir(scene.at("repo")).unwrap();
+        for directory in ["ledger", "outside"] {
+            fs::create_dir(scene.at(directory)).unwrap();
+        }
         scene.git("repo", &["init", "-q"]);
         fs::write(scene.at("repo/code"), "x").unwrap();
         scene.git("repo", &["add", "-A"]);
@@ -61,6 +64,7 @@ impl Scene {
             is_excluded,
         };
         let mut all = MountPoints {
+            ledger: self.at("ledger"),
             stand_ins: vec![
                 stand_in(".claude", None, false),
                 stand_in(".codex", None, false),
@@ -69,7 +73,6 @@ impl Scene {
             litter: [".aws", ".bashrc", ".claude/agents"]
                 .map(|it| root.join(it))
                 .into(),
-            exclusions: Vec::new(),
         };
         if root.join(".git").is_dir() {
             all.stand_ins
@@ -79,7 +82,17 @@ impl Scene {
     }
 
     fn start(&self, attempt: &str, directory: &str) -> Running {
-        let (cli, stdio) = start_cli(AttemptSpec {
+        let points = self.mount_points(directory);
+        self.start_with(attempt, directory, points).unwrap()
+    }
+
+    fn start_with(
+        &self,
+        attempt: &str,
+        directory: &str,
+        mount_points: MountPoints,
+    ) -> Result<Running, EngineError> {
+        start_cli(AttemptSpec {
             attempt_id: self.id(attempt),
             record_path: self.at(attempt),
             program: FAKE_CLI.into(),
@@ -87,13 +100,11 @@ impl Scene {
             cwd: Some(self.at(directory)),
             env: Vec::new(),
             mode: LaunchMode::Contained,
-            mount_points: self.mount_points(directory),
+            mount_points: Some(mount_points),
             stdin_piped: true,
             stdout_piped: false,
             stderr_piped: false,
         })
-        .unwrap();
-        (cli, stdio)
     }
 
     fn id(&self, attempt: &str) -> String {
@@ -116,9 +127,9 @@ impl Scene {
         cleanup_attempt(&self.id(attempt), &self.at(attempt), LONG).unwrap();
     }
 
-    /// Everything but git's own files: the mode, the attributes and the text.
-    fn listing(&self) -> BTreeMap<PathBuf, (u32, Vec<String>, Vec<u8>)> {
-        fn add(at: &Path, all: &mut BTreeMap<PathBuf, (u32, Vec<String>, Vec<u8>)>) {
+    /// Everything but git's own files: the mode and the text.
+    fn listing(&self) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
+        fn add(at: &Path, all: &mut BTreeMap<PathBuf, (u32, Vec<u8>)>) {
             for entry in fs::read_dir(at).unwrap() {
                 let path = entry.unwrap().path();
                 let found = fs::symlink_metadata(&path).unwrap();
@@ -128,21 +139,30 @@ impl Scene {
                     false => fs::read(&path).unwrap_or_default(),
                 };
                 let mode = found.permissions().mode();
-                all.insert(path.clone(), (mode, attributes(&path), text));
+                all.insert(path.clone(), (mode, text));
                 if is_deep {
                     add(&path, all);
                 }
             }
         }
         let mut all = BTreeMap::new();
-        for directory in ["repo", "wt"] {
-            let path = self.at(directory);
-            all.insert(path.clone(), (0, attributes(&path), Vec::new()));
-            add(&path, &mut all);
+        for directory in ["repo", "wt", "outside"] {
+            add(&self.at(directory), &mut all);
         }
         // `git status` writes it.
         all.retain(|path, _| !path.ends_with("index"));
         all
+    }
+
+    /// And the ledger is empty.
+    #[track_caller]
+    fn is_as(&self, before: &BTreeMap<PathBuf, (u32, Vec<u8>)>) {
+        assert_eq!(self.listing(), *before);
+        let ledger = fs::read_to_string(self.at("ledger/stand-ins.json"));
+        assert!(
+            ledger.is_err() || ledger.as_deref().unwrap() == "{}",
+            "{ledger:?}"
+        );
     }
 
     #[track_caller]
@@ -155,18 +175,6 @@ impl Scene {
         );
         assert_eq!(self.git(directory, &["status", "--porcelain"]), "");
     }
-}
-
-fn attributes(path: &Path) -> Vec<String> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    let mut names = vec![0u8; 4096];
-    // SAFETY: the kernel writes at most the buffer's length.
-    let length = unsafe { libc::llistxattr(path.as_ptr(), names.as_mut_ptr().cast(), 4096) };
-    names.truncate(length.max(0) as usize);
-    let names = names.split(|it| *it == 0).map(String::from_utf8_lossy);
-    let ours = names.filter(|it| it.starts_with("user."));
-    ours.map(|it| it.into_owned()).collect()
 }
 
 fn end((mut cli, stdio): Running) {
@@ -196,8 +204,9 @@ fn a_persons_own_empty_files_stay() {
             fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
         }
         let before = scene.listing();
+        println!("{mode:o}");
         end(scene.start("a", "repo"));
-        assert_eq!(scene.listing(), before, "{mode:o}");
+        scene.is_as(&before);
     }
 }
 
@@ -207,8 +216,13 @@ fn stand_ins_last_until_the_last_cli_ends() {
     for is_first_first in [true, false] {
         let scene = Scene::new();
         let before = scene.listing();
-        let first = scene.start("a", "repo");
+        // To the first the file is only what it may leave itself.
+        let mut points = scene.mount_points("repo");
+        points.stand_ins.retain(|it| !it.is_excluded);
+        points.litter.push(scene.at("repo/.mcp.json"));
+        let first = scene.start_with("a", "repo", points).unwrap();
         let second = scene.start("b", "repo");
+        scene.is_held("repo");
         let left = [scene.at("repo/.bashrc"), scene.at("repo/.claude/agents")];
         for path in &left {
             fs::write(path, "").unwrap();
@@ -224,7 +238,7 @@ fn stand_ins_last_until_the_last_cli_ends() {
         assert!(scene.at("repo/.claude").is_dir() && scene.at("repo/.mcp.json").is_file());
         assert!(left.iter().all(|it| it.exists()), "the other may need it");
         end(other);
-        assert_eq!(scene.listing(), before);
+        scene.is_as(&before);
     }
 }
 
@@ -239,7 +253,7 @@ fn worktrees_share_the_lines_that_hide_from_git() {
     end(in_repo);
     scene.is_held("wt");
     end(in_worktree);
-    assert_eq!(scene.listing(), before);
+    scene.is_as(&before);
 }
 
 #[test]
@@ -259,7 +273,7 @@ fn a_killed_shim_leaves_its_cli_what_it_needs() {
     scene.is_held("repo");
     // It ends the CLI.
     scene.clean_up("a");
-    assert_eq!(scene.listing(), before);
+    scene.is_as(&before);
 }
 
 /// Of the launch and of the end. The one that comes next is the attempt's own cleanup, or another launch in the
@@ -285,15 +299,15 @@ fn a_kill_at_any_step_is_put_right() {
             } else {
                 scene.clean_up("a");
             }
-            assert_eq!(scene.listing(), before, "killed at step {step}");
+            println!("killed at step {step}");
+            scene.is_as(&before);
             if status.success() {
                 break;
             }
             assert_eq!(status.signal(), Some(libc::SIGKILL));
             step += 1;
         }
-        println!("{step} steps");
-        assert!(step > 20, "{step}");
+        assert!(step > 15, "{step}");
     }
 }
 
@@ -313,9 +327,7 @@ fn what_somebody_put_into_a_stand_in_stays() {
     assert!(!scene.at("repo/.codex").exists());
     let status = scene.git("repo", &["status", "--porcelain"]);
     assert_eq!(status, "?? .claude/\n?? .mcp.json\n");
-    let all = scene.listing();
-    let marked: Vec<_> = all.iter().filter(|(_, it)| !it.1.is_empty()).collect();
-    assert!(marked.is_empty(), "{marked:?}");
+    scene.is_as(&scene.listing());
 }
 
 #[test]
@@ -339,7 +351,7 @@ fn exclusions_are_what_they_were() {
         let running = scene.start("a", "repo");
         scene.is_held("repo");
         end(running);
-        assert_eq!(scene.listing(), before);
+        scene.is_as(&before);
     }
     // A line that its owner adds meanwhile.
     let scene = Scene::new();
@@ -365,25 +377,111 @@ fn a_tracked_file_gets_no_stand_in() {
     let exclude = fs::read_to_string(scene.at("repo/.git/info/exclude")).unwrap();
     assert!(!exclude.contains(".mcp.json"), "{exclude}");
     end(running);
-    assert_eq!(scene.listing(), before);
+    scene.is_as(&before);
 }
 
-/// Meridian may write where an agent may not, and an agent may have made the link.
+/// Meridian may write where an agent may not, and an agent can make a link at any time.
 #[test]
-fn nothing_is_written_through_a_link() {
+fn nothing_is_touched_through_a_link() {
+    let replace = |scene: &Scene, path: &str| {
+        let path = scene.at("repo").join(path);
+        let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
+        symlink(scene.at("outside"), path).unwrap();
+    };
+    for (path, is_before) in [
+        (".git/info", true),
+        (".git/info", false),
+        (".git/info/exclude", true),
+        (".git/info/exclude", false),
+        (".claude", true),
+        (".claude", false),
+        ("sub", true),
+        ("sub", false),
+    ] {
+        println!("{path}, before the launch: {is_before}");
+        let scene = Scene::new();
+        fs::create_dir(scene.at("repo/sub")).unwrap();
+        fs::create_dir(scene.at("outside/deep")).unwrap();
+        // As a stand-in, as what a CLI leaves, and as Meridian's own new file.
+        for name in ["agents", "laid", "exclude.meridian"] {
+            fs::write(scene.at("outside").join(name), "").unwrap();
+            let mode = Permissions::from_mode(0o600);
+            fs::set_permissions(scene.at("outside").join(name), mode).unwrap();
+        }
+        let mut points = scene.mount_points("repo");
+        for path in ["repo/sub/laid", "repo/sub/deep/new"] {
+            points.stand_ins.push(StandIn {
+                path: scene.at(path),
+                text: Some(String::new()),
+                is_excluded: false,
+            });
+        }
+        let outside = scene.at("outside");
+        let of_outside = |scene: &Scene| {
+            let mut all = scene.listing();
+            all.retain(|path, _| path.starts_with(&outside));
+            all
+        };
+        let before = of_outside(&scene);
+        if is_before {
+            replace(&scene, path);
+        }
+        let running = scene.start_with("a", "repo", points).unwrap();
+        assert_eq!(of_outside(&scene), before);
+        if is_before && path != ".claude" {
+            let warning = running.0.warning().unwrap();
+            assert!(warning.contains(path), "{warning}");
+        }
+        let is_hidden = !(is_before && path.starts_with(".git/info"));
+        assert_eq!(scene.at("repo/.mcp.json").exists(), is_hidden);
+        assert!(scene.at("repo/.codex").is_dir());
+        if !is_before {
+            replace(&scene, path);
+        }
+        end(running);
+        assert_eq!(of_outside(&scene), before);
+        assert!(!scene.at("repo/.codex").exists() && !scene.at("repo/.mcp.json").exists());
+    }
+}
+
+/// It may lock any directory that it can read.
+#[test]
+fn an_agents_lock_changes_nothing() {
     let scene = Scene::new();
-    let path = scene.at("repo/.git/info/exclude");
-    fs::remove_file(&path).unwrap();
-    let outside = scene.at("outside");
-    fs::write(&outside, "mine").unwrap();
-    symlink(&outside, &path).unwrap();
-    symlink(&outside, scene.at("repo/.meridian-stand-in")).unwrap();
-    let running = scene.start("a", "repo");
-    let warning = running.0.warning().unwrap();
-    assert!(warning.contains("info/exclude"), "{warning}");
-    assert!(scene.at("repo/.claude").is_dir());
-    assert!(!scene.at("repo/.mcp.json").exists(), "git would see it");
-    end(running);
-    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
-    assert!(path.is_symlink() && !scene.at("repo/.claude").exists());
+    let before = scene.listing();
+    let first = scene.start("a", "repo");
+    let locks = ["repo", "repo/.git", "repo/.git/info"].map(|it| {
+        let directory = fs::File::open(scene.at(it)).unwrap();
+        directory.lock_shared().unwrap();
+        directory
+    });
+    let second = scene.start("b", "repo");
+    let warning = second.0.warning().map(str::to_owned);
+    drop(locks);
+    end(first);
+    scene.is_held("repo");
+    assert_eq!(warning, None);
+    end(second);
+    scene.is_as(&before);
+}
+
+#[test]
+fn without_a_ledger_no_cli_runs() {
+    let scene = Scene::new();
+    let before = scene.listing();
+    let broken = [
+        |ledger: &Path| fs::remove_dir(ledger).unwrap(),
+        |ledger: &Path| fs::write(ledger.join("stand-ins.json"), "{").unwrap(),
+        |ledger: &Path| fs::create_dir(ledger.join("stand-ins.new")).unwrap(),
+    ];
+    for (attempt, break_it) in ["a", "b", "c"].into_iter().zip(broken) {
+        let ledger = scene.at("ledger");
+        break_it(&ledger);
+        let points = scene.mount_points("repo");
+        let refused = scene.start_with(attempt, "repo", points).map(|_| ());
+        println!("{}", refused.unwrap_err());
+        assert_eq!(scene.listing(), before);
+        let _ = fs::remove_dir_all(&ledger);
+        fs::create_dir(&ledger).unwrap();
+    }
 }

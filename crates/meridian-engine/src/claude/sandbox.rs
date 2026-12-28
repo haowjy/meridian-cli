@@ -25,7 +25,7 @@ const LEFT: &str = ".bash_profile .bashrc .gitconfig .gitmodules .idea .mcp.json
 pub(super) struct Projection {
     pub args: Vec<OsString>,
     pub report: EnforcementReport,
-    pub mount_points: MountPoints,
+    pub mount_points: Option<MountPoints>,
 }
 
 pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projection {
@@ -68,9 +68,12 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
         mount_points: match holds_places {
             true => {
                 let left = LEFT.split_whitespace();
-                MountPoints::new(policy, left.map(|name| request.cwd.join(name)))
+                Some(MountPoints::new(
+                    policy,
+                    left.map(|name| request.cwd.join(name)),
+                ))
             }
-            false => MountPoints::default(),
+            false => None,
         },
     }
 }

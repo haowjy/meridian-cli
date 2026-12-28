@@ -70,7 +70,7 @@ pub struct AttemptSpec {
     pub env: Vec<(OsString, OsString)>,
     pub mode: LaunchMode,
     /// Of [`adapter::LaunchPlan`]. Only for a contained CLI: they last until it ends.
-    pub mount_points: MountPoints,
+    pub mount_points: Option<MountPoints>,
     /// A stream that isn't piped is the terminal's for a native TUI, and empty for a contained CLI.
     pub stdin_piped: bool,
     pub stdout_piped: bool,

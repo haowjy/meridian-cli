@@ -17,12 +17,8 @@ mod mount_points {
     use crate::record::AttemptRecord;
     use crate::sandbox::MountPoints;
 
-    pub fn look(_: &MountPoints) -> (MountPoints, Vec<String>) {
-        Default::default()
-    }
-
-    pub fn lay(_: &AttemptRecord) -> Vec<String> {
-        Vec::new()
+    pub fn lay(_: &MountPoints, _: &AttemptRecord) -> std::io::Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
     pub fn sweep(_: &AttemptRecord) {}
@@ -79,20 +75,21 @@ fn publish(
     birth: String,
 ) -> Result<(AttemptRecord, Option<String>), EngineError> {
     wait_while_paused("MERIDIAN_ENGINE_PAUSE_BEFORE_PUBLISH", pid)?;
-    let (mount_points, mut problems) = mount_points::look(&spec.mount_points);
     let record = AttemptRecord {
         attempt_id: spec.attempt_id.clone(),
         mode: spec.mode,
         pid,
         birth,
-        mount_points,
+        ledger: spec.mount_points.as_ref().map(|it| it.ledger.clone()),
     };
     let published = publish_once(&spec.record_path, &AttemptFile::Started(record.clone()))
         .map_err(at("publish the CLI's record"))?;
     if let PublishResult::Lost(_) = published {
         return Err(EngineError::AttemptClaimed);
     }
-    problems.extend(mount_points::lay(&record));
+    let laid = spec.mount_points.as_ref();
+    let laid = laid.map_or(Ok(Vec::new()), |it| mount_points::lay(it, &record));
+    let problems = laid.map_err(at("write down what holds the place of protected files"))?;
     wait_while_paused("MERIDIAN_ENGINE_PAUSE_AFTER_PUBLISH", pid)?;
     let warning = (!problems.is_empty()).then(|| {
         format!(

@@ -605,7 +605,7 @@ fn live_claude_fork() {
     let mut request = live.request(HarnessKind::Claude, SessionMode::Fresh);
     request.model = Some("haiku".into());
     request.effort = Some("low".into());
-    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.sandbox = Some(SandboxPolicy::read_and_ask(live.directory("ledger")));
     let bare = [
         "-p",
         "--model",
@@ -628,7 +628,7 @@ fn live_codex_fork() {
     let mut request = live.request(HarnessKind::Codex, SessionMode::Fresh);
     request.model = Some(model.clone());
     request.effort = Some("low".into());
-    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.sandbox = Some(SandboxPolicy::read_and_ask(live.directory("ledger")));
     let sessions = request.account_dir.clone().unwrap().join("sessions");
     let effort = "model_reasoning_effort=\"low\"";
     let bare = [
@@ -639,6 +639,8 @@ fn live_codex_fork() {
         &model,
         "-c",
         effort,
+        "-c",
+        "default_permissions=\":workspace\"",
     ];
     check_forks(&live, request, &sessions, &bare);
 }
