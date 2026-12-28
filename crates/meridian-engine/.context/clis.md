@@ -198,6 +198,7 @@ servers of the user or of a project that they trust, which run outside of the sa
   `additionalDirectories` or a bare `Edit` rule write outside of the roots, and `excludedCommands` runs outside of it all.
   The report says `Reopened` and by which key. A trusted project's `Edit` rule does it too. Single values such as
   `allowAllUnixSockets` are the launch's.
+- **A subagent's own `permissionMode` ends `dontAsk`**: one with `acceptEdits` asks to write outside of the roots. The engine says no.
 - **Without a screen it takes the settings of a project that nobody trusts**, and their `BASH_ENV` ran outside of the sandbox.
   So such a project's are left out (`--setting-sources user`). It counts as trusted by its own path in `.claude.json` alone:
   a trusted directory above it says nothing.

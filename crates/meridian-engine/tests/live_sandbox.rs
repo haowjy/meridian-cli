@@ -710,6 +710,27 @@ fn live_sandbox_filters_the_network() {
     }
 }
 
+/// A subagent of the user's may have a permission mode of its own, under which Claude asks although nobody is to be.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_asks_nobody_for_a_subagent() {
+    let scene = Scene::new(HarnessKind::Claude);
+    let agents = scene.at("account/agents");
+    fs::create_dir(&agents).unwrap();
+    let agent = "---\nname: free\ndescription: x\npermissionMode: acceptEdits\n---\nWork.\n";
+    fs::write(agents.join("free.md"), agent).unwrap();
+    let task = json!({ "description": "x", "prompt": "go", "subagent_type": "free", "run_in_background": false });
+    let calls = vec![("Agent", task), scene.write("outside/tool")];
+    let ran = scene.run(Some(scene.main_policy()), "", calls);
+    assert!(!scene.at("outside/tool").exists());
+    assert!(
+        ran.results[1].contains("nobody is asked"),
+        "{:?}",
+        ran.results
+    );
+    assert_native(&ran.report.unwrap(), &[]);
+}
+
 /// With nothing to write, and what a person's or a project's own settings do to it.
 #[test]
 #[ignore = "live: runs real CLIs with a scripted model"]

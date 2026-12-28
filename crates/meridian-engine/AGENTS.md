@@ -29,7 +29,8 @@ last thing to say to it (`on_close`). It holds the end up for seconds at most, s
 `EnforcementReport` in one place (`claude/sandbox.rs`, `codex/sandbox.rs`, `agy/sandbox.rs`), so that the report can't say more
 than the settings do. The host gives the facts it depends on: the version, and what `setup::read_user_setup` finds in the
 user's files. It decides by the report before the launch, and an adapter checks the rest (`checked_later`) before it opens
-a conversation. The engine never refuses for a weak report. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
+a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
+itself**, for all CLIs (`Engine::denies_requests`), so a host makes its engine with `Engine::of`. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,
 on that system and from that version on; for anything else say why not, to a person. What holds and why the settings are
 as they are: "What a sandbox policy holds" in [.context/clis.md](.context/clis.md). A person's TUI takes no policy yet.
 

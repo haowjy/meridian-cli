@@ -1,6 +1,6 @@
 //! A real CLI, launched as an adapter plans it and driven by the engine, for the live tests.
 
-use meridian_engine::adapter::{Connection, LaunchPlan, LaunchRequest, adapter, plan_launch};
+use meridian_engine::adapter::{Connection, LaunchPlan, LaunchRequest, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::{AttemptSpec, CliStdio, ExitOutcome, LaunchMode, RunningCli, start_cli};
@@ -63,6 +63,7 @@ impl DrivenCli {
     }
 
     pub fn start_plan(request: &LaunchRequest, plan: LaunchPlan, record_path: &Path) -> Self {
+        let engine = Engine::of(request, &plan);
         let mut env: Vec<_> = std::env::vars_os()
             .filter(|(name, _)| !plan.env_remove.contains(name))
             .filter(|(name, _)| !plan.env.iter().any(|(set, _)| set == name))
@@ -104,7 +105,7 @@ impl DrivenCli {
             }
         };
         let mut driven = Self {
-            engine: Engine::new(adapter(request), plan.cache_lifetime_secs),
+            engine,
             cli,
             input: Some((stdin, requests.unwrap())),
             cutter,

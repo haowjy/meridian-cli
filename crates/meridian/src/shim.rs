@@ -9,7 +9,7 @@ use crate::wire::{
     BUILD, COMMANDS, CommandKind, DaemonHello, LogEvent, LogLine, LogNotice, Opening, ShimCommand,
     ShimHello, ShimLaunch, now_ms,
 };
-use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, adapter, plan_launch};
+use meridian_engine::adapter::{LaunchPlan, LaunchRequest, SessionMode, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input, ProcessState};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
@@ -138,7 +138,7 @@ fn prepare(launch: &ShimLaunch) -> io::Result<(LaunchPlan, Engine)> {
         ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
     };
     let plan = plan_launch(&request).map_err(io::Error::other)?;
-    let engine = Engine::new(adapter(&request), plan.cache_lifetime_secs);
+    let engine = Engine::of(&request, &plan);
     Ok((plan, engine))
 }
 

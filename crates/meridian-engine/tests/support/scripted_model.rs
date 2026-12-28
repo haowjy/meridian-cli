@@ -19,18 +19,30 @@ struct State {
     /// Begins the IDs of its calls: a conversation that goes on has those of another model too.
     prefix: String,
     calls: Vec<Call>,
+    /// How many of them it has asked for.
+    issued: usize,
     /// By the number of the call.
     results: BTreeMap<usize, String>,
 }
 
+impl State {
+    /// The number of the next call, or of none.
+    fn issue(&mut self) -> usize {
+        let at = self.issued;
+        self.issued += 1;
+        at
+    }
+}
+
 impl ScriptedModel {
-    /// It asks for one call after the other, and then says `done`.
+    /// It asks for one call after the other, and then says `done`. A subagent takes the next ones.
     pub fn new(calls: Vec<Call>) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let state = Arc::new(Mutex::new(State {
             prefix: format!("call_{}_", listener.local_addr().unwrap().port()),
             calls,
+            issued: 0,
             results: BTreeMap::new(),
         }));
         let shared = Arc::clone(&state);
@@ -147,8 +159,8 @@ fn learn(parts: &[Value], id: &str, field: &str, state: &mut State) {
     }
 }
 
-fn as_openai(state: &State) -> Vec<Value> {
-    let at = state.results.len();
+fn as_openai(state: &mut State) -> Vec<Value> {
+    let at = state.issue();
     let id = format!("{}{at}", state.prefix);
     let item = match state.calls.get(at) {
         Some((tool, Value::String(input))) => json!({
@@ -172,10 +184,13 @@ fn as_openai(state: &State) -> Vec<Value> {
     ]
 }
 
-fn as_anthropic(state: &State, has_tools: bool) -> Vec<Value> {
-    let at = state.results.len();
+fn as_anthropic(state: &mut State, has_tools: bool) -> Vec<Value> {
+    let at = match has_tools {
+        true => state.issue(),
+        false => state.calls.len(),
+    };
     let id = format!("{}{at}", state.prefix);
-    let call = state.calls.get(at).filter(|_| has_tools);
+    let call = state.calls.get(at);
     let (block, delta, why) = match call {
         Some((tool, input)) => (
             json!({ "type": "tool_use", "id": id, "name": tool, "input": {} }),
