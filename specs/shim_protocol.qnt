@@ -270,7 +270,8 @@ module shim_protocol {
     val a = at(i)
     all {
       alive(a), a.engine.active, not(a.engine.permission) or outcome != Completed,
-      outcome != Completed or not(a.engine.interrupting),
+      // It may complete although it is to be interrupted. The core keeps an interrupt while the adapter is behind
+      // (`Readiness::Behind`), and the execution may be over by then or before the interrupt arrives.
       outcome != Cancelled or a.engine.interrupting or a.engine.closing,
       val b = if (a.steer)
         recordEvent({ ...a, offered: -1, written: false, steer: false }, MessageUnknown(a.offered))

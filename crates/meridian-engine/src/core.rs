@@ -3,7 +3,7 @@
 
 use crate::contract::{AdapterStep, CliAdapter, Readiness, withdrawn};
 use crate::events::HarnessEvent;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
@@ -79,7 +79,7 @@ pub struct Execution {
     /// It is to be interrupted, or was.
     pub interrupting: bool,
     pub interrupt_id: Option<String>,
-    /// The CLI was told of the interrupt.
+    /// The CLI was told of the interrupt, and nothing was missed since.
     interrupt_sent: bool,
 }
 
@@ -143,6 +143,8 @@ pub struct EngineCore {
     pub background_running: bool,
     /// The open ones.
     pub permissions: BTreeSet<String>,
+    /// By the ID of an open one, whether it is allowed and what is said to it. They wait until the adapter is level.
+    answers: BTreeMap<String, (bool, Option<String>)>,
     pub cache_lifetime_secs: Option<u64>,
     can_join_mid_execution: bool,
     /// A person works in this conversation too. Set by `Engine`, and unknown to the Quint model so far.
@@ -157,6 +159,7 @@ impl EngineCore {
             execution: None,
             background_running: false,
             permissions: BTreeSet::new(),
+            answers: BTreeMap::new(),
             cache_lifetime_secs,
             can_join_mid_execution,
             is_shared: false,
@@ -196,7 +199,7 @@ impl EngineCore {
                 target_message_id,
             } => self.interrupt(interrupt_id, target_message_id, &mut out),
             Input::Answer { id, allow, message } if self.permissions.contains(&id) => {
-                out.actions.push(Action::Answer { id, allow, message });
+                self.answers.entry(id).or_insert((allow, message));
             }
             Input::Answer { .. } => {}
             Input::Close => {
@@ -209,14 +212,32 @@ impl EngineCore {
                 }
             }
         }
-        if let Some(execution) = &mut self.execution
-            && execution.interrupting
-            && !std::mem::replace(&mut execution.interrupt_sent, true)
+        self.address_what_runs(adapter, &mut out);
+        self.send_next(adapter, &mut out);
+        out
+    }
+
+    /// Interrupt the execution, and answer its requests. While the adapter is behind, the execution may be over and
+    /// another run in its place, so both wait, and what they were meant for may be gone by then. An interrupt sent before
+    /// may have been lost, and goes out again.
+    fn address_what_runs(&mut self, adapter: &Readiness, out: &mut CoreStep) {
+        self.answers.retain(|id, _| self.permissions.contains(id));
+        let is_behind = *adapter == Readiness::Behind;
+        if !is_behind {
+            let answers = std::mem::take(&mut self.answers).into_iter();
+            out.actions
+                .extend(answers.map(|(id, (allow, message))| Action::Answer {
+                    id,
+                    allow,
+                    message,
+                }));
+        }
+        if let Some(execution) = self.execution.as_mut().filter(|it| it.interrupting)
+            && !std::mem::replace(&mut execution.interrupt_sent, !is_behind)
+            && !is_behind
         {
             out.actions.push(Action::Interrupt);
         }
-        self.send_next(adapter, &mut out);
-        out
     }
 
     fn interrupt(&mut self, interrupt_id: String, target: Option<String>, out: &mut CoreStep) {
@@ -427,7 +448,9 @@ impl EngineCore {
         if let Some((id, text)) = next.map(|it| (it.id.clone(), it.text.clone())) {
             match adapter {
                 Readiness::Ready => {}
-                Readiness::NotYet => return out.actions.push(Action::Prepare { id }),
+                Readiness::NotYet | Readiness::Behind => {
+                    return out.actions.push(Action::Prepare { id });
+                }
                 Readiness::Never(reason) => {
                     let reason = reason.clone();
                     self.emit(HarnessEvent::MessageFailed { id, reason }, out);

@@ -41,7 +41,8 @@ fn conversation() -> impl Strategy<Value = Vec<Op>> {
         1 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::AnswerNothing),
         2 => Just(Op::Adapter(Readiness::NotYet)),
-        4 => Just(Op::Adapter(Readiness::Ready)),
+        2 => Just(Op::Adapter(Readiness::Behind)),
+        6 => Just(Op::Adapter(Readiness::Ready)),
         20 => moment().prop_map(Op::Cli),
     ];
     let ops = prop::collection::vec(op, 1..60);
@@ -91,6 +92,8 @@ struct Model {
     /// Of the execution's text. A tool ends one.
     paragraphs: Vec<String>,
     permissions: BTreeSet<String>,
+    /// Given and not sent, by the request.
+    answers: BTreeMap<String, Action>,
     background: bool,
 }
 
@@ -109,6 +112,7 @@ impl Model {
             interrupt_sent: false,
             paragraphs: Vec::new(),
             permissions: BTreeSet::new(),
+            answers: BTreeMap::new(),
             background: false,
         }
     }
@@ -170,8 +174,10 @@ impl Model {
             },
             Input::Answer { id, allow, message } => {
                 if self.permissions.contains(id) {
-                    let (id, allow, message) = (id.clone(), *allow, message.clone());
-                    out.actions.push(Action::Answer { id, allow, message });
+                    let (request, allow, message) = (id.clone(), *allow, message.clone());
+                    let id = id.clone();
+                    let answer = Action::Answer { id, allow, message };
+                    self.answers.entry(request).or_insert(answer);
                 }
             }
             Input::Close => {
@@ -184,15 +190,22 @@ impl Model {
                 }
             }
         }
-        if self.interrupting.is_some() && !self.interrupt_sent {
-            self.interrupt_sent = true;
-            out.actions.push(Action::Interrupt);
+        match self.adapter {
+            Readiness::Behind => self.interrupt_sent = false,
+            _ => {
+                out.actions
+                    .extend(std::mem::take(&mut self.answers).into_values());
+                if self.interrupting.is_some() && !self.interrupt_sent {
+                    self.interrupt_sent = true;
+                    out.actions.push(Action::Interrupt);
+                }
+            }
         }
         while let Some(at) = self.mail.iter().position(|it| self.can_offer(it)) {
             let id = self.mail[at].id.clone();
             match self.adapter.clone() {
                 Readiness::Ready => {}
-                Readiness::NotYet => {
+                Readiness::NotYet | Readiness::Behind => {
                     out.actions.push(Action::Prepare { id });
                     break;
                 }
@@ -295,6 +308,7 @@ impl Model {
             }
             Event::PermissionClosed { id, .. } => {
                 self.permissions.remove(id);
+                self.answers.remove(id);
             }
             Event::BackgroundChanged { running } => self.background = *running,
             _ => {}
@@ -322,6 +336,7 @@ impl Model {
 
     /// As `finishMail` in `shim_protocol.qnt`, so that nothing stays open.
     fn exit(&mut self, out: &mut CoreStep) {
+        self.answers.clear();
         for id in std::mem::take(&mut self.permissions) {
             let decision = "withdrawn".into();
             out.events.push(Event::PermissionClosed { id, decision });
@@ -380,6 +395,8 @@ struct Conversation {
     /// Fed what the core reported and nothing else, as a reader of the log is.
     reader: EngineCore,
     cli: Cli,
+    /// The adapter was behind since the last interrupt went out.
+    was_behind: bool,
     /// So that every interrupt has an ID of its own, and an execution's end shows which one counted.
     inputs: u32,
 }
@@ -393,6 +410,7 @@ impl Conversation {
             model: Model::new(can_join, is_shared),
             reader: EngineCore::new(can_join, None),
             cli: Cli::new(questions_end_with_execution),
+            was_behind: false,
             inputs: 0,
         }
     }
@@ -473,6 +491,8 @@ impl Conversation {
         }
         self.check_state()?;
         self.check_actions(&step, interrupting_before)?;
+        self.was_behind &= !step.actions.contains(&Action::Interrupt);
+        self.was_behind |= self.model.adapter == Readiness::Behind;
         Ok(step)
     }
 
@@ -535,6 +555,7 @@ impl Conversation {
                     | Event::ExecutionError { .. }
             )
         });
+        let is_behind = self.model.adapter == Readiness::Behind;
         for action in &step.actions {
             match action {
                 Action::Send {
@@ -555,9 +576,16 @@ impl Conversation {
                         it.interrupting && !(self.model.is_shared && it.began_alone)
                     });
                     prop_assert!(is_wanted, "an interrupt of nothing, or of a person's");
-                    prop_assert!(!interrupted || ended, "an execution was interrupted twice");
+                    prop_assert!(
+                        !interrupted || ended || self.was_behind,
+                        "an execution was interrupted twice"
+                    );
+                    prop_assert!(!is_behind, "an interrupt while the adapter is behind");
                 }
-                Action::Prepare { .. } | Action::Answer { .. } | Action::CloseStdin => {}
+                Action::Answer { .. } => {
+                    prop_assert!(!is_behind, "an answer while the adapter is behind");
+                }
+                Action::Prepare { .. } | Action::CloseStdin => {}
             }
         }
         Ok(())

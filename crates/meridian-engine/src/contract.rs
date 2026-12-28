@@ -403,12 +403,15 @@ pub struct AdapterStep {
     pub request_signal_interrupt: bool,
 }
 
-/// Whether an adapter can write a message to its CLI.
+/// Whether an adapter can write to its CLI, and what.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Readiness {
     Ready,
     /// Its conversation isn't open, or it would lose the message now.
     NotYet,
+    /// It missed something and finds out how things stand, so what it told last may be over. Until it is level again, the
+    /// core sends nothing: no message, no interrupt and no answer. The adapter gives that a deadline.
+    Behind,
     /// The process can't be used any more, and why.
     Never(String),
 }
@@ -421,7 +424,8 @@ pub trait CliAdapter: Send {
     fn is_shared(&self) -> bool {
         false
     }
-    /// `on_send_message` comes only when it is ready, so an adapter never holds a message back.
+    /// `on_send_message` comes only when it is ready, and an interrupt or an answer never while it is behind, so an
+    /// adapter holds nothing back.
     fn readiness(&self) -> Readiness {
         Readiness::Ready
     }
@@ -436,7 +440,7 @@ pub trait CliAdapter: Send {
     /// Nothing, when the request is no longer open.
     fn on_answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>)
     -> AdapterStep;
-    /// Interrupt the running execution.
+    /// Interrupt the running execution. It comes again after the adapter was behind, which may have lost it.
     fn on_interrupt(&mut self) -> AdapterStep;
     /// Called every second or so, with a clock that only goes forward.
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep;
