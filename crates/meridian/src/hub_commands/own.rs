@@ -84,7 +84,7 @@ enum Action {
         with_service: bool,
     },
     Leave,
-    Ask(ClientRequest),
+    Ask(Box<ClientRequest>),
     /// Show the fingerprint, and ask the person whether it is the same there.
     Compare {
         machine: String,
@@ -292,7 +292,7 @@ impl Command {
             _ => return Self::parse_trust(args, json),
         };
         Ok(Self {
-            action: Action::Ask(request),
+            action: Action::Ask(Box::new(request)),
             json,
         })
     }
@@ -312,17 +312,17 @@ impl Command {
         }
         let action = if all {
             let [] = args.positional("no machine with --all")?;
-            Action::Ask(ClientRequest::HubTrustAll)
+            Action::Ask(Box::new(ClientRequest::HubTrustAll))
         } else {
             let [machine] = args.positional("one machine, or --all")?;
             match fingerprint {
-                _ if remove => Action::Ask(ClientRequest::HubDistrust { machine }),
+                _ if remove => Action::Ask(Box::new(ClientRequest::HubDistrust { machine })),
                 None => Action::Compare { machine, replace },
-                Some(fingerprint) => Action::Ask(ClientRequest::HubTrust {
+                Some(fingerprint) => Action::Ask(Box::new(ClientRequest::HubTrust {
                     machine,
                     fingerprint,
                     replace,
-                }),
+                })),
             }
         };
         Ok(Self { action, json })
@@ -330,10 +330,10 @@ impl Command {
 
     /// The daemon refuses an agent the others too. This says so before anything is asked of a person.
     pub fn is_for_agents(&self) -> bool {
-        matches!(
-            self.action,
-            Action::Ask(ClientRequest::HubStatus | ClientRequest::HubList)
-        )
+        let Action::Ask(request) = &self.action else {
+            return false;
+        };
+        matches!(**request, ClientRequest::HubStatus | ClientRequest::HubList)
     }
 
     pub async fn perform(self, client: &Client) -> io::Result<Reply> {
@@ -355,16 +355,21 @@ impl Command {
                 code = departure.service_not_removed.is_some().into();
                 either(json, &departure, describe_left)
             }
-            Action::Ask(request @ (ClientRequest::HubStatus | ClientRequest::HubReconnect)) => {
-                let must_be_there = matches!(request, ClientRequest::HubReconnect);
-                let standing = standing(client, &home, request).await?;
+            Action::Ask(request)
+                if matches!(
+                    *request,
+                    ClientRequest::HubStatus | ClientRequest::HubReconnect
+                ) =>
+            {
+                let must_be_there = matches!(*request, ClientRequest::HubReconnect);
+                let standing = standing(client, &home, *request).await?;
                 let is_there = standing.status.connection == HubConnection::Connected;
                 code = (must_be_there && !is_there).into();
                 either(json, &standing, |it| describe_status(it).join("\n"))
             }
             Action::Ask(request) => {
-                let is_all = matches!(request, ClientRequest::HubTrustAll);
-                match client.ask(request).await? {
+                let is_all = matches!(*request, ClientRequest::HubTrustAll);
+                match client.ask(*request).await? {
                     // Of draining, which has nothing to do with the service.
                     ClientResponse::HubStatus { status, .. } => {
                         either(json, &status, |it| describe_admission(it))
