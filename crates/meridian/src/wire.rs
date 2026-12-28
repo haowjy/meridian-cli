@@ -843,6 +843,9 @@ pub struct ThreadState {
     pub leftovers_may_be_incomplete: bool,
     /// The last log line this takes in.
     pub cursor: Cursor,
+    /// Only between machines. Of two states that one daemon told, the later has the higher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
     /// Of a chat whose own TUI runs on: the conversation that it shows instead.
     #[serde(default)]
     pub moved_to: Option<String>,

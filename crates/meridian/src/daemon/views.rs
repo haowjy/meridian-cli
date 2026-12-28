@@ -1,7 +1,6 @@
 //! Lists of threads, from the index alone: none reads a journal, so they take no longer for a long history.
 
 use super::Daemon;
-use super::heard::Word;
 use super::index::{SpawnListFilter, ThreadRow};
 use super::requests::{Asked, invalid};
 use super::settings::cache_ttl_ms;
@@ -69,8 +68,14 @@ impl Daemon {
         })
     }
 
-    pub fn list_live(&self, scope: &Scope) -> io::Result<ThreadList> {
-        let rows = self.index.list_live(scope.id.as_deref())?;
+    /// Those on the machines that are wanted, by their IDs. This one has none.
+    pub fn list_live(
+        &self,
+        scope: &Scope,
+        is_wanted: impl Fn(Option<&str>) -> bool,
+    ) -> io::Result<ThreadList> {
+        let mut rows = self.index.list_live(scope.id.as_deref())?;
+        rows.retain(|it| is_wanted(it.machine.as_deref()));
         Ok(self.thread_list(scope, rows, None))
     }
 
@@ -116,12 +121,13 @@ impl Daemon {
         Ok(self.thread_list(&scope, rows, Some(count)))
     }
 
-    pub fn thread_list(
-        &self,
-        scope: &Scope,
-        rows: Vec<ThreadRow>,
-        count: Option<usize>,
-    ) -> ThreadList {
+    fn said_seconds_ago(&self, handle: &str) -> Option<u64> {
+        let threads = self.threads.borrow();
+        let thread = threads.get(handle)?.borrow();
+        thread.said.as_ref().map(|it| it.at.elapsed().as_secs())
+    }
+
+    fn thread_list(&self, scope: &Scope, rows: Vec<ThreadRow>, count: Option<usize>) -> ThreadList {
         let now = now_ms();
         let configs = self.config.borrow();
         let mut known: HashMap<Option<String>, Option<&Arc<CompiledConfig>>> = HashMap::new();
@@ -151,15 +157,13 @@ impl Daemon {
                 .clone()
                 .filter(|_| thread.duration_secs.is_none())
             {
-                if let Some((_, Some(there))) = self.runs_there(&thread.handle) {
-                    self.word_of(&id, &there, |word| stand_as(thread, word));
-                }
+                thread.cache_age_seconds = self.said_seconds_ago(&thread.handle);
                 let silence = silences.entry(id);
                 let silence = silence.or_insert_with_key(|id| self.silence(id));
                 thread.unreachable = silence.is_some();
             }
-            let ids = [&mut thread.machine, &mut thread.started_for];
-            for id in ids.into_iter().flatten() {
+            // The other ID is named for whoever asked (`name_threads`).
+            if let Some(id) = &mut thread.machine {
                 let name = names.entry(id.clone());
                 let name = name.or_insert_with(|| self.machine_name(id));
                 id.clone_from(name);
@@ -181,27 +185,13 @@ impl Daemon {
     }
 }
 
-/// Of a spawn of this machine's, as the one that runs it said last. Whether it is over or being cancelled is known here
-/// first.
-fn stand_as(thread: &mut ThreadSummary, word: &Word) {
-    let there = &word.row;
-    if there.harness.is_some() {
-        thread.harness.clone_from(&there.harness);
-    }
-    thread.model.clone_from(&there.model);
-    thread.cache_age_seconds = Some(word.age_seconds());
-    if thread.status != "cancelling" && !word.is_over {
-        thread.status.clone_from(&there.status);
-        thread.waiting_permission = there.waiting_permission;
-        thread.idle.clone_from(&there.idle);
-    }
-}
-
 fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
     let seconds = |ms: u64| ms as f64 / 1000.0;
     let is_chat = row.kind == "chat";
     let took = |end: Option<u64>| Some(end?.saturating_sub(row.started_at?));
+    // Since when one elsewhere has nothing to do, its machine doesn't say.
     let is_at_rest = !row.waiting_permission
+        && (row.machine.is_none() || !row.alive)
         && (row.status == "waiting" || !row.alive && !is_chat && row.ended_at.is_some());
     let resting = is_at_rest.then(|| row.ended_at.unwrap_or(row.updated_at));
     let idle = row.idle_since_ms.or(resting).map(|since| {

@@ -156,9 +156,18 @@ is said at its head: read that before you change it.
   (`daemon/courier.rs`). What was accepted is asked after once more whenever either machine comes back, since one may
   have been set back to an older copy. `specs/remote_spawn.qnt` is the model of `run_there.rs` and `run_for.rs`:
   compare any change to them with it, as its scenarios show what each rule prevents.
-- **What another machine said of a thread is held in one place** (`daemon/heard.rs`), and what was said later counts.
-  Whatever hears of one puts it there (`hear_of`), and every list, wait and look reads it there. It is never journaled:
-  it settles nothing about a spawn.
+- **What another machine said of a spawn of ours belongs to its thread here** (`Thread::said`) and goes when that is
+  over. It is found by the key or the assignment of the start, never by `desk/p7`: a machine that was set back to an
+  older copy gives a name again. It is never journaled, since it settles nothing.
+- **Which of two states is the later, the machine that runs it says** (`ThreadState::sequence`), never when they came.
+  It counts anew after a restart or from an older copy, so on each new connection its next word counts
+  (`Thread::hear_anew`).
+- **A machine's list says nothing of our spawns** (`daemon/heard.rs` leaves them out): it could come later than a
+  report that was asked for after it. Lists, waits and looks show a thread through `Thread::status` and
+  `Thread::permissions`. A change that isn't in the journal needs `show_anew`, since a list reads only the index.
+- **What is owed to another machine is of its own start, not of the thread.** Before this machine's owner goes on with
+  that thread, `wake` writes down how the start stood (`Thread::leave_behind`), and from then on only that goes out. A new
+  way to start another process in a spawn's thread has to do the same.
 - **Why nothing comes from a machine is worked out in one place** (`Daemon::silence`), for every command that says so.
 - **No client's request to another machine is sent twice, unless its row says `repeatable`.** When a connection is cut
   off, `Client::ask` repeats it or says that the outcome isn't known and how to look.

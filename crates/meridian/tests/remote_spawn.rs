@@ -11,6 +11,8 @@ mod machines;
 mod one_side;
 #[path = "support/hub.rs"]
 mod serving;
+#[path = "remote_spawn/what_is_known.rs"]
+mod what_is_known;
 
 use home::{Home, LIMIT, kill, text};
 use machines::{Relay, machine, trusting, until};

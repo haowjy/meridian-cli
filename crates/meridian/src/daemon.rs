@@ -83,6 +83,8 @@ struct Daemon {
     threads: RefCell<HashMap<String, Shared>>,
     last_spawn: Cell<u64>,
     last_chat: Cell<u64>,
+    /// See [`ThreadState::sequence`](crate::wire::ThreadState::sequence).
+    last_told: Cell<u64>,
     /// Held by whoever reads a piece of a log, until everyone else has had a turn.
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
@@ -201,6 +203,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         threads: RefCell::default(),
         last_spawn: Cell::new(index.last_number('p')?),
         last_chat: Cell::new(index.last_number('c')?),
+        last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
@@ -546,7 +549,7 @@ impl Daemon {
                 if !thread.state.process.authorized {
                     thread.given_up.insert(*proc_num, None);
                 }
-                thread.wake();
+                thread.show_anew();
             }
         }
     }

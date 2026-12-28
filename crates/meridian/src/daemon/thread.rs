@@ -9,7 +9,8 @@ use super::state::{
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
-    Cursor, LastMessage, LogEvent, LogLine, Status, TerminalInfo, ThreadState, now_ms, utc,
+    Cursor, LastMessage, LogEvent, LogLine, Permission, Status, TerminalInfo, ThreadState, now_ms,
+    utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -28,6 +29,13 @@ pub const PIECE: Duration = Duration::from_millis(2);
 /// whether it shows that one.
 pub type Visit<'a> = dyn Fn(&Thread, u32, &str, bool) -> io::Result<Vec<Fact>> + 'a;
 
+/// What another machine said last of a spawn that it runs for this one. It is what was said, and settles nothing: it is
+/// never journaled, and goes once the spawn is over here.
+pub struct Said {
+    pub at: Instant,
+    pub state: Box<ThreadState>,
+}
+
 pub struct Thread {
     pub handle: String,
     directory: PathBuf,
@@ -45,6 +53,8 @@ pub struct Thread {
     /// How far a restarted daemon is with reading the running execution's text again, which only the log
     /// has. Until it has got to where the journal ends, the text is short.
     rereading: Option<u64>,
+    /// Of one that another machine runs, while it does.
+    pub said: Option<Said>,
 
     /// The processes whose shims aren't let in any more.
     /// With why, when that isn't in the journal.
@@ -69,6 +79,7 @@ impl Thread {
             behind: false,
             stuck: false,
             rereading: None,
+            said: None,
             given_up: BTreeMap::new(),
             connections: BTreeMap::new(),
             changed: Rc::default(),
@@ -104,12 +115,13 @@ impl Thread {
             self.journal_length += line.len() as u64;
             self.state.apply(entry);
         }
-        // Looking at a thread writes nothing. One that is only marked as open was left so by a daemon that
+        // Looking at a thread writes nothing, unless the index has what another machine said to an earlier daemon. One that is only marked as open was left so by a daemon that
         // was killed before it wrote the line it was about to.
         self.marked_open = self.is_open();
         let is_indexed =
             |it: &Found| it.offset == self.journal_length && it.open == self.marked_open;
-        if !indexed.is_some_and(is_indexed) {
+        let runs_there = self.state.process.remote().is_some() && self.state.is_alive();
+        if runs_there || !indexed.is_some_and(is_indexed) {
             self.summarize(&requests)?;
         }
         let execution = self.state.process.execution.as_ref();
@@ -232,6 +244,32 @@ impl Thread {
         Ok(())
     }
 
+    /// Whatever that machine said before, and comes later, counts for nothing.
+    pub fn hear(&mut self, state: Box<ThreadState>) {
+        let is_old = |it: &Said| it.state.sequence > state.sequence;
+        if self.state.process.ended.is_some() || self.said.as_ref().is_some_and(is_old) {
+            return;
+        }
+        let at = Instant::now();
+        self.said = Some(Said { at, state });
+        self.show_anew();
+    }
+
+    /// After a change that isn't in its journal. Lists go by the index alone.
+    pub fn show_anew(&mut self) {
+        if let Err(error) = self.summarize(&[]) {
+            super::daemon_log!("can't index {}: {error}", self.handle);
+        }
+        self.wake();
+    }
+
+    /// That machine may be another one from here on, set back to an older copy, and count from an earlier number.
+    pub fn hear_anew(&mut self) {
+        if let Some(said) = &mut self.said {
+            said.state.sequence = None;
+        }
+    }
+
     /// Whoever waits for it, watches it or serves its shim looks at it again.
     pub fn wake(&self) {
         self.changed.notify_waiters();
@@ -245,6 +283,7 @@ impl Thread {
         let status = serde_json::json!(status);
         let recipe = state.process.recipe();
         let remote = state.process.remote();
+        let said = self.said.as_ref().map(|it| &it.state);
         let open = self.is_open();
         let terminal = recipe.and_then(|it| it.terminal.as_ref());
         let shows = state.is_chat().then(|| {
@@ -262,10 +301,13 @@ impl Thread {
                 status: status.as_str().unwrap_or_default(),
                 harness: recipe
                     .map(|it| it.harness)
+                    .or(said.and_then(|it| it.harness))
                     .or(remote.and_then(|it| it.harness))
                     .map(HarnessKind::name),
                 agent: state.agent.as_deref(),
-                model: state.model.as_deref(),
+                model: said
+                    .and_then(|it| it.model.as_deref())
+                    .or(state.model.as_deref()),
                 work: state.work.as_deref(),
                 description: state.description.as_deref(),
                 project_root: state.project_root.as_deref(),
@@ -281,7 +323,7 @@ impl Thread {
                 idle_since_ms: state.idle.as_ref().map(|it| it.idle_since_ms),
                 cache_deadline_ms: state.idle.as_ref().and_then(|it| it.cache_deadline_ms),
                 native_id: state.native_id.as_deref(),
-                waiting_permission: !state.process.permissions.is_empty(),
+                waiting_permission: !self.permissions().is_empty(),
                 terminal_label: terminal.and_then(terminal_label),
                 runs_on: remote.map(|it| it.asked.machine.as_str()),
                 started_for: assignment.and_then(|it| Some(it.report_to()?.machine.as_str())),
@@ -452,9 +494,7 @@ impl Thread {
     /// end.
     pub fn end_reported(&mut self, state: &ThreadState) -> io::Result<()> {
         let file = format!("{}-there.json", self.state.process.proc_num);
-        let answers = self.directory.join("answers");
-        fs::create_dir_all(&answers)?;
-        replace_private(&answers.join(&file), &serde_json::to_vec(state)?)?;
+        self.keep_state(&file, state)?;
         let outcome = match state.status {
             Status::Ok => Outcome::Ok,
             Status::Cancelled => Outcome::Cancelled,
@@ -475,6 +515,7 @@ impl Thread {
             // The answer to its start was lost.
             facts.push(Fact::AcceptedThere {
                 handle: state.handle.clone(),
+                assignment: state.assignment.clone(),
                 warnings: Vec::new(),
             });
         }
@@ -497,20 +538,43 @@ impl Thread {
             reason,
             running: Vec::new(),
         });
+        self.said = None;
         self.record_request(facts, request)
+    }
+
+    fn keep_state(&self, file: &str, state: &ThreadState) -> io::Result<()> {
+        let answers = self.directory.join("answers");
+        fs::create_dir_all(&answers)?;
+        replace_private(&answers.join(file), &serde_json::to_vec(state)?)
+    }
+
+    fn kept_state(&self, file: &str) -> io::Result<Box<ThreadState>> {
+        let path = self.directory.join("answers").join(file);
+        let read = || Ok(serde_json::from_slice(&fs::read(&path)?)?);
+        let read: io::Result<_> = read();
+        read.map_err(|it| error(it.kind(), format!("{}: {it}", path.display())))
+    }
+
+    /// The assignment that another machine asked for, once this machine's owner goes on with the thread: as it stood
+    /// before that. Nothing that the thread has done since is that machine's to hear.
+    pub fn left_behind(&self, assignment: &str) -> io::Result<Option<Box<ThreadState>>> {
+        let it = self.assignment(assignment)?;
+        if it.report_to().is_none() || it.proc_num == self.state.process.proc_num {
+            return Ok(None);
+        }
+        self.kept_state(&left_behind_in(it)).map(Some)
+    }
+
+    /// Before the line that starts another process.
+    pub fn leave_behind(&self, state: &ThreadState) -> io::Result<()> {
+        self.keep_state(&left_behind_in(self.assignment(&state.assignment)?), state)
     }
 
     /// What the machine that ran it said of it at the end.
     pub fn reported(&self) -> io::Result<Option<Box<ThreadState>>> {
         let remote = self.state.process.remote();
-        let Some(file) = remote.and_then(|it| it.report.as_ref()) else {
-            return Ok(None);
-        };
-        let path = self.directory.join("answers").join(file);
-        let read = || Ok(serde_json::from_slice(&fs::read(&path)?)?);
-        let read: io::Result<_> = read();
-        read.map(Some)
-            .map_err(|it| error(it.kind(), format!("{}: {it}", path.display())))
+        let file = remote.and_then(|it| it.report.as_ref());
+        file.map(|it| self.kept_state(it)).transpose()
     }
 
     fn answer_path(&self, answer: &Answer) -> PathBuf {
@@ -624,11 +688,26 @@ impl Thread {
         })
     }
 
-    /// With the latest assignment, which only a chat lacks.
+    /// With the latest assignment, which only a chat lacks. Of a spawn on another machine that is what that one said,
+    /// but whether it is over or being cancelled is known here first.
     pub fn status(&self, latest: Option<&Assignment>) -> Status {
-        match latest {
+        let own = match latest {
             Some(assignment) => self.state.status(assignment),
             None => self.state.chat_status().0,
+        };
+        let is_known = |it: Status| it.is_over() || it == Status::Cancelling;
+        let said = self.said.as_ref().map(|it| it.state.status);
+        said.filter(|it| !is_known(own) && !it.is_over())
+            .unwrap_or(own)
+    }
+
+    /// What it asks for now, on whichever machine it runs. Nobody is to answer one that is being cancelled.
+    pub fn permissions(&self) -> &[Permission] {
+        let process = &self.state.process;
+        match &self.said {
+            _ if process.cancelling => &[],
+            Some(said) => &said.state.permissions,
+            None => &process.permissions,
         }
     }
 
@@ -669,7 +748,10 @@ impl Thread {
             Some(found) => self.unfinished_text(found, &mut room)?,
             None => String::new(),
         };
-        let mut permissions = state.process.permissions.clone();
+        let mut permissions = match settled {
+            true => Vec::new(),
+            false => self.permissions().to_vec(),
+        };
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
         }
@@ -712,6 +794,7 @@ impl Thread {
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
             cursor: self.cursor(),
+            sequence: None,
             moved_to: None,
             conflicted_with: Vec::new(),
             forked_from: state.forked_from.clone(),
@@ -726,6 +809,11 @@ impl Thread {
             runs_on: None,
         })
     }
+}
+
+/// In `answers/`.
+fn left_behind_in(assignment: &Assignment) -> String {
+    format!("{}-over.json", assignment.proc_num)
 }
 
 /// What a person knows the terminal by. A plain one has no name.

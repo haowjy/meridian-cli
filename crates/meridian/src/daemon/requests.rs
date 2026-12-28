@@ -486,9 +486,8 @@ impl Daemon {
             }
             ClientRequest::ThreadListSummary => {
                 let everything = self.scope(asked, None, None, true)?;
-                let mut list = self.list_live(&everything)?;
                 // What another one runs is that one's to say.
-                list.threads.retain(|it| it.machine.is_none());
+                let list = self.list_live(&everything, |machine| machine.is_none())?;
                 Ok(ClientResponse::Threads(list))
             }
             ClientRequest::SpawnList {
@@ -583,7 +582,18 @@ impl Daemon {
         thread: &Shared,
         assignment: Option<&str>,
     ) -> io::Result<Box<ThreadState>> {
-        let thread = thread.borrow();
+        let mut state = self.stands(&thread.borrow(), assignment)?;
+        self.last_told.update(|it| it + 1);
+        state.sequence = Some(self.last_told.get());
+        Ok(state)
+    }
+
+    fn stands(&self, thread: &Thread, assignment: Option<&str>) -> io::Result<Box<ThreadState>> {
+        if let Some(id) = assignment
+            && let Some(state) = thread.left_behind(id)?
+        {
+            return Ok(state);
+        }
         let handle = &thread.handle;
         let mut state = thread.describe(assignment, self.holding(handle))?;
         state.conflicted_with = self.conflicts(handle);
@@ -593,7 +603,7 @@ impl Daemon {
             let left = left.filter(|(it, proc_num)| self.is_running(it, *proc_num));
             state.waiting_for = left.map(|it| it.0.clone()).collect();
         }
-        self.describe_there(&thread, &mut state)?;
+        self.describe_there(thread, &mut state)?;
         if thread.state.is_chat() {
             // Whichever TUI shows it, or none, though its own may run on elsewhere.
             if !self.open_in(handle).is_empty() {
@@ -1118,7 +1128,7 @@ impl Daemon {
                 let conflicts = self.conflicts(handle);
                 let mut thread = thread.borrow_mut();
                 let state = &thread.state;
-                if state.process.cancelling {
+                if state.process.cancelling || state.cancel.is_some() {
                     return Err(invalid(format!("{handle} is being cancelled")));
                 }
                 if state.process.ended.is_none() && !state.is_closing(&state.process) {
@@ -1285,6 +1295,16 @@ impl Daemon {
             request: asked.record(&response)?,
             env: with_configured(delivery.env, project.env_for(caller)),
         };
+        let over = {
+            let thread = thread.borrow();
+            let last = thread.state.assignments.last();
+            let last = last.filter(|it| it.report_to().is_some());
+            last.map(|it| it.id.clone())
+        };
+        if let Some(over) = over {
+            let state = self.describe(&thread, Some(&over))?;
+            thread.borrow().leave_behind(&state)?;
+        }
         self.start_process(thread, attempt, start)?;
         Ok(response)
     }
@@ -1389,10 +1409,7 @@ impl Daemon {
                 let state = &thread.state;
                 match state.status(thread.assignment(assignment)?) {
                     it if it.is_over() => Some(WaitEnd::Finished),
-                    _ if !state.process.permissions.is_empty() && !through_permissions => {
-                        Some(WaitEnd::Permission)
-                    }
-                    _ if !through_permissions && self.is_asking_there(&thread) => {
+                    _ if !thread.permissions().is_empty() && !through_permissions => {
                         Some(WaitEnd::Permission)
                     }
                     // Whoever waits again knows it.

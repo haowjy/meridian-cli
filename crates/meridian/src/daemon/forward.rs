@@ -1,7 +1,6 @@
 //! Asking another machine for a client here. The request goes on as it is, but for who asks and what only this machine
 //! knows, and every answer comes back with the names that work here. The other side of it is `remote.rs`.
 
-use super::heard::When;
 use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
@@ -206,18 +205,7 @@ impl Daemon {
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
-        // Of a thread there, when it was asked for, and which question of it this answers.
-        let asked_at = matches!(hello.request, ClientRequest::Show { .. }).then(When::now);
-        let answers = match &hello.request {
-            ClientRequest::Answer {
-                handle, request_id, ..
-            } => {
-                let there = spawn.is_some().then(|| self.runs_there(handle)?.1);
-                let there = there.flatten().unwrap_or_else(|| handle.clone());
-                Some((there, request_id.clone()))
-            }
-            _ => None,
-        };
+        let is_answer = matches!(hello.request, ClientRequest::Answer { .. });
         // As the client can name it.
         let target = hello.request.target_mut().map(|it| match spawn {
             Some(_) => it.clone(),
@@ -245,20 +233,12 @@ impl Daemon {
                     {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
                     }
-                    let id = &machine.machine_id;
-                    match (&response, &answers) {
-                        (
-                            ClientResponse::Thread(it) | ClientResponse::Waited { thread: it, .. },
-                            _,
-                        ) => {
-                            self.hear_of(id, asked_at.unwrap_or_else(When::now), it);
-                        }
-                        (ClientResponse::Done, Some((there, request_id))) => {
-                            self.hear_answered(id, there, request_id);
-                        }
-                        _ => {}
-                    }
                     if let Some(spawn) = spawn {
+                        // So that nobody here is shown the question any more who comes after this.
+                        if is_answer && matches!(response, ClientResponse::Done) {
+                            let handle = spawn.borrow().handle.clone();
+                            self.look_there(&handle).await?;
+                        }
                         self.say_of(&machine.name, spawn, &mut response)?;
                     }
                     let from = spawn.is_none().then_some(machine);
@@ -387,6 +367,13 @@ impl Daemon {
     ) -> io::Result<()> {
         match response {
             ClientResponse::Thread(state) => {
+                {
+                    let mut spawn = spawn.borrow_mut();
+                    let remote = spawn.state.process.remote();
+                    if remote.is_some_and(|it| it.assignment == state.assignment) {
+                        spawn.hear(state.clone());
+                    }
+                }
                 *state = self.describe(spawn, None)?;
             }
             ClientResponse::Accepted(accepted) => {
@@ -467,6 +454,18 @@ impl Daemon {
             if let Some(peer) = trusted.iter().find(|it| it.machine_id == id) {
                 *name = format!("{}/{handle}", peer.name);
             }
+        }
+        match response {
+            ClientResponse::Threads(list) => {
+                let threads = list.threads.iter_mut();
+                for id in threads.filter_map(|it| it.started_for.as_mut()) {
+                    *id = self.machine_name(id);
+                }
+            }
+            ClientResponse::Thread(it) | ClientResponse::Waited { thread: it, .. } => {
+                it.sequence = None;
+            }
+            _ => {}
         }
         let Some(TrustedPeer { name, .. }) = from else {
             return;

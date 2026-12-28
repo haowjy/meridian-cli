@@ -17,6 +17,7 @@ use meridian::wire::{
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, oneshot};
@@ -26,12 +27,12 @@ use tokio::task::{LocalSet, spawn_local};
 const QUIET: Duration = Duration::from_secs(4);
 
 /// Keys as a Meridian makes them.
-const K: &str = "0000000000000000000000000000000a";
-const L: &str = "0000000000000000000000000000000b";
+pub const K: &str = "0000000000000000000000000000000a";
+pub const L: &str = "0000000000000000000000000000000b";
 const LATE: &str = "0000000000000000000000000000000c";
-const NEW: &str = "0000000000000000000000000000000d";
+pub const NEW: &str = "0000000000000000000000000000000d";
 
-enum Command {
+pub enum Command {
     /// Without a request it only connects.
     Ask(Option<Box<Opening>>, Sender<Option<ClientResponse>>),
     Leave(Sender<()>),
@@ -39,29 +40,29 @@ enum Command {
 }
 
 /// What the other machine asks of this one. Dropped, it is cut off without an answer.
-struct Heard {
+pub struct Heard {
     key: Option<String>,
-    request: ClientRequest,
+    pub request: ClientRequest,
     reply: oneshot::Sender<ClientResponse>,
 }
 
 impl Heard {
-    fn answer(self, answer: ClientResponse) {
+    pub fn answer(self, answer: ClientResponse) {
         // It may not listen any more, which is what some of these are about.
         let _ = self.reply.send(answer);
     }
 
-    fn done(self) {
+    pub fn done(self) {
         self.answer(ClientResponse::Done);
     }
 
     /// That it runs, and asks for these permissions.
-    fn stands(self, asks: &[&str]) {
+    pub fn stands(self, asks: &[&str]) {
         self.answer(ClientResponse::Thread(Box::new(running(asks))));
     }
 
     /// Its key, which has to be one of a start.
-    fn start(&self) -> String {
+    pub fn start(&self) -> String {
         match &self.request {
             ClientRequest::RemoteStart(start) => {
                 assert!(start.spawn.env.is_empty());
@@ -71,21 +72,21 @@ impl Heard {
         }
     }
 
-    fn known(&self) -> String {
+    pub fn known(&self) -> String {
         match &self.request {
             ClientRequest::RemoteKnown { start } => start.clone(),
             other => panic!("{other:?}"),
         }
     }
 
-    fn cancel(&self) -> String {
+    pub fn cancel(&self) -> String {
         match &self.request {
             ClientRequest::RemoteCancel { start } => start.clone(),
             other => panic!("{other:?}"),
         }
     }
 
-    fn report(&self) -> ThreadState {
+    pub fn report(&self) -> ThreadState {
         match &self.request {
             ClientRequest::RemoteReport { state, .. } => *state.clone(),
             other => panic!("{other:?}"),
@@ -94,16 +95,18 @@ impl Heard {
 }
 
 /// A machine on a thread of its own, since commands of the other one are waited for here.
-struct Hand {
+pub struct Hand {
     hub: Shared,
     id: String,
     commands: mpsc::UnboundedSender<Command>,
     heard: Receiver<Heard>,
+    /// See [`Self::hears_looks`].
+    looks: Arc<AtomicBool>,
 }
 
 impl Hand {
     /// It and that home trust each other.
-    fn start(hub: &Shared, name: &'static str, other: &Home) -> Self {
+    pub fn start(hub: &Shared, name: &'static str, other: &Home) -> Self {
         let trusted = Trusted {
             machine_id: other.id(),
             fingerprint: Fingerprint::parse(&other.fingerprint()).unwrap(),
@@ -111,12 +114,13 @@ impl Hand {
         let (commands, asked) = mpsc::unbounded_channel();
         let (hears, heard) = channel();
         let (say, mine) = channel();
-        let its = hub.clone();
+        let looks = Arc::new(AtomicBool::new(false));
+        let (its, takes_looks) = (hub.clone(), looks.clone());
         std::thread::spawn(move || {
             in_runtime(LocalSet::new().run_until(async {
                 let here = Here::new(&*its.lock().await, name).await;
                 say.send(here.mine.clone()).unwrap();
-                work(&its, here, &trusted, asked, hears).await;
+                work(&its, here, &trusted, asked, hears, takes_looks).await;
             }));
         });
         let mine: Mine = mine.recv().unwrap();
@@ -129,11 +133,18 @@ impl Hand {
             id,
             commands,
             heard,
+            looks,
         }
     }
 
+    /// From here on [`Self::next`] has the looks at a spawn too. Before that each is cut off: when one comes depends on
+    /// how soon this machine is found to be there, and it settles nothing.
+    pub fn hears_looks(&self) {
+        self.looks.store(true, Ordering::SeqCst);
+    }
+
     /// Send it, and hear the answer when the receiver is read.
-    fn send(
+    pub fn send(
         &self,
         key: Option<&str>,
         who: Who,
@@ -146,11 +157,11 @@ impl Hand {
         answer
     }
 
-    fn ask(&self, key: Option<&str>, request: ClientRequest) -> ClientResponse {
+    pub fn ask(&self, key: Option<&str>, request: ClientRequest) -> ClientResponse {
         self.ask_as(Who::Owner, key, request)
     }
 
-    fn ask_as(&self, who: Who, key: Option<&str>, request: ClientRequest) -> ClientResponse {
+    pub fn ask_as(&self, who: Who, key: Option<&str>, request: ClientRequest) -> ClientResponse {
         let mut said = None;
         // Nothing comes while its daemon is being replaced.
         until("an answer", || {
@@ -164,11 +175,11 @@ impl Hand {
     }
 
     /// What it is asked next.
-    fn next(&self) -> Heard {
+    pub fn next(&self) -> Heard {
         self.heard.recv_timeout(LIMIT).expect("it is asked")
     }
 
-    fn hears_nothing(&self) {
+    pub fn hears_nothing(&self) {
         match self.heard.recv_timeout(QUIET) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(gone) => panic!("{gone}"),
@@ -176,30 +187,30 @@ impl Hand {
         }
     }
 
-    fn change(&self, command: impl FnOnce(Sender<()>) -> Command) {
+    pub fn change(&self, command: impl FnOnce(Sender<()>) -> Command) {
         let (say, done) = channel();
         self.commands.send(command(say)).ok().unwrap();
         done.recv_timeout(LIMIT).unwrap();
     }
 
     /// Its connections end. The hub says for 45 seconds more that it is there.
-    fn vanish(&self) {
+    pub fn vanish(&self) {
         self.change(Command::Leave);
     }
 
     /// And one that has been started again says that it isn't.
-    fn leave(&self, other: &Home) {
+    pub fn leave(&self, other: &Home) {
         self.vanish();
         self.is_missed(other);
     }
 
-    fn is_missed(&self, other: &Home) {
+    pub fn is_missed(&self, other: &Home) {
         self.hub.blocking_lock().restart();
         other.output(&["hub", "reconnect"]);
         other.sees(&self.id, |it| it["presence"] == "offline");
     }
 
-    fn come_back(&self) {
+    pub fn come_back(&self) {
         self.change(Command::ComeBack);
     }
 }
@@ -210,6 +221,7 @@ async fn work(
     trusted: &Trusted,
     mut asked: mpsc::UnboundedReceiver<Command>,
     hears: Sender<Heard>,
+    takes_looks: Arc<AtomicBool>,
 ) {
     let mine = here.mine.clone();
     let mut here = Some(here);
@@ -261,6 +273,7 @@ async fn work(
                     return;
                 };
                 let (device, trusted, hears) = (mine.device(), trusted.clone(), hears.clone());
+                let takes_looks = takes_looks.clone();
                 spawn_local(async move {
                     let Ok(peer) = peer::accept(incoming, &device, &trusted).await else {
                         return;
@@ -270,6 +283,11 @@ async fn work(
                         return;
                     };
                     let ClientHello { key, request, .. } = *hello;
+                    // Whoever asks for a thread by its name alone has it answered.
+                    let is_look = matches!(&request, ClientRequest::Show { assignment: Some(_), .. });
+                    if is_look && !takes_looks.load(Ordering::SeqCst) {
+                        return;
+                    }
                     if let ClientRequest::RemoteReport { state, .. } = &request
                         && !state.status.is_over()
                     {
@@ -290,14 +308,14 @@ async fn work(
 }
 
 /// Also by the machine that is played here, from its own thread.
-type Shared = Arc<Mutex<Hub>>;
+pub type Shared = Arc<Mutex<Hub>>;
 
-fn hub() -> Shared {
+pub fn hub() -> Shared {
     Arc::new(Mutex::new(Hub::start()))
 }
 
 /// A real one that has worked in the project which both have.
-fn real(hub: &Shared, name: &str) -> Home {
+pub fn real(hub: &Shared, name: &str) -> Home {
     let home = machine(name);
     home.share();
     home.join(&hub.blocking_lock());
@@ -305,7 +323,7 @@ fn real(hub: &Shared, name: &str) -> Home {
     home
 }
 
-fn asks_for(agent: &[&str]) -> RemoteStart {
+pub fn asks_for(agent: &[&str]) -> RemoteStart {
     let args = [&["--fill", "3"], agent].concat();
     RemoteStart {
         handle: "p9".to_owned(),
@@ -322,44 +340,44 @@ fn asks_for(agent: &[&str]) -> RemoteStart {
     }
 }
 
-fn started(agent: &[&str]) -> ClientRequest {
+pub fn started(agent: &[&str]) -> ClientRequest {
     ClientRequest::RemoteStart(Box::new(asks_for(agent)))
 }
 
-fn cancelled(key: &str) -> ClientRequest {
+pub fn cancelled(key: &str) -> ClientRequest {
     ClientRequest::RemoteCancel {
         start: key.to_owned(),
     }
 }
 
-fn known(key: &str) -> ClientRequest {
+pub fn known(key: &str) -> ClientRequest {
     ClientRequest::RemoteKnown {
         start: key.to_owned(),
     }
 }
 
-fn handle_of(answer: ClientResponse) -> String {
+pub fn handle_of(answer: ClientResponse) -> String {
     match answer {
         ClientResponse::Accepted(accepted) => accepted.handle,
         other => panic!("{other:?}"),
     }
 }
 
-fn code_of(answer: ClientResponse) -> String {
+pub fn code_of(answer: ClientResponse) -> String {
     match answer {
         ClientResponse::Error { code, message } => code.unwrap_or(message),
         other => panic!("{other:?}"),
     }
 }
 
-fn error(code: &str) -> ClientResponse {
+pub fn error(code: &str) -> ClientResponse {
     ClientResponse::Error {
         message: format!("no: {code}"),
         code: Some(code.to_owned()),
     }
 }
 
-fn accepted() -> ClientResponse {
+pub fn accepted() -> ClientResponse {
     ClientResponse::Accepted(Accepted {
         handle: "p7".to_owned(),
         message: "m1".to_owned(),
@@ -775,7 +793,7 @@ fn a_cancel_and_a_report_need_no_remote_access() {
 
 impl Home {
     /// Asked for on desk, with whatever that is answered.
-    fn asks_desk(&self) -> std::process::Child {
+    pub fn asks_desk(&self) -> std::process::Child {
         let args = [&start("one", &[])[..], &["--bg", "--json"]].concat();
         self.in_background(&args)
     }
@@ -785,12 +803,12 @@ impl Home {
     }
 }
 
-fn answer_of(child: std::process::Child) -> Value {
+pub fn answer_of(child: std::process::Child) -> Value {
     let output = child.wait_with_output().unwrap();
     serde_json::from_str(&text(&output.stdout)).unwrap_or_else(|_| panic!("{output:?}"))
 }
 
-fn report(handle: &str, key: &str, state: &ThreadState) -> ClientRequest {
+pub fn report(handle: &str, key: &str, state: &ThreadState) -> ClientRequest {
     ClientRequest::RemoteReport {
         handle: handle.to_owned(),
         start: key.to_owned(),
@@ -799,10 +817,15 @@ fn report(handle: &str, key: &str, state: &ThreadState) -> ClientRequest {
 }
 
 /// How p7 stands on desk.
-fn running(asks: &[&str]) -> ThreadState {
+pub fn running(asks: &[&str]) -> ThreadState {
+    said(1, asks)
+}
+
+/// And which of what desk says this is.
+pub fn said(sequence: u64, asks: &[&str]) -> ThreadState {
     let ask = |id: &&str| json!({"id": id, "tool": "Bash", "detail": "rm x", "opened_ms": 1});
     serde_json::from_value(json!({
-        "handle": "p7", "assignment": "x", "status": "running", "report": "", "unfinished_text": "so far",
+        "handle": "p7", "assignment": "m1", "sequence": sequence, "status": "running", "report": "", "unfinished_text": "so far",
         "ended": false, "permissions": asks.iter().map(ask).collect::<Vec<_>>(), "waiting_for": [],
         "undelivered": [], "leftovers": [], "leftovers_may_be_incomplete": false,
         "cursor": {"proc_num": 1, "line": 1},
@@ -811,7 +834,7 @@ fn running(asks: &[&str]) -> ThreadState {
 }
 
 /// A state that says how one went, taken from a real one.
-fn ended(home: &Home, text: &str) -> ThreadState {
+pub fn ended(home: &Home, text: &str) -> ThreadState {
     let mut state = home.show("p1");
     (state.handle, state.report) = ("p7".to_owned(), text.to_owned());
     state
@@ -1139,6 +1162,7 @@ fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
     let key = first.start();
     first.answer(accepted());
     answer_of(asked);
+    desk.hears_looks();
     let waits = laptop.in_background(&["spawn", "wait", "p2", "--json"]);
     // Once to know what to wait for, and once to wait for it.
     for _ in 0..2 {
@@ -1174,6 +1198,7 @@ fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
     let sent = std::thread::scope(|scope| {
         let sent = scope.spawn(|| laptop.ask(Claim::Owner, None, allow));
         desk.next().done();
+        desk.next().stands(&[]);
         sent.join().unwrap()
     });
     assert!(matches!(sent, ClientResponse::Done), "{sent:?}");

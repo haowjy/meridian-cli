@@ -310,7 +310,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn stands(&self, accepted: &Accepted) -> io::Result<ClientResponse> {
+    fn stands_for(&self, accepted: &Accepted) -> io::Result<ClientResponse> {
         let thread = self.thread(&accepted.handle)?;
         let state = self.describe(&thread, Some(&accepted.assignment))?;
         Ok(ClientResponse::Thread(state))
@@ -321,7 +321,7 @@ impl Daemon {
         Ok(match self.begun(asked, start)? {
             Ok(accepted) => {
                 self.owe_again(&accepted)?;
-                self.stands(&accepted)?
+                self.stands_for(&accepted)?
             }
             Err(never) => never,
         })
@@ -344,7 +344,7 @@ impl Daemon {
             true => drop(self.cancel(&accepted.handle, None)?),
             false => self.owe_again(&accepted)?,
         }
-        self.stands(&accepted)
+        self.stands_for(&accepted)
     }
 
     /// Until that machine has it. While it is away or not trusted this costs nothing.
@@ -364,7 +364,7 @@ impl Daemon {
                     return;
                 };
                 let status = thread.state.status(it);
-                let asks = thread.state.process.permissions.iter();
+                let asks = thread.permissions().iter();
                 let asks: Vec<_> = asks.map(|it| it.id.clone()).collect();
                 (it.untaken().cloned(), status.is_over(), (status, asks))
             };

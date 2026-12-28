@@ -5,25 +5,26 @@
 //! **"It never ran" needs an answer, or that nothing was ever sent.** A daemon that has only just started can't know
 //! the second, so it asks. No connection, a lost one and `not_trusted` say nothing, and it asks again.
 //!
-//! **What the other machine says of a spawn while it runs is shown and never journaled** (`heard.rs`). It says so by
-//! itself when the spawn begins to wait for somebody or goes on, and in its answers to a look and to what is due. The
-//! thread here is over only once its report is on disk here, whatever that machine has said.
+//! **What the other machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). It says so by
+//! itself when the spawn begins to wait for somebody or goes on, and in its answers to a look and to what is due. All of
+//! that is found by the key or the assignment of its start, never by what it is called there: a machine that was set back
+//! to an older copy gives a name again. Which of two states is the later, that machine says (`ThreadState::sequence`).
+//! The thread here is over only once its report is on disk here, whatever that machine has said.
 
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};
-use super::heard::{When, Word};
 use super::place::place_of;
 use super::requests::{Asked, invalid};
 use super::run_for::is_final;
 use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, There};
 use super::thread::Thread;
 use super::{Daemon, Shared};
-use crate::limits::{Limits, Who, is_handle, refused};
-use crate::machine::is_machine_id;
+use crate::limits::{Limits, is_handle, refused};
+use crate::machine::{self, is_machine_id};
 use crate::transport::random_id;
 use crate::wire::{
     Accepted, ClientRequest, ClientResponse, NEVER_STARTED, PortableLimits, RemoteStart, RunsOn,
-    SpawnRequest, Status, ThreadState, refusal,
+    SpawnRequest, ThreadState, refusal,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -111,8 +112,11 @@ fn portable_limits(limits: &Limits, root: &Path) -> io::Result<PortableLimits> {
 }
 
 impl Daemon {
-    /// What a trusted machine is called here, or its ID once it isn't trusted.
+    /// What this one or a trusted machine is called here, or its ID once it isn't trusted.
     pub fn machine_name(&self, machine_id: &str) -> String {
+        if machine_id == self.own_id() {
+            return machine::name(&self.home);
+        }
         let trusted = self.hub_files().trusted().unwrap_or_default();
         let peer = trusted.into_iter().find(|it| it.machine_id == machine_id);
         peer.map_or(machine_id.to_owned(), |it| it.name)
@@ -300,7 +304,11 @@ impl Daemon {
         loop {
             let change = changed.notified();
             let news = self.link.news.notified();
+            let changes = turns.changes();
             let turn = self.next_turn(&mut turns, &machine);
+            if turns.changes() != changes {
+                thread.borrow_mut().hear_anew();
+            }
             let (due, runs) = {
                 // One that has refused this machine since is asked until it doesn't.
                 let is_met = !self.is_unmet(&machine);
@@ -403,7 +411,6 @@ impl Daemon {
             (there.who.clone(), key, request)
         };
         let changed = thread.borrow().changed.clone();
-        let asked_at = When::now();
         let asking = self.ask_machine(machine, &who, key, request, sent);
         tokio::pin!(asking);
         let answer = loop {
@@ -425,7 +432,6 @@ impl Daemon {
             _ => return Ok(Told::Unheard),
         };
         let name = self.machine_name(machine);
-        let mut news = None;
         let mut thread = thread.borrow_mut();
         match (due, answer) {
             // It may trust this machine again, or for the first time.
@@ -434,6 +440,7 @@ impl Daemon {
                 let warnings = accepted.warnings.iter().map(|it| with_names(it, &name));
                 thread.record(vec![Fact::AcceptedThere {
                     handle: accepted.handle,
+                    assignment: accepted.assignment,
                     warnings: warnings.collect(),
                 }])?;
             }
@@ -444,7 +451,7 @@ impl Daemon {
                 };
                 end_unstarted(&mut thread, why, code)?;
             }
-            (Due::Known, ClientResponse::Thread(state)) => news = Some(state),
+            (Due::Known, ClientResponse::Thread(state)) => thread.hear(state),
             (Due::Known, ClientResponse::Error { code, .. })
                 if code.as_deref() == Some(NEVER_STARTED) =>
             {
@@ -457,7 +464,7 @@ impl Daemon {
                 if thread.state.process.ended.is_some() {
                     thread.record(vec![Fact::CancelTakenThere])?;
                 }
-                news = Some(state);
+                thread.hear(state);
             }
             (Due::Cancel, ClientResponse::Error { code, .. })
                 if code.as_deref() == Some(NEVER_STARTED) =>
@@ -466,10 +473,6 @@ impl Daemon {
             }
             // An older Meridian can't have it, or can't say.
             _ => return Ok(Told::Unheard),
-        }
-        drop(thread);
-        if let Some(state) = news {
-            self.hear_of(machine, asked_at, &state);
         }
         Ok(Told::Heard)
     }
@@ -507,7 +510,6 @@ impl Daemon {
         if self.index.find(handle)?.is_none() {
             return Ok(ClientResponse::Done);
         }
-        let came = When::now();
         let is_over = state.status.is_over();
         let thread = self.thread(handle)?;
         let is_known = {
@@ -522,6 +524,7 @@ impl Daemon {
                     return Err(invalid("this isn't how a spawn stands"));
                 }
                 (Some(_), None) if is_over => thread.end_reported(state)?,
+                (Some(_), None) => thread.hear(Box::new(state.clone())),
                 (Some(remote), Some(_)) if remote.owes_cancel && is_over => {
                     thread.record(vec![Fact::CancelTakenThere])?;
                 }
@@ -532,7 +535,6 @@ impl Daemon {
         if let Some(machine) = from.filter(|_| is_known) {
             // It wouldn't ask this one if it didn't trust it.
             self.note_met(machine, None);
-            self.hear_of(machine, came, state);
         }
         if is_over {
             self.follow_up();
@@ -597,32 +599,32 @@ impl Daemon {
 
     /// Ask that machine how it stands, if it can be reached. Without an answer there is what it said last, and perhaps why
     /// it says no more (`silence.rs`).
-    pub async fn look_there(self: &Rc<Self>, handle: &str) -> io::Result<()> {
-        let Some((machine, Some(there))) = self.runs_there(handle) else {
-            return Ok(());
+    pub async fn look_there(&self, handle: &str) -> io::Result<()> {
+        let thread = self.thread(handle)?;
+        let (machine, who, request) = {
+            let thread = thread.borrow();
+            let process = &thread.state.process;
+            let remote = process.remote().filter(|_| process.ended.is_none());
+            let Some((remote, there)) = remote.and_then(|it| Some((it, it.handle.clone()?))) else {
+                return Ok(());
+            };
+            let request = ClientRequest::Show {
+                handle: there,
+                assignment: Some(remote.assignment.clone()),
+            };
+            (
+                remote.asked.machine.clone(),
+                remote.asked.who.clone(),
+                request,
+            )
         };
         if !self.link.is_there(&machine) {
             return Ok(());
         }
-        let thread = self.thread(handle)?;
-        let who = thread
-            .borrow()
-            .state
-            .process
-            .remote()
-            .map(|it| it.asked.who.clone());
-        let who = who.unwrap_or(Who::Owner);
-        let request = ClientRequest::Show {
-            handle: there,
-            assignment: None,
-        };
-        let (sent, asked_at) = (Cell::new(false), When::now());
-        let answer = timeout(
-            LOOK_LIMIT,
-            self.ask_machine(&machine, &who, None, request, &sent),
-        );
-        if let Ok(Ok(Some(ClientResponse::Thread(state)))) = answer.await {
-            self.hear_of(&machine, asked_at, &state);
+        let sent = Cell::new(false);
+        let answer = self.ask_machine(&machine, &who, None, request, &sent);
+        if let Ok(Ok(Some(ClientResponse::Thread(state)))) = timeout(LOOK_LIMIT, answer).await {
+            thread.borrow_mut().hear(state);
         }
         Ok(())
     }
@@ -636,31 +638,26 @@ impl Daemon {
         let id = &remote.asked.machine;
         let name = self.machine_name(id);
         let is_over = process.ended.is_some();
-        let said = match thread.reported()? {
-            Some(report) => Some((None, report)),
-            None => remote.handle.as_ref().and_then(|there| {
-                let read = |it: &Word| Some((Some(it.age_seconds()), it.state()?));
-                self.word_of(id, there, read)?
-            }),
+        let said = thread.said.as_ref();
+        let there = match thread.reported()? {
+            Some(report) => Some(report),
+            None => said.map(|it| it.state.clone()),
         };
-        let mut said_seconds_ago = None;
-        if let Some((age, mut there)) = said {
-            said_seconds_ago = age;
+        if let Some(mut there) = there {
             for it in there.names_mut() {
                 let is_whole = it.split_once('/').is_some_and(|(id, _)| is_machine_id(id));
                 if !is_whole {
                     *it = format!("{id}/{it}");
                 }
             }
-            let own = std::mem::replace(state, *there);
             // It is over here once its report is, whatever that machine has said when somebody looked.
-            let is_early = !is_over && state.status.is_over();
-            if is_early {
-                state.unfinished_text = std::mem::take(&mut state.report);
+            if !is_over && there.status.is_over() {
+                there.unfinished_text = std::mem::take(&mut there.report);
             }
-            if is_over || is_early || own.status == Status::Cancelling {
-                (state.status, state.reason) = (own.status, own.reason);
-            }
+            let own = std::mem::replace(state, *there);
+            state.status = own.status;
+            state.reason = own.reason;
+            state.permissions = own.permissions;
             state.ended = own.ended;
             state.handle = own.handle;
             state.parent = own.parent;
@@ -678,21 +675,10 @@ impl Daemon {
             handle: remote.handle.as_ref().map(|it| format!("{id}/{it}")),
             silence: self.silence(id).filter(|_| !is_over || remote.owes_cancel),
             owes_cancel: remote.owes_cancel,
-            said_seconds_ago,
+            said_seconds_ago: said.map(|it| it.at.elapsed().as_secs()),
         });
         state.machine = Some(name);
         Ok(())
-    }
-
-    /// Whether it waits for somebody there.
-    pub fn is_asking_there(&self, thread: &Thread) -> bool {
-        let process = &thread.state.process;
-        let Some(remote) = process.remote().filter(|_| !process.cancelling) else {
-            return false;
-        };
-        let there = remote.handle.as_ref();
-        let asks = there.and_then(|it| self.word_of(&remote.asked.machine, it, Word::is_asking));
-        asks == Some(true)
     }
 
     /// Why nothing goes on with it from here.

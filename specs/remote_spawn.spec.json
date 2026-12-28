@@ -97,10 +97,10 @@
       "crates/meridian/src/daemon/run_there.rs#end_unstarted": "2e1b6d6886351f34ddd234db6dc65b9fcf00745c29aaffbf2f8a5a4211d737ea",
       "crates/meridian/src/daemon/run_there.rs#end_cancelled": "66df74d78af840ab28eb01536cd2b9849a0193b67634f397ad38c78d03c94c6a",
       "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "090fc55bb2a1c9796032d228917c9961f5ed97fc7569c555ae9eaaa892ddf1a5",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::supervise_there": "e03079e34fc46c80d890b2ead02f861b09a207e0fbe49cf08423b3eb4b812a0f",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "221b5e7825c649de62cd932eb8242429dd4c78dc40da8637dd800efa19fa7803",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::supervise_there": "cdb1c6e537107d24a908ca9f661cdc1333f619566062fd5b6b26e35b1c5aebd6",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "3d8b8475a7c828c69f8de72f2698be9dbd82c3c46833e3a49514ec97446c510a",
       "crates/meridian/src/daemon/run_there.rs#Daemon::tell_at": "fa4e05ab01bf51f786bb695362af8f08eb9c8efc4940715a3bb8fe0b47a10301",
-      "crates/meridian/src/daemon/run_there.rs#Daemon::take_report": "44fc64abbe011b079132545f5afb29663d932b0abf4f3287f566dab7537ff833",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::take_report": "cf97649577c9a350c5f017af245e631ce63da10981add23ef3d840132938ea90",
       "crates/meridian/src/daemon/run_there.rs#Daemon::give_up": "06fe82efe244431a50b1f83bc1247583fe3d379f507866ea52cd0ff47a4011d3",
       "crates/meridian/src/daemon/run_for.rs#is_final": "b67c55e65d8ec690d254f743c9cd35ce0f330b11991e7229cf08f9f2716db36d",
       "crates/meridian/src/daemon/run_for.rs#not_yet": "0d5003fceca68b245dd747b875129fafb5def09adab9922ac63ed3f35e651fd7",
@@ -108,11 +108,11 @@
       "crates/meridian/src/daemon/run_for.rs#Daemon::known_start": "d57f0b3a0f80f7ad0032726a70d8b88abbbeaa9620351889244bcee914082091",
       "crates/meridian/src/daemon/run_for.rs#Daemon::begun": "7195b62af8ecc33efbb28892047962211f84a8de289220585fe062401feccf1f",
       "crates/meridian/src/daemon/run_for.rs#Daemon::owe_again": "cce8cd65418e912b0335bb6e4711f84c0f7aaae5eb172ed9a9c3eeb91b37e297",
-      "crates/meridian/src/daemon/run_for.rs#Daemon::known_for": "6a57c8f40502024e35e187a04eb1530cdd38b77425fdc3f6a0e7749b720f267d",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::known_for": "fcbf064ea44d98b15118e4da633a7230f9285a2ba7bc0bc935081336bae99f91",
       "crates/meridian/src/daemon/run_for.rs#Daemon::try_start_for": "e00249a3ee751e04412ae82557be950f118c393e440b220835c2c5f2a19dbd62",
       "crates/meridian/src/daemon/run_for.rs#Daemon::may_run_for": "0e20155247aaf3e6e77ae87b482017b121ac3f57beb58ce72c3b94592b79ce6b",
-      "crates/meridian/src/daemon/run_for.rs#Daemon::cancel_for": "bd7d6cf6e63ea260267e38e369e84bd0191d76688a0c2f62a79471e737e2c0db",
-      "crates/meridian/src/daemon/run_for.rs#Daemon::deliver_report": "1513c53281624499b42179ad6b20c7d1ec12d194b4ef87f43d9b49edd78ffa66",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::cancel_for": "cf827f954e3012c1660e28f33931b4053dcb6399f694eda6718afd1ddf0de9fc",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::deliver_report": "85539167f2defd40aaa8268109443d82f023cfffb189055735910541880ceca9",
       "crates/meridian/src/daemon/run_for.rs#Daemon::report_to": "5575f3b9a0fb44ca37ae2f39d79d6c3679df34acfbc37927f6a7fb5b6cd41bcd",
       "crates/meridian/src/daemon/courier.rs#Turns::changes": "7438384608b114b0069052acb2048570d1b4d3133f8fbd125c138a30722ff79f",
       "crates/meridian/src/daemon/courier.rs#Turns::answered": "bd9d1c34d9c8ed51b2402dc5cf5b3a94f7f80508a3c112a60633c19d92110ae7",
@@ -130,7 +130,7 @@
       "crates/meridian/src/daemon/link.rs#Daemon::running": "2b789855f49ce0bf7f386c0c2c8bbdbd842de390393aa1f65c629d0eb5746b15",
       "crates/meridian/src/daemon/link.rs#Daemon::owes_reports": "1ca5a4fedd5c811c9f10e410fd5e2142e9ad5b745e56116fa959ffeb5e704c94"
     },
-    "fingerprint": "75c285933fa1c8a1ee87a7a9d0784d5e2dd63376907e3de84f9a8105cba22641",
+    "fingerprint": "5f5e8932069a853b147e6f4d03698a31d23dbe6de118830f91e69f811f85d589",
     "specFingerprint": "03e92f7e1a9a6c5d59ec3f3005ae446d3ae1dd802be0fc451fb39916ee2f5b5e"
   }
 }

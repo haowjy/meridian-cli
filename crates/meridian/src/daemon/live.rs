@@ -10,7 +10,7 @@
 //! others do. Never wait for the hub or a machine there without that limit; only `--refresh` does.
 
 use super::Daemon;
-use super::heard::{Other, When};
+use super::heard::{Heard, Other};
 use super::hub_problems::{failed, invalid, problem, told};
 use super::hub_trust::row;
 use super::link::Phase;
@@ -107,16 +107,13 @@ impl Daemon {
                 ));
             }
         }
-        let mut list = self.list_live(&scope)?;
-        match named {
-            Some(Some(peer)) => {
-                list.threads
-                    .retain(|it| it.machine.as_ref() == Some(&peer.name));
-                list.machine = peer.name;
-            }
-            Some(None) => list.threads.retain(|it| it.machine.is_none()),
-            None if look.local => list.threads.retain(|it| it.machine.is_none()),
-            None => {}
+        let mut list = self.list_live(&scope, |machine| match &named {
+            Some(Some(peer)) => machine == Some(&peer.machine_id),
+            Some(None) => machine.is_none(),
+            None => !look.local || machine.is_none(),
+        })?;
+        if let Some(Some(peer)) = named {
+            list.machine = peer.name;
         }
         self.join_others(&mut list, shown, &scope);
         let is_said = |it: &HubProblem| {
@@ -192,7 +189,7 @@ impl Daemon {
             Err(failed(&problem("machine_late", what, "")))
         };
         let answer = timeout(LONGEST, self.what_runs_on(peer, who)).await;
-        let (said, answer) = match answer.unwrap_or_else(late) {
+        let answer = match answer.unwrap_or_else(late) {
             Ok(answer) => answer,
             Err(error) => {
                 *other.problem.borrow_mut() = Some(problem_of(refusal(&error), ""));
@@ -201,13 +198,13 @@ impl Daemon {
         };
         let problem = match answer {
             ClientResponse::Threads(ThreadList { threads, .. }) => {
-                self.hear_list(peer, other, said, threads);
+                self.hear_list(other, threads);
                 None
             }
             refused => {
                 // Somebody else here may be given an answer: from a sandbox only agents are.
                 other.asked.set(None);
-                self.hear_no_list(peer, other);
+                self.hear_no_list(other);
                 let before = format!("{} answers: ", peer.name);
                 Some(problem_of(refused, &before))
             }
@@ -215,14 +212,8 @@ impl Daemon {
         other.problem.replace(problem);
     }
 
-    /// Its answer, and when it was asked.
-    async fn what_runs_on(
-        &self,
-        peer: &TrustedPeer,
-        who: Who,
-    ) -> io::Result<(When, ClientResponse)> {
+    async fn what_runs_on(&self, peer: &TrustedPeer, who: Who) -> io::Result<ClientResponse> {
         let mut asking = Connection::new(self.reach(&peer.machine_id).await?);
-        let said = When::now();
         let request = ClientRequest::ThreadListSummary;
         let opening = Opening::client(Origin::elsewhere(who), None, request);
         asking.send(&opening).await?;
@@ -238,11 +229,11 @@ impl Daemon {
         })?;
         spawn_local(finish(asking));
         let gone = || io::Error::other(format!("{} went away before it answered", peer.name));
-        Ok((said, answer.ok_or_else(gone)?))
+        answer.ok_or_else(gone)
     }
 
     /// The one place where the threads of other machines come together with those of this one. A spawn that one of them
-    /// runs for this machine is in the list already, by its thread here.
+    /// runs for this machine is in the list already, by its thread here, and so is what that name means here.
     fn join_others(&self, list: &mut ThreadList, others: Vec<Shown>, scope: &Scope) {
         // Only if it has the same ID on both does an ID mean the same project.
         let is_wanted = |thread: &ThreadSummary| match &scope.id {
@@ -256,12 +247,12 @@ impl Daemon {
             }
             let heard = it.other.heard.borrow();
             let own = self.started_there(&it.peer.machine_id);
-            let words = heard.words().into_iter().filter(|(handle, word)| {
-                !word.is_over && !own.contains_key(*handle) && is_wanted(&word.row)
-            });
-            let threads = words.map(|(_, word)| ThreadSummary {
-                cache_age_seconds: Some(word.age_seconds()),
-                ..word.row.clone()
+            let age = heard.as_ref().map(Heard::age_seconds);
+            let rows = heard.iter().flat_map(|it| &it.rows);
+            let rows = rows.filter(|it| !own.contains_key(&it.handle) && is_wanted(it));
+            let threads = rows.map(|row| ThreadSummary {
+                cache_age_seconds: age,
+                ..row.clone()
             });
             let mut response = ClientResponse::Threads(ThreadList {
                 threads: threads.collect(),
@@ -285,7 +276,7 @@ impl Daemon {
                 machine_id: it.peer.machine_id,
                 presence: it.presence,
                 last_seen: it.last_seen.filter(|_| it.presence != HubPresence::Online),
-                heard_seconds_ago: heard.listed_seconds_ago(),
+                heard_seconds_ago: age,
                 being_asked: it.being_asked,
                 problem: silence.or_else(|| it.other.problem.borrow().clone()),
             });

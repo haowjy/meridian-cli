@@ -156,10 +156,12 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
             let row = |thread: &ThreadSummary| {
                 let [handle, agent, work, state, took, desc] = row(thread);
                 let machine = thread.machine.as_ref().unwrap_or(&list.machine).clone();
-                let heard = thread.cache_age_seconds;
+                // Of a spawn of this machine's its machine says by itself when something changes.
+                let is_told = !thread.handle.contains('/') && !thread.unreachable;
+                let heard = thread.cache_age_seconds.filter(|_| !is_told);
                 let heard = match heard {
                     Some(age) => format!("{} ago", duration(age)),
-                    None if thread.machine.is_some() => "-".to_owned(),
+                    None if thread.machine.is_some() && !is_told => "-".to_owned(),
                     None => "now".to_owned(),
                 };
                 [handle, machine, heard, agent, work, state, took, desc]
