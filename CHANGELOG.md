@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.17] - 2026-12-28
+
+### Changed
+- `meridian opencode` stops with the server's error when OpenCode's server or TUI can't start, and says what to try next. It used to open plain OpenCode, without your agent's instructions and permission rules. See [OpenCode](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#opencode). (#1496)
+- `meridian spawn --dry-run` for an OpenCode agent shows `opencode serve`, the command that runs, instead of `opencode run`.
+
+### Fixed
+- An OpenCode first prompt is no longer sent a second time when the TUI can't start. The error gives the `meridian --continue` command for the session that has it.
+- An OpenCode 2.x server that exits at startup reports its own error instead of "closed stdout before printing its password".
+- `meridian codex` prints a readable error instead of a Python traceback when its app-server can't start.
+- When the OpenCode or Codex server dies while its TUI is open, the launch says so and shows the server's last output.
+- API keys, tokens and passwords in an OpenCode or Codex server's output are replaced with `<redacted>` in errors, warnings and spawn reports.
+
 ## [0.44.16] - 2026-12-28
 
 ### Changed
