@@ -1,12 +1,11 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
-mod os;
+pub(super) mod os;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod os;
 
-use super::{KILL_WAIT, at, poll, publish};
-use crate::mount_points::Held;
+use super::{KILL_WAIT, Launched, at, poll, publish, sweep};
 use crate::record::AttemptRecord;
 use crate::{
     ATTEMPT_VARIABLE, AttemptSpec, BlockReason, BlockedProcess, CleanupOutcome, EngineError,
@@ -27,7 +26,7 @@ const LOOK_INTERVAL: Duration = Duration::from_millis(300);
 
 /// A process's number means it only together with when it started.
 #[derive(Debug, Clone, Copy)]
-struct RunningProcess {
+pub(super) struct RunningProcess {
     pid: u32,
     ppid: u32,
     started: u64,
@@ -97,9 +96,7 @@ const STEPS: [&str; 2] = ["prepare the CLI's process", "execute the CLI"];
 /// The byte that lets the child become the CLI. Without it, it never does.
 const GO: u8 = b'G';
 
-pub fn launch(
-    spec: &AttemptSpec,
-) -> Result<(AttemptRecord, Process, [Option<File>; 3], Held), EngineError> {
+pub fn launch(spec: &AttemptSpec) -> Result<Launched, EngineError> {
     let child = Child::new(spec).map_err(at(STEPS[0]))?;
     let pointers = |strings: &[CString]| -> Vec<*const libc::c_char> {
         strings
@@ -157,16 +154,21 @@ pub fn launch(
             return Err(at(STEPS[0])(io::ErrorKind::BrokenPipe.into()));
         };
         let birth = format!("{}{}", os::birth_prefix()?, process.started);
-        let (record, held) = publish(spec, pid, birth)?;
+        let (record, warning) = publish(spec, pid, birth)?;
         let sent = go.write_all(&[GO]);
-        read_failure(&mut status)?;
-        sent.map_err(at(STEPS[1]))?;
+        let runs = read_failure(&mut status).and_then(|()| sent.map_err(at(STEPS[1])));
+        runs.inspect_err(|_| sweep(&record))?;
         let process = Process {
             pid,
             started: process.started,
             contained: child.contained,
         };
-        Ok((record, process, ours, held))
+        Ok(Launched {
+            record,
+            process,
+            streams: ours,
+            warning,
+        })
     })();
     if started.is_err() {
         // SAFETY: it is this process's own child and wasn't collected, so the number is still its.
@@ -485,10 +487,15 @@ fn started_this_boot(birth: &str) -> io::Result<Option<u64>> {
     }
 }
 
+/// Whether the process born then still runs.
+pub fn is_running(pid: u32, birth: &str) -> io::Result<bool> {
+    let started = started_this_boot(birth)?;
+    Ok(started.is_some() && os::running(pid)?.map(|it| it.started) == started)
+}
+
 pub fn is_child_of(pid: u32, record: &AttemptRecord) -> io::Result<bool> {
-    let parent = os::running(record.pid)?.map(|it| it.started);
-    let is_it = parent.is_some() && parent == started_this_boot(&record.birth)?;
-    Ok(is_it && os::running(pid)?.is_some_and(|it| it.ppid == record.pid))
+    Ok(is_running(record.pid, &record.birth)?
+        && os::running(pid)?.is_some_and(|it| it.ppid == record.pid))
 }
 
 pub fn wait_for_exit(record: &AttemptRecord) -> io::Result<()> {

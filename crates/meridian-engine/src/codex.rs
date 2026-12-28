@@ -10,7 +10,8 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any, withdrawn,
+    Owed, Phase, Readiness, SessionMode, Usage, UserFiles, cancelled, failed, text, text_if_any,
+    withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::UserSetup;
@@ -19,7 +20,6 @@ use sandbox::Projection;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 
 /// Where Codex keeps its settings and sessions, instead of `~/.codex`.
 const HOME_VARIABLE: &str = "CODEX_HOME";
@@ -115,25 +115,11 @@ impl Harness for Codex {
         Ok(plan)
     }
 
-    fn setup_files(
-        &self,
-        request: &LaunchRequest,
-        home: &Path,
-        variable: &dyn Fn(&str) -> Option<PathBuf>,
-    ) -> Vec<PathBuf> {
-        let account = request
-            .account_dir
-            .clone()
-            .or_else(|| variable(HOME_VARIABLE));
-        vec![
-            account
-                .unwrap_or_else(|| home.join(".codex"))
-                .join("config.toml"),
-        ]
-    }
-
-    fn read_setup(&self, request: &LaunchRequest, files: &[String]) -> Result<UserSetup, String> {
-        sandbox::read_setup(request, &files.concat())
+    fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
+        let account = request.account_dir.clone();
+        let account = account.or_else(|| (files.variable)(HOME_VARIABLE));
+        let account = account.unwrap_or_else(|| files.home.join(".codex"));
+        sandbox::read_setup(request, files, &account.join("config.toml"))
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {

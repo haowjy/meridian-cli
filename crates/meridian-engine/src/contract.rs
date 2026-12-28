@@ -29,6 +29,15 @@ pub enum HarnessKind {
 }
 
 /// One coding CLI, run without a screen.
+/// The user's files, for a CLI that keeps settings there. Errors are for a person, and name the file.
+pub struct UserFiles<'a> {
+    pub home: &'a Path,
+    /// Of the environment that the CLI will have.
+    pub variable: &'a dyn Fn(&str) -> Option<PathBuf>,
+    /// Empty where there is no such file.
+    pub text: &'a dyn Fn(&Path) -> Result<String, String>,
+}
+
 pub trait Harness: Sync {
     /// What a person calls it by.
     fn name(&self) -> &'static str;
@@ -39,19 +48,14 @@ pub trait Harness: Sync {
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
-    /// The user's files that say whether they trust the directory of this launch, and what they let the CLI do.
-    /// `variable` reads the environment that the CLI will have.
-    fn setup_files(
-        &self,
-        _request: &LaunchRequest,
-        _home: &Path,
-        _variable: &dyn Fn(&str) -> Option<PathBuf>,
-    ) -> Vec<PathBuf> {
-        Vec::new()
-    }
-    /// What those say, in the same order. One that isn't there is empty. An error is for a person.
-    fn read_setup(&self, _request: &LaunchRequest, _files: &[String]) -> Result<UserSetup, String> {
+    /// What the user's files say of the directory of this launch, and what they let the CLI do.
+    fn read_setup(&self, _: &LaunchRequest, _: &UserFiles) -> Result<UserSetup, String> {
         Ok(UserSetup::default())
+    }
+    /// The file in a project's directory that it reads its settings from, and one that sets nothing and that it takes
+    /// without a complaint.
+    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
+        None
     }
     /// Why a spawn's CLI can't be given this message, for whoever sends it. The adapter refuses it too.
     fn refuses_message(&self, _text: &str) -> Option<&'static str> {

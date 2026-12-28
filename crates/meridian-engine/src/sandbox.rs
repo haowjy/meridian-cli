@@ -135,8 +135,9 @@ impl SandboxPolicy {
         for pattern in &self.allowed_symlink_patterns {
             let glob = &pattern.relative_glob;
             let is_known = |it: char| it.is_ascii_alphanumeric() || "*/._-".contains(it);
-            if glob.starts_with('/') || glob.contains("..") || !glob.chars().all(is_known) {
-                return Err(format!("{glob} isn't a pattern below a directory"));
+            let is_whole = glob.is_empty() || glob.starts_with('/');
+            if is_whole || glob.contains("..") || !glob.chars().all(is_known) {
+                return Err(format!("\"{glob}\" isn't a pattern below a directory"));
             }
         }
         if let NetworkPolicy::Filtered {
@@ -289,30 +290,35 @@ pub struct UserSetup {
 /// Paths that a CLI's sandbox needs to be there, and those that it leaves behind.
 ///
 /// On Linux a path that is missing can only be protected by something that lies in its place. The CLIs put an
-/// empty file there and take it away after each command, but not when they are killed meanwhile, and git takes it for
-/// the agent's work. So the engine lays its own before the CLI starts, of a kind that git doesn't see.
+/// empty file there and take it away after each command. That ends the protection of a command that another vendor's
+/// CLI still runs, git takes the file for the agent's work, and one that is killed leaves it. So the engine lays its own
+/// before the CLI starts.
+///
+/// What an attempt's record says of them is what there was to do at its launch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountPoints {
     pub stand_ins: Vec<StandIn>,
     /// Removed at the end where they are empty: the CLI may have been killed before it could.
     pub litter: Vec<PathBuf>,
+    /// Only in a record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<Exclusion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandIn {
     pub path: PathBuf,
-    pub kind: StandInKind,
+    /// Of a file. Without it, it is a directory, which git doesn't see.
+    pub text: Option<String>,
+    /// Whether the `info/exclude` of its repository has to hide it.
+    pub is_excluded: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StandInKind {
-    /// Empty.
-    Directory,
-    /// Git reads `config.worktree` as a file, and an empty one changes nothing.
-    EmptyFile,
-    /// Git takes `commondir` for the way to the directory that all worktrees share, which `.` leaves where it is.
-    OwnDirectory,
+/// A line of `info/exclude` in the git directory that a repository's worktrees share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exclusion {
+    pub git_directory: PathBuf,
+    pub line: String,
 }
 
 impl MountPoints {
@@ -320,7 +326,7 @@ impl MountPoints {
         self.stand_ins.is_empty() && self.litter.is_empty()
     }
 
-    /// For the policy's protected paths, and with what else the CLI leaves in each writable root.
+    /// For the policy's protected paths, and with what else the CLI leaves.
     pub(crate) fn new(policy: &SandboxPolicy, litter: impl IntoIterator<Item = PathBuf>) -> Self {
         let protected = policy.deny_write.iter();
         let stand_ins = protected
@@ -329,17 +335,21 @@ impl MountPoints {
                     .is_some_and(|parent| policy.is_writable(parent))
             })
             .map(|path| StandIn {
-                kind: match path.file_name().and_then(|name| name.to_str()) {
-                    Some("config.worktree") => StandInKind::EmptyFile,
-                    Some("commondir") => StandInKind::OwnDirectory,
-                    _ => StandInKind::Directory,
+                text: match path.file_name().and_then(|name| name.to_str()) {
+                    // Git reads it as a file, and an empty one changes nothing.
+                    Some("config.worktree") => Some(String::new()),
+                    // Git takes it for the way to the directory that all worktrees share, which `.` leaves where it is.
+                    Some("commondir") => Some(".\n".into()),
+                    _ => None,
                 },
                 path: path.clone(),
+                is_excluded: false,
             })
             .collect();
         Self {
             stand_ins,
             litter: litter.into_iter().collect(),
+            exclusions: Vec::new(),
         }
     }
 }

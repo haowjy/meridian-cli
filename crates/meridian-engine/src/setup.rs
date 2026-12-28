@@ -1,10 +1,10 @@
 //! What the user's own files say of a launch: whether they trust the directory, and what their settings open.
 
 use crate::adapter::{for_cli, harness};
-use crate::contract::LaunchRequest;
+use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::UserSetup;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
 
 /// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account
 /// directory and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep the trust
@@ -22,22 +22,19 @@ pub fn read_user_setup(request: &LaunchRequest) -> io::Result<UserSetup> {
             .or_else(|| std::env::var_os(name));
         value.filter(|it| !it.is_empty()).map(PathBuf::from)
     };
-    let harness = harness(request.kind);
-    let mut texts = Vec::new();
-    let files = harness.setup_files(&request, &home, &variable);
-    for file in &files {
-        texts.push(match std::fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                let why = format!("can't read {}: {error}", file.display());
-                return Err(io::Error::new(error.kind(), why));
-            }
-        });
-    }
-    harness.read_setup(&request, &texts).map_err(|why| {
-        let shown: Vec<_> = files.iter().map(|it| it.display().to_string()).collect();
-        let why = format!("{why}, in one of {}", shown.join(", "));
-        io::Error::new(io::ErrorKind::InvalidData, why)
-    })
+    let text = |path: &Path| match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        // A directory there may be the stand-in of another launch.
+        Err(error) if [ErrorKind::NotFound, ErrorKind::IsADirectory].contains(&error.kind()) => {
+            Ok(String::new())
+        }
+        Err(error) => Err(format!("can't read {}: {error}", path.display())),
+    };
+    let files = UserFiles {
+        home: &home,
+        variable: &variable,
+        text: &text,
+    };
+    let setup = harness(request.kind).read_setup(&request, &files);
+    setup.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
 }

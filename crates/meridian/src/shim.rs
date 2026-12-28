@@ -199,7 +199,7 @@ enum Event {
 enum Cli {
     NotStarted,
     Running {
-        cli: RunningCli,
+        cli: Box<RunningCli>,
         /// Lines for it.
         input: blocking::Sender<String>,
         /// A second handle on its stdin, which stays open until the engine closes it.
@@ -515,6 +515,10 @@ impl Shim {
             stdout_piped: true,
             stderr_piped: true,
         })?;
+        if let Some(warning) = cli.warning() {
+            let shown = HarnessEvent::unknown("meridian.warning", &warning.into());
+            self.record(vec![LogEvent::Harness(shown)]);
+        }
         let stdin = stdio.stdin.expect("it is piped");
         let stdout = stdio.stdout.expect("it is piped");
         let stderr = stdio.stderr.expect("it is piped");
@@ -525,7 +529,11 @@ impl Shim {
         let input = plan.connection.start(password, &stdin, stdout, emit)?;
         let sender = self.sender.clone();
         thread::spawn(move || read_complaints(stderr, &sender));
-        Ok(Cli::Running { cli, input, stdin })
+        Ok(Cli::Running {
+            cli: Box::new(cli),
+            input,
+            stdin,
+        })
     }
 
     /// The engine waits for the CLI on a thread of its own, since its output must be read meanwhile.

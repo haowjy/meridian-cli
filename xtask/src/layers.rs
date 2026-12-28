@@ -113,7 +113,7 @@ pub const RULES: Rules = Rules {
                 ("adapter contract", &["contract"]),
                 ("events", &["events"]),
                 ("starting and cleaning up", &["lib"]),
-                ("system", &["mount_points", "platform", "resolve"]),
+                ("system", &["platform", "resolve"]),
                 ("records", &["record", "windows_process"]),
                 ("sandbox policy", &["sandbox"]),
             ],

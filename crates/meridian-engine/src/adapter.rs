@@ -6,8 +6,8 @@ pub use crate::contract::{
 };
 pub use crate::fake::FakeLine;
 pub use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, MountPoints, NetworkPolicy,
-    RootMode, SandboxPolicy, StandIn, StandInKind, SymlinkPattern, System, UserSetup,
+    Approvals, Axis, Enforcement, EnforcementReport, Exclusion, ExtraRoot, MountPoints,
+    NetworkPolicy, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
 pub use crate::tui::{
     ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
@@ -59,7 +59,18 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 }
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    request.kind.harness().plan_launch(&for_cli(request))
+    let mut plan = request.kind.harness().plan_launch(&for_cli(request))?;
+    for stand_in in &mut plan.mount_points.stand_ins {
+        // Any CLI may start in the directory meanwhile, and would stumble over a directory in place of its file.
+        let mut files = HarnessKind::ALL
+            .iter()
+            .filter_map(|it| it.harness().empty_project_file());
+        if let Some((_, text)) = files.find(|(name, _)| stand_in.path.ends_with(name)) {
+            stand_in.text = Some(text.into());
+            stand_in.is_excluded = true;
+        }
+    }
+    Ok(plan)
 }
 
 pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {

@@ -114,6 +114,10 @@ impl Harness for OpenCode {
         }
     }
 
+    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
+        Some(("opencode.json", "{}\n"))
+    }
+
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let cli = self.name();
         let unsupported = |setting| Err(LaunchError::SettingUnsupported { cli, setting });

@@ -4,14 +4,14 @@ mod sandbox;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, text_if_any,
+    Owed, Phase, Readiness, SessionMode, Timer, Usage, UserFiles, cancelled, failed, text,
+    text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::UserSetup;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 
 const CACHE_VARIABLE: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 
@@ -82,6 +82,10 @@ impl Harness for Claude {
         }
     }
 
+    fn empty_project_file(&self) -> Option<(&'static str, &'static str)> {
+        Some((".mcp.json", "{\"mcpServers\":{}}\n"))
+    }
+
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut args = args(request);
         let policy = request.sandbox.as_ref();
@@ -106,19 +110,10 @@ impl Harness for Claude {
         Box::new(ClaudeAdapter::new(request))
     }
 
-    fn setup_files(
-        &self,
-        request: &LaunchRequest,
-        home: &Path,
-        variable: &dyn Fn(&str) -> Option<PathBuf>,
-    ) -> Vec<PathBuf> {
+    fn read_setup(&self, request: &LaunchRequest, files: &UserFiles) -> Result<UserSetup, String> {
         let account = request.account_dir.clone();
-        let account = account.or_else(|| variable(CONFIG_VARIABLE));
-        sandbox::setup_files(request, home, account)
-    }
-
-    fn read_setup(&self, request: &LaunchRequest, files: &[String]) -> Result<UserSetup, String> {
-        sandbox::read_setup(request, files)
+        let account = account.or_else(|| (files.variable)(CONFIG_VARIABLE));
+        sandbox::read_setup(request, files, account)
     }
 
     fn refuses_message(&self, text: &str) -> Option<&'static str> {

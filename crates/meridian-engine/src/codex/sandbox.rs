@@ -1,6 +1,6 @@
 //! A policy as a permission profile of Codex, and what of the user's setup it has to be kept from.
 
-use crate::contract::LaunchRequest;
+use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
     Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, RootMode,
     SandboxPolicy, System, UserSetup,
@@ -197,10 +197,15 @@ pub(super) fn check_layers(layers: &[Value]) -> Result<(), String> {
 }
 
 /// From the user's `config.toml`.
-pub(super) fn read_setup(request: &LaunchRequest, config: &str) -> Result<UserSetup, String> {
+pub(super) fn read_setup(
+    request: &LaunchRequest,
+    files: &UserFiles,
+    path: &Path,
+) -> Result<UserSetup, String> {
+    let config = (files.text)(path)?;
     let config: toml::Table = config.parse().map_err(|error: toml::de::Error| {
         // Its whole text shows the lines around, which may hold a key.
-        format!("the TOML can't be read: {}", error.message())
+        format!("can't read {}: {}", path.display(), error.message())
     })?;
     let project = request.cwd.to_str().unwrap_or_default();
     let level = config

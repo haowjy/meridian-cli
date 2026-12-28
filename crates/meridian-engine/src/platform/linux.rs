@@ -1,8 +1,11 @@
 use super::RunningProcess;
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 /// Birth times count from boot, so a birth also names the boot.
 pub fn birth_prefix() -> io::Result<String> {
@@ -149,6 +152,65 @@ pub fn wait_for_exit(pid: u32, started: u64) -> io::Result<()> {
             return Err(error);
         }
     }
+    Ok(())
+}
+
+fn c_strings(path: &Path, name: &str) -> io::Result<(CString, CString)> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    Ok((path, CString::new(name)?))
+}
+
+/// An extended attribute of what is at the path itself, a link too. `None` where it has none of that name.
+pub fn attribute(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
+    let (path, name) = c_strings(path, name)?;
+    // No attribute can be longer.
+    let mut value = vec![0u8; 64 << 10];
+    let (start, size) = (value.as_mut_ptr().cast(), value.len());
+    // SAFETY: both strings end in NUL, and the kernel writes at most `size` bytes.
+    let length = unsafe { libc::lgetxattr(path.as_ptr(), name.as_ptr(), start, size) };
+    if length < 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENODATA) => Ok(None),
+            _ => Err(error),
+        };
+    }
+    value.truncate(length as usize);
+    Ok(Some(value))
+}
+
+pub fn set_attribute(path: &Path, name: &str, value: &[u8]) -> io::Result<()> {
+    let (path, name) = c_strings(path, name)?;
+    let (start, size) = (value.as_ptr().cast(), value.len());
+    // SAFETY: both strings end in NUL, and the kernel reads `size` bytes.
+    super::check(unsafe { libc::lsetxattr(path.as_ptr(), name.as_ptr(), start, size, 0) })?;
+    Ok(())
+}
+
+pub fn remove_attribute(path: &Path, name: &str) -> io::Result<()> {
+    let (path, name) = c_strings(path, name)?;
+    // SAFETY: both strings end in NUL.
+    super::check(unsafe { libc::lremovexattr(path.as_ptr(), name.as_ptr()) })?;
+    Ok(())
+}
+
+/// Fails where something is at `to` already, which `rename` would replace if it is an empty directory.
+pub fn rename_to_new(from: &Path, to: &Path) -> io::Result<()> {
+    let from = CString::new(from.as_os_str().as_bytes())?;
+    let to = CString::new(to.as_os_str().as_bytes())?;
+    let (here, new) = (libc::AT_FDCWD, libc::RENAME_NOREPLACE);
+    // SAFETY: both strings end in NUL. As a plain system call, since musl has no function for it.
+    let renamed = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            here,
+            from.as_ptr(),
+            here,
+            to.as_ptr(),
+            new,
+        )
+    };
+    super::check(renamed as i32)?;
     Ok(())
 }
 

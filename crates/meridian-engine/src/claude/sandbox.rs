@@ -1,6 +1,6 @@
 //! A policy as Claude's settings, twice: its sandbox confines the shell, and its rules the file tools and the web tools.
 
-use crate::contract::LaunchRequest;
+use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
     Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, RootMode,
     SandboxPolicy, System, UserSetup,
@@ -238,57 +238,50 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
 }
 
 /// The user's settings, those of whoever manages the machine, and the project's, which count once it is trusted.
-pub(super) fn setup_files(
+pub(super) fn read_setup(
     request: &LaunchRequest,
-    home: &Path,
+    files: &UserFiles,
     account: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    let state = account.as_deref().unwrap_or(home).join(".claude.json");
-    let settings = account.unwrap_or_else(|| home.join(".claude"));
-    let managed = match request.system {
-        System::Linux => "/etc/claude-code",
-        System::MacOs => "/Library/Application Support/ClaudeCode",
-        System::Windows => r"C:\Program Files\ClaudeCode",
+) -> Result<UserSetup, String> {
+    let read = |path: &Path| {
+        let text = (files.text)(path)?;
+        let text = if text.trim().is_empty() {
+            "null"
+        } else {
+            &text
+        };
+        serde_json::from_str::<Value>(text)
+            .map_err(|error| format!("can't read {}: {error}", path.display()))
     };
-    let project = request.cwd.join(".claude");
-    vec![
-        state,
-        settings.join("settings.json"),
-        Path::new(managed).join("managed-settings.json"),
-        project.join("settings.json"),
-        project.join("settings.local.json"),
-    ]
-}
-
-pub(super) fn read_setup(request: &LaunchRequest, files: &[String]) -> Result<UserSetup, String> {
-    let parse = |text: &str| match text.trim() {
-        "" => Ok(Value::Null),
-        text => {
-            serde_json::from_str(text).map_err(|error| format!("the JSON can't be read: {error}"))
-        }
-    };
-    let mut files = files.iter();
-    let state = files.next().map_or(Ok(Value::Null), |it| parse(it))?;
+    let state = account.as_deref().unwrap_or(files.home);
+    let state = read(&state.join(".claude.json"))?;
     let mut project = request.cwd.display().to_string();
     if request.system == System::Windows {
         project = project.replace('\\', "/");
     }
     let is_project_trusted = state["projects"][&project]["hasTrustDialogAccepted"] == true;
+    let account = account.unwrap_or_else(|| files.home.join(".claude"));
+    let managed = Path::new(match request.system {
+        System::Linux => "/etc/claude-code",
+        System::MacOs => "/Library/Application Support/ClaudeCode",
+        System::Windows => r"C:\Program Files\ClaudeCode",
+    });
+    let mut all = vec![
+        ("the user's", account.join("settings.json")),
+        ("the managed", managed.join("managed-settings.json")),
+    ];
+    if is_project_trusted {
+        // Claude doesn't load those of another (`--setting-sources user`).
+        let project = request.cwd.join(".claude");
+        all.push(("the project's", project.join("settings.json")));
+        all.push(("the project's local", project.join("settings.local.json")));
+    }
     let mut setup = UserSetup {
         is_project_trusted,
         ..UserSetup::default()
     };
-    let names = [
-        "the user's",
-        "the managed",
-        "the project's",
-        "the project's local",
-    ];
-    // Untrusted project settings aren't loaded (`--setting-sources user`), so don't fail on their JSON.
-    let known = if is_project_trusted { names.len() } else { 2 };
-    for (name, text) in names.into_iter().zip(files).take(known) {
-        let settings = parse(text)?;
-        for (axis, key) in reopens(&settings) {
+    for (name, path) in all {
+        for (axis, key) in reopens(&read(&path)?) {
             let why = format!("`{key}` in {name} Claude settings");
             setup.reopened.entry(axis).or_insert(why);
         }

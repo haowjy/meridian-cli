@@ -2,7 +2,8 @@
 
 use meridian_engine::adapter::{
     AcpProgram, Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest,
-    NetworkPolicy, RootMode, SandboxPolicy, SessionMode, System, UserSetup, adapter, plan_launch,
+    NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, System, UserSetup,
+    adapter, plan_launch,
 };
 use meridian_engine::setup::read_user_setup;
 use serde_json::{Value, json};
@@ -211,7 +212,13 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
 
 #[test]
 fn a_policy_that_rules_would_misread_is_refused() {
-    let refusals: [fn(&mut SandboxPolicy); 6] = [
+    let refusals: [fn(&mut SandboxPolicy); 7] = [
+        |it| {
+            it.allowed_symlink_patterns = vec![SymlinkPattern {
+                base: at("/wt"),
+                relative_glob: String::new(),
+            }];
+        },
         |it| it.deny_read = vec!["keys".into()],
         |it| it.deny_read = vec![at("/work/../keys")],
         |it| it.deny_write = vec![at("/work/*.json")],
@@ -275,7 +282,9 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     );
 
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
-    assert!(read(HarnessKind::Claude, &project).is_err());
+    let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();
+    let path = account.join("settings.json").display().to_string();
+    assert!(why.contains(&path), "{why}");
 }
 
 #[test]
