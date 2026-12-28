@@ -98,6 +98,8 @@ is said at its head: read that before you change it.
 
 ## What must not get out
 
+- **No secret goes in `run/`.** `run/bin` is on every agent's `PATH`, so a sandbox can't close `run/` to it. The daemon's
+  key, which signs every token and every shim's key, is in `secrets/`, and only the daemon reads it (`DaemonKey`).
 - **No environment is written to disk or to a log**, nor are a chat's token and proxy secret, though the answer to
   `chat_start` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
   that are being started.

@@ -1015,7 +1015,7 @@ fn a_cancel_asked_for_as_the_daemon_is_killed_happens_once() {
 fn without_its_key_no_daemon_starts_while_a_thread_is_open() {
     let home = Home::new();
     let (handle, before) = home.start_execution("one", "8000", &[]);
-    let key = home.root.path().join("run").join("key");
+    let key = home.root.path().join("secrets").join("daemon.key");
     let kept = home.root.path().join("kept");
     home.kill_daemon();
     std::fs::rename(&key, &kept).unwrap();
@@ -1036,6 +1036,71 @@ fn without_its_key_no_daemon_starts_while_a_thread_is_open() {
     let state = home.end(&handle);
     assert_eq!(state.status, Status::Ok, "{state:?}");
     assert_eq!(state.report, "echo: one + more");
+}
+
+/// Wherever the daemon that moves it is killed: each round begins with what such a kill leaves.
+#[test]
+fn a_home_of_an_earlier_build_keeps_its_key_and_what_runs() {
+    let home = Home::new();
+    let (handle, _) = home.start_execution("one", "600000", &[]);
+    let at = |path: &str| home.root.path().join(path);
+    let (before, now) = (at("run/key"), at("secrets/daemon.key"));
+    let key = std::fs::read(&now).unwrap();
+    for step in ["nothing", "the version", "the directory", "the move"] {
+        home.kill_daemon();
+        // The running shim soon starts a daemon, which waits for this.
+        let lock = loop {
+            if let Some(lock) = ShimLock::try_acquire(&at("run/daemon.lock")).unwrap() {
+                break lock;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        if step != "the move" {
+            std::fs::rename(&now, &before).unwrap();
+        }
+        if matches!(step, "nothing" | "the version") {
+            std::fs::remove_dir(at("secrets")).unwrap();
+        }
+        if step == "nothing" {
+            std::fs::write(at("state/state-version"), "1").unwrap();
+        }
+        drop(lock);
+        let state = home.show(&handle);
+        assert_eq!(state.status, Status::Running, "after {step}: {state:?}");
+        assert!(std::fs::read(&now).unwrap() == key, "after {step}");
+        assert!(!before.exists(), "after {step}");
+        // An earlier build starts on nothing above its own, or it would make a second key.
+        let version = std::fs::read_to_string(at("state/state-version")).unwrap();
+        assert_eq!(version, "2", "after {step}");
+        // Only its shim can take this, once it is let in.
+        let taken = || {
+            let log = std::fs::read_to_string(home.log(&handle)).unwrap();
+            log.matches(r#""command.taken""#).count()
+        };
+        let taken_before = taken();
+        assert!(home.message(&handle, step).joined, "after {step}");
+        wait_for(|| taken() > taken_before);
+    }
+    home.run(&["spawn", "cancel", &handle]);
+    assert_eq!(home.end(&handle).status, Status::Cancelled);
+}
+
+#[test]
+fn of_two_keys_that_differ_neither_is_lost() {
+    let root = tempfile::tempdir().unwrap();
+    let home = transport::Home::open(root.path()).unwrap();
+    let load = || transport::DaemonKey::load(&home, &[]).map(|it| it.token("p1", 1));
+    let token = load().unwrap();
+    let (before, now) = (home.run("key"), home.root.join("secrets/daemon.key"));
+    std::fs::copy(&now, &before).unwrap();
+    assert_eq!(load().unwrap(), token);
+    assert!(!before.exists(), "a copy stays where agents read it");
+    std::fs::write(&before, [7; 32]).unwrap();
+    let refusal = load().unwrap_err().to_string();
+    assert!(refusal.contains("isn't the key in"), "{refusal}");
+    assert_eq!(std::fs::read(&before).unwrap(), [7; 32]);
+    std::fs::remove_file(&before).unwrap();
+    assert_eq!(load().unwrap(), token);
 }
 
 #[test]
