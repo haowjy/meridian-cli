@@ -137,9 +137,9 @@ The rest of the rules are the `Rule`s in the model. For each there is a scenario
 which invariant breaks, so a rule can be dropped once its scenario no longer fails.
 
 The random search has two spawns, four connections at a time, two inputs and up to three keys for each machine. TLC
-visits every state of the small version (`initSmall`, `stepSmall`) in some twelve minutes on 24 threads. It sets no machine
-back: whoever changes what follows when one is runs the same from `initSetBack`, which has 126 million states and took 50
-minutes. The command is `npx --yes @informalsystems/quint@0.35.1 verify specs/remote_spawn.qnt --backend tlc
+visits every state of the small version (`initSmall`, `stepSmall`), 48 million, in a quarter of an hour or more on 24
+threads. It sets no machine back: whoever changes what follows when one is runs the same from `initSetBack`, which has 179
+million states and took two hours on a busy machine. The command is `npx --yes @informalsystems/quint@0.35.1 verify specs/remote_spawn.qnt --backend tlc
 --init=initSetBack --step=stepSmall --invariant=safety`. Both leave out:
 
 - a second spawn, so whatever two of them could do to each other, such as what drain counts;

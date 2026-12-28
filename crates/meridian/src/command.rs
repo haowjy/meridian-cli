@@ -3,7 +3,7 @@
 
 use crate::client::{Client, Preferences, program, unexpected};
 use crate::listing;
-use crate::plain::plain;
+use crate::plain::{aside, plain};
 use meridian::limits::Audience;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
@@ -870,13 +870,12 @@ fn schema(name: Option<&str>, json: bool) -> io::Result<String> {
 
 /// To whoever watches. An agent sees no stderr of its tool, so it gets them with the answer; JSON has them.
 fn say_warnings(client: &Client, warnings: &[String], json: bool) -> String {
-    let lines = warnings.iter().map(|it| format!("Warning: {it}\n"));
-    let text: String = lines.collect();
+    let lines = warnings.iter().map(|it| format!("Warning: {it}"));
     match (client.origin.from_mcp, json) {
         (true, true) => String::new(),
-        (true, false) => text,
+        (true, false) => lines.map(|it| it + "\n").collect(),
         (false, _) => {
-            eprint!("{}", plain(&text));
+            lines.for_each(|it| aside(&plain(&it)));
             String::new()
         }
     }
@@ -887,10 +886,10 @@ pub fn environment() -> Vec<(String, String)> {
     let env = std::env::vars_os().filter_map(|(name, value)| {
         let name = name.into_string().ok()?;
         let Ok(value) = value.into_string() else {
-            eprintln!(
+            aside(&format!(
                 "{}: {name} isn't UTF-8, so the agent runs without it",
                 program()
-            );
+            ));
             return None;
         };
         Some((name, value))
@@ -1074,7 +1073,7 @@ async fn spawn(
         return Ok(Reply::new(text, json, DONE));
     }
     let started = format!("{handle} started");
-    eprintln!("{started}");
+    aside(&started);
     let waiting = Waiting {
         takes: true,
         ..Waiting::on(handle.clone(), accepted.assignment.clone())

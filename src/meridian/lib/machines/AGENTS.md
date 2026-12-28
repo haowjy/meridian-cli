@@ -80,7 +80,9 @@ Calls to other machines over plain SSH.
   about and don't append options yourself. On a call from another machine it gets
   `--machine <this machine>` and `-C` with that project, since the reader is over there. A
   reader here gets no `-C` only when both hold: their shell resolves to that project, and no
-  project was named for this invocation (`-C`, `--project`, a claim's re-run). The options go
+  project was named for this invocation (`-C`, `--project`, a claim's re-run). A `meridian mars`
+  hint also needs their working directory inside that project, since the command acts on the
+  project they stand in. The options go
   last, where a harness's sandbox grant still matches the command's first words, except before
   `mars`, whose arguments are Mars's. For a hint about a named machine, pass `machine`:
   a hint about the reader's own machine needs no `--machine`. No lint guards this: most literal `meridian …` text is

@@ -4,7 +4,7 @@ Install Meridian, install some agents, and run one spawn. About ten minutes.
 
 ```bash
 uv tool install meridian-cli
-meridian init --add haowjy/meridian-base --link .claude   # in your repo (one command, see below)
+meridian init --add haowjy/meridian-base --link claude codex opencode pi   # in your repo
 meridian spawn -a subagent -p "Review src/ for bugs" --dry-run
 ```
 
@@ -47,22 +47,24 @@ is a folder or a git repo with a `mars.toml` that has `[package]` and `schema = 
 
 Mars needs a project root before `meridian mars add` works. Bare `meridian init` creates
 `meridian.toml` only, and `meridian mars add` then stops with
-`no project Mars root here; run 'meridian init --link <tool dir>'`. Prepare the project once:
+`no project Mars root here; run 'meridian init --link <harnesses...>'`. Prepare the project
+and install a package in one command:
 
 ```bash
 cd your-repo
-meridian init --link .claude      # creates mars.toml and links the harness dir
-meridian mars add haowjy/meridian-base
+meridian init --add haowjy/meridian-base --link claude codex opencode pi
 meridian mars list                # the installed agents and skills
 ```
 
-`--link` names the harness directory the agents appear in (`.claude`, `.codex`,
-`.opencode`, `.pi`). It also decides which harnesses Meridian will run in this project: a
-harness whose directory the project doesn't link is refused (`disabled_target`) even when it
-is installed. Link each directory your team uses with `meridian mars link DIR`, for example
-`meridian mars link .codex`.
-`meridian init --add PACKAGE --link DIR` does the whole sequence in one command, and
-`meridian bootstrap --add PACKAGE --link DIR` also launches a guided first session.
+`--link` links several harnesses at once, using short names (`claude`, `codex`, `opencode`,
+`pi`, `agy`) or dotted directories (`.claude`, `.codex`, ...). It also decides which
+harnesses Meridian will run in this project: a harness whose directory the project doesn't
+link is refused (`disabled_target`) even when it is installed. Adding `grok` copies the
+package's skills into `.grok/skills/` (Meridian cannot launch Grok). You can link another
+target later with `meridian mars link codex`.
+
+`meridian bootstrap --add PACKAGE --link claude codex` does the same setup and also launches
+a guided first session.
 `meridian mars sync` re-installs from `mars.toml`. Files you add to an installed skill in a
 linked directory, such as `.claude/skills/<skill>/notes.md`, stay untouched through syncs,
 updates and `meridian mars unlink`; when a package version changes, or when you run

@@ -10,6 +10,7 @@ from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
 from meridian.lib.core.overrides import ApprovalValue, EffortValue, RuntimeOverrides
 from meridian.lib.core.permission_policy import EnforcementReport
 from meridian.lib.core.tools import ToolRule
+from meridian.lib.harness.launch_types import OutgoingRequest
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.launch_types import TerminalSurfaceMode
 from meridian.lib.state.session_store import ConversationModelSelection, SessionModelSelectionEvent
@@ -193,6 +194,8 @@ class SpawnRequest(BaseModel):
     terminal_surface_mode: TerminalSurfaceMode = TerminalSurfaceMode.PTY_MEDIATED
     # Preview command for dry-run display only.  Executors MUST NOT use this field.
     cli_command: tuple[str, ...] = ()
+    # Dry-run display only, like ``cli_command``: what a server-driven harness is then sent.
+    harness_requests: tuple[OutgoingRequest, ...] = ()
     # Dry-run display only, like ``cli_command``: what the harness enforces from the policy.
     permission_report: EnforcementReport = ()
     authority_root: str | None = None

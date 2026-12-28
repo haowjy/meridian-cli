@@ -91,7 +91,16 @@ impl Home {
     }
 
     pub fn join_with(&self, url: &str, token: &Token) -> Value {
-        let status = self.hub(&["join", url, "--token", &token.text(), "--no-service"]);
+        let (token, join) = (token.text(), ["hub", "join", url, "--token"]);
+        let args = [&join[..], &[&token, "--no-service", "--json"]].concat();
+        // As the refusal says to. A busy machine may stand still for longer than the hub waits for a greeting.
+        let first = self.output(&args);
+        let status = match first.status.success() {
+            true => text(&first.stdout),
+            false if error_of(&first).0 == "too_slow" => self.run(&args),
+            false => panic!("{first:?}"),
+        };
+        let status: Value = serde_json::from_str(&status).unwrap();
         assert_eq!(status["connection"], "connected", "{status}");
         status
     }

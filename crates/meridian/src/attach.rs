@@ -2,7 +2,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::describe;
-use crate::plain::plain;
+use crate::plain::{aside, plain};
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
     refusal,
@@ -160,7 +160,7 @@ impl View {
 
     fn note(&mut self, text: &str) -> io::Result<()> {
         self.end_line()?;
-        eprintln!("[{}]", plain(text));
+        aside(&format!("[{}]", plain(text)));
         Ok(())
     }
 

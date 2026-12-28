@@ -28,17 +28,20 @@ _WATCHER = r"""use strict;
 use warnings;
 use Fcntl qw(:flock);
 use File::Basename qw(dirname);
+use POSIX qw(:sys_wait_h);
 use Time::HiRes qw(stat sleep);
 
-my ($proc, $id) = @ARGV;
+my ($proc) = @ARGV;
+my $id = $ENV{ANTIGRAVITY_CONVERSATION_ID};  # a model can mistype a long ID it has to copy
 unless (defined($proc) && defined($id) && length($proc) && length($id)) {
-    print "Meridian watcher requires process and conversation arguments.\n";
+    print "Meridian watcher requires its process argument and agy's conversation ID.\n";
     exit;
 }
 my $poll = __POLL__;
 my $root = dirname($0);
 my $parent = getppid();
-my ($busy, $inbox, $child) = ("$proc/busy/$id", "stamps/$id", "$proc/children/$id");
+my $busy = "$proc/busy/$id";
+my @stamps = ("stamps/$id", "$proc/children/$id");
 $| = 1;
 
 sub signature {
@@ -67,12 +70,32 @@ unless ($locked) {
     print "A watcher for this conversation already runs; there is nothing to start.\n";
     exit;
 }
+# Ask agy's own server to message this conversation, which starts a turn while this command
+# keeps running. Only the busy mark or a cleared stamp proves a turn started: agy's sandbox
+# blocks the server, and an accepted message need not start one. False: the caller must exit.
+sub woke {
+    my ($note, @seen) = @_;
+    my $pid = fork();
+    if (defined($pid) && !$pid) {
+        exec("/bin/sh", "-c", 'exec agentapi send-message "$1" "$2" >/dev/null 2>&1',
+            "sh", $id, $note) or exit(1);
+    }
+    for (1..100) {
+        return 1 if -e $busy
+            || grep { $seen[$_] ne "" && signature($stamps[$_]) eq "" } 0..$#stamps;
+        return 0 if !defined($pid) || (waitpid($pid, WNOHANG) == $pid && $?);
+        sleep(0.1);
+    }
+    kill("TERM", $pid) if waitpid($pid, WNOHANG) == 0;
+    return 0;
+}
+
 my $started = (stat($busy))[9];
-my @stamps = ($inbox, $child);
 my @offered = map { defined($started) ? signature($_, $started) : "" } @stamps;
 print "Meridian watcher started.\n";
 while (1) {
     sleep($poll);
+    1 while waitpid(-1, WNOHANG) > 0;
     exit if getppid() != $parent;
     # BUSY_POLL
     next if -e $busy;
@@ -81,8 +104,17 @@ while (1) {
     my $has_result = $result ne "" && $result ne $offered[1];
     # IDLE_POLL
     next unless $has_message || $has_result;
-    print "A Meridian message arrived for this session.\n" if $has_message;
-    print "A Meridian child result was ready for this session.\n" if $has_result;
+    my $note = join(" ",
+        $has_message ? "A Meridian message arrived for this session." : (),
+        $has_result ? "A Meridian child result was ready for this session." : ());
+    if (woke($note, $message, $result)) {
+        @offered = ($message, $result);
+        next;
+    }
+    (my $script = $0) =~ s/'/'\\''/g;
+    print "$note\nThis watcher has ended. In your first response, alongside any other tool call, "
+        . "start it again: run `/usr/bin/perl '$script' $proc` with run_command (IsDaemon true, "
+        . "WaitMsBeforeAsync 500).\n";
     exit;
 }
 """
@@ -125,14 +157,14 @@ def _ensure_script(*, poll_seconds: float, report_polls: bool) -> Path:
     return path
 
 
-def _command(process: str, conversation: str, *, report_polls: bool = False) -> list[str]:
+def _command(process: str, *, report_polls: bool = False) -> list[str]:
     script = _ensure_script(poll_seconds=POLL_SECONDS, report_polls=report_polls)
-    return ["/usr/bin/perl", script.as_posix(), process, conversation]
+    return ["/usr/bin/perl", script.as_posix(), process]
 
 
-def start_instructions(process: str, conversation: str) -> str:
+def start_instructions(process: str) -> str:
     return (
-        f"Run `{shlex.join(_command(process, conversation))}` with run_command "
+        f"Run `{shlex.join(_command(process))}` with run_command "
         "(IsDaemon true, WaitMsBeforeAsync 500), then end your turn without waiting for it."
     )
 

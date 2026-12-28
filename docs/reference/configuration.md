@@ -184,7 +184,8 @@ does not list them):
 Use `-m`, an agent's `models` list or a Mars alias instead.
 
 `primary.model` and `primary.harness` are no longer read; delete them. Pi's `session-boundary`
-extension is always loaded in both roles and has no switch.
+extension is always loaded in both roles, with `tool-rules` when there is an agent and
+`user-append-prompt` when there isn't. None of them has a switch.
 
 **User file only.** Command hooks, `[message]` and `[inbox]` are read from `~/.meridian/config.toml`
 alone: a row in a project file is ignored with a warning, because those run outside the sandbox or
@@ -586,7 +587,7 @@ setting them (except `MERIDIAN_PROJECT_DIR`, `MERIDIAN_HOME` and `MERIDIAN_CONFI
 
 | Variable | Meaning |
 | --- | --- |
-| `MERIDIAN_PROJECT_DIR` | The project (control) root, inherited across spawns; wins over the working directory, loses to `-C`. With neither, the literal working directory is used (no walk-up) as an ad-hoc project |
+| `MERIDIAN_PROJECT_DIR` | The project (control) root, inherited across spawns; wins over the working directory, loses to `-C`. `meridian mars` commands use the working directory's Mars project first ([Mars](commands.md#which-project-a-mars-command-uses)). With neither, the literal working directory is used (no walk-up) as an ad-hoc project |
 | `MERIDIAN_PROJECT_ID` | The project ID `meridian context --json` prints, a launch snapshot: a session keeps it even if `meridian init` later gives the directory a committed ID. `-C` into another project sets that one's |
 | `MERIDIAN_MACHINE_ID` | This machine's ID (`id` in `$MERIDIAN_HOME/machine.json`); unset when that file can't be read or created |
 | `MERIDIAN_HOME` | The user state root (default `~/.meridian/`) |

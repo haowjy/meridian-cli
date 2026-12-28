@@ -1,7 +1,8 @@
 ---
-# Copy of meridian-base's agents/session-miner.md: change both together. Meridian Flow and
-# plain harnesses run that file, so name no tools or commands that only Meridian has.
-# No `models` or `effort` here: a bare install has no aliases for them.
+# Standalone bundled copy of meridian-base's agents/session-miner.md +
+# skills/session-miner-skill/SKILL.md: keep them in sync. A bare meridian-cli install has
+# no meridian-base skills or model aliases, so this copy stays self-contained and omits
+# `models`, `effort`, and `skills`. Name no tools or commands that only Meridian has.
 name: session-miner
 description: "Spawn to find where earlier sessions discuss a question. Pass the question and any session, spawn or work refs. Returns the human's words from each passage, quoted, with a cursor that opens it, so you read around them yourself. Read-only: the quotes come in its report, and it writes no files."
 mode: subagent

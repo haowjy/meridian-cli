@@ -23,7 +23,8 @@ message goes. It cannot spawn and is not offered to other agents (`model-invocab
 set in [`[inbox.router]`](configuration.md).
 
 A profile is a markdown file. The frontmatter sets routing and policy; the body is the agent's
-system prompt, which replaces Claude's default system prompt when passed through `--agent`. On
+system prompt, which replaces the harness's own coding prompt on Claude, Codex, OpenCode and Pi
+([what Pi still adds](../harnesses.md#your-agent-replaces-pis-prompt)). On
 `agy` a native custom agent carries the body by default. A spawn without a native agent
 file receives the body in its first stdin message; an interactive launch refuses the missing
 file and asks you to sync. With `custom_agent = false`, a spawn receives the body in its first
@@ -283,12 +284,12 @@ that does not reason gets no effort.
 ```yaml
 skills:
   load: [work__meridian, sessions__meridian]
-  available: [md-validation__meridian]
+  available: [review]
 ```
 
 | How the agent gets the skill | What reaches the agent |
 |---|---|
-| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts |
+| `load` (or the flat list) | The skill's full text, in the system prompt after the profile body, when the conversation starts (on `agy`, a headless spawn receives loaded skills in full in its first user turn, while an interactive session gets end-of-body `/name` instructions) |
 | `--skills NAME` on `meridian spawn` or `meridian` | Same as `load`, for that launch |
 | `available` | The skill's name under `# Available Skills`, grouped by `metadata.type`. The agent loads it through the harness's own skill mechanism, such as Claude Code's Skill tool |
 
@@ -364,7 +365,7 @@ override = { append_instructions = "Verify each edit with a targeted test." }
 
 **How pieces combine.** Every matching place is appended in order: `[settings]`, alias, agent overlay, then agent-on-model entry or `model-policies` rule. Within one place, a higher layer (`[package.agents.<name>]` < `~/.mars/config.toml` < `mars.toml` < `mars.local.toml`) replaces a lower layer's value; use `["...", "your text"]` to keep the lower layer's text, or `""` / `[]` to clear it. `meridian mars agents show NAME` and `meridian mars models` show the final text, each piece's source file, and any piece a higher layer replaced.
 
-**How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--append-system-prompt` on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
+**How Meridian delivers it.** Meridian renders the pieces under a heading naming the resolved model (`# Instructions for <model>`) after Meridian's guidance blocks (and before `# Report` on spawns). That block rides `--append-system-prompt-file` on Claude, `developerInstructions` on Codex, the policy agent prompt on OpenCode, `--system-prompt` (with an agent) or `--append-system-prompt` (without one) on Pi, the first stdin message on headless `agy`, and the session hook on interactive `meridian agy`. `meridian --dry-run` and `meridian spawn --dry-run` show the rendered block. Plain `claude` or `codex` started outside Meridian with no agent gets nothing (native agent files carry the text for the model they name, except `.agy/agents/` which names no model and gets none).
 
 **Resume and model changes.** The launch snapshot stores the resolved pieces:
 
@@ -390,7 +391,8 @@ segment containing `.`, `=`, whitespace or quotes cannot be addressed by Codex's
 is reported as unsupported and ignored. `--dry-run` shows each applied or skipped key, for example
 `[native] native_config: some_key = true -> -c some_key=true`. Claude and Pi do not apply native
 config; their report lists the key names as `[unsupported] native_config: ... -> not applied for
-<Harness>`. OpenCode applies only `permission`: its denies and asks join the profile's tool rules
+<Harness>`. `agy` does not apply native config either (keys in `harness-overrides.agy` are
+ignored). OpenCode applies only `permission`: its denies and asks join the profile's tool rules
 and the strictest match wins; its allows are ignored, and an `ask` or `deny` under `*` raises
 every rule. A key named `native-config` inside the selected block is a literal root key and is
 flattened like any other.
@@ -750,7 +752,8 @@ Meridian also adds the permissions its control plane needs; profile authors do n
   child is contained by every caller; otherwise child allows must stay within
   caller allows and child denies must preserve caller denies. A Codex spawn with `sandbox` unset
   counts as `read-only` and offline for its children. OpenCode and Pi enforce neither sandbox nor
-  network, so they count as `danger-full-access` and online; a child that a sandboxed caller is
+  network, and `agy` sandboxes shell commands only, so all three count as
+  `danger-full-access` and online; a child that a sandboxed caller is
   refused because of its harness gets a refusal naming it, and `--harness claude` or
   `--harness codex` (or a model that routes there) keeps such a child. Harness-native passthrough
   arguments after `--` are refused because they can override the resolved sandbox. A network

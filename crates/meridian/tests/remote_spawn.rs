@@ -722,7 +722,11 @@ fn copy_into(from: &Path, to: &Path) {
         let to = to.join(entry.file_name());
         match entry.file_type().unwrap().is_dir() {
             true => copy_into(&entry.path(), &to),
-            false => drop(std::fs::copy(entry.path(), to).unwrap()),
+            // The daemon works on meanwhile, and what it writes has another name until it is whole.
+            false => match std::fs::copy(entry.path(), to) {
+                Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+                copied => drop(copied.unwrap()),
+            },
         }
     }
 }

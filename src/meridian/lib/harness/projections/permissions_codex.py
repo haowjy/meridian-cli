@@ -5,7 +5,7 @@ rules for web search and image viewing compile to Codex's per-launch switches; s
 go to the ``PreToolUse`` hook, and Codex has no native carrier for the other tool
 rules. The switches read semantic
 capabilities, never harness-native names. The projectors spell this typed result for
-``codex exec``, ``codex app-server``, and the thread payload.
+``codex app-server`` and the thread payload.
 """
 
 from __future__ import annotations
@@ -58,8 +58,6 @@ _APPROVAL_POLICY_BY_MODE: dict[ApprovalMode, str | None] = {
 # never inherits the reviewer from ``~/.codex/config.toml`` or from the thread it forks:
 # ``auto`` is Codex's own auto (the guardian reviewer); ``confirm`` is ``user``, which a spawn
 # refuses and a primary asks. ``never`` and ``yolo`` raise no request, so no reviewer is read.
-# ``codex exec --approve-for-me`` is not used: it refuses ``--sandbox``, forces
-# workspace-write, and app-server has no such flag.
 _APPROVALS_REVIEWER_BY_MODE: dict[ApprovalMode, str] = {"auto": "auto_review", "confirm": "user"}
 
 _SANDBOX_MODE_BY_MODE: dict[SandboxMode, str | None] = {
