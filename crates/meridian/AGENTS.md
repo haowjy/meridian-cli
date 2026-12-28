@@ -263,9 +263,11 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   because the daemon that answers is stopped for the service's. Joining succeeds without a service, and says why
   there is none. A test that joins passes `--no-service`, or it makes a real service of whoever runs it.
 - **`Home::start_daemon` is the one place a daemon is started from.** With a service it starts that. A daemon
-  without it comes only when none has come within three seconds: a system may report a start that it never made, as
-  Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
-  always ends up with that one.
+  without it comes only when none has come within three seconds and the system isn't running the service's program
+  (`platform::service::has_process`). A system may report a start that it never made, as Windows does while nobody is
+  logged in. And a start that it did make may take long: the first run of a new program took 5 to 7 seconds on an idle
+  Windows PC with Defender on. So time alone says nothing. The service's daemon asks whoever holds the lock to stop, so
+  the home always ends up with that one.
 - **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop, and then
   it stays stopped until something needs it or the next login. Anything else is started again, ten
   seconds later at the soonest. The unit, the plist and `tasks.rs` each say so; change them together. Each

@@ -193,6 +193,12 @@ impl Home {
     pub fn start_service(&self) -> io::Result<()> {
         // Longer each time, as one that keeps failing is started each time too.
         const PAUSES_MS: [u64; 6] = [50, 100, 200, 400, 800, 1600];
+        /// For a program that runs, but isn't a daemon yet.
+        const LIMIT: Duration = Duration::from_secs(60);
+        const LOOK_AGAIN: Duration = Duration::from_millis(100);
+        let name = self.service_name();
+        // Looking takes the lock for an instant, and the service's daemon tries again when it finds it taken.
+        let has_come = || ShimLock::is_free(&self.run("daemon.lock")).map(|is_free| !is_free);
         for pause in PAUSES_MS {
             // Again each time: the first does nothing while the last daemon is still leaving.
             {
@@ -201,11 +207,19 @@ impl Home {
                     let problem = "the service was removed just now";
                     return Err(error(io::ErrorKind::NotFound, problem));
                 }
-                platform::service::start(&self.service_name())?;
+                platform::service::start(&name)?;
             }
             std::thread::sleep(Duration::from_millis(pause));
-            // Looking takes the lock for an instant, and the service's daemon tries again when it finds it taken.
-            if !ShimLock::is_free(&self.run("daemon.lock"))? {
+            if has_come()? {
+                return Ok(());
+            }
+        }
+        // The first run of a new program can take seconds before its first line, as where a virus scanner reads it.
+        // Until then only the system knows of it.
+        let begun = Instant::now();
+        while begun.elapsed() < LIMIT && platform::service::has_process(&name)? {
+            std::thread::sleep(LOOK_AGAIN);
+            if has_come()? {
                 return Ok(());
             }
         }
