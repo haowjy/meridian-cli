@@ -89,6 +89,12 @@ struct Takeover {
     work: Option<String>,
 }
 
+/// What a new spawn is started by, as it was when it was asked for.
+struct Prepared {
+    project: Project,
+    profile: Option<Profile>,
+}
+
 /// Of the request without its environment, which may be secret and may differ when it is repeated.
 fn input_hash(request: &ClientRequest) -> io::Result<String> {
     let mut request = serde_json::to_value(request)?;
@@ -561,37 +567,45 @@ impl Daemon {
         asked: &mut Asked,
         mut request: SpawnRequest,
     ) -> io::Result<ClientResponse> {
-        let project = self.project_at(&request.cwd)?;
-        let project = project.with_variables(&asked.caller, &request.env)?;
-        // Before Mars runs anywhere.
-        let max_depth = project.config.effective_config.spawn.max_depth;
-        let (cwd, _) = asked.caller.child_limits(&request.cwd, max_depth)?;
-        let mut profile = None;
-        if let Some(agent) = request.agent.take() {
-            if request.system_prompt.is_some() {
-                return Err(invalid("an agent brings its own instructions"));
-            }
-            let wanted = Wanted {
-                agent,
-                harness: request.harness,
-                model: request.model.take(),
-                mode: LaunchMode::Contained,
-            };
-            profile = Some(self.profile(&project, &cwd, wanted, &request.env).await?);
-            self.identify_again(asked)?;
-            if let Some(answer) = self.repeated(asked)? {
-                return Ok(answer);
-            }
+        let prepared = self.prepare(&asked.caller, &mut request).await?;
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
         }
-        self.spawn(asked, request, &project, profile)
+        self.begin(asked, request, prepared)
     }
 
-    fn spawn(
+    /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
+    async fn prepare(&self, caller: &Caller, request: &mut SpawnRequest) -> io::Result<Prepared> {
+        let project = self.project_at(&request.cwd)?;
+        let project = project.with_variables(caller, &request.env)?;
+        // Before Mars runs anywhere.
+        let max_depth = project.config.effective_config.spawn.max_depth;
+        let (cwd, _) = caller.child_limits(&request.cwd, max_depth)?;
+        let Some(agent) = request.agent.take() else {
+            let profile = None;
+            return Ok(Prepared { project, profile });
+        };
+        if request.system_prompt.is_some() {
+            return Err(invalid("an agent brings its own instructions"));
+        }
+        let wanted = Wanted {
+            agent,
+            harness: request.harness,
+            model: request.model.take(),
+            mode: LaunchMode::Contained,
+        };
+        let profile = self.profile(&project, &cwd, wanted, &request.env).await?;
+        let profile = Some(profile);
+        Ok(Prepared { project, profile })
+    }
+
+    /// Check all of it as it stands now, and have the spawn on disk before anything of it runs.
+    fn begin(
         self: &Rc<Self>,
         asked: &Asked,
         request: SpawnRequest,
-        project: &Project,
-        profile: Option<Profile>,
+        Prepared { project, profile }: Prepared,
     ) -> io::Result<ClientResponse> {
         self.takes_new_work()?;
         let config = &project.config.effective_config;

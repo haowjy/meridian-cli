@@ -266,7 +266,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A machine that fails handshakes waits for its next** (`AFTER_FAILED`). A hub can repeat a trusted machine's opening
   without end, and each takes the daemon's one thread up to a millisecond.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
-- **Draining is checked where work begins** (`takes_new_work`): in `spawn`, `start_chat` and `wake`, right before
+- **Draining is checked where work begins** (`takes_new_work`): in `begin`, `start_chat` and `wake`, right before
   the process is journaled, and in `profile`, before Mars is asked. A new way to start or wake a CLI has to check it too.
   `drained` is worked out, never stored. `--retire-at` is only told to others: nothing happens at that time.
 - **Only the owner changes anything about the hub**, by the rows of `registry.rs`. An agent, the `meridian` tool
