@@ -343,9 +343,18 @@ fn check_modules<'a>(
         }
     }
     let modules: BTreeSet<&str> = tree.values().map(Place::top).collect();
+    // `a/tests.rs` holds the tests of `a.rs`, which are no part of the crate as others see it.
+    let is_tests = |file: &str| {
+        let tested = file.strip_suffix("/tests.rs").map(|it| format!("{it}.rs"));
+        let tested = tested.filter(|it| tree.contains_key(it.as_str()));
+        tested.is_some_and(|it| files[&it].contains("#[cfg(test)]\nmod tests;"))
+    };
     for file in files.keys() {
         let in_src = file.strip_prefix(&src).and_then(|it| it.strip_prefix('/'));
-        if in_src.is_some_and(|it| !it.starts_with("bin/")) && !tree.contains_key(file.as_str()) {
+        if in_src.is_some_and(|it| !it.starts_with("bin/"))
+            && !tree.contains_key(file.as_str())
+            && !is_tests(file)
+        {
             problems.push(format!(
                 "{file}: no `mod` leads here from lib.rs or main.rs"
             ));
@@ -680,6 +689,10 @@ six = []"#;
             "`extra` has no layer",
         );
         assert_has(&problems(&[("src/orphan.rs", "")]), "no `mod` leads here");
+        let tests = ("src/codex/tests.rs", "use std::fs;");
+        assert_has(&problems(&[tests]), "no `mod` leads here");
+        let codex = ("src/codex.rs", "#[cfg(test)]\nmod tests;");
+        assert_eq!(problems(&[codex, tests]), "");
     }
 
     #[test]
