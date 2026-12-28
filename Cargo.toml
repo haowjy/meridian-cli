@@ -8,3 +8,7 @@ exclude = ["crates/meridian-sync"]
 edition = "2024"
 license = "MIT"
 publish = false
+
+# It asserts that nothing arrives damaged after this side has said its end, which is the other side's choice.
+[profile.dev.package.rustls]
+debug-assertions = false

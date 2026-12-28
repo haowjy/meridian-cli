@@ -444,6 +444,21 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
     write(&worktree.join("new/meridian.toml"), "");
     assert_eq!(found(&worktree.join("new")), files.project);
 
+    // Anybody can write a `.git` file, but the repository knows its worktrees.
+    let forged = root.join("forged");
+    fs::create_dir(&forged).unwrap();
+    let real = fs::read_to_string(worktree.join(".git")).unwrap();
+    write(&forged.join(".git"), &real);
+    assert_eq!(found(&forged), forged);
+    write(&forged.join(".git"), "gitdir: own");
+    fs::create_dir(forged.join("own")).unwrap();
+    let common = files.project.join(".git");
+    write(&forged.join("own/commondir"), common.to_str().unwrap());
+    assert_eq!(found(&forged), forged);
+    // One that was moved by hand is still one of them.
+    fs::rename(&worktree, root.join("moved")).unwrap();
+    assert_eq!(found(&root.join("moved")), files.project);
+
     // A bare repository has no main checkout.
     git(root, &["clone", "-q", "--bare", "project", "bare/.git"]);
     git(

@@ -1,8 +1,18 @@
 //! A chat: the CLI has this terminal to itself, and this program waits beside it. Nothing passes through
 //! here, so the CLI runs on when this program is killed.
+//!
+//! **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and relays
+//! nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only that of a chat
+//! whose TUI has a server goes to the daemon, for the server's shim. Of any other chat's, only the `MERIDIAN_*`
+//! variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead,
+//! and Claude then exits: only a relay could prevent that.
+//!
+//! **A chat is begun again under the same native ID when the harness has saved no session yet** (`is_session_saved`),
+//! as Claude does until there is a message. The client looks, as it has the person's environment.
 
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;
+use crate::plain::{aside, plain};
 use meridian::config::schema::{KEY_CATALOG, ReadBy};
 use meridian::ignore_interrupts;
 use meridian::limits::{PROXY_SECRET_VARIABLE, child_environment, is_variable, with_configured};
@@ -27,10 +37,11 @@ pub async fn chat(
     let harness = match &request.resume {
         Some(handle) => {
             let state = client.show(handle, None).await?;
-            if let Some(native_id) = &state.native_id {
-                request.begin_again = !is_session_saved(state.harness, native_id)?;
+            if let (Some(harness), Some(native_id)) = (state.harness, &state.native_id) {
+                request.begin_again = !is_session_saved(harness, native_id)?;
             }
-            Some(state.harness)
+            request.resume = Some(state.handle);
+            state.harness
         }
         None => request.harness,
     };
@@ -48,7 +59,7 @@ pub async fn chat(
         other => return Err(unexpected(&other)),
     };
     for warning in &launch.warnings {
-        eprintln!("Warning: {warning}");
+        aside(&format!("Warning: {}", plain(warning)));
     }
     let (handle, proc_num) = (launch.handle.clone(), launch.proc_num);
     let exited = |code, signal| ClientRequest::ChatExited {

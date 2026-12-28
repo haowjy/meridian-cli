@@ -38,17 +38,29 @@ pub struct Hub {
     data: tempfile::TempDir,
     process: Option<Process>,
     listen: String,
+    tls: bool,
     pub id: HubId,
 }
 
 impl Hub {
     pub fn start() -> Self {
+        Self::start_with(false)
+    }
+
+    /// With TLS of its own. Whoever dials it has to trust [`certificate`].
+    #[allow(dead_code, reason = "not every test needs it")]
+    pub fn start_with_tls() -> Self {
+        Self::start_with(true)
+    }
+
+    fn start_with(tls: bool) -> Self {
         let data = tempfile::tempdir().unwrap();
-        let (process, listen, id) = serve(&data, "127.0.0.1:0");
+        let (process, listen, id) = serve(&data, "127.0.0.1:0", tls);
         Self {
             data,
             process: Some(process),
             listen,
+            tls,
             id,
         }
     }
@@ -60,13 +72,14 @@ impl Hub {
     /// In the same place, as the same hub.
     pub fn restart(&mut self) {
         self.kill();
-        let (process, listen, id) = serve(&self.data, &self.listen);
+        let (process, listen, id) = serve(&self.data, &self.listen, self.tls);
         assert_eq!((&listen, id), (&self.listen, self.id));
         self.process = Some(process);
     }
 
     pub fn url(&self) -> String {
-        format!("ws://{}", self.listen)
+        let scheme = if self.tls { "wss" } else { "ws" };
+        format!("{scheme}://{}", self.listen)
     }
 
     pub fn admin(&self, args: &[&str]) -> Value {
@@ -87,19 +100,31 @@ impl Hub {
         std::fs::read_to_string(self.data.path().join("log")).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn data_dir(&self) -> PathBuf {
         self.data.path().join("hub")
     }
 
     /// Where it keeps this machine.
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn file(&self, machine_id: &str) -> PathBuf {
         let name = format!("machines/{machine_id}.json");
         self.data_dir().join(name)
     }
 }
 
-fn serve(data: &tempfile::TempDir, listen: &str) -> (Process, String, HubId) {
+/// For 127.0.0.1, until 2126, and signed by itself. Its key is beside it, for tests only.
+pub fn certificate() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/hub-certificate.pem")
+}
+
+fn serve(data: &tempfile::TempDir, listen: &str, tls: bool) -> (Process, String, HubId) {
     let mut command = command(data, &["hub", "serve", "--listen", listen]);
+    if tls {
+        let key = certificate().with_file_name("hub-certificate.key.pem");
+        command.arg("--tls-cert").arg(certificate());
+        command.arg("--tls-key").arg(key);
+    }
     let log = File::options()
         .create(true)
         .append(true)

@@ -1,5 +1,9 @@
 //! Runs one CLI and writes what happens to its log. It outlives any daemon, as containerd's shim does
 //! for a container.
+//!
+//! **The shim is the engine's host** (`meridian-engine`'s `core::Engine`): all it adds is the log, the pipes and the
+//! connection. A step's events are in the log before its lines go to the CLI, and one step is one write. An event
+//! exists once, in the engine's `events.rs`; `LogEvent` adds only what a shim alone knows.
 
 mod server;
 

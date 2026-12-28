@@ -1,4 +1,7 @@
 //! The owner's other machines, as they are asked for and shown: which there are, and whom this machine trusts.
+//!
+//! **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never prints
+//! the right one: an agent or a script would only paste it back.
 
 use super::Daemon;
 use super::hub_problems::{failed, invalid, not_joined, problem};
@@ -12,6 +15,7 @@ use crate::wire::{
     HubTrust, HubTrustChange, unix,
 };
 use std::io;
+use std::rc::Rc;
 
 /// As people compare it: in hyphenated groups, so that it is one word to copy.
 fn parse_fingerprint(text: &str) -> io::Result<Fingerprint> {
@@ -122,19 +126,30 @@ fn describe(judged: &Judged, is_connected: bool) -> HubMachine {
 }
 
 impl Daemon {
-    /// What this machine goes by: what the hub calls it, once it has said so.
-    pub fn own(&self) -> io::Result<Own> {
-        let Machine { id, name, .. } = Machine::read_or_create(&self.home)?;
+    /// What this machine goes by at the hub, for its owner to see, and to find a hub that calls two machines the same.
+    /// **No request is resolved by it** ([`machine_called`](Self::machine_called)): a hub that gave this machine
+    /// another's name would have what is meant for that one done here.
+    pub fn own_at_hub(&self) -> io::Result<Own> {
+        let own = self.own()?;
         let view = self.link.view();
         Ok(Own {
+            name: view.named.as_ref().map_or(own.name, |it| it.name.clone()),
+            ..own
+        })
+    }
+
+    /// What this machine goes by here.
+    pub fn own(&self) -> io::Result<Own> {
+        let Machine { id, name, .. } = Machine::read_or_create(&self.home)?;
+        Ok(Own {
             machine_id: id,
-            name: view.named.as_ref().map_or(name, |it| it.name.clone()),
+            name,
         })
     }
 
     pub fn list_machines(&self) -> io::Result<ClientResponse> {
         let trusted = self.hub_files().trusted()?;
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let view = self.link.view();
         let is_connected = self.link.is_connected();
         let judged = judge(&own, &trusted, &view.known);
@@ -175,7 +190,7 @@ impl Daemon {
     }
 
     /// Why nothing can be asked of the hub now.
-    fn not_connected(&self) -> io::Error {
+    pub fn not_connected(&self) -> io::Error {
         let view = self.link.view();
         match (&view.problem, view.phase) {
             (Some(problem), _) => failed(problem),
@@ -265,7 +280,7 @@ impl Daemon {
         machine_id: &str,
         trusted: &[TrustedPeer],
     ) -> io::Result<()> {
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let meanings = Meanings::new(&own, trusted);
         let Some((word, holder)) = meanings.taken(machine_id, name) else {
             return Ok(());
@@ -283,7 +298,12 @@ impl Daemon {
         )))
     }
 
-    pub fn trust(&self, who: &str, fingerprint: &str, replace: bool) -> io::Result<ClientResponse> {
+    pub fn trust(
+        self: &Rc<Self>,
+        who: &str,
+        fingerprint: &str,
+        replace: bool,
+    ) -> io::Result<ClientResponse> {
         let fingerprint = parse_fingerprint(fingerprint)?;
         let files = self.hub_files();
         let mut trusted = files.trusted()?;
@@ -309,6 +329,7 @@ impl Daemon {
             let peer = approve(&found.machine_id, machine);
             trusted.push(peer.clone());
             files.save_trusted(trusted)?;
+            self.link.news.notify_waiters();
             return Ok(changed(&peer, HubChange::Trusted));
         };
         if peer.fingerprint == fingerprint {
@@ -332,6 +353,7 @@ impl Daemon {
             .filter(|it| it.machine_id == peer.machine_id)
             .for_each(|it| *it = peer.clone());
         files.save_trusted(trusted)?;
+        self.end_dealings(&peer.machine_id);
         Ok(changed(&peer, HubChange::Replaced))
     }
 
@@ -342,7 +364,7 @@ impl Daemon {
         if !self.link.is_connected() {
             return Err(self.not_connected());
         }
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let view = self.link.view();
         let judged = judge(&own, &trusted, &view.known);
         let approved: Vec<_> = judged
@@ -355,14 +377,16 @@ impl Daemon {
                 .map(|it| change(it, HubChange::Trusted))
                 .collect(),
             skipped: judged.iter().filter_map(problem_of).collect(),
+            ..HubTrust::default()
         };
         if !approved.is_empty() {
             files.save_trusted([&trusted[..], &approved].concat())?;
+            self.link.news.notify_waiters();
         }
         Ok(ClientResponse::HubTrust(answer))
     }
 
-    pub fn distrust(&self, who: &str) -> io::Result<ClientResponse> {
+    pub fn distrust(self: &Rc<Self>, who: &str) -> io::Result<ClientResponse> {
         let files = self.hub_files();
         let mut trusted = files.trusted()?;
         let at = trusted.iter().position(|it| it.is_meant_by(who));
@@ -376,7 +400,40 @@ impl Daemon {
         })?;
         let peer = trusted.remove(at);
         files.save_trusted(trusted)?;
-        Ok(changed(&peer, HubChange::Removed))
+        self.end_dealings(&peer.machine_id);
+        let (runs_here, runs_there) = self.shared_with(&peer.machine_id);
+        Ok(ClientResponse::HubTrust(HubTrust {
+            runs_here,
+            runs_there,
+            ..only(&peer, HubChange::Removed)
+        }))
+    }
+}
+
+impl Daemon {
+    /// The spawns that run here for that machine, and those that it runs for this one. Nothing about trust ends them.
+    fn shared_with(&self, machine_id: &str) -> (Vec<String>, Vec<String>) {
+        let (mut here, mut there) = (Vec::new(), Vec::new());
+        for thread in self.in_memory() {
+            let thread = thread.borrow();
+            let process = &thread.state.process;
+            if process.ended.is_some() {
+                continue;
+            }
+            let started_for = thread.state.runs_for(process.proc_num);
+            if started_for.is_some_and(|it| it.machine == machine_id) {
+                here.push(thread.handle.clone());
+            }
+            if process
+                .remote()
+                .is_some_and(|it| it.asked.machine == machine_id)
+            {
+                there.push(thread.handle.clone());
+            }
+        }
+        here.sort();
+        there.sort();
+        (here, there)
     }
 }
 
@@ -399,14 +456,18 @@ fn change(peer: &TrustedPeer, change: HubChange) -> HubTrustChange {
 }
 
 fn changed(peer: &TrustedPeer, how: HubChange) -> ClientResponse {
-    ClientResponse::HubTrust(HubTrust {
+    ClientResponse::HubTrust(only(peer, how))
+}
+
+fn only(peer: &TrustedPeer, how: HubChange) -> HubTrust {
+    HubTrust {
         machines: vec![change(peer, how)],
-        skipped: Vec::new(),
-    })
+        ..HubTrust::default()
+    }
 }
 
 /// What the hub says of it, with its name there as `hub_name`.
-fn row(machine_id: &str, known: Option<&Known>, is_connected: bool) -> HubMachine {
+pub fn row(machine_id: &str, known: Option<&Known>, is_connected: bool) -> HubMachine {
     let mut row = HubMachine {
         name: None,
         hub_name: None,
@@ -443,7 +504,7 @@ fn row(machine_id: &str, known: Option<&Known>, is_connected: bool) -> HubMachin
             row.os = Some(it.os.clone());
             row.arch = Some(it.arch.clone());
             row.tags = it.tags.clone();
-            match it.online {
+            match it.connection.is_some() || it.was_reached {
                 true => HubPresence::Online,
                 false => HubPresence::Offline,
             }

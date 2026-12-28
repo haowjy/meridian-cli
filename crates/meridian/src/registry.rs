@@ -1,9 +1,9 @@
 //! Every operation a client can ask the daemon for: its names, who may ask, and what goes in and comes out.
 //! Adding one means a variant of [`ClientRequest`] and a row here, and a test holds the two together.
 
-use crate::limits::{Caller, Limits, refused};
+use crate::limits::{Caller, refused};
 use crate::wire::{
-    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope,
+    BUILD, ClientRequest, ClientResponse, OperationSchema, OperationSchemas, RemoteScope, refusal,
 };
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
@@ -27,6 +27,8 @@ pub enum CallerPolicy {
     OwnSpawnsOrSelf,
     /// Only the TUI that Meridian started, which the operation itself makes sure of.
     ChatTui,
+    /// Another machine's Meridian. What it may have done, the operation itself settles.
+    Machine,
 }
 
 impl CallerPolicy {
@@ -39,6 +41,7 @@ impl CallerPolicy {
             Self::OwnSpawns => "own_spawns",
             Self::OwnSpawnsOrSelf => "own_spawns_or_self",
             Self::ChatTui => "chat_tui",
+            Self::Machine => "machine",
         }
     }
 
@@ -53,12 +56,14 @@ impl CallerPolicy {
         let target = target.unwrap_or_default();
         match self {
             Self::Anyone | Self::ChatTui => Ok(()),
+            Self::Machine if caller.machine.is_some() => Ok(()),
+            Self::Machine => Err(refused("only another machine's Meridian asks for this")),
             _ if caller.is_owner() => Ok(()),
             Self::OwnerToForce(why) if forced => Err(refused(why)),
             Self::OwnerToForce(_) => Ok(()),
             Self::Owner(why) => Err(refused(why)),
-            Self::MaySpawn => caller.limits.as_ref().map_or(Ok(()), Limits::may_start),
-            Self::OwnSpawnsOrSelf if caller.name == target => Ok(()),
+            Self::MaySpawn => caller.may_start(),
+            Self::OwnSpawnsOrSelf if caller.handle() == Some(target) => Ok(()),
             Self::OwnSpawns | Self::OwnSpawnsOrSelf => match is_own(target)? {
                 true => Ok(()),
                 false => Err(refused(format!("{target} isn't one of your spawns"))),
@@ -122,13 +127,14 @@ const OWNER_DECIDES_ON_HUBS: CallerPolicy = CallerPolicy::Owner(
 );
 
 pub static OPERATIONS: &[OperationSpec] = &[
-    internal("daemon.ping", "ping", &["pong"]).repeatable(),
+    internal("daemon.ping", "ping", &["pong"])
+        .remotely(RemoteScope::Read)
+        .repeatable(),
     asked_for_by("daemon stop", "daemon.stop", "daemon_stop", &["stopping"])
         .by(CallerPolicy::Owner("only a person may stop the daemon"))
         .repeatable(),
     asked_for_by("spawn", "spawn.create", "spawn", &["accepted"])
         .by(CallerPolicy::MaySpawn)
-        .remotely(RemoteScope::Spawn)
         .by_the_log(),
     asked_for_by("spawn show", "spawn.show", "show", &["thread"])
         .remotely(RemoteScope::Read)
@@ -153,8 +159,10 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by("message", "thread.message", "message", &["accepted"])
         .remotely(RemoteScope::Note)
         .by_the_log(),
+    // It only looks, like `spawn show`. What is typed there are requests of their own.
     asked_for_by("attach", "thread.attach", "attach", &["thread", "line"])
         .by(CallerPolicy::OwnSpawns)
+        .remotely(RemoteScope::Read)
         .repeatable()
         .by_the_log(),
     asked_for_by("attach", "thread.answer", "answer", &["done"])
@@ -165,9 +173,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .by(CallerPolicy::OwnSpawns)
         .remotely(RemoteScope::Control)
         .by_the_log(),
-    asked_for_by("live", "thread.live", "thread.live", &["threads"])
-        .remotely(RemoteScope::Read)
-        .repeatable(),
+    asked_for_by("live", "thread.live", "thread.live", &["threads"]).repeatable(),
     internal("thread.list_summary", "thread.list_summary", &["threads"])
         .remotely(RemoteScope::Read)
         .repeatable(),
@@ -185,12 +191,9 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
-    asked_for_by("work list", "work.list", "work.list", &["work"])
-        .remotely(RemoteScope::Read)
-        .repeatable(),
-    asked_for_by("standing", "standing.show", "standing.show", &["standing"])
-        .remotely(RemoteScope::Read)
-        .repeatable(),
+    // These two are found by a project's directory, which another machine doesn't know.
+    asked_for_by("work list", "work.list", "work.list", &["work"]).repeatable(),
+    asked_for_by("standing", "standing.show", "standing.show", &["standing"]).repeatable(),
     asked_for_by(
         "config reload",
         "config.reload",
@@ -269,6 +272,23 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(OWNER_DECIDES_ON_HUBS)
     .repeatable(),
+    // What two machines settle about a spawn that one of them runs for the other.
+    internal("remote.start", "remote.start", &["accepted"])
+        .by(CallerPolicy::Machine)
+        .remotely(RemoteScope::Spawn)
+        .repeatable(),
+    internal("remote.cancel", "remote.cancel", &["thread"])
+        .by(CallerPolicy::Machine)
+        .remotely(RemoteScope::Agreed)
+        .repeatable(),
+    internal("remote.known", "remote.known", &["thread"])
+        .by(CallerPolicy::Machine)
+        .remotely(RemoteScope::Agreed)
+        .repeatable(),
+    internal("remote.report", "remote.report", &["done"])
+        .by(CallerPolicy::Machine)
+        .remotely(RemoteScope::Agreed)
+        .repeatable(),
 ];
 
 /// By any of its names.
@@ -291,6 +311,19 @@ pub fn describe(name: Option<&str>) -> Option<OperationSchemas> {
 }
 
 impl OperationSpec {
+    /// The connection with whoever was to do it was lost, and doing it twice would be something else.
+    pub fn unknown_outcome(&self, handle: Option<&str>) -> io::Error {
+        let what = self.cli_command.unwrap_or("this");
+        let mut message = format!(
+            "the connection was lost before the answer came, so it isn't known whether `{what}` was done. It isn't sent \
+             again."
+        );
+        if let Some(handle) = handle {
+            message += &format!(" To see how it stands: meridian-next spawn show {handle}");
+        }
+        refusal(message, Some("outcome_unknown".to_owned()))
+    }
+
     const fn by(self, caller_policy: CallerPolicy) -> Self {
         Self {
             caller_policy,
@@ -443,9 +476,9 @@ mod tests {
             {"op": "cancel", "handle": "p1"},
             {"op": "done", "handle": "p1"},
             {"op": "daemon_stop"},
-            {"op": "thread.live"},
+            {"op": "thread.live", "machine": "x", "refresh": true},
             {"op": "spawn.list", "view": "active", "limit": 5},
-            {"op": "thread.list_summary", "global": true},
+            {"op": "thread.list_summary"},
             {"op": "work.list", "done": true},
             {"op": "standing.show", "work": "x"},
             {"op": "config.reload", "force": true},
@@ -465,7 +498,18 @@ mod tests {
             {"op": "hub.drain", "retire_at": 1},
             {"op": "hub.cancel_drain"},
         ]);
-        let samples = samples.as_array().unwrap();
+        let between_machines = json!([
+            {"op": "remote.start", "handle": "p1", "project": "x", "limits": null, "spawn":
+                {"prompt": "x", "args": [], "cwd": ".", "env": []}},
+            {"op": "remote.cancel", "start": "x"},
+            {"op": "remote.known", "start": "x"},
+            {"op": "remote.report", "handle": "p1", "start": "x", "state": {
+                "handle": "p2", "assignment": "x", "status": "ok", "report": "x", "unfinished_text": "", "ended": true,
+                "permissions": [], "waiting_for": [], "undelivered": [], "leftovers": [],
+                "leftovers_may_be_incomplete": false, "cursor": {"proc_num": 1, "line": 1}}},
+        ]);
+        let samples = [samples, between_machines].map(|it| it.as_array().unwrap().clone());
+        let samples = samples.concat();
         assert_eq!(samples.len(), OPERATIONS.len());
         for sample in samples {
             let mut sample = sample.clone();
@@ -474,7 +518,9 @@ mod tests {
             assert_eq!(sample["op"], spec.wire_op);
             let written = serde_json::to_value(&request).unwrap();
             for (field, value) in sample.as_object().unwrap() {
-                assert_eq!(&written[field], value, "{}", spec.name);
+                // What a part leaves out is written with its default.
+                let is_part = value.is_object();
+                assert!(is_part || written[field] == *value, "{} {field}", spec.name);
             }
             sample["op"] = json!(spec.name);
             let renamed: ClientRequest = serde_json::from_value(sample).unwrap();

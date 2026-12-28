@@ -9,7 +9,7 @@ mod listed;
 pub use hub::*;
 pub use listed::*;
 
-use crate::limits::Origin;
+use crate::limits::{Origin, Sandbox};
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
@@ -24,6 +24,22 @@ pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+/// As a person reads it.
+pub fn duration(seconds: u64) -> String {
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m"),
+        (0, _, _) => format!("{hours}h {}m", minutes % 60),
+        _ => format!("{days}d {}h", hours % 24),
+    }
+}
+
+/// Of a time in seconds since 1970.
+pub fn ago(at: u64) -> String {
+    format!("{} ago", duration(unix().saturating_sub(at)))
 }
 
 /// Seconds since 1970.
@@ -61,6 +77,9 @@ pub enum RemoteScope {
     Note,
     Spawn,
     Control,
+    /// Trust alone. It is about a start that one of the two has asked the other for, and the operation itself looks
+    /// for the record of that.
+    Agreed,
 }
 
 /// A shim's whole stdin. It holds secrets and is never written to disk.
@@ -105,10 +124,21 @@ pub enum Opening {
 }
 
 impl Opening {
+    /// A request to this machine.
     pub fn client(origin: Origin, key: Option<String>, request: ClientRequest) -> Self {
+        Self::client_of(None, origin, key, request)
+    }
+
+    pub fn client_of(
+        machine: Option<String>,
+        origin: Origin,
+        key: Option<String>,
+        request: ClientRequest,
+    ) -> Self {
         let build = BUILD.to_owned();
         Self::Client(Box::new(ClientHello {
             build,
+            machine,
             origin,
             key,
             request,
@@ -213,6 +243,10 @@ pub enum LogEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClientHello {
     pub build: String,
+    /// Which machine is asked, by the name or ID it is trusted under, when the handle doesn't say. This one without
+    /// either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     #[serde(flatten)]
     pub origin: Origin,
     /// Repeating a request with its key gives the first attempt's answer and does nothing more.
@@ -296,27 +330,33 @@ pub enum ClientRequest {
     #[serde(alias = "thread.interrupt")]
     Interrupt { handle: String },
     #[serde(alias = "spawn.cancel")]
-    Cancel { handle: String },
+    Cancel {
+        handle: String,
+        /// Of a spawn on another machine: end it here now, and have that machine cancel it once it can be reached.
+        #[serde(default)]
+        give_up: bool,
+    },
     #[serde(alias = "spawn.done")]
     Done { handle: String },
     #[serde(alias = "daemon.stop")]
     DaemonStop,
-    /// The spawns that aren't over and the chats that are open.
+    /// The spawns that aren't over and the chats that are open, here and on the trusted machines.
     #[serde(rename = "thread.live")]
     Live {
-        /// Its ID. Without it, `project_root` says which.
-        #[serde(default)]
-        project: Option<String>,
-        /// Any directory in the project, here and below. Outside of one, every project is listed.
+        /// Any directory in the project. Outside of one, every project of this machine is listed.
         #[serde(default)]
         project_root: Option<PathBuf>,
         #[serde(default)]
         global: bool,
-        /// Not those of other machines, which this build never lists.
+        /// Only what this one has, by name or ID.
+        #[serde(default)]
+        machine: Option<String>,
+        /// Only what this machine has.
         #[serde(default)]
         local: bool,
+        /// Wait until the others have answered.
         #[serde(default)]
-        details: bool,
+        refresh: bool,
     },
     #[serde(rename = "spawn.list")]
     SpawnList {
@@ -335,14 +375,9 @@ pub enum ClientRequest {
         #[serde(default)]
         status: Option<String>,
     },
-    /// What another machine lists of this one: its live threads.
+    /// What another machine asks for its own `live`: the live threads of every project here.
     #[serde(rename = "thread.list_summary")]
-    ThreadListSummary {
-        #[serde(default)]
-        project: Option<String>,
-        #[serde(default)]
-        global: bool,
-    },
+    ThreadListSummary,
     #[serde(rename = "work.list")]
     WorkList {
         #[serde(default)]
@@ -441,6 +476,67 @@ pub enum ClientRequest {
     },
     #[serde(rename = "hub.cancel_drain")]
     HubCancelDrain,
+    /// The three that machines ask each other for by themselves, until they are answered. This one runs a spawn of the
+    /// other's. Its request key names it for good, so that asking again is safe.
+    #[serde(rename = "remote.start")]
+    RemoteStart(Box<RemoteStart>),
+    /// Answered with how it stands once the cancel is on disk, or with an error of the code [`NEVER_STARTED`].
+    #[serde(rename = "remote.cancel")]
+    RemoteCancel {
+        /// The key of its start.
+        start: String,
+    },
+    /// What became of a start that was accepted, asked after either machine may have been set back to an older copy.
+    /// Answered with how it stands when it is known, and its report comes, again if need be. With an error of the code
+    /// [`NEVER_STARTED`] when it isn't, and then it never begins.
+    #[serde(rename = "remote.known")]
+    RemoteKnown {
+        /// Its key.
+        start: String,
+    },
+    /// How a spawn went that the other machine asked for, answered once that is on disk there. Or how it stands, before
+    /// it is over: that it waits for somebody now, or goes on. That is news and nothing else, and nobody owes it.
+    #[serde(rename = "remote.report")]
+    RemoteReport {
+        /// What it is called there.
+        handle: String,
+        start: String,
+        state: Box<ThreadState>,
+    },
+}
+
+/// What was to be cancelled never began, and never will.
+pub const NEVER_STARTED: &str = "never_started";
+/// It settles nothing, and can be asked again.
+pub const NOT_NOW: &str = "not_now";
+
+/// A spawn for another machine to run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteStart {
+    /// What it is called on the machine that asks.
+    pub handle: String,
+    /// Its directory is one there, or else below the project's root, with `/` between its parts. It has no environment,
+    /// which is that of the machine it runs on.
+    pub spawn: SpawnRequest,
+    /// The ID of the project, which is the same on both machines. Absent when the directory alone says where.
+    pub project: Option<String>,
+    /// What an agent may give it. A person has no limits.
+    pub limits: Option<PortableLimits>,
+    /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
+    /// that directory is in another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in: Option<String>,
+}
+
+/// What an agent was given, for another machine to hold a spawn of the agent's to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PortableLimits {
+    pub may_spawn: bool,
+    pub remaining_depth: u32,
+    #[schemars(with = "String")]
+    pub sandbox: Sandbox,
+    /// Below the project's root, as [`RemoteStart`]'s directory is.
+    pub workspace: String,
 }
 
 impl ClientRequest {
@@ -468,7 +564,7 @@ impl ClientRequest {
             Self::DaemonStop => "daemon_stop",
             Self::Live { .. } => "thread.live",
             Self::SpawnList { .. } => "spawn.list",
-            Self::ThreadListSummary { .. } => "thread.list_summary",
+            Self::ThreadListSummary => "thread.list_summary",
             Self::WorkList { .. } => "work.list",
             Self::Standing { .. } => "standing.show",
             Self::ConfigReload { .. } => "config.reload",
@@ -487,10 +583,15 @@ impl ClientRequest {
             Self::HubDistrust { .. } => "hub.distrust",
             Self::HubDrain { .. } => "hub.drain",
             Self::HubCancelDrain => "hub.cancel_drain",
+            Self::RemoteStart(_) => "remote.start",
+            Self::RemoteCancel { .. } => "remote.cancel",
+            Self::RemoteKnown { .. } => "remote.known",
+            Self::RemoteReport { .. } => "remote.report",
         }
     }
 
-    /// The thread it is about.
+    /// The thread it is about. One of another machine is `NAME/p42`. Another machine names a spawn that it asked for by
+    /// the key of its start.
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Spawn(SpawnRequest { resume, .. })
@@ -503,7 +604,7 @@ impl ClientRequest {
             | Self::Message { handle, .. }
             | Self::Answer { handle, .. }
             | Self::Interrupt { handle }
-            | Self::Cancel { handle }
+            | Self::Cancel { handle, .. }
             | Self::Done { handle } => Some(handle),
             _ => None,
         }
@@ -532,6 +633,9 @@ pub struct SpawnRequest {
     pub work: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project there what `cwd` is to it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd_there: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -631,6 +735,10 @@ pub enum ClientResponse {
         proc_num: u32,
         line: Value,
     },
+    /// To an `attach` that goes on: only the connection with that machine is missing, so it asks again.
+    Away {
+        why: String,
+    },
     Stopping,
     Threads(ThreadList),
     Work(WorkList),
@@ -659,6 +767,21 @@ pub enum ClientResponse {
     },
 }
 
+impl ClientResponse {
+    /// Every field that names a thread, or who asked for something.
+    pub fn names_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            Self::Accepted(accepted) => vec![&mut accepted.handle],
+            Self::Thread(thread) | Self::Waited { thread, .. } => thread.names_mut().collect(),
+            Self::Threads(list) => {
+                let threads = list.threads.iter_mut();
+                threads.flat_map(ThreadSummary::names_mut).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// A message is on disk and will be given to the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Accepted {
@@ -680,6 +803,8 @@ pub enum WaitEnd {
     Finished,
     Permission,
     Timeout,
+    /// The machine that it runs on couldn't be reached for a while. It isn't over, and this is said once.
+    Unreachable,
 }
 
 /// How a thread and one of its assignments stand. Texts too long for one line on the wire are cut, and end
@@ -687,9 +812,14 @@ pub enum WaitEnd {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadState {
     pub handle: String,
+    /// The one that it is on, and that its paths are of. Absent for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub parent: Option<String>,
-    #[schemars(with = "String")]
-    pub harness: HarnessKind,
+    /// Absent while another machine runs it and hasn't said which.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub native_id: Option<String>,
     /// Empty for a chat, which has none.
@@ -708,6 +838,9 @@ pub struct ThreadState {
     pub permissions: Vec<Permission>,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
+    /// The latest that was taken for it, whether or not the CLI has it yet.
+    #[serde(default)]
+    pub last_message: Option<LastMessage>,
     /// Messages the CLI never got, or may not have.
     pub undelivered: Vec<Undelivered>,
     /// Commands that outlived the CLI and may still change files.
@@ -715,6 +848,9 @@ pub struct ThreadState {
     pub leftovers_may_be_incomplete: bool,
     /// The last log line this takes in.
     pub cursor: Cursor,
+    /// Only between machines. Of two states that one daemon told, the later has the higher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<u64>,
     /// Of a chat whose own TUI runs on: the conversation that it shows instead.
     #[serde(default)]
     pub moved_to: Option<String>,
@@ -743,6 +879,38 @@ pub struct ThreadState {
     /// Where its CLI starts.
     #[serde(default)]
     pub cwd: Option<PathBuf>,
+    /// Of a spawn that was started from here on another machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<RunsOn>,
+}
+
+impl ThreadState {
+    /// See [`ClientResponse::names_mut`].
+    pub fn names_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];
+        let last = self.last_message.as_mut().map(|it| &mut it.from);
+        let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
+        std::iter::once(&mut self.handle)
+            .chain(one.into_iter().flatten())
+            .chain(last)
+            .chain(there)
+            .chain(&mut self.waiting_for)
+            .chain(&mut self.conflicted_with)
+    }
+}
+
+/// Where such a spawn runs, and how much of what is said of it is news.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunsOn {
+    pub machine: String,
+    /// What it is called there. Absent until that machine has taken it.
+    pub handle: Option<String>,
+    /// Why nothing comes from that machine now, as far as is known, and what to do.
+    pub silence: Option<HubProblem>,
+    /// It is over here, and that machine is still to be told to cancel it.
+    pub owes_cancel: bool,
+    /// How long ago that machine said how it stands. Absent when it hasn't since this daemon was started.
+    pub said_seconds_ago: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -751,6 +919,15 @@ pub struct Permission {
     pub tool: String,
     pub detail: Value,
     pub opened_ms: u64,
+}
+
+/// Not its text. It lets a sender find out whether a message arrived whose answer was lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LastMessage {
+    /// `owner`, a handle, or either on another machine.
+    pub from: String,
+    /// UTC, as in the lists, by the clock of the machine that the thread is on.
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -779,6 +956,12 @@ pub enum Status {
     Ok,
     Failed,
     Cancelled,
+}
+
+impl Status {
+    pub fn is_over(self) -> bool {
+        matches!(self, Self::Ok | Self::Failed | Self::Cancelled)
+    }
 }
 
 /// What the daemon said no to, with its word for why that a program can go by.

@@ -1,5 +1,8 @@
 //! A machine's side of the beginning of a connection: which hub this is, and then enrolling there, coming in or
 //! leaving.
+//!
+//! **Leaving is a signed frame on a connection opened for it**, in place of `hello`. A proxy that ends TLS can't
+//! forge it, and a copy can leave without connecting as the machine, which would drive out the original.
 
 use super::frame::{HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Status};
 use super::keys::{HubId, Identity, Nonce, Session, SigningKey, Token};

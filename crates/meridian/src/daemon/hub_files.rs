@@ -1,9 +1,13 @@
 //! `<home>/hub/`: this machine's key, the machines it trusts, and whether it takes new work. Each file is written
 //! whole and read when it is needed, so a repaired one counts at once. One that can't be read is refused with its
 //! path: taking it for an absent one would lose a key, a trust or a drain.
+//!
+//! **`cache.json` can be lost at any time**, so it is the one file here that is taken for an empty one when it can't
+//! be read. It is for a daemon that starts while another machine is away. Whatever ends a trust calls
+//! `Daemon::end_dealings`, which deletes it, and it is written again without that machine.
 
 use super::peers::{self, TrustedPeer};
-use crate::hub::keys::{Identity, SigningKey};
+use crate::hub::keys::{Device, Identity, SigningKey};
 use crate::platform;
 use crate::transport::{Home, error, replace_private};
 use data_encoding::BASE64URL_NOPAD;
@@ -18,17 +22,11 @@ const VERSION: u32 = 1;
 const DEVICE: &str = "device.key";
 const TRUSTED: &str = "trusted-peers.json";
 const DRAIN: &str = "drain.json";
+const CACHE: &str = "cache.json";
 
 pub struct HubFiles(PathBuf);
 
-/// The key that is this machine at any hub, and what it signed with it. In one file, as neither is worth
-/// anything without the other.
-#[derive(Clone)]
-pub struct Device {
-    pub key: Arc<SigningKey>,
-    pub identity: Identity,
-}
-
+/// Both in one file, as neither is worth anything without the other.
 #[derive(Serialize, Deserialize)]
 struct DeviceFile {
     identity: Identity,
@@ -164,6 +162,19 @@ impl HubFiles {
             error(io::ErrorKind::InvalidInput, what)
         })?;
         self.write(TRUSTED, &TrustedFile { peers })
+    }
+
+    /// What other machines were last heard to run. Unlike the rest, one that can't be read is as good as none.
+    pub fn cache<T: DeserializeOwned>(&self) -> Option<T> {
+        self.read(CACHE, "").ok().flatten()
+    }
+
+    pub fn save_cache(&self, cache: &impl Serialize) -> io::Result<()> {
+        self.write(CACHE, cache)
+    }
+
+    pub fn delete_cache(&self) -> io::Result<()> {
+        self.remove(CACHE)
     }
 
     pub fn drain(&self) -> io::Result<Option<Drain>> {

@@ -194,7 +194,10 @@ impl EngineCore {
     pub fn step(&mut self, input: Input, adapter: &Readiness) -> CoreStep {
         let mut out = CoreStep::default();
         match input {
-            Input::Opened => self.process = ProcessState::Open,
+            Input::Opened if self.process != ProcessState::Closing => {
+                self.process = ProcessState::Open;
+            }
+            Input::Opened => {}
             Input::Message { id, text, may_join } if self.message(&id).is_none() => {
                 self.messages.push(MessageEntry {
                     id,

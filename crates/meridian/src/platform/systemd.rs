@@ -1,4 +1,11 @@
 //! A service of the user's own systemd.
+//!
+//! **systemd may forget the unit only once the daemon has stopped** (`systemd::remove`). Without the unit's
+//! `KillMode` it ends every spawn that the service's daemon started. `Home::service_turn` keeps anyone from starting
+//! it meanwhile.
+//!
+//! **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so
+//! a home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
 
 use super::rename;
 use std::ffi::OsStr;
