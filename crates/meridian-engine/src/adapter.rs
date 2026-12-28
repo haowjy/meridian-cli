@@ -60,12 +60,11 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     let asked = for_cli(request);
-    let harness = asked.kind.harness();
-    let mut plan = harness.plan_launch(&asked)?;
-    if let Some(maker) = harness.fork_launch(&asked) {
+    let mut plan = asked.kind.harness().plan_launch(&asked)?;
+    if let Some(maker) = fork_launch(request) {
         // The conversation runs in the CLI itself, under the policy, and so the refusals and the report are its own.
         let enforcement = plan.enforcement;
-        plan = maker.kind.harness().plan_launch(&maker)?;
+        plan = maker.kind.harness().plan_launch(&for_cli(&maker))?;
         plan.enforcement = enforcement;
     }
     if is_given_up(request) {
@@ -90,13 +89,14 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
     Ok(plan)
 }
 
-/// For [`crate::core::Engine`].
+/// Of the process that this request really starts, which [`fork_launch`] says. For [`crate::core::Engine`].
 pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
-    let mut request = for_cli(request);
-    if let Some(maker) = request.kind.harness().fork_launch(&request) {
-        request = maker;
-    }
-    request.kind.harness().adapter(&request)
+    request.kind.harness().adapter(&for_cli(request))
+}
+
+/// The process that is started in this one's place, only to make a fork.
+pub(crate) fn fork_launch(request: &LaunchRequest) -> Option<LaunchRequest> {
+    request.kind.harness().fork_launch(request)
 }
 
 /// No CLI has a sandbox that holds on Windows, so a policy that asks nobody sets nothing there. One that asks the host

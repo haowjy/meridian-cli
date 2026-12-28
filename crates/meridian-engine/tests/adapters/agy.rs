@@ -76,7 +76,8 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
 fn agy_forks_through_its_server_without_a_message() {
     let parent = "ad525944-67df-48e6-9a0e-74ac34a853d5";
     let mode = SessionMode::Fork(parent.into());
-    let request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
+    let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
+    ask_first(&mut request);
     let mut engine = Engine::new(&request, None);
     let mut written = engine.open_conversation().lines_to_write;
     let mut events = Vec::new();
@@ -92,6 +93,23 @@ fn agy_forks_through_its_server_without_a_message() {
     let fork: Value = serde_json::from_str(&written[1]).unwrap();
     assert_eq!(fork["method"], "session/fork");
     assert_eq!(fork["params"]["sessionId"], parent);
+
+    // Nobody is there to be asked meanwhile, also under a policy that asks.
+    let options = json!([{ "optionId": "yes", "name": "Yes", "kind": "allow_once" },
+        { "optionId": "no", "name": "No", "kind": "reject_once" }]);
+    let params = json!({ "sessionId": "c9b99a22-7860-47f7-97cc-140aee00fc9a",
+        "toolCall": { "toolCallId": "1", "title": "write" }, "options": options });
+    let asked = json!({ "jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": params });
+    let step = engine.stdout_line(&asked.to_string());
+    let answer: Value = serde_json::from_str(&step.lines_to_write[0]).unwrap();
+    assert_eq!(answer["result"]["outcome"]["optionId"], "no");
+    assert!(
+        !step
+            .events
+            .iter()
+            .any(|it| matches!(it, Event::PermissionOpened { .. }))
+    );
 }
 
 #[test]
