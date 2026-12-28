@@ -249,7 +249,9 @@ fn attached_never_interrupts_what_a_person_began() {
         &mut run,
         json!([turn("t", "inProgress", json!([user("a")]))]),
     );
-    assert!(methods(&mut run).contains(&"turn/interrupt".to_owned()));
+    run.written();
+    run.feed(settled());
+    assert_eq!(methods(&mut run), ["turn/interrupt"]);
     run.feed(ended("t", "interrupted"));
     run.expect(&["cancelled the-interrupt"]);
 }
@@ -263,6 +265,7 @@ fn attached_interrupt_never_reaches_a_later_turn() {
     let ours = turn("ours", "completed", json!([user("a")]));
     let theirs = turn("theirs", "inProgress", json!([user("x")]));
     reconnect(&mut run, json!([theirs, ours, old()]));
+    run.feed(settled());
     run.expect(&["sending a", "started a", "completed ", "started "]);
     assert!(!methods(&mut run).contains(&"turn/interrupt".to_owned()));
 
@@ -272,6 +275,7 @@ fn attached_interrupt_never_reaches_a_later_turn() {
     run.input(interrupt(Some("a")));
     let ours = turn("ours", "inProgress", json!([user("a")]));
     reconnect(&mut run, json!([ours, old()]));
+    run.feed(settled());
     let written = run.written();
     let interrupts = written.iter().filter(|it| it["method"] == "turn/interrupt");
     assert_eq!(
@@ -354,16 +358,25 @@ fn attached_approvals_after_a_lost_connection_are_those_still_open() {
     run.feed(asks(1, "t"));
     run.expect(&[asked]);
 
-    // One given while there is no connection reaches nobody.
-    run.feed(lost());
-    run.written();
-    run.answer(true);
-    run.expect(&["closed withdrawn"]);
-    assert_eq!(methods(&mut run), [""; 0]);
-    open(&mut run);
-    run.feed(stands(now()));
-    run.feed(asks(1, "t"));
-    run.expect(&[asked]);
+    // One given while there is no connection waits, and goes out if it is still asked for.
+    for still in [true, false] {
+        run.feed(lost());
+        run.written();
+        run.answer(true);
+        run.expect(&[]);
+        open(&mut run);
+        run.feed(stands(now()));
+        if still {
+            run.feed(asks(1, "t"));
+        }
+        run.written();
+        run.feed(settled());
+        let closed = if still { "answered" } else { "withdrawn" };
+        run.expect(&[&format!("closed {closed}")]);
+        assert_eq!(run.written().len(), usize::from(still));
+        run.feed(asks(1, "t"));
+        run.expect(&[asked]);
+    }
 }
 
 #[test]
@@ -691,6 +704,7 @@ fn attached_message_given_without_a_connection_waits_for_one() {
     let theirs = turn("theirs", "inProgress", json!([user("x")]));
     let old = turn("old", "completed", json!([]));
     run.feed(stands(json!([theirs, old])));
+    run.feed(settled());
     run.expect(&["started "]);
     assert!(!methods(&mut run).contains(&"turn/start".to_owned()));
     run.feed(ended("theirs", "completed"));
@@ -734,8 +748,9 @@ fn attached_to_a_thread_without_a_turn_subscribes_once_there_is_one() {
     open(&mut run);
     run.written();
     run.feed(unsaved());
-    assert_eq!(methods(&mut run), ["thread/read", "turn/start"]);
+    assert_eq!(methods(&mut run), ["thread/read"]);
     run.feed(settled());
+    assert_eq!(methods(&mut run), ["turn/start"]);
     run.feed(accepted("a", "t"));
     assert_eq!(methods(&mut run), ["thread/resume"]);
     run.feed(stands(json!([turn("t", "inProgress", json!([]))])));

@@ -5,7 +5,7 @@
 //! go through the same functions as the events, which tell every item by its ID, and so nothing twice. They are read back
 //! to the last one told, page by page, and what happens meanwhile waits.
 
-use super::{CodexAdapter, Link, Sending, Session, Told, failed_with};
+use super::{CodexAdapter, Execution, Link, Reply, Sending, Session, Told, failed_with};
 use crate::contract::{AdapterStep, CliAdapter, StreamLine, StreamState, text, text_if_any};
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ impl CodexAdapter {
                 shared.is_unsettled = false;
                 self.link = LOST;
                 if let Some(sending) = &mut self.sending {
-                    sending.lost = true;
+                    sending.reply = Reply::Lost;
                 }
                 for permission in self.permissions.values_mut() {
                     permission.repeated = false;
@@ -202,15 +202,18 @@ impl CodexAdapter {
 
         let turns = &history.turns;
         let place = |id: &str| turns.iter().position(|turn| id_of(turn) == id);
-        let runs = |turn: &Value| text(turn, "/status") == Some("inProgress");
-        let what_runs = || turns.iter().position(|it| !runs(it)).unwrap_or(turns.len());
+        // One that was cut off while it began, with an earlier server, reads so for good.
+        let begins = turns.first().filter(|it| !runs(it) && !has_ended(it));
+        let is_over = |it: &Value| !runs(it) && begins.is_none_or(|begins| begins != it);
+        let what_goes_on = || turns.iter().position(is_over).unwrap_or(turns.len());
         let current = self.execution.as_ref().map(|it| it.turn_id.as_str());
+        let is_whole = next.is_none() && error.is_none();
         // The newest that aren't told, or not to their end.
         let untold = match (current.and_then(place), &self.told) {
             (Some(current), _) => Some(current + 1),
             // Of what was there before us, only what runs is told.
-            (None, Told::Unknown) => Some(what_runs()),
-            (None, Told::Nothing) => (next.is_none() && error.is_none()).then_some(turns.len()),
+            (None, Told::Unknown) => Some(what_goes_on()),
+            (None, Told::Nothing) => is_whole.then_some(turns.len()),
             (None, Told::UpTo(last)) => place(last),
         };
         if let (None, Some(cursor)) = (untold, next) {
@@ -227,24 +230,38 @@ impl CodexAdapter {
         let untold = untold.unwrap_or_else(|| {
             // The person took turns back. What is left was told, or nobody knows.
             out.report("missing turns", &json!({ "error": error }));
-            what_runs()
+            what_goes_on()
         });
         self.link = Link::Ready(shared.thread_id.clone());
-        self.catch_up(&history, untold, out);
+        self.catch_up(&history, untold, is_whole, out);
     }
 
-    fn catch_up(&mut self, history: &History, untold: usize, out: &mut AdapterStep) {
+    /// Settle the turn that is known, and then tell the later ones, oldest first.
+    fn catch_up(
+        &mut self,
+        history: &History,
+        untold: usize,
+        is_whole: bool,
+        out: &mut AdapterStep,
+    ) {
         let turns = &history.turns;
+        let is_there = |it: &Execution| turns.iter().any(|turn| id_of(turn) == it.turn_id);
+        if !self.execution.as_ref().is_none_or(is_there) {
+            let ending = failed_with("protocol_changed", "the turn is gone from its thread");
+            self.end_execution(ending, out);
+        }
         if let Some(last) = turns.get(untold) {
             self.told = Told::UpTo(id_of(last).into());
-        } else if matches!(self.told, Told::Unknown) {
+        } else if is_whole {
             self.told = Told::Nothing;
         }
         for turn in turns[..untold].iter().rev() {
-            let id = id_of(turn);
+            let (id, ended) = (id_of(turn), has_ended(turn));
+            let is_known = self.execution.as_ref().is_some_and(|it| it.turn_id == id);
+            if !(ended || runs(turn) || is_known) {
+                continue;
+            }
             self.enter(id, out);
-            // One that was cut off while it began reads as interrupted, and hasn't ended.
-            let ended = text(turn, "/status") != Some("inProgress") && has_ended(turn);
             for item in turn["items"].as_array().into_iter().flatten() {
                 self.on_item(item, id, ended || has_ended(item), out);
             }
@@ -255,21 +272,24 @@ impl CodexAdapter {
                 self.on_turn_completed(turn, out);
             }
         }
-        if let Some(gone) = self
-            .execution
-            .take_if(|it| !turns.iter().any(|turn| id_of(turn) == it.turn_id))
+        if let Some(sending) = &mut self.sending
+            && !matches!(sending.reply, Reply::Awaited)
         {
-            let ending = failed_with("protocol_changed", "the turn is gone from its thread");
-            self.end_execution(gone, ending, out);
+            let goes_on = |it: &&Value| !has_ended(it);
+            // If Codex has the message, what runs or begins is to take it.
+            let newest = turns.first().filter(goes_on).map(id_of);
+            sending.turn = sending.turn.take().or(newest.map(str::to_owned));
+            let mut going_on = turns.iter().filter(goes_on).map(id_of);
+            let turn = sending.turn.as_deref();
+            if turn.is_some_and(|turn| going_on.all(|id| id != turn)) {
+                self.sent_unknown(out);
+            }
         }
         for line in &history.held {
             self.on_line(line, out);
             if let Link::Broken(_) = self.link {
                 return;
             }
-        }
-        if self.execution.as_ref().is_some_and(|it| it.interrupting) {
-            self.interrupt(out);
         }
         self.ask_what_is_settled(out);
     }
@@ -293,22 +313,15 @@ impl CodexAdapter {
         }
         shared.is_unsettled = false;
         self.withdraw(|_, permission| !permission.repeated, out);
-        if let Some(Sending {
-            id,
-            turn,
-            lost: true,
-            ..
-        }) = &mut self.sending
+        // A thread that isn't saved yet can't be read, and the message may be in its first turn.
+        if let Link::Ready(_) = self.link
+            && let Some(Sending {
+                turn: None,
+                reply: Reply::Lost,
+                ..
+            }) = self.sending
         {
-            match &self.execution {
-                // If Codex has the message, this one is to take it.
-                Some(execution) => *turn = Some(execution.turn_id.clone()),
-                None => {
-                    let id = id.clone();
-                    self.sending = None;
-                    out.events.push(HarnessEvent::MessageUnknown { id });
-                }
-            }
+            self.sent_unknown(out);
         }
         true
     }
@@ -316,6 +329,10 @@ impl CodexAdapter {
 
 fn id_of(turn: &Value) -> &str {
     text(turn, "/id").unwrap_or_default()
+}
+
+fn runs(turn: &Value) -> bool {
+    text(turn, "/status") == Some("inProgress")
 }
 
 fn has_ended(turn_or_item: &Value) -> bool {
