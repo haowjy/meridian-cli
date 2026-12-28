@@ -36,6 +36,14 @@ pub trait Harness: Sync {
     /// Most of it is [`LaunchPlan::new`]'s.
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError>;
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter>;
+    /// What is launched in this one's place, where the CLI has another way in for what is asked.
+    fn stand_in(&self, _request: &LaunchRequest) -> Option<LaunchRequest> {
+        None
+    }
+    /// Whether a fork on this model is known to begin without its parent's prompt cache.
+    fn forks_cold(&self, _model: Option<&str>) -> bool {
+        false
+    }
     /// Why a spawn's CLI can't be given this message, for whoever sends it. The adapter refuses it too.
     fn refuses_message(&self, _text: &str) -> Option<&'static str> {
         None
@@ -45,7 +53,9 @@ pub trait Harness: Sync {
 /// What this adapter can do with its CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessCapabilities {
-    pub can_fork: bool,
+    /// A launch of a fork only makes it. The host ends that process once the new session is bound, which it does
+    /// without a message, and then resumes it in another.
+    pub forks_apart: bool,
     pub can_join_mid_execution: bool,
     pub supports_permissions: bool,
     /// Whether it says that work goes on after an execution, as `background.changed`. Of a CLI that doesn't,
@@ -281,9 +291,6 @@ impl LaunchPlan {
             let found = found.clone();
             return Err(LaunchError::UnsupportedVersion { found, oldest });
         }
-        if matches!(request.mode, SessionMode::Fork(_)) && !can.can_fork {
-            return Err(LaunchError::ForkUnsupported { cli });
-        }
         let session = match &request.mode {
             SessionMode::Fresh => None,
             SessionMode::Resume(id) | SessionMode::Fork(id) => Some(id),
@@ -342,13 +349,6 @@ pub enum LaunchError {
         found: String,
         oldest: &'static str,
     },
-    ForkUnsupported {
-        cli: &'static str,
-    },
-    /// The fork would run on the CLI's default model, and not on its parent's.
-    ForkWithoutModel {
-        cli: &'static str,
-    },
     ProgramNotGiven {
         cli: &'static str,
     },
@@ -363,13 +363,6 @@ impl fmt::Display for LaunchError {
         match self {
             Self::UnsupportedVersion { found, oldest } => {
                 write!(f, "version {found} is too old: {oldest} or later is needed")
-            }
-            Self::ForkUnsupported { cli } => write!(f, "{cli} can't fork a session"),
-            Self::ForkWithoutModel { cli } => {
-                write!(
-                    f,
-                    "a fork in {cli} needs a model: it doesn't take its parent's"
-                )
             }
             Self::ProgramNotGiven { cli } => {
                 write!(

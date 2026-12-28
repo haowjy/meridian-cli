@@ -982,6 +982,7 @@ def compile_prepared_policy_surface(
 def _build_shared_composition(
     *,
     policy: ResolvedLaunchPolicy,
+    has_agent: bool,
     kind: SpawnKind,
     offer: SpawnOffer | None,
     lead: bool,
@@ -991,6 +992,7 @@ def _build_shared_composition(
     network = policy.execution_policy.network
     assert network is not None
     return build_guidance_blocks(
+        has_agent=has_agent,
         offer=offer,
         lead=lead,
         loaded_skills=frozenset(
@@ -1240,6 +1242,12 @@ def prepare_launch_surface(
             routing=replace(policies.routing, agent=None),
         )
     profile = policies.profile
+    if effective_agent_opt_out:
+        resolved_agent_name = None
+    elif profile is not None:
+        resolved_agent_name = profile.name
+    else:
+        resolved_agent_name = policies.routing.agent or request.agent
     using_policy_snapshot = request.launch_policy_snapshot is not None
     execution_policy = policies.execution_policy
     model_selection = policies.model_selection
@@ -1267,6 +1275,7 @@ def prepare_launch_surface(
     if runtime.composition_surface != LaunchCompositionSurface.DIRECT:
         guidance_blocks = _build_shared_composition(
             policy=policies,
+            has_agent=bool(resolved_agent_name),
             kind=kind,
             offer=spawn_access.offer,
             # A root launch is the session the user steers, whatever its profile says.
@@ -1358,12 +1367,6 @@ def prepare_launch_surface(
             "model_selection_provider_constraint": model_selection.provider_constraint,
             "model_selection_harness_provenance": model_selection.harness_provenance,
         }
-    if effective_agent_opt_out:
-        resolved_agent_name = None
-    elif profile is not None:
-        resolved_agent_name = profile.name
-    else:
-        resolved_agent_name = policies.routing.agent or request.agent
     session_agent_path = resolve_profile_path(profile)
     if resolved_agent_name is not None:
         agent_metadata["session_agent"] = resolved_agent_name

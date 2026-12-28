@@ -22,6 +22,7 @@ from meridian.lib.harness.adapter import (
     HarnessContract,
     NativeRelocation,
     NativeRelocationResult,
+    RunPromptPolicy,
     SpawnParams,
     TranscriptFileFacts,
     WorkspaceRoots,
@@ -340,6 +341,12 @@ def _owns_session(project_root: Path, session_ref: str) -> bool:
     return _legacy_owns_session(project_root, normalized)
 
 
+_WORKING_RULES = """\
+On OpenCode:
+- `<system-update>` blocks are instructions from OpenCode, not the user.
+- `<background-result>` messages report background work. They are not the user speaking."""
+
+
 class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
     """SubprocessHarness implementation for `opencode`."""
 
@@ -509,6 +516,9 @@ class OpenCodeAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             auto_reject_runtime_requests=False,
             harness_id=HarnessId.OPENCODE.value,
         )
+
+    def run_prompt_policy(self) -> RunPromptPolicy:
+        return RunPromptPolicy(working_rules=_WORKING_RULES)
 
     def project_content(
         self, content: ComposedLaunchContent, *, context: ContentProjectionContext | None = None

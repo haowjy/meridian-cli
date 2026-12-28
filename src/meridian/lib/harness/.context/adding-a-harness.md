@@ -72,6 +72,10 @@ instruction and user-turn channels. Declare every `SpawnParams` field in
 `consumed_fields` or `explicitly_ignored_fields`; import-time accounting rejects
 uncovered fields.
 
+An agent's prompt should replace the harness's own. Read what that drops, and put a rule the
+agent still needs on this harness in `RunPromptPolicy.working_rules`
+([Working rules](../AGENTS.md#working-rules)).
+
 Use `env_defaults()` for launch-aware values that explicit child environment may
 override, and deliver forced adapter policy through `project_launch_env()`; agent/auth
 directories and native transcript stores need explicit contracts, not blanket

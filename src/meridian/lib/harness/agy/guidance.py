@@ -99,6 +99,7 @@ def static_guidance(agent: ConversationAgent) -> str:
     )
     blocks = replace_capabilities_block(
         build_guidance_blocks(
+            has_agent=agent.name is not None,
             offer=offer,
             lead=True,
             loaded_skills=frozenset(),

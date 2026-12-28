@@ -24,7 +24,8 @@ set in [`[inbox.router]`](configuration.md).
 
 A profile is a markdown file. The frontmatter sets routing and policy; the body is the agent's
 system prompt, which replaces the harness's own coding prompt on Claude, Codex, OpenCode and Pi
-([what Pi still adds](../harnesses.md#your-agent-replaces-pis-prompt)). On
+([what Pi still adds](../harnesses.md#your-agent-replaces-pis-prompt)). Meridian adds
+[a few working rules](../harnesses.md#working-rules-every-agent-gets) of its own in return. On
 `agy` a native custom agent carries the body by default. A spawn without a native agent
 file receives the body in its first stdin message; an interactive launch refuses the missing
 file and asks you to sync. With `custom_agent = false`, a spawn receives the body in its first
