@@ -50,8 +50,8 @@ Teaching: [Getting started](../getting-started.md), [Delegating work](../spawnin
 | `meridian --fork-fresh [REF]` | Fork and allow `-m` and `-a` to change them |
 | `meridian --from [REF]` | Fresh primary session with `REF`'s context as reference material only (`<machine>/<id>` reads a saved machine's session) |
 | `meridian --task-dir PATH` | Override the task directory for this launch only. Rejected with `--continue`; use `--fork --task-dir` |
-| `meridian bootstrap [--add SOURCE] [--link DIR]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first and can't combine with `--dry-run` |
-| `meridian init [--add SOURCE] [--link DIR]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install and link a Mars package |
+| `meridian bootstrap [--add SOURCE] [--link TARGET...]` | Primary session with the installed bootstrap docs injected. Takes the primary launch flags; `--add` and `--link` run the `init` setup first (linking several harnesses at once, e.g. `claude codex` or `.claude`) and can't combine with `--dry-run` |
+| `meridian init [PATH] [--add SOURCE] [--link TARGET...]` | Initialize the project (writes `meridian.toml` with its ID) and optionally install a Mars package and link several harnesses at once (`claude`, `codex`, `opencode`, `pi`, `agy`, or dotted directories; `grok` installs skills into `.grok/skills/` only — Meridian can't launch Grok) |
 
 `meridian spawn -m neon -p "reply OK"` routes to agy headless. It supports profiles,
 messages, reports, usage, resume, cancellation and background-child wake-up like other spawns.

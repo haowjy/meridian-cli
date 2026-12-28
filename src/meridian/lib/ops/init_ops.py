@@ -8,9 +8,54 @@ from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.core.types import normalize_mars_target_name
+from meridian.lib.core.types import HarnessId, normalize_mars_target_name
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import command_for_reader
+
+_KNOWN_LINK_NAMES = frozenset({*(harness.value for harness in HarnessId), "grok", "agents"})
+
+
+def _is_path_like_target(value: str) -> bool:
+    return "/" in value or value in {".", ".."} or value.startswith("~")
+
+
+def split_init_link_and_path(
+    path: str | None,
+    link: list[str] | None,
+) -> tuple[str | None, list[str] | None]:
+    """Give back the trailing positional path swallowed by greedy ``init --link``.
+
+    Scripts pass ``meridian init --link .claude ./repo`` or ``--link .claude repo``.
+    Because ``--link`` uses ``consume_multiple``, Cyclopts attaches that trailing path
+    to ``link`` when no explicit ``path`` preceded it. When more than one value was
+    collected and the last one is path-like or names an existing non-dotted directory
+    that isn't a known harness/target name, treat it as ``path``.
+    """
+    if path is None and link is not None and len(link) > 1:
+        last = link[-1]
+        if _is_path_like_target(last) or (
+            not last.startswith(".")
+            and last.lower() not in _KNOWN_LINK_NAMES
+            and Path(last).is_dir()
+        ):
+            return last, link[:-1]
+    return path, link
+
+
+def validate_link_targets(targets: list[str]) -> None:
+    """Reject empty or path-like ``--link`` values before any project write."""
+    if not targets:
+        raise ValueError(
+            "--link requires at least one target name (for example claude or .claude)."
+        )
+    for target in targets:
+        if not target.strip():
+            raise ValueError("--link target cannot be empty.")
+        if _is_path_like_target(target):
+            raise ValueError(
+                f"Invalid --link target {target!r}: expected a target name "
+                "(for example claude or .claude), not a path."
+            )
 
 
 def _empty_content() -> dict[str, list[str]]:
@@ -287,6 +332,9 @@ def run_init_flow(
     from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
 
+    if link_targets is not None:
+        validate_link_targets(link_targets)
+
     executable = resolve_mars_executable()
     if executable is None:
         sys.stderr.write(f"error: {MARS_NOT_FOUND}\n")
@@ -308,11 +356,18 @@ def run_init_flow(
     declared_targets = add_result.declared_targets if add_result else []
     targets: list[str] = link_targets if link_targets is not None else declared_targets
 
+    targets_linked: list[str] = []
     for target in targets:
-        _, link_diagnostics = _run_mars_json(project_root, "link", [target], executable=executable)
+        payload, link_diagnostics = _run_mars_json(
+            project_root, "link", [target], executable=executable
+        )
         diagnostics.extend(link_diagnostics)
+        linked = payload.get("target")
+        name = linked if isinstance(linked, str) and linked else target
+        if name not in targets_linked:
+            targets_linked.append(name)
 
-    maybe_scaffold_claude_native_agents(project_root, targets)
+    maybe_scaffold_claude_native_agents(project_root, targets_linked)
 
     declared_primary_agent = add_result.declared_primary_agent if add_result else None
     primary_action = maybe_set_primary_agent(project_root, declared_primary_agent)
@@ -324,7 +379,7 @@ def run_init_flow(
         config_created=config_result.created,
         packages_added=add_sources,
         packages_requested=add_sources,
-        targets_linked=targets,
+        targets_linked=targets_linked,
         content=content,
         primary_agent=primary_action,
         note=config_result.note,

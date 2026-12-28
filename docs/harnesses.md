@@ -403,7 +403,8 @@ Meridian MCP server serves its messages and idle notices; no Meridian runner sit
 between you and `agy`. A conversation you start with `/clear`, or with plain `agy`,
 gets its own row. The launch requires a terminal on stdin and stdout (`--dry-run`
 works anywhere). `meridian mars link agy` needs a project Mars root. In a fresh
-project, `meridian init --link .agy` initializes the project and links the target.
+project, `meridian init --link agy` initializes the project and links the target (pass several
+names to link more harnesses at once, e.g. `--link claude codex agy`).
 
 A dry run prints `agy`, the working directory and the `_MERIDIAN_AGY_*` environment the command
 sets, then a permission report distinguishing native, partial and unsupported fields.
