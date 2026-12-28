@@ -8,9 +8,9 @@ crate's `AGENTS.md`.
 - **A message that starts an execution goes to Claude as `priority: "later"`**, or one Claude starts by itself
   in between would take it.
 - **Claude calls the model before it writes a message down**, so neither `started` nor an event of a reply that was
-  running already says that it has it. The first event of a reply that began later does, and so does `result`, which
-  comes alone after a failed call. With an API that answers within 0.1 s the model is faster than the write, which is what
-  `CLAUDE_CODE_EAGER_FLUSH` prevents, though not for a message that joins (16 of 20 saved).
+  running already proves that Claude has saved the message. The first event of a reply that began later does, and so
+  does `result`, which comes alone after a failed call. With an API that answers within 0.1 s the model is faster than
+  the write, which is what `CLAUDE_CODE_EAGER_FLUSH` prevents, though not for a message that joins (16 of 20 saved).
 - **Claude reports background work as over only after the execution that answers it.** So one that ends while
   `background_running` is set followed work, and a host must count its reply.
 - **A headless Claude goes to another session when it is sent `/clear`** or an alias of it. `claude.rs` sends no
@@ -87,7 +87,8 @@ crate's `AGENTS.md`.
 
 - **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and
   `follow_up` commands, an idle Pi keeps the message and runs nothing.
-- **Pi writes a message down between its `message_start` and `message_end`.** Killed at the first, it lost it 5 of 5 times.
+- **Pi writes a message down between its `message_start` and `message_end`.** Killed at the first, Pi lost the message 5
+  of 5 times.
 - **An interrupt of Pi has an order**: the last message's reply, `clear_queue`, a no to each open question, `abort`.
   In another order Pi does nothing, leaves a queued message for the next execution, or waits for a person. The next message
   waits until `abort` is answered.

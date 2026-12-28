@@ -72,15 +72,16 @@ is said at its head: read that before you change it.
   (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
-  intent names its reports before anything is sent. Its text is never made again, and a resend is a new intent.
+  intent names its reports before anything is sent. Its text is fixed then: don't rebuild it from how things stand
+  later. A resend is a new intent.
 - **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
   aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
 - **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
-  it answers, and has given them once the client says `Printed`. Whoever ends a command that prints reports calls
-  `Reply::confirm`, or they are sent again.
+  it answers, and counts them as given once the client says `Printed`. A command that prints reports calls
+  `Reply::confirm` when it is done, or they are sent again.
 - **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
-  `Harness::may_hold_back`). A CLI that never asks isn't enough: it may refuse instead.
+  `Harness::may_hold_back`). That a CLI never asks doesn't show this: it may refuse instead.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
@@ -111,8 +112,8 @@ is said at its head: read that before you change it.
   (`Daemon::must_show_token`, once for each connection, before anything else). A caller below one of our CLIs is refused
   with the code `token_missing`, and so is a Python session there that shows only its own identity. Who works at a
   terminal there is a person and passes, and so does what has detached itself, such as a tmux server that an agent
-  started. A new CLI's tools have to be looked at for this: one that opens terminals for them through a helper with a
-  session of its own would pass for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
+  started. Look at a new CLI's tools for this: if it opens their terminals through a helper process with a session of
+  its own, what runs there passes for a person. Commands that ask no daemon, `hub serve`'s own among them, see only the
   environment.
 - **An operation is a variant of `ClientRequest` and a row in `registry.rs`.** The row says who may ask, also with
   `--force` and from another machine, and `Daemon::permit` holds the caller to it right before the operation acts:
