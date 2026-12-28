@@ -2,9 +2,12 @@
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
 mod hub_files;
+mod hub_problems;
 mod hub_requests;
+mod hub_trust;
 mod index;
 mod link;
+mod peers;
 mod process;
 mod requests;
 mod room;
@@ -183,6 +186,11 @@ impl Daemon {
     async fn serve(self: Rc<Self>) -> io::Result<Left> {
         let mut terminated = platform::Termination::new()?;
         self.recover()?;
+        // Before anyone can ask how it stands with the hub.
+        if let Err(error) = self.reload_config() {
+            eprintln!("{error}");
+        }
+        self.follow_hub();
         let mut listener = Listener::bind(&self.home.root, &self.home.id)?;
         let mut look = interval(LOOK_AGAIN);
         let mut hub_changes = self.config.borrow().subscribe_hub();
@@ -213,7 +221,6 @@ impl Daemon {
                         self.follow_up();
                         self.forget_closed();
                     }
-                    // The first time, too.
                     if self.config.borrow().check_changed(None)
                         && let Err(error) = self.reload_config()
                     {

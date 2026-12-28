@@ -1,6 +1,7 @@
 //! What is asked of this machine's own place at a hub, and what the daemon answers. Times are seconds since
 //! 1970, and a fingerprint is in hexadecimal.
 
+use crate::config::schema::HubKind;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -9,10 +10,18 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "hub", rename_all = "snake_case")]
 pub enum HubRequest {
-    Join {
+    /// The first half of joining: have the hub take in this machine's key.
+    Enroll {
         url: String,
         token: String,
         /// Of a certificate to trust besides the system's.
+        ca_cert: Option<PathBuf>,
+    },
+    /// The second half, asked of the daemon that stays: connect to that hub from now on. Answered once it is known
+    /// how that went, or after a while.
+    Join {
+        url: String,
+        hub_id: String,
         ca_cert: Option<PathBuf>,
     },
     Leave,
@@ -44,12 +53,26 @@ pub enum HubRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "hub", rename_all = "snake_case")]
 pub enum HubAnswer {
+    Enrolled(HubEnrolled),
     /// After joining, reconnecting and draining too.
-    Status(Box<HubStatus>),
+    Status {
+        #[serde(flatten)]
+        status: Box<HubStatus>,
+        /// The daemon that answers is the home's service.
+        supervised: bool,
+    },
     Left(HubLeft),
     Machines(HubMachines),
     Candidate(HubCandidate),
     Trust(HubTrust),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HubEnrolled {
+    pub hub_id: String,
+    pub kind: HubKind,
+    /// As in [`HubAnswer::Status`].
+    pub supervised: bool,
 }
 
 /// Something the owner should know, and what to do about it.
@@ -65,12 +88,24 @@ pub struct HubProblem {
 #[serde(rename_all = "snake_case")]
 pub enum HubConnection {
     NotJoined,
+    /// Until the hub has named every machine.
     Connecting,
     Connected,
     /// It will try again by itself, at `next_try`.
     Waiting,
     /// What the configuration says of the hub can't be used.
     Unusable,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubAdmission {
+    #[default]
+    Accepting,
+    /// It finishes what it has and takes nothing new.
+    Draining,
+    /// It has finished, and takes nothing new until its owner says otherwise.
+    Drained,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,12 +118,11 @@ pub struct HubStatus {
     /// What the others know this machine by: what the hub calls it, once it has said so.
     pub name: String,
     pub machine_id: String,
-    /// `machine` or `sandbox`.
-    pub kind: String,
+    /// What it joined as. Until then, what it would.
+    pub kind: HubKind,
     /// Absent until it has a key, which joining makes.
     pub fingerprint: Option<String>,
-    /// `accepting`, `draining` or `drained`.
-    pub admission: String,
+    pub admission: HubAdmission,
     pub retire_at: Option<u64>,
     /// Spawns and chats that aren't over.
     pub running: usize,
@@ -136,14 +170,15 @@ pub struct HubMachine {
     /// Where that is another.
     pub hub_name: Option<String>,
     pub machine_id: String,
-    pub kind: Option<String>,
+    /// Unknown while the hub shows no record that the trusted key has signed.
+    pub kind: Option<HubKind>,
     pub trusted: bool,
     pub approved_at: Option<u64>,
     /// Of a trusted machine, the one that was approved.
     pub fingerprint: Option<String>,
     pub presence: HubPresence,
     pub last_seen: Option<u64>,
-    pub admission: Option<String>,
+    pub admission: Option<HubAdmission>,
     pub retire_at: Option<u64>,
     pub os: Option<String>,
     pub arch: Option<String>,
@@ -155,7 +190,7 @@ pub struct HubMachine {
 pub struct HubCandidate {
     pub machine_id: String,
     pub name: String,
-    pub kind: String,
+    pub kind: HubKind,
     pub fingerprint: String,
     /// Of the key that is trusted now, if there is one.
     pub trusted_fingerprint: Option<String>,
@@ -163,10 +198,19 @@ pub struct HubCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HubTrust {
-    /// `trusted`, `replaced`, `removed` or `unchanged`.
     pub machines: Vec<HubTrustChange>,
     /// By `trust --all`, with the reason.
     pub skipped: Vec<HubProblem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubChange {
+    Trusted,
+    /// With another key than before.
+    Replaced,
+    Removed,
+    Unchanged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -174,5 +218,5 @@ pub struct HubTrustChange {
     pub machine_id: String,
     pub name: String,
     pub fingerprint: String,
-    pub change: String,
+    pub change: HubChange,
 }

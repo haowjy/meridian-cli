@@ -20,6 +20,7 @@
 
 use super::keys::{Identity, Kind, Nonce, Signature, Token, VerifyKey};
 use crate::machine::is_machine_name;
+pub use crate::wire::HubAdmission as Admission;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -33,8 +34,8 @@ pub const MAX_FRAME: usize = 64 << 10;
 pub const MAX_STATUS: usize = 32 << 10;
 const MAX_FORMER_NAMES: usize = 16;
 
-/// How long a machine hears nothing before it asks whether the hub is there. This and the next are part of
-/// the protocol.
+/// How often a machine pings, whatever else is said: it keeps its place, and learns whether the hub is there. This
+/// and the next are part of the protocol.
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 /// How long a machine that isn't heard still counts as online.
 pub const LEASE: Duration = Duration::from_secs(45);
@@ -98,7 +99,7 @@ pub enum HubFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Names {
     pub name: String,
-    /// The names it had before, the latest first.
+    /// The names it had before, the latest first, and not all of them if they are many.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub was: Vec<String>,
 }
@@ -110,17 +111,6 @@ pub struct Named {
     /// The name it asked for, which another machine has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_conflict: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Admission {
-    #[default]
-    Accepting,
-    /// It finishes what it has and takes nothing new.
-    Draining,
-    /// It has finished, and takes nothing new until its owner says otherwise.
-    Drained,
 }
 
 /// What a machine says about itself. Nobody vouches for it. Times are seconds since 1970.
@@ -175,6 +165,12 @@ pub struct Tombstone {
 }
 
 impl Names {
+    /// Of all the names a machine had, the latest: the others stay in its own file.
+    pub fn new(name: String, mut was: Vec<String>) -> Self {
+        was.truncate(MAX_FORMER_NAMES);
+        Self { name, was }
+    }
+
     pub fn is_valid(&self) -> bool {
         self.was.len() <= MAX_FORMER_NAMES
             && is_machine_name(&self.name)
@@ -334,10 +330,7 @@ mod tests {
         let id = "0123456789ab";
         let identity = Identity::sign(&key, id, Kind::Machine);
         let name = format!("m{}", "0".repeat(62));
-        let names = Names {
-            was: vec![name.clone(); MAX_FORMER_NAMES],
-            name: name.clone(),
-        };
+        let names = Names::new(name.clone(), vec![name.clone(); 2 * MAX_FORMER_NAMES]);
         let mut status = Status {
             retire_at: Some(u64::MAX),
             admission: Admission::Accepting,

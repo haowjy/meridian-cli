@@ -3,6 +3,7 @@
 
 use super::frame::{HubFrame, LEASE, Named, Names, Peer, Refusal, Status, Tombstone};
 use super::keys::{Hash, Identity, Kind};
+use crate::machine::is_machine_id;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -426,11 +427,13 @@ impl Machines {
         }
     }
 
-    /// By its ID, or else by its name. A revoked machine's name may be another's by now.
+    /// By its ID, or else by its name. A revoked machine's name may be another's by now, and what looks like an ID is
+    /// never taken for a name.
     pub fn find(&self, who: &str) -> Option<String> {
         let named = |active: bool| {
             let mut all = self.machines.iter();
             all.find(|(_, it)| it.is_active() == active && it.record.name == who)
+                .filter(|_| !is_machine_id(who))
         };
         let found = self.machines.get_key_value(who);
         let found = found.or_else(|| named(true)).or_else(|| named(false));

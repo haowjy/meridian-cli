@@ -23,6 +23,11 @@ pub fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
+/// Seconds since 1970.
+pub fn unix() -> u64 {
+    now_ms() / 1000
+}
+
 /// A shim's whole stdin. It holds secrets and is never written to disk.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ShimLaunch {
@@ -62,6 +67,18 @@ pub struct ShimLaunch {
 pub enum Opening {
     Shim(ShimHello),
     Client(Box<ClientHello>),
+}
+
+impl Opening {
+    pub fn client(origin: Origin, key: Option<String>, request: ClientRequest) -> Self {
+        let build = BUILD.to_owned();
+        Self::Client(Box::new(ClientHello {
+            build,
+            origin,
+            key,
+            request,
+        }))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

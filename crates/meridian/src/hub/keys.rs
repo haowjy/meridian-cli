@@ -20,6 +20,7 @@
 //!
 //! `tests/fixtures/hub-vectors.json` has an example of each, for another language to check.
 
+pub use crate::config::schema::HubKind as Kind;
 use crate::machine::is_machine_id;
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand;
@@ -138,15 +139,8 @@ impl<'de> Deserialize<'de> for Hash {
     }
 }
 
-/// A sandbox lives as long as its container and never speaks for the owner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Machine,
-    Sandbox,
-}
-
 impl Kind {
+    /// Part of what is signed.
     pub fn name(self) -> &'static str {
         match self {
             Self::Machine => "machine",

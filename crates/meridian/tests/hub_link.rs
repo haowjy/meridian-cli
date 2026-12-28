@@ -11,14 +11,17 @@ use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, T
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket;
 use meridian::machine::Machine;
-use meridian::{service, transport};
+use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::task::{LocalSet, spawn_local};
+use tokio::time::sleep;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
 
@@ -122,8 +125,8 @@ fn a_join_killed_at_any_moment_is_finished_by_the_same_command() {
         let id = home.id();
         let mut join = home.command(&["hub", "join", &url, "--token", &token, "--no-service"]);
         let mut join = join
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let daemon = home.daemon();
@@ -418,6 +421,10 @@ async fn lie(tcp: tokio::net::TcpStream, key: Arc<SigningKey>, frames: Vec<HubFr
             let welcome = HubFrame::Welcome(named(names));
             socket.sender.send(&welcome).await.unwrap();
             for frame in &frames {
+                if *frame == HubFrame::PeersEnd {
+                    // A hub with many machines, or a slow one, takes its time until here.
+                    sleep(Duration::from_millis(300)).await;
+                }
                 socket.sender.send(frame).await.unwrap();
             }
             while socket.receiver.receive::<MachineFrame>().await.is_ok() {}
@@ -529,6 +536,55 @@ fn a_lying_hub_changes_no_name_and_no_key() {
         ["trusted_peers_unreadable"]
     );
     assert_eq!(std::fs::read(&path).unwrap(), &before[..before.len() / 2]);
+}
+
+/// Else `trust --all` trusts only some of them, and says that this was all.
+#[test]
+fn nobody_is_told_of_a_connection_before_all_machines_are_named() {
+    let peer = |id: &str, name: &str| {
+        let identity = Identity::sign(&SigningKey::generate(), id, Kind::Machine);
+        peer(identity, name)
+    };
+    let (url, token) = lying_hub(vec![
+        peer("aaaaaaaaaaaa", "desk"),
+        peer("bbbbbbbbbbbb", "box"),
+        HubFrame::PeersEnd,
+    ]);
+    let home = machine("laptop");
+    let count = |answer: &Value| answer["machines"].as_array().unwrap().len();
+    home.join_with(&url, &token);
+    assert_eq!(count(&home.hub(&["list"])), 2);
+    home.kill_daemon();
+    let list = home.hub(&["list"]);
+    assert!(
+        list["connection"] == "connecting" && count(&list) == 0,
+        "{list}"
+    );
+    let refused = home.hub_refusal(&["trust", "--all"]);
+    assert!(refused.contains("hasn't named all"), "{refused}");
+    home.hub(&["reconnect"]);
+    assert_eq!(count(&home.hub(&["trust", "--all"])), 2);
+}
+
+#[test]
+fn joining_and_leaving_wait_for_each_other() {
+    let home = machine("laptop");
+    let opened = transport::Home::open(home.root.path()).unwrap();
+    let turn = ShimLock::try_acquire(&opened.run("hub.lock")).unwrap();
+    std::fs::write(opened.run("hub.lock"), "someone").unwrap();
+    let mut leave = home.command(&["hub", "leave"]);
+    let mut leave = leave
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let stderr = leave.stderr.take().unwrap();
+    BufReader::new(stderr).read_line(&mut said).unwrap();
+    assert!(said.contains("someone"), "{said}");
+    assert!(leave.try_wait().unwrap().is_none());
+    drop(turn);
+    assert!(leave.wait().unwrap().success());
 }
 
 #[test]

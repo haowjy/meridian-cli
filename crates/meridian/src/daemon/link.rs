@@ -4,35 +4,29 @@
 
 use super::Daemon;
 use super::hub_files::HubFiles;
-use super::hub_requests::told;
+use super::hub_problems::{explain, key_unreadable, problem, told};
+use super::peers::{Known, KnownMachine};
 use crate::config::schema::HubConfig;
 use crate::hub::dial::{self, Welcomed};
-use crate::hub::frame::{
-    Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Refusal, Status,
-};
-use crate::hub::keys::{Fingerprint, HubId, Kind};
+use crate::hub::frame::{Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Status};
+use crate::hub::keys::HubId;
 use crate::hub::retry::{Now, Retry, Step};
-use crate::hub::socket::{Address, Ended, Outbox, Socket, certificate_problem};
+use crate::hub::socket::{Address, Ended, Outbox, Socket};
 use crate::machine::{Machine, is_machine_id, is_machine_name};
 use crate::transport::{Home, error, random_id};
-use crate::wire::HubProblem;
+use crate::wire::{HubConnection, HubProblem, unix};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::{AbortHandle, spawn_blocking, spawn_local};
 use tokio::time::{sleep, timeout};
 
 /// A person has a few. Each takes some memory here, and a hub could name any number.
 const MOST_MACHINES: usize = 2000;
-
-pub fn unix() -> u64 {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    now.map_or(0, |it| it.as_secs())
-}
 
 /// Which hub, as `[hub]` has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +80,9 @@ fn own_status(config: &HubConfig, admission: Admission, retire_at: Option<u64>) 
 pub enum Phase {
     #[default]
     Off,
+    /// `[hub]` names one, but what it says can't be used.
+    Unusable,
+    /// Until the hub has named every machine.
     Dialing,
     Waiting {
         next_try: u64,
@@ -95,30 +92,16 @@ pub enum Phase {
     },
 }
 
-/// What the hub says of another machine. Only that the machine's key signed its record was checked.
-#[derive(Debug, Clone)]
-pub enum Known {
-    Machine(Box<KnownMachine>),
-    /// Its key didn't sign the record that the hub passed on.
-    Forged,
-    Gone {
-        at: u64,
-        left: bool,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct KnownMachine {
-    pub name: String,
-    pub kind: Kind,
-    pub fingerprint: Fingerprint,
-    pub online: bool,
-    pub last_seen: Option<u64>,
-    pub admission: Admission,
-    pub retire_at: Option<u64>,
-    pub os: String,
-    pub arch: String,
-    pub tags: Vec<String>,
+impl Phase {
+    pub fn connection(self) -> HubConnection {
+        match self {
+            Self::Off => HubConnection::NotJoined,
+            Self::Unusable => HubConnection::Unusable,
+            Self::Dialing => HubConnection::Connecting,
+            Self::Waiting { .. } => HubConnection::Waiting,
+            Self::Connected { .. } => HubConnection::Connected,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -128,7 +111,7 @@ pub struct View {
     pub problem: Option<HubProblem>,
     /// What the hub calls this machine.
     pub named: Option<Named>,
-    /// By ID, as of the last connection.
+    /// By ID, as of the last connection on which the hub named them all.
     pub known: BTreeMap<String, Known>,
 }
 
@@ -144,9 +127,10 @@ pub struct Link {
     view: RefCell<View>,
     /// For the task: something it goes by has changed.
     wake: Notify,
-    /// For whoever waits for the task: a dial has ended.
+    /// For whoever waits for the task: a dial has gone one way or the other.
     tried: Notify,
-    /// Counts the times that someone wanted a new connection, and which of those the last dial was for.
+    /// Counts the times that someone wanted a new connection, and which of those the last dial was for: it was
+    /// begun after them.
     wanted: Cell<u64>,
     served: Cell<u64>,
     /// Held while the machine joins or leaves.
@@ -167,100 +151,12 @@ impl Failure {
         }
     }
 
-    /// A file of this machine's own, which its owner may repair at any time.
-    fn own(problem: &io::Error) -> Self {
+    /// With a file of this machine's own, which its owner may repair at any time.
+    fn own(problem: HubProblem) -> Self {
         Self {
-            problem: told("not_ready", problem),
+            problem,
             lasting: false,
         }
-    }
-}
-
-/// What a hub sends may be anything, and goes to a terminal.
-fn printable(text: &str) -> String {
-    text.chars()
-        .map(|it| if it.is_control() { ' ' } else { it })
-        .collect()
-}
-
-pub fn explain(url: &str, ended: &Ended) -> HubProblem {
-    const REJOIN: &str = "Run `meridian-next hub leave`, then join again with a new token. This machine then has a new \
-         key, so the machines that trust it need `meridian-next hub trust --replace`.";
-    const TOKEN: &str = "Make another on the hub's machine with `meridian-next hub token create`, and join with that.";
-    let certificate = match ended {
-        Ended::Broken(problem) => certificate_problem(problem),
-        _ => None,
-    };
-    if let Some(why) = certificate {
-        return HubProblem {
-            code: "bad_certificate".to_owned(),
-            message: format!("the certificate of {url} isn't accepted: {}", printable(&why)),
-            next_step: "If the hub has a certificate of its own, join again with --ca-cert and the certificate that \
-                        signed it."
-                .to_owned(),
-        };
-    }
-    let (code, message, next_step) = match ended {
-        Ended::Broken(problem) => (
-            "unreachable",
-            format!("{url} can't be reached: {problem}"),
-            "Look whether the hub runs and this machine is online. It is tried again by itself, at least every 30 \
-             seconds.",
-        ),
-        Ended::WrongHub => (
-            "wrong_hub",
-            format!("another hub answers at {url} than the one that was meant"),
-            "Look whether the address and the token are of the same hub. If the hub was set up anew: `meridian-next \
-             hub leave`, then join it.",
-        ),
-        Ended::BadFrame => (
-            "bad_frame",
-            format!("what {url} sent can't be read"),
-            "Look whether it is a Meridian hub, and whether both are up to date.",
-        ),
-        Ended::Closed(closed) => {
-            let refusal = Refusal::ALL.into_iter().find(|it| closed.is(*it));
-            let word = closed.reason.split(':').next().unwrap_or_default();
-            let next_step = match refusal {
-                Some(Refusal::VersionMismatch | Refusal::BadFrame) => {
-                    "Upgrade Meridian here or on the hub's machine, whichever is older."
-                }
-                Some(Refusal::UnknownMachine) => {
-                    "The hub has lost its data, or had another. Join again with a new token."
-                }
-                Some(Refusal::Revoked | Refusal::IdentityRevoked) => REJOIN,
-                Some(Refusal::AlreadyEnrolled) => {
-                    "This machine had another key before. On the hub's machine, run `meridian-next hub revoke` with this \
-                     machine's name or ID, then join again."
-                }
-                Some(Refusal::Duplicate) => {
-                    "This home was copied, and both copies run. On the copy, run `meridian-next hub leave` and delete \
-                     `machine.json` from its home: it is a machine of its own then, and can join. After that, run \
-                     `meridian-next hub unquarantine` on the hub's machine."
-                }
-                Some(Refusal::TokenKind) => {
-                    "Make one with the right --kind, or set hub.kind in config.toml."
-                }
-                Some(Refusal::TokenUnknown | Refusal::TokenExpired | Refusal::TokenUsed) => TOKEN,
-                Some(Refusal::BadSignature) => {
-                    "Look whether Meridian is up to date on both machines."
-                }
-                Some(Refusal::TooSlow | Refusal::Superseded | Refusal::Busy) | None => {
-                    "It is tried again by itself."
-                }
-            };
-            let known = refusal.map(|_| printable(word));
-            return HubProblem {
-                code: known.unwrap_or_else(|| "closed".to_owned()),
-                message: format!("the hub refuses: {}", printable(&ended.to_string())),
-                next_step: next_step.to_owned(),
-            };
-        }
-    };
-    HubProblem {
-        code: code.to_owned(),
-        message: printable(&message),
-        next_step: next_step.to_owned(),
     }
 }
 
@@ -305,10 +201,25 @@ impl Link {
         let number = self.wanted.get() + 1;
         self.wanted.set(number);
         self.wake.notify_one();
+        self.settled(limit, || self.served.get() >= number).await
+    }
+
+    /// The same, but only if there is no connection, and none is being made.
+    pub async fn connect(&self, limit: Duration) -> bool {
+        let phase = self.view().phase;
+        match phase {
+            Phase::Waiting { .. } => self.dial_now(limit).await,
+            _ => self.settled(limit, || true).await,
+        }
+    }
+
+    /// Returns once no dial is under way, and this holds too.
+    async fn settled(&self, limit: Duration, holds: impl Fn() -> bool) -> bool {
         let wait = async {
             loop {
                 let tried = self.tried.notified();
-                if self.served.get() >= number || self.running.borrow().is_none() {
+                let is_dialing = self.view().phase == Phase::Dialing;
+                if self.running.borrow().is_none() || (holds() && !is_dialing) {
                     return;
                 }
                 tried.await;
@@ -350,10 +261,7 @@ fn own_names(home: &Home, id: &str) -> io::Result<Names> {
         );
         return Err(error(io::ErrorKind::InvalidData, what));
     }
-    Ok(Names {
-        name: machine.name,
-        was: machine.was,
-    })
+    Ok(Names::new(machine.name, machine.was))
 }
 
 impl Daemon {
@@ -386,14 +294,13 @@ impl Daemon {
         match wanted {
             None => {}
             Some(Err(message)) => {
-                link.view.borrow_mut().problem = Some(HubProblem {
-                    code: "config_unusable".to_owned(),
-                    message,
-                    next_step: format!(
-                        "Correct [hub] in {}, or run `meridian-next hub leave` and join again.",
-                        self.home.root.join("config.toml").display()
-                    ),
-                });
+                let next_step = format!(
+                    "Correct [hub] in {}, or run `meridian-next hub leave` and join again.",
+                    self.home.root.join("config.toml").display()
+                );
+                let mut view = link.view.borrow_mut();
+                view.phase = Phase::Unusable;
+                view.problem = Some(problem("config_unusable", message, next_step));
             }
             Some(Ok(hub)) => {
                 link.view.borrow_mut().phase = Phase::Dialing;
@@ -447,22 +354,13 @@ impl Daemon {
                 let _ = timeout(limit, link.wake.notified()).await;
                 continue;
             }
-            let wanted = link.wanted.get();
+            link.served.set(link.wanted.get());
             link.view.borrow_mut().phase = Phase::Dialing;
             let failure = match self.dial(&hub).await {
                 Err(failure) => Some(failure),
                 Ok((welcomed, said)) => {
-                    let Welcomed { socket, named } = welcomed;
                     retry.connected(Now::get());
-                    {
-                        let mut view = link.view.borrow_mut();
-                        view.phase = Phase::Connected { since: unix() };
-                        view.problem = None;
-                        view.named = Some(named);
-                    }
-                    link.served.set(wanted);
-                    link.tried.notify_waiters();
-                    let ended = self.stay(&mut retry, socket, said).await;
+                    let ended = self.stay(&mut retry, welcomed, said).await;
                     ended.map(|ended| Failure::of(&hub, &ended))
                 }
             };
@@ -470,9 +368,8 @@ impl Daemon {
                 let now = Now::get();
                 retry.failed(now, failure.lasting, random());
                 link.failed(failure, retry.left(now));
+                link.tried.notify_waiters();
             }
-            link.served.set(wanted);
-            link.tried.notify_waiters();
         }
     }
 
@@ -481,19 +378,17 @@ impl Daemon {
         let device = self
             .hub_files()
             .device()
-            .map_err(|error| Failure::own(&error))?;
-        let device = device.ok_or_else(|| Failure {
-            problem: HubProblem {
-                code: "no_key".to_owned(),
-                message: "[hub] names a hub, but this machine has no key for it".to_owned(),
-                next_step:
-                    "Join it with a token, or run `meridian-next hub leave` to forget the hub."
-                        .to_owned(),
-            },
-            lasting: false,
+            .map_err(|error| Failure::own(key_unreadable(&error)))?;
+        let device = device.ok_or_else(|| {
+            Failure::own(problem(
+                "no_key",
+                "[hub] names a hub, but this machine has no key for it".to_owned(),
+                "Join it with a token, or run `meridian-next hub leave` to forget the hub.",
+            ))
         })?;
         let id = device.identity.machine_id;
-        let names = own_names(&self.home, &id).map_err(|error| Failure::own(&error))?;
+        let names = own_names(&self.home, &id);
+        let names = names.map_err(|error| Failure::own(told("not_ready", &error)))?;
         let ended = |ended: Ended| Failure::of(hub, &ended);
         let greeted = dial::greet(&hub.address, hub.ca_cert.as_deref(), hub.hub_id);
         let greeted = greeted.await.map_err(ended)?;
@@ -526,8 +421,9 @@ impl Daemon {
     }
 
     /// While the connection lasts. `None` when it was given up here, for another one at once.
-    async fn stay(&self, retry: &mut Retry, socket: Socket, mut said: Status) -> Option<Ended> {
+    async fn stay(&self, retry: &mut Retry, welcomed: Welcomed, mut said: Status) -> Option<Ended> {
         let link = &self.link;
+        let Welcomed { socket, named } = welcomed;
         let Socket {
             mut sender,
             mut receiver,
@@ -535,8 +431,8 @@ impl Daemon {
         let outbox = Outbox::default();
         let work = sender.work(&outbox, || None);
         tokio::pin!(work);
-        // The machines named since the connection began, until all have been.
-        let mut named = Some(BTreeSet::new());
+        // What the hub says at first, until that is all of it.
+        let mut first = Some((named, BTreeMap::new()));
         let mut look = true;
         loop {
             if link.is_wanted() {
@@ -560,7 +456,7 @@ impl Daemon {
             tokio::select! {
                 frame = receiver.receive() => {
                     let taken = match frame {
-                        Ok(frame) => self.take_frame(frame, &mut named).await,
+                        Ok(frame) => self.take_frame(frame, &mut first).await,
                         Err(ended) => Err(ended),
                     };
                     if let Err(ended) = taken {
@@ -579,7 +475,7 @@ impl Daemon {
     async fn take_frame(
         &self,
         frame: HubFrame,
-        named: &mut Option<BTreeSet<String>>,
+        first: &mut Option<(Named, BTreeMap<String, Known>)>,
     ) -> Result<(), Ended> {
         let (id, known) = match frame {
             HubFrame::Peer(peer) => {
@@ -617,24 +513,30 @@ impl Daemon {
                 (it.machine_id, Known::Gone { at, left })
             }
             HubFrame::PeersEnd => {
-                if let Some(named) = named.take() {
-                    let mut view = self.link.view.borrow_mut();
-                    view.known.retain(|id, _| named.contains(id));
+                if let Some((named, known)) = first.take() {
+                    *self.link.view.borrow_mut() = View {
+                        phase: Phase::Connected { since: unix() },
+                        problem: None,
+                        named: Some(named),
+                        known,
+                    };
+                    self.link.tried.notify_waiters();
                 }
                 return Ok(());
             }
             HubFrame::Unknown => return Ok(()),
             _ => return Err(Ended::BadFrame),
         };
-        if let Some(named) = named {
-            named.insert(id.clone());
-        }
         let mut view = self.link.view.borrow_mut();
-        if view.known.len() >= MOST_MACHINES && !view.known.contains_key(&id) {
+        let all = match first {
+            Some((_, known)) => known,
+            None => &mut view.known,
+        };
+        if all.len() >= MOST_MACHINES && !all.contains_key(&id) {
             let what = format!("it names more than {MOST_MACHINES} machines");
             return Err(error(io::ErrorKind::InvalidData, what).into());
         }
-        view.known.insert(id, known);
+        all.insert(id, known);
         Ok(())
     }
 }

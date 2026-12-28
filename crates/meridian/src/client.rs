@@ -3,7 +3,7 @@
 use meridian::image::Image;
 use meridian::limits::Origin;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
-use meridian::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening, ThreadState};
+use meridian::wire::{ClientRequest, ClientResponse, Opening, ThreadState};
 use std::io;
 
 /// Whoever asks, for as long as that stays the same.
@@ -25,15 +25,6 @@ impl Client {
     pub fn from_environment() -> io::Result<Self> {
         let origin = Origin::from_environment()?;
         Ok(Self { origin })
-    }
-
-    pub fn opening(&self, request: ClientRequest, key: Option<String>) -> Opening {
-        Opening::Client(Box::new(ClientHello {
-            build: BUILD.to_owned(),
-            origin: self.origin.clone(),
-            key,
-            request,
-        }))
     }
 
     /// The answer to one request. When the daemon goes away the next one is asked the same again, which
@@ -62,7 +53,7 @@ impl Client {
         request: ClientRequest,
         key: Option<String>,
     ) -> io::Result<Connection<ClientStream>> {
-        let opening = self.opening(request, key);
+        let opening = Opening::client(self.origin.clone(), key, request);
         let home = Home::from_environment()?;
         let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
         match daemon.send(&opening).await {

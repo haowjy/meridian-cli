@@ -135,6 +135,10 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   keep an instance ID on disk: every copy of the machine would have the same.
 - **Silence is measured in bytes at the TCP connection** (`Heard`), below TLS and frames. Pings are WebSocket's
   own, and a hub answers them only while it reads.
+- **A machine pings on a clock of its own, never put off by what it hears** (`hub/retry.rs`). The hub ends one that it
+  doesn't hear for 45 seconds, however much it sends it.
+- **The connection counts as there once the hub has named every machine** (`peers_end`), and what the hub said before
+  is replaced as a whole at that moment (`Daemon::take_frame`). Whoever acts on "all machines" would else act on some.
 - **A connection that ends without a word is tried again soon; a refusal is not** (`Ended::is_lasting`). Taking the
   first for the second keeps a machine away for five minutes whenever the hub restarts.
 - **`machine.json` is never made again when it is damaged.** The machine would get another ID.
@@ -142,13 +146,27 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   from what the configuration says. Whatever changes `[hub]` writes the file, then calls that.
 - **`config/edit.rs` is the one place that writes to the person's `config.toml`.** It changes single keys and
   keeps comments, line ends, permissions and a link. Never write the file from parsed settings.
-- **`join` writes the device key, then enrolls, then writes `[hub]`. `leave` tells the hub, then clears `[hub]`,
-  then deletes the key.** Run again, either goes on from wherever it was killed. In another order the hub
-  could know a key that nobody has.
+- **A temporary file has a name of its own and is removed only by whoever made it** (`transport::write_beside`). A
+  fixed one beside a person's file could be the person's too.
+- **`join` writes the device key, then enrolls, then installs the service, then writes `[hub]`. `leave` tells the
+  hub, then clears `[hub]`, then deletes the key, then removes the service.** Run again, either goes on from
+  wherever it was killed. In another order the hub could know a key that nobody has.
+- **Joining is two requests, `Enroll` and `Join`, with the service between them**, so that only the daemon that stays
+  dials. From `Enroll` on, neither the service nor a slow hub makes the command fail: the answer says what is missing.
+- **`run/hub.lock` is held by the command line for the whole of `join` or `leave`** (`turn` in
+  `hub_commands/own.rs`), as the service is put in and removed outside the daemon. It must not be the service's own
+  lock (`Home::service_turn`), which the daemon that is waited for needs.
 - **`<home>/hub/` is read each time, and a damaged or newer file there is refused, never taken for an empty
   one** (`daemon/hub_files.rs`). An empty `trusted-peers.json` would let a new key in under a trusted name.
-- **A trusted peer is what `trusted-peers.json` says**: ID, kind, fingerprint and name as approved. What the hub
+- **A trusted peer is what `trusted-peers.json` says**: ID, fingerprint and name as approved. What the hub
   says of it is shown beside that and never replaces it. Look a name up there first (`Daemon::find`).
+- **Only a record with the trusted fingerprint says a trusted machine's kind** (`Judged::record`). Don't store the
+  kind: a fingerprint can be replaced without the hub, and then nobody here knows it. This machine's own kind is
+  that of its identity, whatever `hub.kind` says by now.
+- **`daemon/peers.rs` judges and does no I/O.** `check` is the one rule for what may be trusted together, used before
+  writing and after reading. A second rule beside it could write a file that is refused from then on.
+- **What looks like an ID is only ever an ID**, never a name (`TrustedPeer::is_meant_by`, `Machines::find`). A
+  machine may be called so, and is then named by its own ID.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
@@ -162,17 +180,17 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **Whether a home has a service is said by its mark alone** (`run/service`, `Home::has_service`), never by what
   the system has. The service's daemon runs only for a home with the mark, so what a killed installation or
   removal left in the system starts nothing. Installing writes the mark last; removing deletes it first.
-- **`hub join` installs the service and `hub leave` removes it, from the command line** (`hub_commands/own.rs`), because the
-  daemon that answers is stopped for the service's. Joining succeeds without a service, and says why there is none. A
-  test that joins passes `--no-service`, or it makes a real service of whoever runs it.
+- **`hub join` installs the service and `hub leave` removes it, from the command line** (`hub_commands/own.rs`),
+  because the daemon that answers is stopped for the service's. Joining succeeds without a service, and says why
+  there is none. A test that joins passes `--no-service`, or it makes a real service of whoever runs it.
 - **`Home::start_daemon` is the one place a daemon is started from.** With a service it starts that. A daemon
-  without it comes only when none has come within three seconds: a system may report a start that it never
-  made, as Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
+  without it comes only when none has come within three seconds: a system may report a start that it never made, as
+  Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
   always ends up with that one.
 - **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop, and then
   it stays stopped until something needs it or the next login. Anything else is started again, ten
   seconds later at the soonest. The unit, the plist and `tasks.rs` each say so; change them together. Each
-  `service::start` cuts that pause short, or a client would wait it out after an upgrade.
+  `platform::service::start` cuts that pause short, or a client would wait it out after an upgrade.
 - **`meridian-next service <home>` is what the system runs**, since launchd and the Task Scheduler give a program all
   that the person has set for every one. It passes on only `Home::environment`: by becoming the daemon, or on
   Windows by staying beside it, because the scheduler starts nothing again.

@@ -2,14 +2,13 @@
 //! whole and read when it is needed, so a repaired one counts at once. One that can't be read is refused with its
 //! path: taking it for an absent one would lose a key, a trust or a drain.
 
-use crate::hub::keys::{Fingerprint, Identity, Kind, SigningKey};
-use crate::machine::{is_machine_id, is_machine_name};
+use super::peers::{self, TrustedPeer};
+use crate::hub::keys::{Identity, SigningKey};
 use crate::platform;
 use crate::transport::{Home, error, replace_private};
 use data_encoding::BASE64URL_NOPAD;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -35,18 +34,6 @@ struct DeviceFile {
     identity: Identity,
     /// PKCS #8, in base64url.
     private_key: String,
-}
-
-/// Another machine, as its owner approved it. The hub changes nothing here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TrustedPeer {
-    pub machine_id: String,
-    pub kind: Kind,
-    /// What it is called here, whatever the hub calls it later.
-    pub name: String,
-    /// Covers its ID, kind and key, so whoever shows a key with this fingerprint is that machine.
-    pub fingerprint: Fingerprint,
-    pub approved_at: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -164,24 +151,18 @@ impl HubFiles {
         let peers = self
             .read(TRUSTED, remedy)?
             .map_or(Vec::new(), |TrustedFile { peers }| peers);
-        let mut called = BTreeSet::new();
-        let is_sound = peers.iter().all(|it| {
-            is_machine_id(&it.machine_id)
-                && is_machine_name(&it.name)
-                && called.insert(&it.machine_id)
-                && called.insert(&it.name)
-        });
-        match is_sound {
-            true => Ok(peers),
-            false => Err(self.problem(
-                TRUSTED,
-                "it has an ID or a name twice, or one that can't be one",
-                remedy,
-            )),
+        match peers::check(&peers) {
+            Ok(()) => Ok(peers),
+            Err(why) => Err(self.problem(TRUSTED, &why, remedy)),
         }
     }
 
+    /// Refused when it couldn't be read again.
     pub fn save_trusted(&self, peers: Vec<TrustedPeer>) -> io::Result<()> {
+        peers::check(&peers).map_err(|why| {
+            let what = format!("{TRUSTED} stays as it was: {why}");
+            error(io::ErrorKind::InvalidInput, what)
+        })?;
         self.write(TRUSTED, &TrustedFile { peers })
     }
 

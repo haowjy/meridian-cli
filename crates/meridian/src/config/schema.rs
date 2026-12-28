@@ -762,6 +762,7 @@ pub struct HubConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum HubKind {
     Machine,
+    /// Lives as long as its container and never speaks for the owner.
     Sandbox,
 }
 

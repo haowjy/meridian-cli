@@ -7,7 +7,7 @@ mod home;
 
 use home::{Home, LIMIT, in_runtime, kill};
 use meridian::limits::{Claim, Origin};
-use meridian::wire::{ClientRequest, ClientResponse, LogEvent, LogLine, ThreadState};
+use meridian::wire::{ClientRequest, ClientResponse, LogEvent, LogLine, Opening, ThreadState};
 use meridian::{ShimLock, service, transport};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -53,14 +53,15 @@ impl Served {
     }
 
     fn describe(&self) -> Option<service::Description> {
-        in_runtime(service::describe(&self.inner)).unwrap()
+        let running = self.daemon().is_some_and(|(_, supervised)| supervised);
+        in_runtime(service::describe(&self.inner, running)).unwrap()
     }
 
     /// Its process and whether it is the service's. Never starts one.
     fn daemon(&self) -> Option<(u32, bool)> {
         in_runtime(async {
             let mut daemon = self.inner.connect().await.ok()?;
-            let ping = service::opening(ClientRequest::Ping, Origin::owner());
+            let ping = Opening::client(Origin::owner(), None, ClientRequest::Ping);
             daemon.send(&ping).await.ok()?;
             match daemon.receive().await.ok()?? {
                 ClientResponse::Pong {

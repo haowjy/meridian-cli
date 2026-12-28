@@ -12,7 +12,7 @@ use super::socket::{self, Ended, Outbox, Socket};
 use crate::ShimLock;
 use crate::platform::{self, Listener, ServerStream};
 use crate::transport::{Connection, error};
-use crate::wire::BUILD;
+use crate::wire::{BUILD, unix};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, Notify, Semaphore};
 use tokio::task::{AbortHandle, LocalSet, spawn_blocking, spawn_local};
@@ -77,11 +77,6 @@ struct Member {
     news: RefCell<BTreeSet<String>>,
     /// It has heard of every machine there was when it came.
     knows_all: Cell<bool>,
-}
-
-fn unix() -> u64 {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    now.map_or(0, |it| it.as_secs())
 }
 
 /// Runs until it is killed, which it survives at any point.

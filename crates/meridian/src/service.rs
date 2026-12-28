@@ -6,11 +6,11 @@
 
 use crate::limits::{Claim, Origin};
 use crate::platform;
-use crate::transport::{Home, error};
-use crate::wire::{BUILD, ClientHello, ClientRequest, ClientResponse, Opening};
+use crate::transport::{Home, error, replace_private};
+use crate::wire::{ClientRequest, ClientResponse, Opening};
 use serde::Serialize;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
@@ -30,12 +30,11 @@ pub struct Description {
     pub starts: String,
 }
 
-/// `None` for a home without one.
-pub async fn describe(home: &Home) -> io::Result<Option<Description>> {
+/// `None` for a home without one. Whether the daemon that answers is the service's its own answer has said.
+pub async fn describe(home: &Home, running: bool) -> io::Result<Option<Description>> {
     if !home.has_service() {
         return Ok(None);
     }
-    let running = is_running(home).await.unwrap_or(false);
     let name = home.service_name();
     let described = blocking(move || {
         Ok(Description {
@@ -55,7 +54,8 @@ pub async fn install(home: &Home, program: &Path) -> io::Result<Description> {
     let handed_over = async {
         put_in(home, program).await?;
         stop(home, Origin::owner()).await?;
-        start(home).await?;
+        let starting = home.clone();
+        blocking(move || starting.start_service()).await?;
         let begun = Instant::now();
         while !is_running(home).await.unwrap_or(false) {
             if begun.elapsed() > LIMIT {
@@ -65,7 +65,7 @@ pub async fn install(home: &Home, program: &Path) -> io::Result<Description> {
             }
             sleep(Duration::from_millis(50)).await;
         }
-        describe(home).await
+        describe(home, true).await
     };
     let problem = match handed_over.await {
         Ok(Some(description)) => return Ok(description),
@@ -88,19 +88,9 @@ async fn put_in(home: &Home, program: &Path) -> io::Result<()> {
         let args = ["service".as_ref(), home.root.as_os_str()];
         let name = home.service_name();
         platform::service::install(&name, &home.run(""), &program, &args)?;
-        let temporary = home.run("service.tmp");
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(name.as_bytes())?;
-        file.sync_all()?;
-        platform::rename(&temporary, &home.service_mark())
+        replace_private(&home.service_mark(), name.as_bytes())
     };
     blocking(put_in).await
-}
-
-/// Does nothing to one that runs.
-pub async fn start(home: &Home) -> io::Result<()> {
-    let home = home.clone();
-    blocking(move || home.start_service()).await
 }
 
 /// Stop the home's daemon, whoever started it, and leave the service stopped until something needs a daemon or the
@@ -168,7 +158,7 @@ pub async fn ask_to_stop(home: &Home, origin: Origin) -> io::Result<bool> {
         return Ok(false);
     };
     daemon
-        .send(&opening(ClientRequest::DaemonStop, origin))
+        .send(&Opening::client(origin, None, ClientRequest::DaemonStop))
         .await?;
     match daemon.receive().await {
         Ok(Some(ClientResponse::Error { message })) => return Err(io::Error::other(message)),
@@ -187,7 +177,7 @@ async fn is_running(home: &Home) -> io::Result<bool> {
     let ask = async {
         let mut daemon = home.connect().await?;
         daemon
-            .send(&opening(ClientRequest::Ping, Origin::owner()))
+            .send(&Opening::client(Origin::owner(), None, ClientRequest::Ping))
             .await?;
         daemon.receive().await
     };
@@ -199,16 +189,6 @@ async fn is_running(home: &Home) -> io::Result<bool> {
             ..
         })
     ))
-}
-
-/// The first line of a connection.
-pub fn opening(request: ClientRequest, origin: Origin) -> Opening {
-    Opening::Client(Box::new(ClientHello {
-        build: BUILD.to_owned(),
-        origin,
-        key: None,
-        request,
-    }))
 }
 
 async fn blocking<T: Send + 'static>(
