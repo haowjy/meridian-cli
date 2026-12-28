@@ -3,6 +3,7 @@
 
 use super::Daemon;
 use super::requests::invalid;
+use super::settings::Project;
 use crate::config::load::place_in_project;
 use crate::limits::refused;
 use crate::wire::refused_as;
@@ -74,23 +75,25 @@ pub fn directory_at(root: &Path, place: &str) -> io::Result<PathBuf> {
 }
 
 impl Daemon {
-    /// The root of a project that has this ID on every machine. Only the threads that this one has had say where it is.
-    pub fn root_of(&self, project: &str) -> io::Result<PathBuf> {
-        let is_it = |root: &PathBuf| {
-            let found = self.project_at(root);
-            found.is_ok_and(|it| it.shared && it.id == project && it.root.as_ref() == Some(root))
+    /// The project that has this ID on every machine, with its root. Only the threads that this one has had say where that
+    /// is.
+    pub fn project_called(&self, project: &str) -> io::Result<(Project, PathBuf)> {
+        let find = |root: PathBuf| {
+            let found = self.project_at(&root).ok()?;
+            let is_it = found.shared && found.id == project && found.root.as_ref() == Some(&root);
+            is_it.then_some((found, root))
         };
-        let mut roots: Vec<_> = self.index.roots_of(project)?;
-        roots.retain(is_it);
-        match &roots[..] {
-            [root] => Ok(root.clone()),
+        let found: Vec<_> = self.index.roots_of(project)?;
+        let mut found: Vec<_> = found.into_iter().filter_map(find).collect();
+        match &found[..] {
+            [_] => Ok(found.remove(0)),
             [] => Err(refused_as(
                 "project_unknown",
                 "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. A \
                  person can name the directory with --cwd and an absolute path. After that it is known",
             )),
             _ => {
-                let roots: Vec<_> = roots.iter().map(|it| it.display().to_string()).collect();
+                let roots: Vec<_> = found.iter().map(|it| it.1.display().to_string()).collect();
                 let message = format!(
                     "this project is in several places on this machine: {}. A person can name one with --cwd",
                     roots.join(", ")

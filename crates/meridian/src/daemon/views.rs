@@ -2,7 +2,7 @@
 
 use super::Daemon;
 use super::index::{SpawnListFilter, ThreadRow};
-use super::requests::invalid;
+use super::requests::{Asked, invalid};
 use super::settings::cache_ttl_ms;
 use crate::config::load::CompiledConfig;
 use crate::machine;
@@ -38,6 +38,7 @@ impl Daemon {
     /// An ID names it, else a directory in it. Outside of any project all are listed.
     pub fn scope(
         &self,
+        asked: &Asked,
         project: Option<String>,
         directory: Option<PathBuf>,
         global: bool,
@@ -56,7 +57,7 @@ impl Daemon {
         let Some(directory) = directory else {
             return Ok(all);
         };
-        let project = self.project_at(&directory)?;
+        let project = self.project_for(asked, &directory)?;
         Ok(match project.root {
             Some(root) => Scope {
                 id: Some(project.id),

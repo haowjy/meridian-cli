@@ -123,7 +123,7 @@ impl Daemon {
             super::launch::check_description(text)?;
         }
         request.work = self.work_of(asked, request.work.take())?;
-        let project = self.project_at(&request.cwd)?;
+        let project = self.project_for(asked, &request.cwd)?;
         let project = project.with_variables(caller, &request.env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (cwd, limits) = caller.child_limits(&request.cwd, max_depth)?;

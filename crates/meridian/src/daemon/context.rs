@@ -296,7 +296,7 @@ impl Daemon {
         done: bool,
     ) -> io::Result<WorkList> {
         let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
-        let project = self.project_at(&directory)?;
+        let project = self.project_for(asked, &directory)?;
         let contexts = self.contexts(asked, project);
         let list = move || list_work(&contexts, done);
         Ok(spawn_blocking(list).await?)

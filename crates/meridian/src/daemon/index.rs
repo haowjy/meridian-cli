@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 7;
+const VERSION: u32 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (

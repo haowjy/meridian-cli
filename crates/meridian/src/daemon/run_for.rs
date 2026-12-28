@@ -83,10 +83,13 @@ impl Daemon {
         let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
         let mut request = start.spawn.clone();
         request.env = env;
-        request.cwd = match &start.project {
+        let project = match &start.project {
+            // It begins in the one that was asked for, whatever its directory seems to be in.
             Some(project) => {
+                let (project, root) = self.project_called(project)?;
                 let place = request.cwd.to_str().unwrap_or_default();
-                directory_at(&self.root_of(project)?, place)?
+                request.cwd = directory_at(&root, place)?;
+                project
             }
             None if !caller.is_owner() => {
                 return Err(refused(
@@ -99,9 +102,9 @@ impl Daemon {
                     request.cwd.display()
                 )));
             }
-            None => request.cwd,
+            None => self.project_at(&request.cwd)?,
         };
-        let prepared = self.prepare(&caller, &mut request).await?;
+        let prepared = self.prepare(&caller, project, &mut request).await?;
         // From here to the line in the journal nothing is awaited.
         self.identify_again(asked)?;
         if let Some(answer) = self.known_start(asked, id)? {
@@ -145,7 +148,7 @@ impl Daemon {
                     may_spawn: limits.may_spawn,
                     // They are the spawn's own, and a caller has one level more.
                     remaining_depth: limits.remaining_depth.saturating_add(1),
-                    workspace: directory_at(&self.root_of(project)?, &limits.workspace)?,
+                    workspace: directory_at(&self.project_called(project)?.1, &limits.workspace)?,
                     sandbox: ceiling.map_or(limits.sandbox, |it| it.min(limits.sandbox)),
                 })
             }

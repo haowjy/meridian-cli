@@ -57,6 +57,17 @@ fn main_checkout(checkout: &Path) -> Option<PathBuf> {
     let git_dir = checkout.join(link.strip_prefix("gitdir:")?.trim());
     let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
     let common = fs::canonicalize(git_dir.join(common.trim())).ok()?;
+    // The repository has to know it, too: anybody can write a `.git` file that names one. A worktree that was moved is
+    // known by where it was for a while.
+    let known = fs::canonicalize(&git_dir).ok()?;
+    let is_its_own = known.parent()? == common.join("worktrees");
+    let of = fs::read_to_string(known.join("gitdir")).unwrap_or_default();
+    let of = fs::canonicalize(known.join(of.trim()));
+    let is_anothers =
+        of.is_ok_and(|it| it.is_file() && Some(it) != fs::canonicalize(checkout.join(".git")).ok());
+    if !is_its_own || is_anothers {
+        return None;
+    }
     let settings = fs::read_to_string(common.join("config")).unwrap_or_default();
     let is_bare = settings.lines().any(|line| {
         let setting = line.split_once('=');

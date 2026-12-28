@@ -304,7 +304,7 @@ impl Daemon {
         {
             target.clone_from(there);
         }
-        self.make_portable(&mut hello.request, name)?;
+        self.make_portable(&asked, &mut hello.request, name)?;
         let peer = self.reach(&machine.machine_id).await?;
         self.identify_again(&mut asked)?;
         let who = permit(&asked)?;
@@ -363,7 +363,12 @@ impl Daemon {
     }
 
     /// Without what means something here alone: a directory, and an environment, which is also secret.
-    fn make_portable(&self, request: &mut ClientRequest, machine: &str) -> io::Result<()> {
+    fn make_portable(
+        &self,
+        asked: &Asked,
+        request: &mut ClientRequest,
+        machine: &str,
+    ) -> io::Result<()> {
         match request {
             ClientRequest::Message { env, .. } => env.clear(),
             ClientRequest::SpawnList {
@@ -375,7 +380,7 @@ impl Daemon {
                 let Some(directory) = project_root.take().filter(|_| !*global) else {
                     return Ok(());
                 };
-                let here = self.project_at(&directory)?;
+                let here = self.project_for(asked, &directory)?;
                 if here.root.is_none() || project.is_some() {
                     return Ok(());
                 }

@@ -247,6 +247,102 @@ fn an_agent_talks_to_its_own_spawn_there_and_sends_notes_to_all_others() {
     assert_eq!(cancelled["error"]["code"], "refused", "{cancelled}");
 }
 
+impl Home {
+    /// Another project of this machine's, which it has worked in.
+    fn project_of(&self, id: &str) -> PathBuf {
+        let directory = self.file(id).canonicalize().unwrap_or_else(|_| {
+            std::fs::create_dir_all(self.file(id).join(".git")).unwrap();
+            self.file(id).canonicalize().unwrap()
+        });
+        std::fs::write(
+            directory.join("meridian.toml"),
+            format!("[project]\nid = \"{id}\"\n"),
+        )
+        .unwrap();
+        self.run(&[
+            "spawn",
+            "--harness",
+            "fake",
+            "--program",
+            AGENT,
+            "--prompt",
+            "zero",
+            "--cwd",
+            directory.to_str().unwrap(),
+        ]);
+        directory
+    }
+
+    /// Where its spawns with these words were started.
+    fn places_of(&self, handles: &[&str]) -> Vec<PathBuf> {
+        handles
+            .iter()
+            .map(|it| self.show(it).cwd.unwrap())
+            .collect()
+    }
+}
+
+/// An agent can write to its project's files, and what they say of the project is nothing to go by for one.
+#[test]
+fn an_agent_stays_in_the_project_that_it_was_started_in_there_and_back() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    zero(&laptop);
+    let (here, there) = (laptop.project_of("aaa"), desk.project_of("aaa"));
+    for home in [&laptop, &desk] {
+        install_agent(home);
+    }
+    let start = |machine: &str, prompt: &str| {
+        json!([
+            "spawn",
+            "--harness",
+            "fake",
+            "--prompt",
+            prompt,
+            "--machine",
+            machine
+        ])
+    };
+    let mut to_desk = start("desk", "there");
+    let back = start("laptop", "back").to_string();
+    let more = to_desk.as_array_mut().unwrap();
+    more.extend(["--arg", "--run-meridian", "--arg", &back].map(|it| json!(it)));
+    let to_desk = to_desk.to_string();
+    let list = json!(["spawn", "list", "--json"]).to_string();
+    let mut args = vec![
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--prompt",
+        "one",
+    ];
+    args.extend(["--cwd", here.to_str().unwrap()]);
+    for it in [&to_desk, &list] {
+        args.extend(["--arg", "--run-meridian", "--arg", it]);
+    }
+    laptop.run(&args);
+    // p4 here is p3 there, and p4 there is p5 here again.
+    assert_eq!(laptop.places_of(&["p3", "p5"]), [&*here, &*here]);
+    assert_eq!(desk.places_of(&["p3"]), [&*there]);
+    // The agent makes its project the other one, where it may not work.
+    let both = "[project]\nid = \"both\"\n";
+    std::fs::write(here.join("meridian.toml"), both).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let report = laptop.run(&["spawn", "--continue", "p3", "--prompt", "again"]);
+    assert_eq!(desk.places_of(&["p5"]), [&*there], "{report}");
+    let (_, unknown) = report
+        .split_once("p6 never started: laptop answers: ")
+        .expect(&report);
+    assert!(
+        unknown.starts_with("Meridian doesn't know where this project is"),
+        "{report}"
+    );
+    assert!(report.contains("\"project_id\":\"aaa\""), "{report}");
+    assert_eq!((laptop.spawns(), desk.spawns()), (6, 6));
+}
+
 #[test]
 fn what_an_agent_started_there_ends_with_it() {
     let mut hub = Hub::start();

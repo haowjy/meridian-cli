@@ -472,12 +472,12 @@ impl Daemon {
                     local,
                     refresh,
                 };
-                let scope = self.scope(None, project_root, global)?;
+                let scope = self.scope(asked, None, project_root, global)?;
                 let who = asked.caller.who.clone();
                 Ok(ClientResponse::Threads(self.live(who, scope, look).await?))
             }
             ClientRequest::ThreadListSummary => {
-                let everything = self.scope(None, None, true)?;
+                let everything = self.scope(asked, None, None, true)?;
                 let mut list = self.list_live(&everything)?;
                 // What another one runs is that one's to say.
                 list.threads.retain(|it| it.machine.is_none());
@@ -492,7 +492,7 @@ impl Daemon {
                 work,
                 status,
             } => {
-                let scope = self.scope(project, project_root, global)?;
+                let scope = self.scope(asked, project, project_root, global)?;
                 let listing = Listing {
                     view,
                     limit,
@@ -642,7 +642,9 @@ impl Daemon {
         asked: &mut Asked,
         mut request: SpawnRequest,
     ) -> io::Result<ClientResponse> {
-        let prepared = self.prepare(&asked.caller, &mut request).await?;
+        let project = self.project_for(asked, &request.cwd)?;
+        let prepared = self.prepare(&asked.caller, project, &mut request);
+        let prepared = prepared.await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
@@ -654,9 +656,9 @@ impl Daemon {
     pub async fn prepare(
         &self,
         caller: &Caller,
+        project: Project,
         request: &mut SpawnRequest,
     ) -> io::Result<Prepared> {
-        let project = self.project_at(&request.cwd)?;
         let project = project.with_variables(caller, &request.env)?;
         // Before Mars runs anywhere.
         let max_depth = project.config.effective_config.spawn.max_depth;
