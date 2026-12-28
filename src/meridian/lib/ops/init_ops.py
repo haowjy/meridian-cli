@@ -16,6 +16,9 @@ _KNOWN_LINK_NAMES = frozenset({*(harness.value for harness in HarnessId), "grok"
 
 
 def _is_path_like_target(value: str) -> bool:
+    name = value.rstrip("/")
+    if name.startswith(".") and "/" not in name and name not in {".", ".."}:
+        return False  # `.claude/`, as a shell completes it
     return "/" in value or value in {".", ".."} or value.startswith("~")
 
 
@@ -371,6 +374,8 @@ def run_init_flow(
 
     declared_primary_agent = add_result.declared_primary_agent if add_result else None
     primary_action = maybe_set_primary_agent(project_root, declared_primary_agent)
+    # Every link is a whole sync, so each one repeats the project's standing warnings.
+    diagnostics = list(dict.fromkeys(diagnostics))
 
     content: dict[str, list[str]] = add_result.content if add_result else {}
 
