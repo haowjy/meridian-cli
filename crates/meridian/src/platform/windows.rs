@@ -1,3 +1,5 @@
+#[path = "no_directory.rs"]
+mod no_directory;
 #[path = "tasks.rs"]
 pub mod service;
 
@@ -5,6 +7,7 @@ pub use service::run_as_service;
 
 use meridian_engine::ATTEMPT_VARIABLE;
 use meridian_engine::windows_process::{Creation, null_stream};
+use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -201,7 +204,7 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
     };
     let kind = found.metadata()?.file_type();
     let (why, repair) = if !kind.is_dir() {
-        crate::transport::no_directory(path, kind)
+        no_directory(path, kind)
     } else {
         let Access {
             is_owner,
