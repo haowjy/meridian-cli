@@ -55,7 +55,7 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
         "Meridian hasn't confirmed what agy's sandbox holds".into(),
     ));
     let mut set = |axis, why: &str| report.axes.insert(axis, Enforcement::Partial(why.into()));
-    if !policy.is_writable(&request.cwd) {
+    if !policy.is_writable(&request.cwd) && policy.roots(RootMode::Rw).next().is_some() {
         let why =
             "agy can't commit in a linked worktree while the project's main checkout is read-only";
         set(Axis::ExtraRoots, why);

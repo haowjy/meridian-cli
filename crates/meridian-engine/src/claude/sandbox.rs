@@ -207,9 +207,6 @@ fn is_named(hosts: &[String], host: &str) -> bool {
 
 fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> EnforcementReport {
     let mut report = request.report_from("Claude", SHOWN);
-    if let Some(why) = denied.conflict(request, policy) {
-        report.limit(Axis::ExtraRoots, Enforcement::Partial(why));
-    }
     if policy.approvals == Approvals::Confirm {
         let why =
             "Claude asks before it does more than read, by its own rules, and has no sandbox then";
@@ -217,6 +214,9 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
             report.limit(axis, Enforcement::Partial(why.into()));
         }
         return report;
+    }
+    if let Some(why) = denied.conflict(request, policy) {
+        report.limit(Axis::ExtraRoots, Enforcement::Partial(why));
     }
     let Some(user) = &request.user else {
         let why = "the user's Claude settings weren't read";

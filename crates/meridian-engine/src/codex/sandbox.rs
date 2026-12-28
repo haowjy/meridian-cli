@@ -158,6 +158,14 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
              unless the policy denies reading some directory",
         ));
     }
+    if policy.approvals == Approvals::Confirm
+        && (policy.roots(RootMode::Rw).next().is_some() || policy.network != NetworkPolicy::Off)
+    {
+        report.limit(
+            Axis::Approvals,
+            partial("Codex runs what its sandbox allows without asking"),
+        );
+    }
     if policy.network == NetworkPolicy::Open {
         let why =
             "Codex closes local sockets only together with the network, or with a list of hosts";
