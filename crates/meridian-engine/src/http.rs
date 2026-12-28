@@ -21,6 +21,9 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 const FIRST_RETRY: Duration = Duration::from_millis(100);
 const LAST_RETRY: Duration = Duration::from_secs(2);
 
+/// The type of a body that is events.
+const EVENTS: &str = "text/event-stream";
+
 /// Enough of a web page to know it by.
 const PAGE_CHARS: usize = 200;
 
@@ -171,7 +174,7 @@ impl Peer {
 
     fn read_events(&self, path: &str, mut take: impl FnMut(HttpLine)) -> io::Result<()> {
         let response = Response::read(self.send("GET", path, None, SILENCE_LIMIT)?)?;
-        if response.status != 200 || !response.content_type.starts_with("text/event-stream") {
+        if response.status != 200 || !response.content_type.starts_with(EVENTS) {
             return Err(invalid(&format!(
                 "its events are {} {}",
                 response.status, response.content_type
@@ -179,23 +182,26 @@ impl Peer {
         }
         let (stream, detail) = (StreamState::Open, None);
         take(HttpLine::Stream(StreamLine { stream, detail }));
-        let mut data = String::new();
-        for line in BufReader::new(response.body).lines() {
-            let line = line?;
-            if let Some(more) = line.strip_prefix("data:") {
-                if !data.is_empty() {
-                    data.push('\n');
-                }
-                data += more.strip_prefix(' ').unwrap_or(more);
-            } else if line.is_empty() && !data.is_empty() {
-                let event = serde_json::from_str(&data)
-                    .unwrap_or_else(|_| format!("{} bytes of broken JSON", data.len()).into());
-                take(HttpLine::Event { event });
-                data.clear();
-            }
-        }
-        Ok(())
+        each_event(response.body, |event| take(HttpLine::Event { event }))
     }
+}
+
+fn each_event(body: impl Read, mut take: impl FnMut(Value)) -> io::Result<()> {
+    let mut data = String::new();
+    for line in BufReader::new(body).lines() {
+        let line = line?;
+        if let Some(more) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data += more.strip_prefix(' ').unwrap_or(more);
+        } else if line.is_empty() && !data.is_empty() {
+            let broken = |_| format!("{} bytes of broken JSON", data.len()).into();
+            take(serde_json::from_str(&data).unwrap_or_else(broken));
+            data.clear();
+        }
+    }
+    Ok(())
 }
 
 impl Response {
@@ -248,6 +254,11 @@ impl Response {
     }
 
     fn value(mut self) -> io::Result<(u16, Value)> {
+        if self.content_type.starts_with(EVENTS) {
+            let mut events = Vec::new();
+            each_event(self.body, |event| events.push(event))?;
+            return Ok((self.status, events.into()));
+        }
         let mut body = Vec::new();
         self.body.read_to_end(&mut body)?;
         let value = if body.is_empty() {
