@@ -63,7 +63,7 @@
         "Receipts::intend",
         "Receipts::settle",
         "Receipts::let_go",
-        "Receipts::is_held",
+        "Receipts::keeps_open",
         "Receipts::is_free",
         "Fate"
       ]
@@ -71,7 +71,9 @@
     {
       "file": "crates/meridian/src/daemon/deliver.rs",
       "symbols": [
-        "due"
+        "due",
+        "holds_of",
+        "Daemon::next_step"
       ]
     }
   ],

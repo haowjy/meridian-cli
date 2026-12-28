@@ -55,7 +55,7 @@ module shim_protocol {
   }
   def isReady(d: int): bool = if (d == NEIGHBOUR) s.neighbour == Finished else reportReady(d)
   val readyDebts = s.debts.keys().filter(isReady)
-  def holds(i: int): bool = i == 1 and s.debts.those(held) != Set()
+  def holds(i: int): bool = i == 1 and s.debts.those(keepsOpen) != Set()
   def grant(i: int): bool = s.daemon == Ready and not(s.covered.contains(i))
   pure def alive(a: Attempt): bool = a.phase == Locked and not(a.engine.exited)
 
@@ -478,7 +478,7 @@ module shim_protocol {
     all {
       s' = { ...s, covered: kids,
         // What it asks for from now on holds it again.
-        debts: s.debts.change(s.debts.those(held), d => { ...d, delivery: Waived }),
+        debts: s.debts.change(s.debts.those(keepsOpen), d => { ...d, delivery: Waived }),
         attempts: ids.mapBy(i => if (i == 1) { ...at(i), done: true }
           else if (kids.contains(i)) cancel(at(i)) else at(i)) }
     }
@@ -774,11 +774,11 @@ module shim_protocol {
           | _ => false
         }))),
         // What nobody will send holds nobody: once it is ready it is on its way, or can still be sent.
-        held(debt) implies (open(debt) or debt.sent < 2)
+        keepsOpen(debt) implies (open(debt) or debt.sent < 2)
       }
     })
   }
   // Nobody is told that all went well while a report is still to come.
-  val holdSafety = at(1).assignment == Ok implies (s.debts.those(held) == Set() or endsEarly(at(1)))
+  val holdSafety = at(1).assignment == Ok implies (s.debts.those(keepsOpen) == Set() or endsEarly(at(1)))
   val safety = holdSafety and launchAndCancel and orderedCommands and engineSafety and assignmentSafety and logSafety and deliverySafety and reportIsolation and noUnsafeMailboxRetry
 }

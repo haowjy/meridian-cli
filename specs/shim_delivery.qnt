@@ -16,7 +16,7 @@ module shim_delivery {
   pure def isOver(d: Debt): bool = Set(Consumed, Waived).contains(d.delivery)
   // A second unknown fate itself releases the parent's assignment. The report shows as one that may not have
   // arrived, and only a wait still takes it.
-  pure def held(d: Debt): bool = d.owed and not(isOver(d)) and d.delivery != Uncertain
+  pure def keepsOpen(d: Debt): bool = d.owed and not(isOver(d)) and d.delivery != Uncertain
   pure def free(d: Debt): bool = d.owed and Set(NotSent, UnknownOnce, Uncertain).contains(d.delivery)
   pure def open(d: Debt): bool = Set(Reserved, Given).contains(d.delivery)
   pure def mayHaveArrived(d: Debt): bool = Set(UnknownOnce, Uncertain).contains(d.delivery)
@@ -45,7 +45,7 @@ module shim_delivery {
   // What an idle parent is given now. `early` are those that were ready before it became idle: with one of them, all
   // that are ready go. Otherwise it waits for all, so that it isn't started for each.
   pure def due(ds: Debts, ready: Set[int], early: Set[int]): Set[int] = {
-    val holding = ds.those(held)
+    val holding = ds.those(keepsOpen)
     val now = holding.intersect(ready)
     if (ds.those(open) != Set()) Set()
       else if (now.intersect(early) != Set() or now == holding) now

@@ -103,7 +103,7 @@ impl Daemon {
                     "hub_not_connected",
                     "there is no connection with the hub, so nobody knows how the other machines are now"
                         .to_owned(),
-                    &format!("`{} hub status` says why.", who.audience().program()),
+                    format!("`{} hub status` says why.", who.audience().program()),
                 ));
             }
         }

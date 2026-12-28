@@ -59,20 +59,30 @@ is said at its head: read that before you change it.
 
 ## What a thread is sent
 
-- **Four files write to a headless thread, each with its own `Purpose`**: `converse.rs` what somebody says to it, and in
-  `follow_up`'s order `permissions.rs` what its spawns ask for, `held.rs` the messages held for it, `deliver.rs` the
-  reports that it is owed. `State::ending` says for each purpose whether one that was lost fails the assignment.
+- **`Daemon::next_step` is the one place that decides what a thread is given next, or that its assignment ends**, and its
+  code is the order. What each step puts in the message is in the file of its `Purpose`: `permissions.rs`, `held.rs`,
+  `deliver.rs`. Only `converse.rs`, for what somebody says to it, sends anything else. A new kind of message is a `Step`.
+  `State::ending` says for each purpose whether one that was lost fails the assignment.
+- **One function decides whether a message is held and whether what is held goes** (`Daemon::holds_back`). So a thread
+  that has just finished an execution, and is warm, gets what is held for it before its assignment ends.
+- **A state is made for a reader** (`requests::Reader`), who may be nobody in particular, such as another machine or a
+  report that is sent on. The messages held for a thread are in it only for those who may read them (`held_for`). For
+  another reader, make the state again.
 - **What runs below a thread, what it is owed, and what keeps its assignment open are three questions**
-  (`running_below`, `all_owed_to`, `holds`). A report is owed from the message that asked for it, also when another
+  (`running_below`, `all_owed_to`, `holds_of`). A report is owed from the message that asked for it, also when another
   thread has adopted the spawn since. So never cancel a spawn because a report of it is owed.
 - **What became of a report is in the journal of the thread that is owed it** (`receipts.rs`), never in the spawn's. An
   intent names its reports before anything is sent. Its text is never made again, and a resend is a new intent.
+- **`follow_up` runs after every change**, so it may cost only what is still open: `Index::owed_to` keeps the reports that
+  aren't over in memory, and reads the others once.
 - **A message has arrived once it is saved** (`Message::is_saved`), and not when an execution begins with it.
 - **An open `spawn wait` goes first** (`waits.rs`). It claims its reports before its first `await`, journals them before
   it answers, and has given them once the client says `Printed`. Whoever ends a command that prints reports calls
   `Reply::confirm`, or they are sent again.
 - **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
   `Harness::may_hold_back`). A CLI that never asks isn't enough: it may refuse instead.
+- **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
+  has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
 
