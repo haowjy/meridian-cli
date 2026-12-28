@@ -55,20 +55,29 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 }
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    request.kind.harness().plan_launch(&for_cli(request))
+    let request = for_cli(request);
+    request.kind.harness().plan_launch(&request)
 }
 
 pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
-    request.kind.harness().adapter(&for_cli(request))
+    let request = for_cli(request);
+    request.kind.harness().adapter(&request)
 }
 
-/// With directories that every CLI takes, whatever a host made them of.
+/// Of the way in that it takes, and with directories that every CLI takes, whatever a host made them of.
 fn for_cli(request: &LaunchRequest) -> LaunchRequest {
+    let stand_in = request.kind.harness().stand_in(request);
+    let request = stand_in.unwrap_or_else(|| request.clone());
     LaunchRequest {
         cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
-        ..request.clone()
+        ..request
     }
+}
+
+/// Whether a fork on this model, by the harness's name for it, is known to begin without its parent's prompt cache.
+pub fn forks_cold(kind: HarnessKind, model: Option<&str>) -> bool {
+    kind.harness().forks_cold(model)
 }
 
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.

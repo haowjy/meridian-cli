@@ -65,7 +65,7 @@ impl Harness for Pi {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_fork: true,
+            forks_apart: false,
             can_join_mid_execution: true,
             // Only an extension asks: Pi has none of its own.
             supports_permissions: true,
@@ -81,6 +81,11 @@ impl Harness for Pi {
             default_cache_lifetime_secs: None,
             min_version: "1.11.0",
         }
+    }
+
+    /// It gives OpenAI's API the session's ID as the key for the cache, and a fork has a new one.
+    fn forks_cold(&self, model: Option<&str>) -> bool {
+        model.is_some_and(|model| model.starts_with("openai"))
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
