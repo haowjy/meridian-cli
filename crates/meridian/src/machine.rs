@@ -1,5 +1,8 @@
 //! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID
 //! changes only when a hub is left. The name is worked out once and kept, since a host's name can change by itself.
+//!
+//! **`machine.json` is never made again when it is damaged.** The machine would get another ID. Only `leave` gives it
+//! one (`Machine::forget`), always: the hub goes on holding the old one for its key, and takes no other key for it.
 
 use crate::platform;
 use crate::transport::{Home, error, replace, write_beside};

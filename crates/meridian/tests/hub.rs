@@ -1,16 +1,24 @@
 //! Machines and a real `hub serve`, which is killed, asked twice and lied to.
 
+#[path = "support/by_hand.rs"]
+mod by_hand;
+#[allow(dead_code, reason = "one test needs a home")]
+#[path = "support/home.rs"]
+mod home;
+#[path = "support/machines.rs"]
+mod machines;
+#[path = "hub/peer.rs"]
+mod peer;
 #[path = "support/hub.rs"]
 mod serving;
 
-use meridian::hub::dial::{self, Welcomed};
+use by_hand::{Connected, Mine, address};
+use home::LIMIT;
 use meridian::hub::frame::{
-    HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
+    Capabilities, HubFrame, MachineFrame, PROTOCOL_VERSION, Peer, Refusal, Status,
 };
-use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
-use meridian::hub::socket::{self, Address, Ended, Socket};
-use meridian::machine::Machine;
-use meridian::transport::{Home, random_id};
+use meridian::hub::keys::{Nonce, Session, Token};
+use meridian::hub::socket::{self, Ended, Socket};
 use serving::Hub;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,63 +26,7 @@ use std::time::{Duration, Instant};
 use tokio::task::{LocalSet, spawn_local};
 use tokio::time::{sleep, timeout};
 
-const LIMIT: Duration = Duration::from_secs(30);
-
-fn address(hub: &Hub) -> Address {
-    Address::parse(&hub.url()).unwrap()
-}
-
-/// A machine, as its files make it.
-#[derive(Clone)]
-struct Mine {
-    key: Arc<SigningKey>,
-    identity: Identity,
-    names: Names,
-    instance: String,
-}
-
 impl Mine {
-    fn new(name: &str) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let home = Home::open(home.path()).unwrap();
-        let machine = Machine::read_or_create(&home).unwrap();
-        assert_eq!(machine, Machine::read_or_create(&home).unwrap());
-        Self::with_id(&machine.id, name)
-    }
-
-    fn with_id(id: &str, name: &str) -> Self {
-        let key = SigningKey::generate();
-        Self {
-            identity: Identity::sign(&key, id, Kind::Machine),
-            key: Arc::new(key),
-            names: Names {
-                name: name.to_owned(),
-                was: Vec::new(),
-            },
-            instance: random_id().unwrap(),
-        }
-    }
-
-    /// The same files on another machine.
-    fn copied(&self) -> Self {
-        Self {
-            instance: random_id().unwrap(),
-            ..self.clone()
-        }
-    }
-
-    fn id(&self) -> &str {
-        &self.identity.machine_id
-    }
-
-    async fn enroll(&self, hub: &Hub, token: &Token) -> Result<Named, Ended> {
-        let greeted = dial::greet(&address(hub), None, token.hub_id).await?;
-        let (key, identity) = (self.key.clone(), self.identity.clone());
-        greeted
-            .enroll(key, token.clone(), identity, self.names.clone())
-            .await
-    }
-
     /// Ask to be enrolled, and hear no answer.
     async fn ask_to_enroll(&self, hub: &Hub, token: &Token) -> Socket {
         let mut socket = socket::connect(&address(hub), None).await.unwrap();
@@ -104,24 +56,6 @@ impl Mine {
         socket.sender.send(&enroll).await.unwrap();
         socket
     }
-
-    async fn connect(&self, hub: &Hub) -> Result<Connected, Ended> {
-        let greeted = dial::greet(&address(hub), None, hub.id).await?;
-        let (key, id, run) = (
-            self.key.clone(),
-            self.id().to_owned(),
-            self.instance.clone(),
-        );
-        let status = Status::default();
-        let hello = greeted.hello(key, id, run, self.names.clone(), status);
-        let Welcomed { socket, named } = hello.await?;
-        Ok(Connected { socket, named })
-    }
-}
-
-struct Connected {
-    socket: Socket,
-    named: Named,
 }
 
 impl Connected {
@@ -130,7 +64,7 @@ impl Connected {
         next.await.expect("the hub says something")
     }
 
-    async fn hear_peer(&mut self, is_it: impl Fn(&Peer) -> bool) -> Peer {
+    async fn hear_peer(&mut self, mut is_it: impl FnMut(&Peer) -> bool) -> Peer {
         loop {
             match self.next().await.unwrap() {
                 HubFrame::Peer(peer) if is_it(&peer) => return *peer,
@@ -401,24 +335,31 @@ fn a_revoked_machine_is_cut_off_and_the_others_hear_of_it() {
 #[test]
 fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
     in_runtime(async {
+        const MANY: usize = 60;
         let hub = Hub::start();
-        let (deaf, busy) = (Mine::new("deaf"), Mine::new("busy"));
-        let token = hub.token(&["--uses", "2"]);
-        for machine in [&deaf, &busy] {
-            machine.enroll(&hub, &token).await.unwrap();
+        let deaf = Mine::new("deaf");
+        let token = hub.token(&["--uses", &(MANY + 1).to_string()]);
+        deaf.enroll(&hub, &token).await.unwrap();
+        let mut others = Vec::new();
+        for _ in 0..MANY {
+            let other = Mine::new("other");
+            other.enroll(&hub, &token).await.unwrap();
+            others.push(other.connect(&hub).await.unwrap());
         }
         let mut deaf_link = deaf.connect(&hub).await.unwrap();
-        let mut busy_link = busy.connect(&hub).await.unwrap();
-        // Each is told to the other in some 10 KB, which is more than the system keeps for it.
-        for turn in 0..500 {
+        // It is told of each in some 40 KB, and all that is more than the system keeps for it.
+        for other in &mut others {
             let status = Status {
-                retires_in: Some(10_000 + turn * 60),
+                capabilities: Capabilities {
+                    tags: vec!["a".repeat(30_000)],
+                    ..Capabilities::default()
+                },
                 ..Status::default()
             };
             let status = MachineFrame::Status(status);
-            busy_link.socket.sender.send(&status).await.unwrap();
-            sleep(Duration::from_millis(1)).await;
+            other.socket.sender.send(&status).await.unwrap();
         }
+        sleep(Duration::from_secs(2)).await;
         hub.admin(&["revoke", "deaf"]);
         let still_there = async {
             let status = MachineFrame::Status(Status::default());
@@ -429,6 +370,41 @@ fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
         timeout(Duration::from_secs(10), still_there)
             .await
             .expect("the hub ends it");
+    });
+}
+
+/// Each time goes to every other machine.
+#[test]
+fn a_machine_that_keeps_changing_is_told_of_once_a_second() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let (busy, other) = (Mine::new("busy"), Mine::new("other"));
+        let token = hub.token(&["--uses", "2"]);
+        for machine in [&busy, &other] {
+            machine.enroll(&hub, &token).await.unwrap();
+        }
+        let mut busy_link = busy.connect(&hub).await.unwrap();
+        let mut other_link = other.connect(&hub).await.unwrap();
+        const LAST: i64 = 1_000_000;
+        let say = async {
+            for turn in 1..=300 {
+                let status = Status {
+                    retires_in: Some(if turn == 300 { LAST } else { turn * 1000 }),
+                    ..Status::default()
+                };
+                let status = MachineFrame::Status(status);
+                busy_link.socket.sender.send(&status).await.unwrap();
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let begun = Instant::now();
+        let mut count = 0;
+        let is_last = |peer: &Peer| {
+            count += 1;
+            peer.status.retires_in.is_some_and(|it| it > LAST - 100)
+        };
+        tokio::join!(say, other_link.hear_peer(is_last));
+        assert!(count <= 2 + begun.elapsed().as_secs(), "{count}");
     });
 }
 

@@ -3,6 +3,13 @@
 //!
 //! A word that has the form of an ID is only ever an ID. A machine may be called so, and must then be named by its
 //! own.
+//!
+//! **Only a record with the trusted fingerprint says a trusted machine's kind** (`Judged::record`). Don't store the
+//! kind: a fingerprint can be replaced without the hub, and then nobody here knows it. This machine's own kind is
+//! that of its identity, whatever `hub.kind` says by now.
+//!
+//! **`check` is the one rule for what may be trusted together**, used before writing and after reading. A second rule
+//! beside it could write a file that is refused from then on.
 
 use crate::hub::frame::Admission;
 use crate::hub::keys::{Fingerprint, Kind};
@@ -24,10 +31,14 @@ pub struct TrustedPeer {
 
 impl TrustedPeer {
     pub fn is_meant_by(&self, who: &str) -> bool {
-        match is_machine_id(who) {
-            true => self.machine_id == who,
-            false => self.name == who,
-        }
+        is_meant(who, &self.machine_id, &self.name)
+    }
+}
+
+fn is_meant(who: &str, machine_id: &str, name: &str) -> bool {
+    match is_machine_id(who) {
+        true => machine_id == who,
+        false => name == who,
     }
 }
 
@@ -48,7 +59,11 @@ pub struct KnownMachine {
     pub name: String,
     pub kind: Kind,
     pub fingerprint: Fingerprint,
-    pub online: bool,
+    /// The one that it has now. An older hub doesn't tell them apart, and then it is 0.
+    pub connection: Option<u64>,
+    /// It was reached since the hub last said something of it. The hub tells of each machine once a second at most, so
+    /// one that has just come may answer while the hub still has it as offline.
+    pub was_reached: bool,
     pub last_seen: Option<u64>,
     pub admission: Admission,
     pub retire_at: Option<u64>,
@@ -88,6 +103,12 @@ pub struct Own {
     pub name: String,
 }
 
+impl Own {
+    pub fn is_meant_by(&self, who: &str) -> bool {
+        is_meant(who, &self.machine_id, &self.name)
+    }
+}
+
 /// Whose a word is, that a machine can't be called by or have as its ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holder<'a> {
@@ -97,8 +118,7 @@ pub enum Holder<'a> {
     Another,
 }
 
-/// What each word means here, where the hub's word doesn't count: this machine's own ID and name, and those of the
-/// trusted ones.
+/// Whose each word is that no other machine may be trusted by: this machine's own, and those of the trusted ones.
 pub struct Meanings<'a>(HashMap<&'a str, Holder<'a>>);
 
 impl<'a> Meanings<'a> {
@@ -230,7 +250,8 @@ mod tests {
             name: name.to_owned(),
             kind: identity.kind,
             fingerprint: identity.fingerprint(),
-            online: true,
+            connection: Some(1),
+            was_reached: false,
             last_seen: None,
             admission: Admission::Accepting,
             retire_at: None,

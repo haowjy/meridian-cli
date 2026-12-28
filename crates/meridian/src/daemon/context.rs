@@ -10,7 +10,6 @@ use crate::config::schema::{
     ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig, PathWords,
     place_context,
 };
-use crate::limits::Sandbox;
 use crate::transport::error;
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use serde::Deserialize;
@@ -276,10 +275,8 @@ impl Daemon {
     /// A sandboxed agent could name any repository in its project's own files, so for one only the user's
     /// count.
     fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
-        let limits = asked.caller.limits.as_ref();
-        let is_sandboxed = limits.is_some_and(|it| it.sandbox <= Sandbox::WorkspaceWrite);
         let config = &project.config;
-        let (config, provenance) = match is_sandboxed {
+        let (config, provenance) = match asked.caller.is_sandboxed() {
             true => (&config.user_config, None),
             false => (&config.effective_config, Some(config.provenance.clone())),
         };
@@ -299,7 +296,7 @@ impl Daemon {
         done: bool,
     ) -> io::Result<WorkList> {
         let directory = directory.ok_or_else(|| invalid("no directory says which project"))?;
-        let project = self.project_at(&directory)?;
+        let project = self.project_for(asked, &directory)?;
         let contexts = self.contexts(asked, project);
         let list = move || list_work(&contexts, done);
         Ok(spawn_blocking(list).await?)
@@ -314,7 +311,7 @@ impl Daemon {
         if let Some(work) = &work {
             check_work(work)?;
         }
-        let caller = self.threads.borrow().get(&asked.caller.name).cloned();
+        let caller = self.calling_thread(asked);
         let is_thread = caller.is_some();
         // An agent's orders are its project's, wherever it works.
         let project = match (&caller, directory) {
@@ -328,13 +325,12 @@ impl Daemon {
             (state.agent.clone(), state.work.clone(), state.is_chat())
         };
         let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
-        let name = Some(asked.caller.name.clone());
-        let limits = asked.caller.limits.as_ref();
+        let name = asked.caller.handle().map(str::to_owned);
         let root = project.root.as_ref();
         let mut orders = StandingOrders {
             project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
             project_id: root.map(|_| project.id.clone()),
-            may_spawn: limits.map(|it| it.may_start().is_ok()),
+            may_spawn: (!asked.caller.is_owner()).then(|| asked.caller.may_start().is_ok()),
             spawn_id: name.clone().filter(|_| is_thread && !is_chat),
             chat_id: name.filter(|_| is_thread && is_chat),
             agent,

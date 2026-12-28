@@ -2,6 +2,7 @@
 
 use crate::client::{Client, unexpected};
 use crate::command::describe;
+use crate::plain::{aside, plain};
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
     refusal,
@@ -9,12 +10,16 @@ use meridian::wire::{
 use meridian_engine::events::HarnessEvent;
 use std::io::{self, Write};
 use std::process::ExitCode;
+use std::time::Duration;
 use tokio::sync::mpsc;
+
+/// While the machine that runs it can't be reached.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// Until its input has ended and the spawn has nothing more to do. A person ends it with Ctrl-C.
 pub async fn attach(
-    client: &Client,
-    handle: String,
+    mut client: Client,
+    mut handle: String,
     env: Vec<(String, String)>,
 ) -> io::Result<ExitCode> {
     let (sender, mut typed) = mpsc::channel(1);
@@ -29,6 +34,7 @@ pub async fn attach(
     let mut typing = true;
     // The assignment that was last when a message began another: the spawn isn't over with that one.
     let mut before = None;
+    let mut is_away = false;
     loop {
         let request = ClientRequest::Attach {
             handle: handle.clone(),
@@ -39,9 +45,27 @@ pub async fn attach(
         loop {
             tokio::select! {
                 answer = daemon.receive() => match answer {
-                    Ok(Some(ClientResponse::Thread(state))) => view.show_thread(*state)?,
+                    Ok(Some(ClientResponse::Thread(state))) => {
+                        // What it was called by at first may name another thread by the next time that it is asked for.
+                        (client.machine, handle) = (None, state.handle.clone());
+                        // Once it is over, this machine answers by itself.
+                        if std::mem::take(&mut is_away) && !state.ended {
+                            view.note("connected again")?;
+                        }
+                        view.show_thread(*state)?;
+                    }
                     Ok(Some(ClientResponse::Line { proc_num, line })) => {
                         view.show_line(proc_num, line)?;
+                    }
+                    Ok(Some(ClientResponse::Away { why })) => {
+                        if !std::mem::replace(&mut is_away, true) {
+                            let why = why.lines().next().unwrap_or_default();
+                            view.note(&format!(
+                                "{why}. This goes on by itself once there is a connection. Ctrl-C leaves, and the spawn runs on"
+                            ))?;
+                        }
+                        tokio::time::sleep(ASK_AGAIN).await;
+                        break;
                     }
                     Ok(Some(ClientResponse::Error { message, code })) => {
                         return Err(refusal(message, code));
@@ -52,13 +76,13 @@ pub async fn attach(
                     Ok(None) | Err(_) => break,
                 },
                 line = typed.recv(), if typing && view.state.is_some() => match line {
-                    Some(line) => match act(client, &handle, &line, &env).await {
+                    Some(line) => match act(&client, &handle, &line, &env).await {
                         Ok(ClientResponse::Accepted(accepted)) => {
                             let shown = view.state.as_ref().map(|it| it.assignment.clone());
                             before = shown.filter(|it| *it != accepted.assignment);
                         }
                         Ok(_) => {}
-                        Err(error) => eprintln!("[{error}]"),
+                        Err(error) => view.note(&error.to_string())?,
                     },
                     None => typing = false,
                 },
@@ -79,11 +103,7 @@ pub async fn attach(
 }
 
 fn is_over(state: &ThreadState) -> bool {
-    let settled = matches!(
-        state.status,
-        Status::Ok | Status::Failed | Status::Cancelled
-    );
-    settled && state.ended
+    state.status.is_over() && state.ended
 }
 
 async fn act(
@@ -137,11 +157,12 @@ impl View {
 
     fn note(&mut self, text: &str) -> io::Result<()> {
         self.end_line()?;
-        eprintln!("[{text}]");
+        aside(&format!("[{}]", plain(text)));
         Ok(())
     }
 
     fn say(&mut self, text: &str) -> io::Result<()> {
+        let text = plain(text);
         if text.is_empty() {
             return Ok(());
         }

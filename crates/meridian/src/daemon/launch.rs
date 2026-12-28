@@ -1,5 +1,13 @@
 //! What a process is started with beyond what its caller says: an agent's profile, which Mars works out, and
 //! the settings that say what may be started at all.
+//!
+//! **Mars is asked only for a thread with an agent**, in the caller's environment and never the daemon's
+//! (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked for,
+//! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
+//! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
+//!
+//! **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
+//! profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 
 use super::requests::{Asked, invalid};
 use super::settings::Project;
@@ -254,7 +262,7 @@ impl Daemon {
         let (recipe, is_due) = {
             let thread = thread.borrow();
             let state = &thread.state;
-            let Some(recipe) = state.process.recipe.clone() else {
+            let Some(recipe) = state.process.recipe().cloned() else {
                 return Ok(None);
             };
             let is_due = state.rebuild_recipe_on_next_start;
@@ -279,13 +287,17 @@ impl Daemon {
 
     /// For a thread's journal. Only a token proves which one asks.
     pub fn caller_record(&self, asked: &Asked) -> CallerRecord {
+        if let Some(machine) = &asked.caller.machine {
+            let machine = machine.machine_id.clone();
+            return CallerRecord::Remote { machine };
+        }
         let token = match &asked.origin.claim {
             Claim::Token(token) | Claim::PythonWithin { token, .. } => Some(token),
-            Claim::Owner | Claim::Python(_) => None,
+            _ => None,
         };
         match token.and_then(|it| self.token_process(it).ok()) {
             Some((_, proc_num)) => CallerRecord::Thread {
-                handle: asked.caller.name.clone(),
+                handle: asked.caller.key(),
                 proc_num,
             },
             None => CallerRecord::Local {
@@ -300,8 +312,7 @@ impl Daemon {
             check_work(work)?;
             return Ok(wanted);
         }
-        let threads = self.threads.borrow();
-        let caller = threads.get(&asked.caller.name);
+        let caller = self.calling_thread(asked);
         Ok(caller.and_then(|it| it.borrow().state.work.clone()))
     }
 }

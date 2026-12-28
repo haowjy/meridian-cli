@@ -1,5 +1,11 @@
 //! What Claude runs when a chat's TUI is in another conversation or calls Meridian's tool. Claude waits for
 //! it, so what it reports is on disk before anything else happens there.
+//!
+//! **The `PreToolUse` hook never answers about the call.** Any answer, even one that only changes the input, has a
+//! say in the person's permissions.
+//!
+//! **A Claude conversation is reported only by a child of the recorded TUI**, which the daemon asks the system about.
+//! So the hooks run without a shell (`args` in the hook's settings), and the `meridian` tool can't report one.
 
 use crate::client::{Client, unexpected};
 use meridian::limits::Claim;

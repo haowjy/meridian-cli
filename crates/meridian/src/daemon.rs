@@ -1,7 +1,12 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod callers;
 mod context;
+mod courier;
+mod forward;
+mod guests;
+mod heard;
 mod hub_files;
 mod hub_problems;
 mod hub_requests;
@@ -9,11 +14,17 @@ mod hub_trust;
 mod index;
 mod launch;
 mod link;
+mod live;
 mod peers;
+mod place;
 mod process;
+mod remote;
 mod requests;
 mod room;
+mod run_for;
+mod run_there;
 mod settings;
+mod silence;
 pub mod state;
 mod thread;
 mod views;
@@ -22,14 +33,19 @@ use crate::ShimLock;
 use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::limits::Origin;
-use crate::platform::{self, ServerStream, private_directory};
+use crate::platform::{self, ServerStream, client_pid, private_directory};
 use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
-use crate::wire::{ClientResponse, Opening, Refusal};
+use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
+use forward::Route;
+use guests::{Guests, MOST_STARTING_FOR_ALL};
+use heard::Others;
 use index::{Found, Index};
 use link::Link;
+use remote::Via;
+use silence::Unmet;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -67,12 +83,17 @@ struct Daemon {
     threads: RefCell<HashMap<String, Shared>>,
     last_spawn: Cell<u64>,
     last_chat: Cell<u64>,
+    /// See [`ThreadState::sequence`](crate::wire::ThreadState::sequence).
+    last_told: Cell<u64>,
     /// Held by whoever reads a piece of a log, until everyone else has had a turn.
     reading: Mutex<()>,
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
     stop: Notify,
     link: Link,
+    guests: Guests,
+    others: Others,
+    unmet: Unmet,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
@@ -182,17 +203,22 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         threads: RefCell::default(),
         last_spawn: Cell::new(index.last_number('p')?),
         last_chat: Cell::new(index.last_number('c')?),
+        last_told: Cell::default(),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
         link: Link::new()?,
+        guests: Guests::default(),
+        others: Others::default(),
+        unmet: Unmet::default(),
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         // Shims being started, dead ones cleaned up after, and Mars, which may take seconds. Looking up the hub's
-        // name can hang for half a minute, and is given up before that, so up to three may be at it.
-        .max_blocking_threads(16)
+        // name can hang for half a minute, and is given up before that, so up to three may be at it. What other machines
+        // wait for has threads besides these.
+        .max_blocking_threads(16 + MOST_STARTING_FOR_ALL)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -268,7 +294,35 @@ impl Daemon {
 
     async fn answer(self: Rc<Self>, mut connection: Connection<ServerStream>) -> io::Result<()> {
         match connection.receive().await {
-            Ok(Some(Opening::Client(hello))) => self.serve_client(connection, *hello).await,
+            Ok(Some(Opening::Client(hello))) => match hello.request {
+                ClientRequest::ReportConversation {
+                    native_id,
+                    shown,
+                    tool_use_id,
+                } => {
+                    let reporter = client_pid(connection.stream())?;
+                    let call = tool_use_id.as_deref();
+                    let reported =
+                        self.report_conversation(&hello.origin, reporter, native_id, shown, call);
+                    let answer = reported.unwrap_or_else(|error| refusal(&error));
+                    connection.send(&answer).await
+                }
+                _ => {
+                    let mut hello = *hello;
+                    match self.addressee(&mut hello) {
+                        Ok(Route::Here) => {
+                            self.serve_client(&mut connection, hello, Via::Local, None)
+                                .await
+                        }
+                        Ok(Route::StartOn(machine)) => {
+                            self.serve_client(&mut connection, hello, Via::Local, Some(machine))
+                                .await
+                        }
+                        Ok(Route::Ask(other)) => self.forward(connection, hello, &other).await,
+                        Err(error) => connection.send(&refusal(&error)).await,
+                    }
+                }
+            },
             Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,
             Ok(None) => Ok(()),
             // Perhaps an operation from a newer build.
@@ -353,8 +407,26 @@ impl Daemon {
             let running: Vec<_> = {
                 let state = &thread.borrow().state;
                 let about = |it: &ProcessState| (it.proc_num, it.is_tui(), it.has_server());
-                state.running().map(about).collect()
+                let here = state.running().filter(|it| it.remote().is_none());
+                here.map(about).collect()
             };
+            let (is_asked, unreported) = {
+                let state = &thread.borrow().state;
+                let runs = state.process.ended.is_none();
+                let is_asked = state
+                    .process
+                    .remote()
+                    .is_some_and(|it| runs || it.owes_cancel);
+                let unreported = state.assignments.iter().filter(|it| it.untaken().is_some());
+                let unreported: Vec<_> = unreported.map(|it| it.id.clone()).collect();
+                (is_asked, unreported)
+            };
+            if is_asked {
+                spawn_local(self.clone().supervise_there(thread.clone(), false));
+            }
+            for assignment in unreported {
+                spawn_local(self.clone().deliver_report(thread.clone(), assignment));
+            }
             for (proc_num, is_tui, has_server) in running {
                 if is_tui {
                     thread.borrow_mut().behind |= has_server;
@@ -433,17 +505,17 @@ impl Daemon {
         }
         for thread in self.in_memory() {
             let covers = thread.borrow().state.cancel.clone();
-            if covers.is_some_and(|covers| !covers.iter().any(|it| self.runs(it))) {
+            if covers.is_some_and(|covers| !covers.iter().any(|it| self.is_running(&it.0, it.1))) {
                 record(&mut thread.borrow_mut(), Fact::CancelCompleted);
             }
         }
         self.unwritten.set(failed.get());
     }
 
-    fn runs(&self, (handle, proc_num): &(String, u32)) -> bool {
+    fn is_running(&self, handle: &str, proc_num: u32) -> bool {
         self.threads.borrow().get(handle).is_some_and(|thread| {
             let process = &thread.borrow().state.process;
-            process.proc_num == *proc_num && process.ended.is_none()
+            process.proc_num == proc_num && process.ended.is_none()
         })
     }
 
@@ -475,9 +547,9 @@ impl Daemon {
                 thread.state.process.cancelling = true;
                 // One whose CLI was never let start is simply given up.
                 if !thread.state.process.authorized {
-                    thread.given_up.insert(*proc_num);
+                    thread.given_up.insert(*proc_num, None);
                 }
-                thread.wake();
+                thread.show_anew();
             }
         }
     }

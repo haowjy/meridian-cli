@@ -1,8 +1,21 @@
 //! What the owner asks of this machine's place at a hub: joining and leaving, whom it trusts, and whether it takes
 //! new work. Each step is on disk before the next, in an order that lets the same request finish it.
+//!
+//! **`join` greets the hub, then writes the device key, then enrolls, then installs the service, then writes `[hub]`.
+//! `leave` tells the hub, then forgets the ID, then clears `[hub]`, then deletes the key, then removes the service.**
+//! Run again, either goes on from wherever it was killed. In another order the hub could know a key that nobody has.
+//! What the machine was is in the key's file, so after that kill only this says it right. A new key is deleted at
+//! once when the hub's own answer is no, never after one that can't be read; and one without `[hub]` is no
+//! membership.
+//!
+//! **Joining is two requests, `Enroll` and `Join`, with the service between them**, so that only the daemon that
+//! stays dials. From `Enroll` on, neither the service nor a slow hub makes the command fail: the answer says what is
+//! missing.
+//!
+//! **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
 
 use super::Daemon;
-use super::hub_files::{Device, Drain};
+use super::hub_files::Drain;
 use super::hub_problems::{explain, failed, invalid, key_unreadable, not_joined, problem, told};
 use super::hub_trust::problem_of;
 use super::link::Phase;
@@ -11,7 +24,7 @@ use crate::config::edit::{edit_section, user_file};
 use crate::config::schema::HubConfig;
 use crate::hub::dial;
 use crate::hub::frame::Names;
-use crate::hub::keys::{Identity, Kind, SigningKey, Token};
+use crate::hub::keys::{Device, Kind, SigningKey, Token};
 use crate::hub::socket::{Address, Ended};
 use crate::limits::Caller;
 use crate::machine::Machine;
@@ -21,7 +34,6 @@ use crate::wire::{ClientResponse, HubEnrolled, HubLeft, HubStatus, refused_as, u
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
@@ -208,12 +220,7 @@ impl Daemon {
 
     async fn new_device(&self, machine_id: &str, kind: Kind) -> io::Result<Device> {
         let machine_id = machine_id.to_owned();
-        let make = move || {
-            let key = SigningKey::generate();
-            let identity = Identity::sign(&key, &machine_id, kind);
-            let key = Arc::new(key);
-            Device { key, identity }
-        };
+        let make = move || Device::new(SigningKey::generate(), &machine_id, kind);
         let device = spawn_blocking(make).await?;
         self.hub_files().save_device(&device)?;
         Ok(device)
@@ -262,13 +269,14 @@ impl Daemon {
     fn forget_hub(&self) -> io::Result<()> {
         let changes = [("url", None), ("hub_id", None), ("ca_cert", None)];
         edit_section(&self.home.root, "hub", &changes)?;
+        self.forget_heard(None);
         self.hub_files().delete_device()?;
         self.reread_user_configuration().map(drop)
     }
 
     fn status(&self) -> io::Result<ClientResponse> {
         let files = self.hub_files();
-        let own = self.own()?;
+        let own = self.own_at_hub()?;
         let config = self.hub_config();
         let mut problems = Vec::new();
         let view = self.link.view();
@@ -289,8 +297,8 @@ impl Daemon {
                 "name_conflict",
                 format!("another machine in this hub is called {taken}, as this one is"),
                 format!(
-                    "The others know this one by the name above. To choose another, change `name` in {} and run \
-                     `meridian-next hub reconnect`.",
+                    "The others know this one by the name above. Here {taken} may mean either, so name both by their IDs. \
+                     Or choose another name for this one: change `name` in {} and run `meridian-next hub reconnect`.",
                     self.home.root.join("machine.json").display()
                 ),
             ));

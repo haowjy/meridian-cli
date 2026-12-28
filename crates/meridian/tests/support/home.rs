@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-pub const LIMIT: Duration = Duration::from_secs(30);
+/// Only what hangs takes so long. On a loaded machine every process that writes a file can stand still for many seconds.
+pub const LIMIT: Duration = Duration::from_secs(120);
 
 /// A home of its own. At the end nothing of it still runs, even after a failure.
 pub struct Home {
@@ -136,11 +137,22 @@ impl Home {
         key: Option<&str>,
         request: ClientRequest,
     ) -> ClientResponse {
+        self.ask_of(None, origin, key, request)
+    }
+
+    pub fn ask_of(
+        &self,
+        machine: Option<&str>,
+        origin: Origin,
+        key: Option<&str>,
+        request: ClientRequest,
+    ) -> ClientResponse {
         in_runtime(async {
             let home = transport::Home::open(self.root.path()).unwrap();
             let mut daemon = home.connect().await.unwrap();
             let hello = ClientHello {
                 build: "test".to_owned(),
+                machine: machine.map(str::to_owned),
                 origin,
                 key: key.map(str::to_owned),
                 request,
@@ -173,9 +185,16 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         // A living shim, even one only just starting, would start the daemon again.
-        for thread in std::fs::read_dir(self.threads()).into_iter().flatten() {
+        let entries = |of: PathBuf| std::fs::read_dir(of).into_iter().flatten();
+        let projects = entries(self.state().join("projects"));
+        let threads = projects.flat_map(|it| entries(it.unwrap().path().join("threads")));
+        for thread in threads {
             let handle = thread.unwrap().file_name().into_string().unwrap();
-            let _ = self.output(&["spawn", "cancel", &handle]);
+            // One that another machine runs isn't waited for.
+            let gave_up = self.output(&["spawn", "cancel", &handle, "--give-up"]);
+            if !gave_up.status.success() {
+                let _ = self.output(&["spawn", "cancel", &handle]);
+            }
             // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
             for _ in 0..100 {
                 let shown = text(&self.output(&["spawn", "show", &handle, "--json"]).stdout);
@@ -199,11 +218,19 @@ pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
 }
 
 pub fn kill(pid: u32) {
-    let pid = pid.to_string();
-    let killed = if cfg!(windows) {
-        Command::new("taskkill").args(["/F", "/PID", &pid]).output()
-    } else {
-        Command::new("kill").args(["-9", &pid]).output()
-    };
-    assert!(killed.unwrap().status.success(), "{pid} is gone already");
+    kill_all(&[pid]);
+}
+
+/// With one command: a shim that is left without its daemon for a moment starts another.
+pub fn kill_all(pids: &[u32]) {
+    let mut command = Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
+    command.arg(if cfg!(windows) { "/F" } else { "-9" });
+    for pid in pids {
+        if cfg!(windows) {
+            command.arg("/PID");
+        }
+        command.arg(pid.to_string());
+    }
+    let killed = command.output().unwrap();
+    assert!(killed.status.success(), "one of {pids:?} is gone already");
 }

@@ -1,7 +1,15 @@
 //! A connection between a machine and a hub, from either end: TCP, TLS unless both are on this machine, and
 //! frames in a WebSocket.
+//!
+//! **The connection to the hub takes little ahead of what is sent** (`platform::limit_unsent`). With the system's own
+//! buffers, a ping behind a large upload on a slow link is answered too late, and the connection is dropped.
+//!
+//! **Silence is measured in bytes at the TCP connection** (`Heard`), below TLS and frames. Pings are WebSocket's own,
+//! and a hub answers them only while it reads.
 
+use super::circuit::Said;
 use super::frame::{self, Closed, MAX_FRAME, PATH, Refusal};
+use crate::platform;
 use crate::transport::error;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -155,6 +163,13 @@ impl From<tungstenite::Error> for Ended {
 
 pub struct Sender(SplitSink<WebSocket, Message>);
 
+/// What one WebSocket message holds.
+pub enum Received<T> {
+    Frame(T),
+    /// For [`frame::decode_data`].
+    Data(tungstenite::Bytes),
+}
+
 pub struct Receiver {
     stream: SplitStream<WebSocket>,
     heard: Rc<Cell<Instant>>,
@@ -211,18 +226,31 @@ impl Receiver {
         }
     }
 
-    /// Safe in a `select!`. While it is waited for, pings are answered too.
+    /// A frame. Bytes of a circuit end the connection, as from somebody who was told of none. Safe in a
+    /// `select!`. While it is waited for, pings are answered too.
     pub async fn receive<T: DeserializeOwned>(&mut self) -> Result<T, Ended> {
+        match self.receive_any().await? {
+            Received::Frame(frame) => Ok(frame),
+            Received::Data(_) => Err(Ended::BadFrame),
+        }
+    }
+
+    /// The same, where there may be circuits.
+    pub async fn receive_any<T: DeserializeOwned>(&mut self) -> Result<Received<T>, Ended> {
         loop {
             let message = self.stream.next().await.transpose()?;
             match message {
-                Some(Message::Text(text)) => return frame::decode(&text).ok_or(Ended::BadFrame),
+                Some(Message::Text(text)) => {
+                    let frame = frame::decode(&text).map(Received::Frame);
+                    return frame.ok_or(Ended::BadFrame);
+                }
+                Some(Message::Binary(bytes)) => return Ok(Received::Data(bytes)),
                 Some(Message::Ping(_) | Message::Pong(_)) => {}
                 Some(Message::Close(Some(CloseFrame { code, reason }))) => {
                     let (code, reason) = (code.into(), reason.to_string());
                     return Err(Ended::Closed(Closed { code, reason }));
                 }
-                Some(Message::Binary(_) | Message::Frame(_)) => return Err(Ended::BadFrame),
+                Some(Message::Frame(_)) => return Err(Ended::BadFrame),
                 Some(Message::Close(None)) | None => {
                     let gone = error(io::ErrorKind::UnexpectedEof, "the connection ended");
                     return Err(Ended::Broken(gone));
@@ -316,10 +344,25 @@ impl Outbox {
 }
 
 /// A frame that waits for what goes first.
-pub struct Data(Message);
+pub struct Data(pub(super) Message);
+
+impl Data {
+    pub fn length(&self) -> usize {
+        self.0.len()
+    }
+}
 
 pub fn data(frame: &impl Serialize) -> Data {
     Data(message(frame))
+}
+
+impl<T: Serialize> From<Said<T>> for Data {
+    fn from(said: Said<T>) -> Self {
+        match said {
+            Said::Frame(frame) => data(&frame),
+            Said::Data(message) => Self(Message::binary(message)),
+        }
+    }
 }
 
 fn config() -> WebSocketConfig {
@@ -369,6 +412,7 @@ pub fn acceptor(certificates: &Path, key: &Path) -> io::Result<TlsAcceptor> {
 
 fn heard(tcp: TcpStream) -> io::Result<(Heard, Rc<Cell<Instant>>)> {
     tcp.set_nodelay(true)?;
+    platform::limit_unsent(&tcp)?;
     let last = Rc::new(Cell::new(Instant::now()));
     let heard = last.clone();
     Ok((Heard { tcp, last }, heard))
