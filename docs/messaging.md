@@ -544,7 +544,9 @@ meridian inbox take m412 --machine jimyao-raspberrypi
 
 ## Choose a project and find IDs across projects
 
-A command runs in the project of its working directory. `-C <path>` names another folder, as
+A command you type in a terminal runs in the project of its working directory. Inside a session,
+it runs in the session's project wherever the shell is, except `meridian mars`
+([which project it uses](reference/commands.md#which-project-a-mars-command-uses)). `-C <path>` names another folder, as
 `git -C` does; `--project <id>` names a project by its ID (the `id` under `[project]` in its
 `meridian.toml`) and means `-C <the folder this machine holds that project in>`:
 

@@ -569,7 +569,10 @@ def _main_impl(argv: Sequence[str] | None, env_scope: ExitStack) -> None:
 
     if resolution.kind == "mars":
         _emit_usage_command_invoked(cleaned_args)
-        with _directory_env_scope(options.project_root, displaces_caller=displaces_caller):
+        with (
+            project_named_scope(options.project_named),
+            _directory_env_scope(options.project_root, displaces_caller=displaces_caller),
+        ):
             run_mars_passthrough(cleaned_args[1:], output_format=options.output.format)
 
     startup_class = (

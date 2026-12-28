@@ -486,6 +486,36 @@ Mars also has `adopt`, `override`, `rename`, `resolve`, `outdated`, `why`, `cach
 Meridian's own skill bundle to Mars, so plugin-hosted harnesses (`.agy`) receive
 Meridian's skills.
 
+### Which project a `mars` command uses
+
+`meridian mars` acts on the project you are standing in: the nearest folder with a `mars.toml`,
+from the working directory up. In a session this holds outside the session's project too, so an
+agent can set up a scratch project or sync a git worktree without touching the main checkout:
+
+```bash
+cd ../my-repo.worktrees/new-agent
+meridian mars sync                      # writes this worktree's .mars/, not the main checkout's
+```
+
+With no `mars.toml` there or above, a session's command uses the session's project, and a line on
+stderr says so:
+
+```console
+$ cd /tmp/scratch && meridian mars init
+note: using the session's project, /home/me/my-repo (MERIDIAN_PROJECT_DIR): no project's mars.toml is in or above /tmp/scratch. To use another: meridian -C DIR mars ...
+  /home/me/my-repo already initialized
+```
+
+So start a new project with `meridian -C /tmp/scratch mars init`; after that, commands run in the
+folder use it. (Inside a project, `mars init` and `mars check` with no path use the working
+directory itself, not the folder above that has the `mars.toml`: run them in the project's top
+folder.) `-C DIR` and `--project ID` (before `mars`) and Mars's own `--root DIR` choose the
+project from anywhere. Your home directory and `~/.mars/` are never a project; use `--user` for
+your user level.
+
+Only `mars` commands follow the working directory. `meridian spawn` started from another
+repository still uses the session's project for its agents, models and config.
+
 ## Extensions and the MCP server
 
 `meridian ext list|show|commands|run` and `meridian serve`:
