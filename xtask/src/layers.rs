@@ -134,6 +134,7 @@ pub const RULES: Rules = Rules {
                     &["image", "limits", "machine"],
                 ),
                 ("connections and the home", &["transport"]),
+                ("text for a terminal", &["plain"]),
                 ("shim lock and detaching", &["lib"]),
                 ("system", &["platform"]),
             ],
