@@ -229,7 +229,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **What another machine asks is refused as a whole** (`nothing_remote` in `answer_machine`). Whoever lets something
   through there must take who asks from `Peer::machine_id`, never from the request, and send no token of a caller here.
 - **A machine that fails handshakes waits for its next** (`AFTER_FAILED`). A hub can repeat a trusted machine's opening
-  without end, and each costs the daemon's one thread about as much as a request.
+  without end, and each takes the daemon's one thread up to a millisecond.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
 - **Draining is checked where work begins** (`takes_new_work`): in `spawn`, `start_chat` and `wake`, right before
   the process is journaled, and in `profile`, before Mars is asked. Whatever starts a process anew checks it too.
