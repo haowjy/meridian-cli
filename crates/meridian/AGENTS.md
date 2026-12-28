@@ -195,6 +195,10 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   writing and after reading. A second rule beside it could write a file that is refused from then on.
 - **What looks like an ID is only ever an ID**, never a name (`TrustedPeer::is_meant_by`, `Machines::find`). A
   machine whose name looks like one is found by its ID alone.
+- **A name that several machines of a hub have or had means none of them** (`Machines::find`): the owner's command lists
+  them and wants an ID. A machine that left or was revoked gives up its name, so another often has it. If one of them
+  were preferred, `hub revoke <name>` given twice could end the keys of two. For the same reason a next step that is
+  printed on one computer for another names a machine by its ID.
 - **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never
   prints the right one: an agent or a script would only paste it back.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.

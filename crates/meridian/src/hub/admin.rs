@@ -1,6 +1,7 @@
 //! What the owner asks of a running hub, over a socket or a pipe that only its own user can open.
 
 use super::keys::Kind;
+use super::presence::Meant;
 use crate::platform;
 use crate::transport::{Connection, error, hash};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,11 @@ pub enum AdminResponse {
         machine_id: String,
         name: String,
         changed: bool,
+    },
+    /// More than one has or had the name that was given, so nothing was done.
+    Several {
+        name: String,
+        machines: Vec<Meant>,
     },
     Error {
         message: String,
