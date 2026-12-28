@@ -605,6 +605,40 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
     says(asked(23, all, &nothing), "sandbox");
 }
 
+/// Only the agent's own limits are for the machine that it is on to know.
+#[test]
+fn a_ceiling_that_is_set_later_holds_for_an_agent_and_its_own_spawn_too() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let agent = || Who::Thread("p3".to_owned());
+    let mut start = asks_for(&LONG);
+    start.spawn.program = None;
+    start.limits = Some(PortableLimits {
+        may_spawn: true,
+        remaining_depth: 2,
+        sandbox: Sandbox::DangerFullAccess,
+        workspace: String::new(),
+    });
+    let start = ClientRequest::RemoteStart(Box::new(start));
+    install_agent(&desk);
+    let handle = handle_of(laptop.ask_as(agent(), Some(K), start));
+    desk.wait_until(&handle, |it| it.status == Status::Running);
+    let note = || {
+        let request = ClientRequest::Message {
+            handle: handle.clone(),
+            text: "more".to_owned(),
+            may_join: true,
+            env: Vec::new(),
+        };
+        laptop.ask_as(agent(), None, request)
+    };
+    assert_eq!(handle_of(note()), handle);
+    desk.configure("remote_sandbox_ceiling = \"read-only\"");
+    let refused = note();
+    assert_eq!(code_of(refused), "refused");
+}
+
 #[test]
 fn a_start_that_this_machine_cannot_place_says_what_to_do() {
     let hub = hub();

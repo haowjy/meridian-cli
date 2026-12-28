@@ -1540,12 +1540,12 @@ pub fn may_control(caller: &Caller, thread: &Thread) -> io::Result<()> {
     let Some(limits) = process.limits().filter(|_| process.ended.is_none()) else {
         return Ok(());
     };
-    // The machine that it was started for knows the limits of its agents, and has looked at them.
+    // The machine that it was started for knows the limits of its agents, and has looked at them. This one's stay.
     if let (Authority::Stranger { .. }, Some(machine)) = (&caller.authority, &caller.machine)
         && let Some(started_for) = thread.state.runs_for(process.proc_num)
         && started_for.machine == machine.machine_id
     {
-        return Ok(());
+        return caller.is_under_ceiling(limits);
     }
     caller.may_control(limits)
 }

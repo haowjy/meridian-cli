@@ -543,9 +543,8 @@ impl Caller {
         Ok((cwd, limits.enforceable()?))
     }
 
-    /// A running process can't be narrowed, so one with wider limits than the caller's is out of its
-    /// hands until it closes.
-    pub fn may_control(&self, process: &Limits) -> io::Result<()> {
+    /// What this machine's owner lets another one's callers have a hand in.
+    pub fn is_under_ceiling(&self, process: &Limits) -> io::Result<()> {
         if let Some(ceiling) = self.ceiling().filter(|it| *it < process.sandbox) {
             let ceiling = serde_json::json!(ceiling);
             return Err(refused(format!(
@@ -553,6 +552,13 @@ impl Caller {
                  {ceiling}"
             )));
         }
+        Ok(())
+    }
+
+    /// A running process can't be narrowed, so one with wider limits than the caller's is out of its
+    /// hands until it closes.
+    pub fn may_control(&self, process: &Limits) -> io::Result<()> {
+        self.is_under_ceiling(process)?;
         let Some(own) = self.limits()? else {
             return Ok(());
         };
