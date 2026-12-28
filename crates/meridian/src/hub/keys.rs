@@ -16,7 +16,9 @@
 //! big-endian. A **fingerprint** is the SHA-256 of what `identity` signs. A **hub ID** is the SHA-256 of the
 //! fields `meridian hub v1: hub key` and the hub's key, which nothing signs.
 //!
-//! What TLS 1.3 signs begins with 64 spaces, so a key used there too gives no signature that counts here.
+//! A machine signs with the same key when it speaks TLS 1.3 with another (`peer.rs`). What is signed there begins with
+//! 64 spaces, and what is signed here with a length whose first byte is 0, so neither counts as the other.
+//! [`SigningKey::sign_tls`] signs nothing that doesn't begin so.
 //!
 //! `tests/fixtures/hub-vectors.json` has an example of each, for another language to check.
 
@@ -33,6 +35,11 @@ use std::fmt;
 
 const KEY_LENGTH: usize = 2592;
 const SIGNATURE_LENGTH: usize = 4627;
+/// In DER, everything that comes before the bytes of an ML-DSA-87 key.
+const SPKI_HEAD: [u8; 22] = [
+    0x30, 0x82, 0x0a, 0x32, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03,
+    0x13, 0x03, 0x82, 0x0a, 0x21, 0x00,
+];
 
 /// Bytes of a fixed number. In JSON, base64url without padding.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -67,6 +74,19 @@ impl<const N: usize> Bytes<N> {
         let mut bytes = Box::new([0; N]);
         rand::fill(&mut *bytes).expect("the system has random numbers");
         Self(bytes)
+    }
+}
+
+impl VerifyKey {
+    /// As TLS shows it: DER of a `SubjectPublicKeyInfo` (RFC 5280, RFC 9881), always the same for one key.
+    pub fn to_spki(&self) -> Vec<u8> {
+        [&SPKI_HEAD[..], self.as_ref()].concat()
+    }
+
+    /// Whether whoever has this key signed this in a TLS handshake.
+    pub fn is_tls_signed(&self, message: &[u8], signature: &[u8]) -> bool {
+        let signature = Bytes::new(signature).filter(|_| is_tls(message));
+        signature.is_some_and(|signature| is_signed(self, message, &signature))
     }
 }
 
@@ -159,6 +179,12 @@ fn fields(purpose: &str, fields: &[&[u8]]) -> Vec<u8> {
     bytes
 }
 
+/// Whether it is what a side of a TLS 1.3 handshake signs (RFC 8446, 4.4.3).
+fn is_tls(message: &[u8]) -> bool {
+    let rest = message.strip_prefix(&[b' '; 64]);
+    rest.is_some_and(|rest| rest.starts_with(b"TLS 1.3, "))
+}
+
 fn is_signed(key: &VerifyKey, message: &[u8], signature: &Signature) -> bool {
     let verified = ML_DSA_87.verify_sig(key.as_ref(), message, signature.as_ref());
     verified.is_ok()
@@ -204,6 +230,11 @@ impl SigningKey {
     /// Of the hub whose key this is.
     pub fn hub_id(&self) -> HubId {
         hub_id(&self.verify_key)
+    }
+
+    /// For the handshake of `peer.rs`. `None` for anything else.
+    pub fn sign_tls(&self, message: &[u8]) -> Option<Signature> {
+        is_tls(message).then(|| self.sign(message))
     }
 
     /// Takes up to a few milliseconds, as all signing does.
@@ -393,7 +424,10 @@ impl<'de> Deserialize<'de> for Token {
 
 #[cfg(test)]
 mod tests {
-    use super::super::frame::{self, HubFrame, MachineFrame, Names, Peer, Status, Tombstone};
+    use super::super::frame::{
+        self, CircuitEnd, HubFrame, MachineFrame, Names, Peer, Status, Tombstone,
+    };
+    use super::super::peer::meant;
     use super::*;
     use data_encoding::HEXLOWER;
     use serde_json::{Value, json};
@@ -455,6 +489,45 @@ mod tests {
         let (bytes, sig) = signed("hello");
         assert_eq!(bytes, session.hello(machine_id, instance));
         assert!(session.is_hello(&identity, instance, &sig));
+
+        let between = &vectors["between_machines"];
+        let spki = BASE64URL_NOPAD.encode(&machine_key.verify_key().to_spki());
+        assert_eq!(between["opener_spki"], spki);
+        let meant = meant(&identity.fingerprint(), &read(&given["other_fingerprint"]));
+        assert_eq!(between["alpn"].as_str().unwrap().as_bytes(), meant);
+        let message = vectors["data_message"]["bytes"].as_str().unwrap();
+        let message = HEXLOWER.decode(message.as_bytes()).unwrap();
+        assert_eq!(
+            frame::decode_data(&message),
+            Some((0x0102_0304, &b"hello"[..]))
+        );
+        assert_eq!(frame::decode_data(&message[..4]), None);
+    }
+
+    #[test]
+    fn tls_and_the_hub_can_never_mean_the_same_signature() {
+        let key = SigningKey::generate();
+        // What `aws-lc-rs` makes of the key itself.
+        let spki = aws_lc_rs::encoding::AsDer::as_der(key.pair.public_key());
+        assert_eq!(spki.unwrap().as_ref(), key.verify_key().to_spki());
+        let identity = Identity::sign(&key, "0123456789ab", Kind::Machine);
+        assert_eq!(key.sign_tls(&identity.own_signed()), None);
+        assert!(
+            !key.verify_key()
+                .is_tls_signed(&identity.own_signed(), identity.sig.as_ref())
+        );
+        // RFC 8446, 4.4.3.
+        let message = [
+            &[b' '; 64][..],
+            b"TLS 1.3, client CertificateVerify\0",
+            &[7; 48],
+        ]
+        .concat();
+        let sig = key.sign_tls(&message).unwrap();
+        assert!(key.verify_key().is_tls_signed(&message, sig.as_ref()));
+        // Everything that is signed for a hub begins with the length of its first field.
+        assert_eq!(fields("any", &[])[0], 0);
+        assert!(!is_tls(&fields(&" ".repeat(64), &[b"TLS 1.3, "])));
     }
 
     /// What was signed for one purpose, connection, machine or key counts for no other.
@@ -532,6 +605,12 @@ mod tests {
         let newer = r#"{"type":"from_a_newer_build","body":[1]}"#;
         assert_eq!(frame::decode(newer), Some(MachineFrame::Unknown));
         assert_eq!(frame::decode(newer), Some(HubFrame::Unknown));
+        let newer = r#"{"type":"circuit_close","circuit":1,"reason":"from_a_newer_build"}"#;
+        let (circuit, reason) = (1, CircuitEnd::Unknown);
+        assert_eq!(
+            frame::decode(newer),
+            Some(HubFrame::CircuitClose { circuit, reason })
+        );
     }
 
     /// `cargo test -p meridian write_the_vectors -- --ignored`, when what is signed or said changes on purpose.
@@ -591,6 +670,19 @@ mod tests {
             },
             MachineFrame::Status(status.clone()),
             MachineFrame::Leave,
+            MachineFrame::Circuits,
+            MachineFrame::CircuitOpen {
+                circuit: 1,
+                to: "ba9876543210".to_owned(),
+            },
+            MachineFrame::CircuitWindow {
+                circuit: 1,
+                bytes: 16384,
+            },
+            MachineFrame::CircuitClose {
+                circuit: 1,
+                reason: CircuitEnd::Done,
+            },
         ];
         let hub_frames = [
             HubFrame::Challenge {
@@ -617,9 +709,24 @@ mod tests {
             }),
             HubFrame::PeersEnd,
             HubFrame::Left,
+            HubFrame::Circuits,
+            HubFrame::CircuitOpen {
+                circuit: 2,
+                from: "ba9876543210".to_owned(),
+            },
+            HubFrame::CircuitWindow {
+                circuit: 1,
+                bytes: 65536,
+            },
+            HubFrame::CircuitClose {
+                circuit: 2,
+                reason: CircuitEnd::SlowSubscriber,
+            },
         ];
+        let other_fingerprint = Hash::of(b"the other machine");
+        let meant = meant(&identity.fingerprint(), &other_fingerprint);
         let vectors = json!({
-            "about": "What crates/meridian/src/hub/keys.rs and frame.rs define. The keys are for tests only.",
+            "about": "What crates/meridian/src/hub/keys.rs, frame.rs and peer.rs define. The keys are for tests only.",
             "given": {
                 "machine_pkcs8": BASE64URL_NOPAD.encode(&key.to_pkcs8()),
                 "machine_key": key.verify_key(),
@@ -630,7 +737,13 @@ mod tests {
                 "protocol_version": session.protocol_version,
                 "token": token,
                 "instance_id": instance_id,
+                "other_fingerprint": other_fingerprint,
             },
+            "between_machines": {
+                "opener_spki": BASE64URL_NOPAD.encode(&key.verify_key().to_spki()),
+                "alpn": String::from_utf8(meant).unwrap(),
+            },
+            "data_message": { "circuit": 0x0102_0304, "bytes": HEXLOWER.encode(b"\x01\x02\x03\x04hello") },
             "hub_id": session.hub_id,
             "token_sha256": token.hash(),
             "fingerprint": identity.fingerprint(),

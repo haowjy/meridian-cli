@@ -131,6 +131,22 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   meanwhile. Asked again, the hub gives the same answer.
 - **A machine's news is a set of machine IDs, not a queue of frames.** The frame is made when it can be sent,
   so a machine that reads slowly takes no memory. Don't queue frames for it.
+- **`hub/circuit.rs` decides about circuits and does no I/O**: `Relay` for the hub, `Ends` for a machine. The hub keeps
+  what it must still say of a circuit in that circuit, and makes the frame when it can go. Never queue one: whoever
+  opens and closes circuits without end would fill the memory for a machine that reads slowly.
+- **A circuit counts for as long as the hub holds anything of it**, also after its opener has closed it. Otherwise the
+  limits limit nothing.
+- **Only `hub/peer.rs` makes a connection to a machine out of a circuit.** The hub can read and change what is in a
+  `Stream`, and the name that comes with an `Incoming` is its word: it picks the key to require, and nothing else.
+- **`peer::connect` returns only once the other machine has said that it took this one's key.** TLS's client is done
+  before that. Returning earlier would send a request to somebody who may refuse it, and nobody could tell whether it
+  was acted on.
+- **Whoever is done with a `Peer` calls `shutdown`.** Without it the other side takes what it got for cut off, as it
+  must, since a hub can cut it too.
+- **The device key signs for TLS only through `SigningKey::sign_tls`**, which refuses anything that isn't TLS's. Give
+  `rustls` no copy of the key: it would sign whatever it is asked to.
+- **The connection to the hub takes little ahead of what is sent** (`platform::limit_unsent`). With the system's own
+  buffers, a ping behind a large upload on a slow link is answered too late, and the connection is dropped.
 - **A new daemon has a new instance ID, and one that comes back after another drove it out is a clone.** Never
   keep an instance ID on disk: every copy of the machine would have the same.
 - **Silence is measured in bytes at the TCP connection** (`Heard`), below TLS and frames. Pings are WebSocket's

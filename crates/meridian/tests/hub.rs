@@ -1,5 +1,7 @@
 //! Machines and a real `hub serve`, which is killed, asked twice and lied to.
 
+#[path = "hub/peer.rs"]
+mod peer;
 #[path = "support/hub.rs"]
 mod serving;
 
