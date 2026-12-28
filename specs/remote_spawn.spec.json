@@ -80,14 +80,36 @@
   ],
   "approval": {
     "symbols": {
-      "crates/meridian/src/daemon/requests.rs#Asked::record": "1df8fa60cc2e2bd8c008ee0521ddef008f62014f874701c5d58d569c72bb298c",
-      "crates/meridian/src/daemon/requests.rs#input_hash": "7cab95fc524452031ebd895578c2e61c6eb7f8dcdb5e2597b98f5fed35906abe",
-      "crates/meridian/src/daemon/requests.rs#Daemon::repeated": "f2ccf79dc7ade30b2fffe2fef8199265e14a4fe5ccf8c727f5fe9628cd4e30ae",
+      "crates/meridian/src/daemon/run_there.rs#due": "6ddd5b928a405c5459b685a7fad7892341b206301683b3db090b73f70e2e5d57",
+      "crates/meridian/src/daemon/run_there.rs#end_unstarted": "2e1b6d6886351f34ddd234db6dc65b9fcf00745c29aaffbf2f8a5a4211d737ea",
+      "crates/meridian/src/daemon/run_there.rs#end_cancelled": "66df74d78af840ab28eb01536cd2b9849a0193b67634f397ad38c78d03c94c6a",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::begin_there": "b5dab394a129037dca71b63206578899c6d0b224eefdf7b7e9d397dbd7a625d1",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::supervise_there": "b37f361271e9bd89972a633a72c68a1a92500e31d848007af2b25ea01aa03282",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_there": "159eb62a250631e9f6cf36f655312ec38d6cf5da3ad7eb12dfa43ddd758733be",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::tell_at": "fa4e05ab01bf51f786bb695362af8f08eb9c8efc4940715a3bb8fe0b47a10301",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::take_report": "7c5bef7bbc013476581ae7e416315ca21112982221764beb99757426c49f01da",
+      "crates/meridian/src/daemon/run_there.rs#Daemon::give_up": "94a25680b1b14743f73ca7acdb727668d06d2e4299406cb9c098da6792c25cec",
+      "crates/meridian/src/daemon/run_for.rs#is_final": "f1b7f5ffef9d0e92c8d6c3a1338c974c13801eb25ea580b110305061b9d5c661",
+      "crates/meridian/src/daemon/run_for.rs#not_yet": "0ca90d206b7a0c99227cd9b7a5b919572629269583a233e88672fb5ba6a78b53",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::start_for": "1cb39f86e47476ec1ade796d1d6e4bf0d7824d42a14a29ca836f6e3f5c3fad2a",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::known_start": "38a9299d8b3834ba2a19631e3a19cdfa4cc1c6190169a29495e146b35c31cbec",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::try_start_for": "053ff9caf7e224cade9fa65d72528d703c841b928430fb7045c9ba48d7447f88",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::may_run_for": "54f4638de563dd6d764086e7d2cde6447b09ea9a9e1eb5abd5ca846c11e6c55f",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::cancel_for": "8e2be278c6f5d34444ae18666ee71f3162ce2d898c5d198f24bf4b5d2024131f",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::deliver_report": "c84d127102991150dbe80d5b1f64c9d56ebb2c8f650adcf30a97487ff91a082f",
+      "crates/meridian/src/daemon/run_for.rs#Daemon::report_to": "094c582be7694e57285489266e28f1e5c1b7c92d4fe2de97885da2d5773bc346",
+      "crates/meridian/src/daemon/courier.rs#Daemon::next_turn": "8374f26fe48022b4271cad19f3c6ce60f2c0debeea6abd4b11ff467702ed60be",
+      "crates/meridian/src/daemon/courier.rs#Daemon::ask_machine": "3cc05f94259a86d09518dc566c74ec03e78898d1519e13c727338c0600c45ef5",
+      "crates/meridian/src/daemon/requests.rs#Asked::record": "1a60fca50dbf460994d071f40dbca792e202e13e4c06e183a9e89c1a747cef20",
+      "crates/meridian/src/daemon/requests.rs#Asked::start_id": "f894095f5f96f3f98ac49bfc492ceba16f5765b4dd60112f7a3394c800e98640",
+      "crates/meridian/src/daemon/requests.rs#input_hash": "53c25cdd633fbe0bc244fc0ae86ba432ab38e1cf0ae42417e83d7e2aba724c28",
+      "crates/meridian/src/daemon/requests.rs#Daemon::repeated": "44d169b7ad70feda7584ab8e1c9b159c2ca4357ea9ed641f23f34af2f6d656cf",
       "crates/meridian/src/daemon/hub_requests.rs#Daemon::takes_new_work": "62ca88430b852f389097149779411c631bec547808e0e4af3bbbe76bb029b569",
-      "crates/meridian/src/daemon/link.rs#Daemon::admission": "b872c1439a711e94107e55283318e6ae99a41468b22228a3690ec72d3a99d9c3",
-      "crates/meridian/src/daemon/link.rs#Daemon::running": "6c869f8fe01d764418d054f8214f89656dc8fc427e82236678fe9fdc93794e76"
+      "crates/meridian/src/daemon/link.rs#Daemon::admission": "94b293b4488500fb9c9ffc5422de80a5d46cc3922942b1af6ea71073558ca676",
+      "crates/meridian/src/daemon/link.rs#Daemon::running": "2b789855f49ce0bf7f386c0c2c8bbdbd842de390393aa1f65c629d0eb5746b15",
+      "crates/meridian/src/daemon/link.rs#Daemon::owes_reports": "1ca5a4fedd5c811c9f10e410fd5e2142e9ad5b745e56116fa959ffeb5e704c94"
     },
-    "fingerprint": "6fbe50d38212b791db6e2f9a86671327f1120c27f0da7705aa76450ea556acb1",
-    "specFingerprint": "b61d0dd46c87bb2b814e4c5efa191e401011402e9fffe6be9c7644f8c15d8cc2"
+    "fingerprint": "76ca7cecdf896a97a3636a00bdcfc65badf2bcb286ca1f33d16460914df3e8ad",
+    "specFingerprint": "aba125391ed6434f73d3e962820bc6565579760f381e907e20b5a2e6282c70d3"
   }
 }
