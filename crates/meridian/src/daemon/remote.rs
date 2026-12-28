@@ -1,27 +1,26 @@
-//! Requests between this machine and the others that it trusts. Each is a connection of its own through the hub
-//! (`hub/peer.rs`), and what is said on it are the JSON lines that a client on this machine speaks.
+//! What another machine asks. Each request is a connection of its own through the hub (`hub/peer.rs`), and what is said
+//! on it are the JSON lines that a client on this machine speaks. It is answered as one from here is, once it is settled
+//! whom it is from and what they may do. Asking another machine is `forward.rs`.
 
-use super::hub_problems::{failed, invalid, problem};
-use super::link::Phase;
-use super::peers::{Known, TrustedPeer};
+use super::peers::TrustedPeer;
 use super::{Daemon, refusal};
-use crate::hub::frame::CircuitEnd;
-use crate::hub::keys::Device;
-use crate::hub::peer::{self, Failed, Peer, Trusted};
+use crate::config::schema::RemoteAccess;
+use crate::hub::keys::{Device, Kind};
+use crate::hub::peer::{self, Trusted};
 use crate::hub::stream::{Circuits, Incoming};
-use crate::limits::Origin;
+use crate::limits::{Authority, Caller, Claim, Elsewhere, Origin, Sandbox, Who, refused};
+use crate::registry::{OperationSpec, lookup};
 use crate::transport::Connection;
-use crate::wire::{self, ClientRequest, ClientResponse, Opening, refused_as, unix};
-use serde::de::IgnoredAny;
+use crate::wire::{ClientHello, Opening, RemoteScope, refused_as};
+use serde_json::Value;
 use std::collections::HashMap;
-use std::error::Error;
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Semaphore;
 use tokio::task::spawn_local;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 /// With one machine at a time. One more waits its turn.
 const MOST_HANDSHAKES: usize = 8;
@@ -30,11 +29,14 @@ const MOST_HANDSHAKES: usize = 8;
 const AFTER_FAILED: Duration = Duration::from_secs(1);
 /// For a request to come once there is a connection, and for all that follows the answer.
 const REQUEST_LIMIT: Duration = Duration::from_secs(10);
-/// How long a ping may take once there is a connection.
-const PING_LIMIT: Duration = Duration::from_secs(10);
-/// How long a caller waits for a machine that was there a moment ago.
-const COMING_BACK: Duration = Duration::from_secs(5);
-const AGAIN: Duration = Duration::from_millis(200);
+
+/// How a request came, which is what decides whose it can be.
+pub enum Via {
+    /// A client on this machine.
+    Local,
+    /// The connection with a machine, as it was trusted when it proved its key.
+    Machine { trusted: Trusted, kind: Kind },
+}
 
 impl From<&TrustedPeer> for Trusted {
     fn from(peer: &TrustedPeer) -> Self {
@@ -46,7 +48,7 @@ impl From<&TrustedPeer> for Trusted {
 }
 
 /// Said in full before it is dropped, or the other side takes the answer for cut off.
-async fn finish(connection: Connection<impl AsyncRead + AsyncWrite + Unpin>) {
+pub async fn finish(connection: Connection<impl AsyncRead + AsyncWrite + Unpin>) {
     let _ = timeout(REQUEST_LIMIT, connection.finish()).await;
 }
 
@@ -76,14 +78,14 @@ impl Daemon {
         peer.map(Trusted::from)
     }
 
-    /// Whoever loses its trust meanwhile loses the circuit ([`Circuits::cut`]), and with that all of this fails.
+    /// Whoever loses its trust meanwhile loses the circuit ([`Circuits::cut`]), and with that all of this ends.
     async fn answer_machine(
         self: Rc<Self>,
         incoming: Incoming,
         device: Rc<Device>,
         turns: Rc<Semaphore>,
     ) {
-        let peer = {
+        let (trusted, peer) = {
             let Ok(_turn) = turns.acquire().await else {
                 return;
             };
@@ -93,118 +95,193 @@ impl Daemon {
             let Ok(peer) = peer::accept(incoming, &device, &trusted).await else {
                 return sleep(AFTER_FAILED).await;
             };
-            peer
+            (trusted, peer)
         };
+        let kind = peer.kind();
         let mut connection = Connection::new(peer);
-        let asked = timeout(REQUEST_LIMIT, connection.receive::<IgnoredAny>()).await;
-        if matches!(asked, Err(_) | Ok(Ok(None))) {
+        let asked = timeout(REQUEST_LIMIT, connection.receive::<Value>()).await;
+        let Ok(Ok(Some(asked))) = asked else {
             return;
-        }
-        let refused = refused_as(
-            "nothing_remote",
-            "this machine's Meridian does nothing for other machines yet",
-        );
-        if connection.send(&refusal(&refused)).await.is_ok() {
+        };
+        let answered = match readable(asked) {
+            Ok(hello) => {
+                let via = Via::Machine { trusted, kind };
+                self.clone().serve_client(&mut connection, hello, via).await
+            }
+            Err(error) => connection.send(&refusal(&error)).await,
+        };
+        if answered.is_ok() {
             finish(connection).await;
         }
+        self.forget_closed();
     }
 
-    /// Whether the daemon of a trusted machine can be asked, and what it says.
-    pub async fn ping_machine(&self, who: &str) -> io::Result<ClientResponse> {
-        let (name, peer) = self.reach(who).await?;
-        let mut connection = Connection::new(peer);
-        let ask = async {
-            let ping = ClientRequest::Ping { machine: None };
-            connection
-                .send(&Opening::client(Origin::owner(), None, ping))
-                .await?;
-            connection.receive().await
-        };
-        let late = |_| {
-            let message = format!("{name} is connected and doesn't answer");
-            io::Error::new(io::ErrorKind::TimedOut, message)
-        };
-        let answer: Option<_> = timeout(PING_LIMIT, ask).await.map_err(late)??;
-        let answer = answer.ok_or_else(|| {
-            let message = format!("{name} left without an answer");
-            io::Error::new(io::ErrorKind::UnexpectedEof, message)
+    /// Who asks from another machine, and what they may do here now. That machine says which of its callers it is, and
+    /// is believed as far as it is trusted: one whose program is taken over can ask as its owner.
+    pub fn identify_elsewhere(
+        &self,
+        from: &Trusted,
+        kind: Kind,
+        origin: &Origin,
+        operation: &OperationSpec,
+    ) -> io::Result<Caller> {
+        let trusted = self.hub_files().trusted()?;
+        let peer = trusted.iter().find(|it| Trusted::from(*it) == *from);
+        let peer = peer.ok_or_else(|| {
+            refused_as("not_trusted", "this machine doesn't trust yours any more")
         })?;
-        spawn_local(finish(connection));
-        match answer {
-            ClientResponse::Error { message, code } => {
-                Err(wire::refusal(format!("{name} answers: {message}"), code))
-            }
-            answer => Ok(answer),
-        }
-    }
-
-    /// A connection to a machine that is trusted, and what it is called here. Until there is one nothing has been
-    /// asked, so failing to get one can be tried again.
-    ///
-    /// A machine that has just come back can still look offline, and so can all of them just after this one has. So
-    /// one that the hub shows as online, as it does for up to 45 seconds after it was lost, is waited for a moment. One
-    /// that has been away for longer isn't.
-    pub async fn reach(&self, who: &str) -> io::Result<(String, Peer)> {
-        let until = Instant::now() + COMING_BACK;
-        loop {
-            // Each time, as it may have been removed.
-            let trusted = self.hub_files().trusted()?;
-            let peer = trusted.iter().find(|it| it.is_meant_by(who));
-            let peer = peer.ok_or_else(|| {
-                invalid(format!(
-                    "no machine {who} is trusted here. `meridian-next hub list` shows those that are"
-                ))
-            })?;
-            let gone = Failed::Circuit(CircuitEnd::HubGone);
-            let failed = match self.link.online() {
-                None => gone,
-                Some((circuits, device)) => {
-                    match peer::connect(&circuits, &device, &peer.into()).await {
-                        Ok(connected) => return Ok((peer.name.clone(), connected)),
-                        Err(failed) => failed,
-                    }
-                }
-            };
-            let left = until.saturating_duration_since(Instant::now());
-            if !self.may_come(&peer.machine_id, &failed, left) {
-                return Err(self.unreachable(&peer.name, &failed));
-            }
-            sleep(AGAIN).await;
-        }
-    }
-
-    /// Whether what is missing may be there within this time.
-    fn may_come(&self, machine_id: &str, failed: &Failed, left: Duration) -> bool {
-        use CircuitEnd::{HubGone, MachineGone, Offline};
-        if left.is_zero() || !matches!(failed, Failed::Circuit(HubGone | MachineGone | Offline)) {
-            return false;
-        }
-        let view = self.link.view();
-        match view.phase {
-            Phase::Off | Phase::Unusable => false,
-            Phase::Dialing => true,
-            Phase::Waiting { next_try } => next_try <= unix() + left.as_secs(),
-            Phase::Connected { .. } => match view.known.get(machine_id) {
-                Some(Known::Machine(it)) => it.online,
-                _ => false,
-            },
-        }
-    }
-
-    fn unreachable(&self, name: &str, why: &Failed) -> io::Error {
-        if !self.link.is_connected() {
-            return self.not_connected();
-        }
-        // The person gets no reason that a hub could have made up. It may still help whoever looks for the fault.
-        if let Some(source) = why.source() {
-            super::daemon_log!("no connection with {name}: {source}");
-        }
-        let code = match why {
-            Failed::Circuit(CircuitEnd::Offline | CircuitEnd::MachineGone) => "machine_offline",
-            Failed::Unproven(_) => "machine_unproven",
-            _ => "machine_unreachable",
+        let who = match &origin.claim {
+            Claim::Elsewhere(who) if who.is_plain() => who.clone(),
+            _ => return Err(refused("the request doesn't say which of its callers asks")),
         };
-        let message = format!("there is no connection with {name}: {why}");
-        failed(&problem(code, message, "Nothing was sent to it."))
+        // Not by what was read before: that could allow what the owner has just forbidden.
+        let config = self.configuration(None).map_err(|_| {
+            refused_as(
+                "remote_policy_unknown",
+                "this machine's configuration can't be read, so it doesn't know what others may do here",
+            )
+        })?;
+        let hub = &config.user_config.hub;
+        let access = hub.remote_access;
+        let ceiling = hub.remote_sandbox_ceiling;
+        Ok(Caller {
+            authority: authority(operation, kind, &who, access, ceiling)?,
+            who,
+            machine: Some(Elsewhere {
+                machine_id: peer.machine_id.clone(),
+                name: peer.name.clone(),
+            }),
+        })
+    }
+}
+
+/// What a caller on another machine may do, if they may ask for this at all.
+fn authority(
+    operation: &OperationSpec,
+    kind: Kind,
+    who: &Who,
+    access: RemoteAccess,
+    ceiling: Option<Sandbox>,
+) -> io::Result<Authority> {
+    let denied = |why: &str| Err(refused_as("remote_policy_denied", why));
+    match (operation.remote_scope, access) {
+        (_, RemoteAccess::Off) => denied("this machine lets no other one ask for anything"),
+        (RemoteScope::None, _) => denied("no other machine may ask for this here"),
+        (RemoteScope::Read, _) | (_, RemoteAccess::Full) => match (who, kind) {
+            // Whatever runs in it can say that it is the owner.
+            (Who::Owner, Kind::Sandbox) => {
+                denied("your machine is trusted as a sandbox, and only an agent asks from one")
+            }
+            (Who::Owner, Kind::Machine) => Ok(Authority::Owner {
+                // What a harness does by default counts as the widest, too.
+                ceiling: ceiling.filter(|it| *it < Sandbox::DangerFullAccess),
+            }),
+            (Who::Thread(_) | Who::Python(_), _) => Ok(Authority::AgentElsewhere),
+        },
+        (_, RemoteAccess::ReadOnly) => {
+            denied("this machine lets other ones only look (`hub.remote_access` is read-only)")
+        }
+    }
+}
+
+/// A newer build may ask for what this one has never heard of.
+fn readable(asked: Value) -> io::Result<ClientHello> {
+    let op = asked["client"]["request"]["op"].as_str();
+    if let Some(op) = op.filter(|it| lookup(it).is_none()) {
+        let message = format!(
+            "this machine's Meridian ({}) doesn't know {op:?}: it is older than the one that asks. Upgrade it",
+            crate::wire::BUILD
+        );
+        return Err(refused_as("unknown_operation", message));
+    }
+    let Opening::Client(mut hello) = serde_json::from_value(asked)? else {
+        return Err(refused("another machine only asks as a client"));
+    };
+    let target = hello.request.target_mut();
+    if hello.machine.is_some() || target.is_some_and(|it| it.contains('/')) {
+        return Err(refused("this machine passes nothing on to a third one"));
+    }
+    Ok(*hello)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authority;
+    use crate::config::schema::RemoteAccess;
+    use crate::hub::keys::Kind;
+    use crate::limits::{Authority, Sandbox, Who};
+    use crate::registry::lookup;
+
+    /// What each of an operation's callers gets: the owner of a machine, its agent, and a sandbox's two.
+    fn of(op: &str, access: RemoteAccess, ceiling: Option<Sandbox>) -> [String; 4] {
+        let agent = Who::Thread("p1".to_owned());
+        let callers = [
+            (Kind::Machine, Who::Owner),
+            (Kind::Machine, agent.clone()),
+            (Kind::Sandbox, Who::Owner),
+            (Kind::Sandbox, agent),
+        ];
+        callers.map(|(kind, who)| {
+            match authority(lookup(op).unwrap(), kind, &who, access, ceiling) {
+                Ok(Authority::Owner { ceiling: None }) => "owner".to_owned(),
+                Ok(Authority::Owner { ceiling: Some(it) }) => format!("owner to {it:?}"),
+                Ok(Authority::AgentElsewhere) => "agent".to_owned(),
+                Ok(Authority::Agent(_)) => "agent of here".to_owned(),
+                Err(_) => "-".to_owned(),
+            }
+        })
+    }
+
+    #[test]
+    fn what_another_machine_may_do_follows_from_its_kind_the_operation_and_the_settings() {
+        use RemoteAccess::{Full, Off, ReadOnly};
+        let writes = Some(Sandbox::WorkspaceWrite);
+        for (op, access, ceiling, expected) in [
+            ("spawn.show", Full, None, ["owner", "agent", "-", "agent"]),
+            (
+                "spawn.show",
+                ReadOnly,
+                None,
+                ["owner", "agent", "-", "agent"],
+            ),
+            ("spawn.show", Off, None, ["-"; 4]),
+            (
+                "thread.message",
+                Full,
+                None,
+                ["owner", "agent", "-", "agent"],
+            ),
+            ("thread.message", ReadOnly, None, ["-"; 4]),
+            ("spawn.cancel", Full, None, ["owner", "agent", "-", "agent"]),
+            (
+                "spawn.cancel",
+                Full,
+                writes,
+                ["owner to WorkspaceWrite", "agent", "-", "agent"],
+            ),
+            (
+                "spawn.cancel",
+                Full,
+                Some(Sandbox::DangerFullAccess),
+                ["owner", "agent", "-", "agent"],
+            ),
+            (
+                "spawn.cancel",
+                Full,
+                Some(Sandbox::Default),
+                ["owner", "agent", "-", "agent"],
+            ),
+            ("spawn.cancel", ReadOnly, None, ["-"; 4]),
+            ("spawn.create", Full, None, ["-"; 4]),
+            ("daemon.stop", Full, None, ["-"; 4]),
+            ("config.show", Full, None, ["-"; 4]),
+            ("hub.trust", Full, None, ["-"; 4]),
+        ] {
+            assert_eq!(
+                of(op, access, ceiling),
+                expected,
+                "{op} {access:?} {ceiling:?}"
+            );
+        }
     }
 }

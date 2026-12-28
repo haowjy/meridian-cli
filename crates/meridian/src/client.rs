@@ -4,6 +4,7 @@ use meridian::config::load::{CompiledConfig, load, resolve_project_root};
 use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
 use meridian::limits::Origin;
+use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{ClientRequest, ClientResponse, Opening, Refusal, ThreadState, refusal};
 use std::io;
@@ -13,6 +14,8 @@ use std::time::Duration;
 /// Whoever asks, for as long as that stays the same.
 pub struct Client {
     pub origin: Origin,
+    /// `--machine`: which one is asked.
+    pub machine: Option<String>,
 }
 
 /// The daemon's word for it, where the daemon said it.
@@ -68,27 +71,63 @@ impl Client {
     /// A command in a shell.
     pub fn from_environment() -> io::Result<Self> {
         let origin = Origin::from_environment()?;
-        Ok(Self { origin })
+        Ok(Self {
+            origin,
+            machine: None,
+        })
     }
 
-    /// The answer to one request. When the daemon goes away the next one is asked the same again, which
-    /// the key makes safe.
-    pub async fn ask(&self, request: ClientRequest) -> io::Result<ClientResponse> {
+    /// Whether this must not be asked a second time by itself: it is for another machine, and may have been done.
+    fn asks_once(&self, request: &mut ClientRequest) -> bool {
+        let is_repeatable = lookup(request.wire_op()).is_some_and(|it| it.idempotent);
+        let target = request.target_mut();
+        let is_elsewhere = self.machine.is_some() || target.is_some_and(|it| it.contains('/'));
+        is_elsewhere && !is_repeatable
+    }
+
+    /// The answer to one request. When the daemon or the other machine goes away the next one is asked the same again,
+    /// where that is safe.
+    pub async fn ask(&self, mut request: ClientRequest) -> io::Result<ClientResponse> {
         let key = random_id()?;
+        let asks_once = self.asks_once(&mut request);
         // An upgrade or a crash takes one more; a daemon that keeps dying is a failure to report.
         for _ in 0..3 {
-            let mut daemon = self.open(request.clone(), Some(key.clone())).await?;
-            match daemon.receive().await {
-                Ok(Some(ClientResponse::Error { message, code })) => {
-                    return Err(refusal(message, code));
+            match self.ask_once(request.clone(), &key).await {
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset && !asks_once => {}
+                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                    return Err(self.unknown_outcome(&mut request));
                 }
-                Ok(Some(response)) => return Ok(response),
-                Ok(None) => {}
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Err(error),
-                Err(_) => {}
+                answer => return answer,
             }
         }
         Err(gone())
+    }
+
+    /// `ConnectionReset` when whoever was asked went away before the answer.
+    pub async fn ask_once(&self, request: ClientRequest, key: &str) -> io::Result<ClientResponse> {
+        let mut daemon = self.open(request, Some(key.to_owned())).await?;
+        match daemon.receive().await {
+            Ok(Some(ClientResponse::Error { message, code })) => Err(refusal(message, code)),
+            Ok(Some(response)) => Ok(response),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(error),
+            Ok(None) | Err(_) => Err(gone()),
+        }
+    }
+
+    fn unknown_outcome(&self, request: &mut ClientRequest) -> io::Error {
+        let what = lookup(request.wire_op()).and_then(|it| it.cli_command);
+        let mut message = format!(
+            "the connection was lost before the answer came, so it isn't known whether `{}` was done. It isn't sent \
+             again.",
+            what.unwrap_or("this")
+        );
+        if let Some(handle) = request.target_mut() {
+            let machine = self.machine.as_ref().filter(|_| !handle.contains('/'));
+            let machine = machine.map_or(String::new(), |it| format!("{it}/"));
+            message +=
+                &format!(" To see how it stands: meridian-next spawn show {machine}{handle}");
+        }
+        refusal(message, Some("outcome_unknown".to_owned()))
     }
 
     /// Send one request, starting the daemon if need be.
@@ -97,7 +136,7 @@ impl Client {
         request: ClientRequest,
         key: Option<String>,
     ) -> io::Result<Connection<ClientStream>> {
-        let opening = Opening::client(self.origin.clone(), key, request);
+        let opening = Opening::client_of(self.machine.clone(), self.origin.clone(), key, request);
         let home = Home::from_environment()?;
         let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
         match daemon.send(&opening).await {

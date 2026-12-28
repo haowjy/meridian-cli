@@ -3,6 +3,7 @@
 
 mod callers;
 mod context;
+mod forward;
 mod hub_files;
 mod hub_problems;
 mod hub_requests;
@@ -32,6 +33,7 @@ use crate::transport::{
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use index::{Found, Index};
 use link::Link;
+use remote::Via;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -271,7 +273,14 @@ impl Daemon {
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
-                _ => self.serve_client(connection, *hello).await,
+                _ => {
+                    let mut hello = *hello;
+                    match self.addressee(&mut hello) {
+                        Ok(None) => self.serve_client(&mut connection, hello, Via::Local).await,
+                        Ok(Some(machine)) => self.forward(connection, hello, &machine).await,
+                        Err(error) => connection.send(&refusal(&error)).await,
+                    }
+                }
             },
             Ok(Some(Opening::Shim(hello))) => self.serve_shim(connection, hello).await,
             Ok(None) => Ok(()),

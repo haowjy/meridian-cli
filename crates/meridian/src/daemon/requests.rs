@@ -6,6 +6,7 @@ use super::launch::{
     Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,
 };
 use super::process::{SERVER_ENDED, Start, tui_attempt};
+use super::remote::Via;
 use super::room::Room;
 use super::settings::Project;
 use super::state::{
@@ -15,7 +16,6 @@ use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Caller, Origin, PROXY_SECRET_VARIABLE, refused, with_configured};
-use crate::platform::ServerStream;
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, random_uuid};
 use crate::wire::{
@@ -34,6 +34,7 @@ use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{spawn_local, yield_now};
 use tokio::time::{sleep, timeout};
 
@@ -42,12 +43,13 @@ const LONGEST_MESSAGE: usize = 3 << 20;
 
 /// Who asks, and the key that makes asking again safe.
 pub struct Asked {
+    pub via: Via,
     pub origin: Origin,
     /// As of the last wait.
     pub caller: Caller,
     /// What is asked for, and of which thread.
-    operation: &'static OperationSpec,
-    target: Option<String>,
+    pub operation: &'static OperationSpec,
+    pub target: Option<String>,
     forced: bool,
     key: Option<String>,
     input_hash: String,
@@ -100,31 +102,41 @@ pub fn invalid(problem: impl Into<String>) -> io::Error {
 }
 
 impl Daemon {
-    pub async fn serve_client(
-        self: Rc<Self>,
-        mut connection: Connection<ServerStream>,
-        mut hello: ClientHello,
-    ) -> io::Result<()> {
-        let learned = self.learn_conversation(&hello.origin).await;
-        let mut asked = match learned.and_then(|()| self.identify(&hello.origin)) {
-            Ok(caller) => Asked {
-                origin: hello.origin,
-                caller,
-                operation: lookup(hello.request.wire_op()).expect("every request has a row"),
-                target: None,
-                forced: hello.request.is_forced(),
-                key: hello.key,
-                input_hash: input_hash(&hello.request)?,
-            },
-            Err(error) => return connection.send(&refusal(&error)).await,
-        };
-        // Whatever Python Meridian called a thread still means it.
-        if let Some(target) = hello.request.target_mut() {
+    /// Who asks for what. The request comes to name a thread by its handle, whatever Python Meridian called it.
+    pub async fn asked(&self, hello: &mut ClientHello, via: Via) -> io::Result<Asked> {
+        self.learn_conversation(&hello.origin).await?;
+        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        let caller = self.identify(&via, &hello.origin, operation)?;
+        let input_hash = input_hash(&hello.request)?;
+        let target = hello.request.target_mut().map(|target| {
             if let Some(handle) = self.index.resolve_handle(target)? {
                 *target = handle;
             }
-            asked.target = Some(target.clone());
-        }
+            io::Result::Ok(target.clone())
+        });
+        Ok(Asked {
+            via,
+            origin: hello.origin.clone(),
+            caller,
+            operation,
+            target: target.transpose()?,
+            forced: hello.request.is_forced(),
+            key: hello.key.clone(),
+            input_hash,
+        })
+    }
+
+    /// One request, from here or from another machine.
+    pub async fn serve_client<S: AsyncRead + AsyncWrite + Unpin>(
+        self: Rc<Self>,
+        connection: &mut Connection<S>,
+        mut hello: ClientHello,
+        via: Via,
+    ) -> io::Result<()> {
+        let mut asked = match self.asked(&mut hello, via).await {
+            Ok(asked) => asked,
+            Err(error) => return connection.send(&refusal(&error)).await,
+        };
         let response = match hello.request {
             ClientRequest::DaemonStop if self.permit(&asked).is_ok() => {
                 connection.send(&ClientResponse::Stopping).await?;
@@ -133,10 +145,7 @@ impl Daemon {
                 return std::future::pending().await;
             }
             ClientRequest::Attach { handle, after } => {
-                match self
-                    .attach(&mut asked, &handle, after, &mut connection)
-                    .await
-                {
+                match self.attach(&mut asked, &handle, after, connection).await {
                     Ok(()) => return Ok(()),
                     Err(error) => Err(error),
                 }
@@ -147,12 +156,13 @@ impl Daemon {
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             },
         };
-        let response = response.unwrap_or_else(|error| {
+        let mut response = response.unwrap_or_else(|error| {
             if error.kind() == io::ErrorKind::PermissionDenied {
                 self.note_refusal(&asked, &error);
             }
             refusal(&error)
         });
+        self.name_for(&asked, &mut response);
         match connection.send(&response).await {
             // Said rather than broken off, or the client would ask again and again.
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
@@ -162,9 +172,16 @@ impl Daemon {
         }
     }
 
+    /// Another machine's daemon does it for its own clients.
+    fn name_for(&self, asked: &Asked, response: &mut ClientResponse) {
+        if matches!(asked.via, Via::Local) {
+            self.name_threads(response, None);
+        }
+    }
+
     /// Whether the caller may ask for this at all, by the registry. Nothing may `await` between this and what
     /// it allows.
-    fn permit(&self, asked: &Asked) -> io::Result<()> {
+    pub fn permit(&self, asked: &Asked) -> io::Result<()> {
         let is_own = |handle: &str| self.is_below(handle, &asked.caller.key());
         let policy = asked.operation.caller_policy;
         let target = asked.target.as_deref();
@@ -177,7 +194,7 @@ impl Daemon {
     }
 
     /// In the journal of the thread that asked, for its person to see.
-    fn note_refusal(&self, asked: &Asked, why: &io::Error) {
+    pub fn note_refusal(&self, asked: &Asked, why: &io::Error) {
         let Some(caller) = self.calling_thread(asked) else {
             return;
         };
@@ -186,6 +203,14 @@ impl Daemon {
         let noted = caller.refuse(asked.operation.name, target, &why.to_string());
         if let Err(error) = noted {
             super::daemon_log!("can't write {}'s journal: {error}", caller.handle);
+        }
+    }
+
+    /// Before an answer that took a while: another machine's owner may have been shut out meanwhile.
+    fn admit(&self, asked: &mut Asked) -> io::Result<()> {
+        match asked.via {
+            Via::Local => Ok(()),
+            Via::Machine { .. } => self.identify_again(asked),
         }
     }
 
@@ -212,7 +237,7 @@ impl Daemon {
                 change.await;
             }
         }
-        asked.caller = self.identify(&asked.origin)?;
+        self.identify_again(asked)?;
         Ok(())
     }
 
@@ -254,7 +279,7 @@ impl Daemon {
         }) = &request
         {
             self.catch_up_chats().await?;
-            asked.caller = self.identify(&asked.origin)?;
+            self.identify_again(asked)?;
         }
         match self.repeated(asked)? {
             Some(ClientResponse::ChatLaunch(launch)) => {
@@ -333,6 +358,7 @@ impl Daemon {
             } => {
                 let waited = self.wait(&handle, &assignment, timeout_ms, through_permissions);
                 let (reason, thread) = waited.await?;
+                self.admit(asked)?;
                 Ok(ClientResponse::Waited {
                     reason,
                     thread,
@@ -373,10 +399,7 @@ impl Daemon {
                 Ok(ClientResponse::Done)
             }
             ClientRequest::Done { handle } => self.waive(asked, &handle),
-            ClientRequest::Ping {
-                machine: Some(machine),
-            } => self.ping_machine(&machine).await,
-            ClientRequest::Ping { machine: None } => Ok(ClientResponse::Pong {
+            ClientRequest::Ping => Ok(ClientResponse::Pong {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
                 supervised: self.supervised,
@@ -470,7 +493,7 @@ impl Daemon {
             ClientRequest::Attach { .. }
             | ClientRequest::DaemonStop
             | ClientRequest::ReportConversation { .. } => {
-                unreachable!("served by serve_client")
+                unreachable!("answered before")
             }
         }
     }
@@ -554,7 +577,7 @@ impl Daemon {
                 mode: LaunchMode::Contained,
             };
             profile = Some(self.profile(&project, &cwd, wanted, &request.env).await?);
-            asked.caller = self.identify(&asked.origin)?;
+            self.identify_again(asked)?;
             if let Some(answer) = self.repeated(asked)? {
                 return Ok(answer);
             }
@@ -675,7 +698,7 @@ impl Daemon {
             if request.resume.is_some() {
                 self.catch_up_chats().await?;
             }
-            asked.caller = self.identify(&asked.origin)?;
+            self.identify_again(asked)?;
             match self.repeated(asked)? {
                 Some(ClientResponse::ChatLaunch(launch)) => {
                     return self.complete(asked, launch, &project).await;
@@ -1016,7 +1039,13 @@ impl Daemon {
             }
             // Its CLI is just closing.
             change.await;
-            asked.caller = self.identify(&asked.origin)?;
+            self.identify_again(asked)?;
+        }
+        if asked.caller.machine.is_some() {
+            return Err(invalid(format!(
+                "{handle} has ended, and so far only a command on its own machine starts it again: a message, or \
+                 `meridian-next spawn --continue {handle}`"
+            )));
         }
         let proc_num = thread.borrow().state.process.proc_num;
         // Looked at again now: some may have ended since, and it is what the agent is told.
@@ -1026,7 +1055,7 @@ impl Daemon {
         let project = project.with_variables(&asked.caller, &delivery.env)?;
         let profile = self.profile_again(&thread, &project, model.as_deref(), &delivery.env);
         let profile = profile.await?;
-        asked.caller = self.identify(&asked.origin)?;
+        self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
@@ -1243,26 +1272,30 @@ impl Daemon {
         }
     }
 
-    async fn attach(
+    async fn attach<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         asked: &mut Asked,
         handle: &str,
         after: Option<Cursor>,
-        connection: &mut Connection<ServerStream>,
+        connection: &mut Connection<S>,
     ) -> io::Result<()> {
         self.caught_up(asked, handle).await?;
         let thread = self.thread(handle)?;
         self.permit(asked)?;
-        may_control(&asked.caller, &thread)?;
-        self.follow(&thread, after, connection).await
+        // Which sandboxes other machines may control says nothing of an owner who only watches.
+        if !asked.caller.is_owner() {
+            may_control(&asked.caller, &thread)?;
+        }
+        self.follow(asked, &thread, after, connection).await
     }
 
     /// The thread as of a line, then every line after it, and the thread again whenever it changes.
-    async fn follow(
+    async fn follow<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
+        asked: &mut Asked,
         thread: &Shared,
         after: Option<Cursor>,
-        connection: &mut Connection<ServerStream>,
+        connection: &mut Connection<S>,
     ) -> io::Result<()> {
         let changed = thread.borrow().changed.clone();
         let mut offset = match after {
@@ -1272,8 +1305,14 @@ impl Daemon {
         let mut shown = None;
         let mut at = after;
         let mut piece_began = Instant::now();
+        let thread_now = |asked: &Asked, state| {
+            let mut response = ClientResponse::Thread(state);
+            self.name_for(asked, &mut response);
+            response
+        };
         loop {
             let change = changed.notified();
+            self.admit(asked)?;
             // Taken before the lines are read, so they always reach at least as far as it says.
             let (now, latest) = {
                 let thread = thread.borrow();
@@ -1287,7 +1326,7 @@ impl Daemon {
             if shown.is_none()
                 && let Some(state) = state.take()
             {
-                connection.send(&ClientResponse::Thread(state)).await?;
+                connection.send(&thread_now(asked, state)).await?;
             }
             shown = Some(now);
             loop {
@@ -1330,7 +1369,7 @@ impl Daemon {
                 offset = 0;
             }
             if let Some(state) = state {
-                connection.send(&ClientResponse::Thread(state)).await?;
+                connection.send(&thread_now(asked, state)).await?;
             }
             tokio::select! {
                 () = change => {}

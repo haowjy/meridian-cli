@@ -2,11 +2,13 @@
 //! process's conversations it speaks for.
 
 use super::index::ToolCall;
+use super::remote::Via;
 use super::requests::Asked;
 use super::state::{Conversation, Created, Fact, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, refused};
+use crate::registry::OperationSpec;
 use crate::transport::error;
 use crate::wire::{ClientResponse, now_ms};
 use meridian_engine::adapter::capabilities;
@@ -15,8 +17,23 @@ use meridian_engine::{AttemptFile, LaunchMode, is_child_of, read_attempt};
 use std::io;
 
 impl Daemon {
-    pub fn identify(&self, origin: &Origin) -> io::Result<Caller> {
+    /// What follows on a wait goes by this again.
+    pub fn identify_again(&self, asked: &mut Asked) -> io::Result<()> {
+        asked.caller = self.identify(&asked.via, &asked.origin, asked.operation)?;
+        Ok(())
+    }
+
+    pub fn identify(
+        &self,
+        via: &Via,
+        origin: &Origin,
+        operation: &OperationSpec,
+    ) -> io::Result<Caller> {
+        if let Via::Machine { trusted, kind } = via {
+            return self.identify_elsewhere(trusted, *kind, origin, operation);
+        }
         match &origin.claim {
+            Claim::Elsewhere(_) => Err(refused("only another machine asks for its callers")),
             Claim::Owner if origin.from_mcp => Err(refused(
                 "the meridian tool works only in a session that Meridian started",
             )),

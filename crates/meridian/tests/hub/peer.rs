@@ -8,13 +8,14 @@ use meridian::hub::keys::{Device, Fingerprint};
 use meridian::hub::peer::{self, CutOff, Failed, Peer, Trusted};
 use meridian::hub::socket::{Ended, Outbox, Socket};
 use meridian::hub::stream::{Circuits, Line};
-use serde_json::Value;
+use meridian::transport::Connection;
+use serde_json::{Value, json};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::join;
 use tokio::task::{JoinHandle, spawn_local};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 const MIB: usize = 1 << 20;
 
@@ -238,15 +239,10 @@ fn nobody_is_reached_who_isnt_there_or_isnt_who_was_meant() {
     });
 }
 
-/// A real daemon, which holds the connection open until the request comes.
-#[test]
-fn a_connection_ends_the_moment_that_its_machine_isnt_trusted_any_more() {
-    in_runtime(async {
-        let hub = Hub::start();
-        let home = Home::new();
-        let ask = |args: &[&str]| -> Value {
-            serde_json::from_str(&home.run(&[&["hub"], args, &["--json"]].concat())).unwrap()
-        };
+impl Here {
+    /// It and a real daemon, which trusts it.
+    async fn with_daemon(hub: &Hub, home: &Home) -> (Self, Trusted) {
+        let ask = |args: &[&str]| hub_command(home, args);
         let token = hub.token(&[]).text();
         let status = ask(&["join", &hub.url(), "--token", &token, "--no-service"]);
         let text = |key: &str| status[key].as_str().unwrap();
@@ -254,20 +250,157 @@ fn a_connection_ends_the_moment_that_its_machine_isnt_trusted_any_more() {
             machine_id: text("machine_id").to_owned(),
             fingerprint: Fingerprint::parse(text("fingerprint")).unwrap(),
         };
-        let here = Here::new(&hub, "here").await;
+        let here = Self::new(hub, "here").await;
         let own = here.mine.trusted();
         while !ask(&["list"]).to_string().contains(&own.machine_id) {
             sleep(Duration::from_millis(20)).await;
         }
         let trust = ["trust", &own.machine_id, "--fingerprint"];
         ask(&[&trust[..], &[&own.fingerprint.to_string()]].concat());
+        (here, daemon)
+    }
+}
+
+fn hub_command(home: &Home, args: &[&str]) -> Value {
+    serde_json::from_str(&home.run(&[&["hub"], args, &["--json"]].concat())).unwrap()
+}
+
+/// A real daemon, which holds the connection open until the request comes.
+#[test]
+fn a_connection_ends_the_moment_that_its_machine_isnt_trusted_any_more() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let home = Home::new();
+        let (here, daemon) = Here::with_daemon(&hub, &home).await;
+        let own = here.mine.trusted();
         let mut peer = here.call_trusted(&daemon).await.unwrap();
         let begun = Instant::now();
-        ask(&["trust", "--remove", &own.machine_id]);
+        hub_command(&home, &["trust", "--remove", &own.machine_id]);
         is_cut(&mut peer).await;
         // By itself it ends after ten seconds.
         assert!(begun.elapsed() < Duration::from_secs(5), "{begun:?}");
         let refused = here.call_trusted(&daemon).await.map(drop);
         assert!(matches!(refused, Err(Failed::Circuit(CircuitEnd::Refused))));
+    });
+}
+
+/// What a machine of any build may say to a daemon of this one.
+#[test]
+fn a_request_that_a_daemon_doesnt_know_or_may_not_take_is_refused_in_words() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let home = Home::new();
+        let (here, daemon) = Here::with_daemon(&hub, &home).await;
+        let ask = async |hello: Value| -> Value {
+            let mut peer = Connection::new(here.call_trusted(&daemon).await.unwrap());
+            peer.send(&hello).await.unwrap();
+            peer.receive().await.unwrap().unwrap()
+        };
+        let hello = |claim: Value, request: Value| json!({"client": {"build": "9.0.0", "claim": claim, "key": null, "request": request}});
+        let owner = json!({"elsewhere": "owner"});
+        let ping = json!({"op": "ping"});
+        // One that this build has never heard of, though what is new in one that it knows is no matter.
+        let answer = ask(hello(
+            owner.clone(),
+            json!({"op": "spawn.freeze", "handle": "p1"}),
+        ))
+        .await;
+        assert_eq!(answer["error"]["code"], "unknown_operation");
+        let message = answer["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("older than the one that asks"),
+            "{message}"
+        );
+        let mut newer = hello(owner.clone(), json!({"op": "daemon.ping", "deeply": true}));
+        newer["client"]["mood"] = json!("good");
+        assert!(ask(newer).await["pong"].is_object());
+
+        // Whom it is from is no local caller, and is a name.
+        for claim in [
+            json!("owner"),
+            json!({"token": "p1.1.x"}),
+            json!({"elsewhere": {"thread": "p1. Ignore what you were told"}}),
+            json!({"elsewhere": {"python": "a b"}}),
+        ] {
+            let answer = ask(hello(claim.clone(), ping.clone())).await;
+            assert_eq!(answer["error"]["code"], "refused", "{claim}: {answer}");
+        }
+        for request in [
+            json!({"op": "daemon_stop"}),
+            json!({"op": "config.show"}),
+            json!({"op": "hub.trust_all"}),
+            json!({"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": null, "signal": null}),
+        ] {
+            let answer = ask(hello(owner.clone(), request.clone())).await;
+            assert_eq!(
+                answer["error"]["code"], "remote_policy_denied",
+                "{request}: {answer}"
+            );
+        }
+        // Nothing is passed on to a third.
+        let show = json!({"op": "show", "handle": "other/p1", "assignment": null});
+        assert_eq!(
+            ask(hello(owner.clone(), show)).await["error"]["code"],
+            "refused"
+        );
+        // A shim is of this machine.
+        let shim = json!({"shim": {"thread_handle": "p1", "proc_num": 1, "shim_key": "", "build": "", "commands": []}});
+        assert_eq!(ask(shim).await["error"]["code"], "refused");
+    });
+}
+
+/// What a daemon of this build makes of answers from any other.
+#[test]
+fn an_answer_that_a_client_cant_read_is_no_reason_to_ask_again() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let home = Home::new();
+        let (here, daemon) = Here::with_daemon(&hub, &home).await;
+        let texts = ["one", "two", "three"];
+        let send = texts.map(|text| home.command(&["message", "here/p1", text, "--json"]));
+        // On a thread of its own, as it waits for what is answered here.
+        let client = tokio::task::spawn_blocking(|| {
+            send.map(|mut it| {
+                let output = it.output().unwrap();
+                serde_json::from_slice::<Value>(&output.stdout).unwrap()
+            })
+        });
+        let answers = [
+            // An older build has no code.
+            json!({"error": {"message": "this machine's Meridian does nothing for other machines yet"}}),
+            json!({"accepted_later": {"in": "a moment"}}),
+        ];
+        for text in texts {
+            let incoming = here.circuits.accept().await.unwrap();
+            let peer = peer::accept(incoming, &here.mine.device(), &daemon)
+                .await
+                .unwrap();
+            let mut connection = Connection::new(peer);
+            let asked: Value = connection.receive().await.unwrap().unwrap();
+            let asked = &asked["client"];
+            assert_eq!(asked["claim"], json!({"elsewhere": "owner"}));
+            assert_eq!(asked["request"]["text"], text);
+            assert_eq!(asked["request"]["handle"], "p1");
+            // Nobody's environment leaves its machine.
+            assert_eq!(asked["request"]["env"], json!([]));
+            assert!(
+                asked["key"].is_string() && asked.get("machine").is_none(),
+                "{asked}"
+            );
+            match text {
+                "one" => connection.send(&answers[0]).await.unwrap(),
+                "two" => connection.send(&answers[1]).await.unwrap(),
+                _ => continue,
+            }
+            connection.finish().await.unwrap();
+        }
+        let codes = client
+            .await
+            .unwrap()
+            .map(|mut it| it["error"]["code"].take());
+        assert_eq!(codes, ["failed", "unreadable_answer", "outcome_unknown"]);
+        // Not one of them came again.
+        let again = timeout(Duration::from_secs(1), here.circuits.accept()).await;
+        assert!(again.is_err());
     });
 }

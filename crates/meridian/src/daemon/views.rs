@@ -115,6 +115,11 @@ impl Daemon {
         let configs = self.config.borrow();
         let mut known: HashMap<Option<String>, Option<&Arc<CompiledConfig>>> = HashMap::new();
         let count = count.unwrap_or(rows.len());
+        // Only its ID was given, by another machine.
+        let name = scope.name.or_else(|| {
+            let root = rows.first()?.project_root.as_deref()?;
+            name_of(Path::new(root))
+        });
         let truncated = count > rows.len();
         let threads = rows.into_iter().map(|row| {
             // As last read: a list looks at no project's files.
@@ -129,8 +134,8 @@ impl Daemon {
         ThreadList {
             threads: threads.collect(),
             machine: machine::name(&self.home),
+            project_name: name.filter(|_| scope.id.is_some()),
             project_id: scope.id,
-            project_name: scope.name,
             total_count: truncated.then_some(count),
             truncated,
         }

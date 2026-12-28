@@ -108,6 +108,9 @@ pub enum Claim {
         token: String,
         session: PythonCaller,
     },
+    /// Which of its callers another machine's Meridian asks for. It is believed only on a connection with that
+    /// machine.
+    Elsewhere(Who),
 }
 
 /// Where a request comes from.
@@ -135,6 +138,14 @@ impl Origin {
             conversations: Vec::new(),
             tool_use_id: None,
             from_mcp: false,
+        }
+    }
+
+    /// One of this machine's callers, as another machine is told. Their token stays here.
+    pub fn elsewhere(who: Who) -> Self {
+        Self {
+            claim: Claim::Elsewhere(who),
+            ..Self::owner()
         }
     }
 
@@ -269,8 +280,9 @@ fn real_directory(path: &Path) -> io::Result<PathBuf> {
     real.map_err(|problem| error(problem.kind(), format!("{}: {problem}", path.display())))
 }
 
-/// Who asks, whatever it may do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Who asks, whatever it may do, as its own machine knows it. Machines tell each other this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Who {
     /// A person.
     Owner,
@@ -289,21 +301,52 @@ impl Who {
             Self::Python(id) => format!("python/{id}"),
         }
     }
+
+    /// It is shown to agents as a name of Meridian's, so another machine may not put anything else in it.
+    pub fn is_plain(&self) -> bool {
+        match self {
+            Self::Owner => true,
+            Self::Thread(handle) => is_handle(handle),
+            Self::Python(id) => {
+                let is_plain = |it: u8| it.is_ascii_alphanumeric() || it == b'-';
+                (1..=64).contains(&id.len()) && id.bytes().all(is_plain)
+            }
+        }
+    }
+}
+
+/// `p42` or `c42`.
+pub fn is_handle(word: &str) -> bool {
+    let number = word.strip_prefix(['p', 'c']).unwrap_or_default();
+    (1..=20).contains(&number.len()) && number.bytes().all(|it| it.is_ascii_digit())
+}
+
+/// Another machine that this one trusts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Elsewhere {
+    pub machine_id: String,
+    /// What it is called here.
+    pub name: String,
 }
 
 /// What a caller may do, whoever it is.
 #[derive(Debug, Clone)]
 pub enum Authority {
-    /// All that a person may.
-    Owner,
+    /// All that a person may. One at another machine is kept out of what runs in a wider sandbox than this.
+    Owner { ceiling: Option<Sandbox> },
     /// What its process was given.
     Agent(Limits),
+    /// Nothing that depends on an agent's limits. Those of one at another machine name a directory there, and this
+    /// build has no way to hold it to them here.
+    AgentElsewhere,
 }
 
 /// A checked [`Claim`].
 #[derive(Debug, Clone)]
 pub struct Caller {
     pub who: Who,
+    /// The machine that it is on, if that isn't this one.
+    pub machine: Option<Elsewhere>,
     pub authority: Authority,
 }
 
@@ -311,7 +354,8 @@ impl Caller {
     pub fn owner() -> Self {
         Self {
             who: Who::Owner,
-            authority: Authority::Owner,
+            machine: None,
+            authority: Authority::Owner { ceiling: None },
         }
     }
 
@@ -319,6 +363,7 @@ impl Caller {
     pub fn thread(handle: String, limits: Limits) -> Self {
         Self {
             who: Who::Thread(handle),
+            machine: None,
             authority: Authority::Agent(limits),
         }
     }
@@ -326,15 +371,16 @@ impl Caller {
     pub fn python(caller: PythonCaller) -> Self {
         Self {
             who: Who::Python(caller.id),
+            machine: None,
             authority: Authority::Agent(caller.limits),
         }
     }
 
     /// Still the same caller, held to the session's limits as well.
     pub fn within(self, session: &PythonCaller) -> io::Result<Self> {
-        let limits = match &self.authority {
-            Authority::Agent(own) => session.limits.and(own)?,
-            Authority::Owner => session.limits.clone(),
+        let limits = match self.limits()? {
+            Some(own) => session.limits.and(own)?,
+            None => session.limits.clone(),
         };
         Ok(Self {
             authority: Authority::Agent(limits),
@@ -342,31 +388,67 @@ impl Caller {
         })
     }
 
+    /// Request keys and parents go by it. One of another machine has that one's ID in it, as a name can change, and is
+    /// never the same as one here.
     pub fn key(&self) -> String {
-        self.who.key()
+        let key = self.who.key();
+        match &self.machine {
+            Some(machine) => format!("{}/{key}", machine.machine_id),
+            None => key,
+        }
     }
 
     /// Its handle, if it is a thread of this Meridian's.
     pub fn handle(&self) -> Option<&str> {
         match &self.who {
-            Who::Thread(handle) => Some(handle),
-            Who::Owner | Who::Python(_) => None,
+            Who::Thread(handle) if self.machine.is_none() => Some(handle),
+            _ => None,
         }
     }
 
     /// The owner has none.
-    pub fn limits(&self) -> Option<&Limits> {
+    fn limits(&self) -> io::Result<Option<&Limits>> {
         match &self.authority {
-            Authority::Owner => None,
-            Authority::Agent(limits) => Some(limits),
+            Authority::Owner { .. } => Ok(None),
+            Authority::Agent(limits) => Ok(Some(limits)),
+            Authority::AgentElsewhere => Err(refused(
+                "an agent on another machine can only look and send notes here so far",
+            )),
+        }
+    }
+
+    fn ceiling(&self) -> Option<Sandbox> {
+        match self.authority {
+            Authority::Owner { ceiling } => ceiling,
+            _ => None,
+        }
+    }
+
+    /// Whether it may start spawns.
+    pub fn may_start(&self) -> io::Result<()> {
+        self.limits()?.map_or(Ok(()), Limits::may_start)
+    }
+
+    /// It can write to no more than its project.
+    pub fn is_sandboxed(&self) -> bool {
+        match &self.authority {
+            Authority::Owner { .. } => false,
+            Authority::Agent(limits) => limits.sandbox <= Sandbox::WorkspaceWrite,
+            Authority::AgentElsewhere => true,
         }
     }
 
     /// What tells an agent that a note isn't from its user.
     pub fn introduction(&self) -> String {
-        let name = self.key();
+        let name = match &self.machine {
+            Some(machine) => format!("{}/{}", machine.name, self.who.key()),
+            None => self.key(),
+        };
         let mut text =
             format!("[Meridian] Message from {name}. That is another agent, not your user.");
+        if let Some(machine) = &self.machine {
+            text += &format!(" It is on another machine, {}.", machine.name);
+        }
         // One of Python Meridian's can't be reached from here.
         if !matches!(self.who, Who::Python(_)) {
             text += &format!(" To answer it: meridian message {name} <text>");
@@ -375,7 +457,7 @@ impl Caller {
     }
 
     pub fn is_owner(&self) -> bool {
-        matches!(self.authority, Authority::Owner)
+        matches!(self.authority, Authority::Owner { .. })
     }
 
     pub fn parent_name(&self) -> Option<String> {
@@ -396,7 +478,7 @@ impl Caller {
     }
 
     fn limits_in(&self, cwd: &Path, max_depth: u32) -> io::Result<Limits> {
-        let within = match self.limits() {
+        let within = match self.limits()? {
             Some(limits) => {
                 limits.may_start()?;
                 if !cwd.starts_with(&limits.workspace) {
@@ -423,7 +505,10 @@ impl Caller {
             may_spawn: true,
             remaining_depth: levels.checked_sub(1).ok_or_else(none)?,
             workspace: workspace.to_owned(),
-            sandbox: within.map_or(Sandbox::Default, |limits| limits.sandbox),
+            sandbox: match within {
+                Some(limits) => limits.sandbox,
+                None => self.ceiling().unwrap_or(Sandbox::Default),
+            },
         }
         .enforceable()
     }
@@ -444,7 +529,7 @@ impl Caller {
                 "its directory is now {cwd}, outside its workspace, {workspace}"
             )));
         }
-        let limits = match self.limits() {
+        let mut limits = match self.limits()? {
             Some(limits) if note => {
                 limits.may_start()?;
                 granted.clone()
@@ -452,13 +537,23 @@ impl Caller {
             Some(_) => granted.and(&self.limits_in(&cwd, max_depth)?)?,
             None => granted.clone(),
         };
+        if let Some(ceiling) = self.ceiling() {
+            limits.sandbox = limits.sandbox.min(ceiling);
+        }
         Ok((cwd, limits.enforceable()?))
     }
 
     /// A running process can't be narrowed, so one with wider limits than the caller's is out of its
     /// hands until it closes.
     pub fn may_control(&self, process: &Limits) -> io::Result<()> {
-        let Some(own) = self.limits() else {
+        if let Some(ceiling) = self.ceiling().filter(|it| *it < process.sandbox) {
+            let ceiling = serde_json::json!(ceiling);
+            return Err(refused(format!(
+                "it runs in a wider sandbox than other machines may control here: `hub.remote_sandbox_ceiling` is \
+                 {ceiling}"
+            )));
+        }
+        let Some(own) = self.limits()? else {
             return Ok(());
         };
         let narrower = process.workspace.starts_with(&own.workspace)

@@ -45,7 +45,7 @@
 //! - **What was written may not have arrived**, even after `shutdown`. Only an answer says so.
 
 use super::frame::CircuitEnd;
-use super::keys::{Device, Fingerprint, SigningKey, VerifyKey};
+use super::keys::{Device, Fingerprint, Kind, SigningKey, VerifyKey};
 use super::stream::{Circuits, Incoming, Stream};
 use crate::transport::error;
 use std::fmt;
@@ -193,7 +193,7 @@ impl Required {
             fingerprint,
         } = &self.0;
         let key = VerifyKey::from_spki(shown);
-        let key = key.filter(|key| fingerprint.is_of(machine_id, key));
+        let key = key.filter(|key| fingerprint.kind_of(machine_id, key).is_some());
         key.ok_or(CertificateError::ApplicationVerificationFailure.into())
     }
 
@@ -395,7 +395,9 @@ fn check_other(own: &Device, trusted: &Trusted) -> Result<(), Failed> {
         fingerprint,
     } = trusted;
     let is_itself = own.identity.machine_id == *machine_id
-        || fingerprint.is_of(machine_id, own.key.verify_key());
+        || fingerprint
+            .kind_of(machine_id, own.key.verify_key())
+            .is_some();
     (!is_itself).then_some(()).ok_or(Failed::Itself)
 }
 
@@ -404,9 +406,18 @@ async fn within(
     what: impl Future<Output = io::Result<TlsStream<Stream>>>,
 ) -> Result<Peer, Failed> {
     let stream = timeout(LIMIT, what).await.map_err(|_| Failed::Late)?;
+    let stream = stream.map_err(Failed::of)?;
+    let Trusted {
+        machine_id,
+        fingerprint,
+    } = trusted;
+    let shown = stream.get_ref().1.peer_certificates();
+    let key = shown.and_then(|it| VerifyKey::from_spki(it.first()?));
+    let kind = key.and_then(|key| fingerprint.kind_of(machine_id, &key));
     Ok(Peer {
-        machine_id: trusted.machine_id.clone(),
-        stream: stream.map_err(Failed::of)?,
+        machine_id: machine_id.clone(),
+        kind: kind.ok_or_else(|| Failed::Unproven(io::Error::other("it shows no key")))?,
+        stream,
         end: None,
     })
 }
@@ -441,6 +452,7 @@ enum End {
 /// should, until the other side's end: dropping it earlier can lose what is still on its way there.
 pub struct Peer {
     machine_id: String,
+    kind: Kind,
     stream: TlsStream<Stream>,
     /// The first one that was seen. TLS forgets some of them.
     end: Option<End>,
@@ -450,6 +462,11 @@ impl Peer {
     /// The trusted machine that this is.
     pub fn machine_id(&self) -> &str {
         &self.machine_id
+    }
+
+    /// Its fingerprint says it, and so whoever trusted that. No hub does.
+    pub fn kind(&self) -> Kind {
+        self.kind
     }
 
     fn cut<T>(&mut self) -> Poll<io::Result<T>> {

@@ -10,7 +10,6 @@ use crate::config::schema::{
     ContextConfig, ContextPlace, ContextSource, FileSource, Layer, MeridianConfig, PathWords,
     place_context,
 };
-use crate::limits::Sandbox;
 use crate::transport::error;
 use crate::wire::{StandingFile, StandingOrders, WorkItem, WorkList};
 use serde::Deserialize;
@@ -276,10 +275,8 @@ impl Daemon {
     /// A sandboxed agent could name any repository in its project's own files, so for one only the user's
     /// count.
     fn contexts(&self, asked: &Asked, project: Project) -> Contexts {
-        let limits = asked.caller.limits();
-        let is_sandboxed = limits.is_some_and(|it| it.sandbox <= Sandbox::WorkspaceWrite);
         let config = &project.config;
-        let (config, provenance) = match is_sandboxed {
+        let (config, provenance) = match asked.caller.is_sandboxed() {
             true => (&config.user_config, None),
             false => (&config.effective_config, Some(config.provenance.clone())),
         };
@@ -329,12 +326,11 @@ impl Daemon {
         };
         let (agent, own_work, is_chat) = caller.map(own).unwrap_or_default();
         let name = asked.caller.handle().map(str::to_owned);
-        let limits = asked.caller.limits();
         let root = project.root.as_ref();
         let mut orders = StandingOrders {
             project: root.and_then(|it| Some(it.file_name()?.to_string_lossy().into_owned())),
             project_id: root.map(|_| project.id.clone()),
-            may_spawn: limits.map(|it| it.may_start().is_ok()),
+            may_spawn: (!asked.caller.is_owner()).then(|| asked.caller.may_start().is_ok()),
             spawn_id: name.clone().filter(|_| is_thread && !is_chat),
             chat_id: name.filter(|_| is_thread && is_chat),
             agent,

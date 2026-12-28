@@ -151,9 +151,13 @@ async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> (String, 
             );
         }
     };
-    let reply = match (origin, command) {
-        (Ok(origin), Program::Command(command)) => command.perform(&Client { origin }).await,
-        (Ok(origin), Program::Hub(command)) => command.perform(&Client { origin }).await,
+    let client = origin.map(|origin| Client {
+        origin,
+        machine: None,
+    });
+    let reply = match (client, command) {
+        (Ok(client), Program::Command(command)) => command.perform(client).await,
+        (Ok(client), Program::Hub(command)) => command.perform(&client).await,
         (Err(error), _) => Err(error),
     };
     match reply {

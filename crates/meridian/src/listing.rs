@@ -65,7 +65,7 @@ fn state(thread: &ThreadSummary) -> String {
     }
 }
 
-/// Rows of every project say which one, and those of another machine which that is.
+/// Rows of every project say which one. The handles of another machine say which that is.
 pub fn threads(list: &ThreadList, details: bool) -> String {
     let project = match (&list.project_name, &list.project_id) {
         (Some(name), _) => name,
@@ -81,10 +81,8 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
         let took = thread.elapsed_secs.map(|it| duration(it as u64));
         let mut desc = short(thread.desc.as_deref().unwrap_or_default());
         let mut before = Vec::new();
-        if let Some(machine) = &thread.machine {
-            let age = thread.cache_age_seconds.map(duration);
-            let age = age.map_or(String::new(), |age| format!(", {age} ago"));
-            before.push(format!("on {machine}{age}"));
+        if let Some(age) = thread.cache_age_seconds {
+            before.push(format!("{} ago", duration(age)));
         }
         if is_global {
             before.push(thread.project_name.clone().unwrap_or_default());

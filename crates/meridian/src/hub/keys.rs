@@ -186,11 +186,10 @@ impl<'de> Deserialize<'de> for Hash {
 }
 
 impl Fingerprint {
-    /// Whether the machine with this ID has this key, whatever its kind.
-    pub fn is_of(&self, machine_id: &str, key: &VerifyKey) -> bool {
-        let kinds = [Kind::Machine, Kind::Sandbox].into_iter();
-        let mut signed = kinds.map(|kind| Identity::signed(machine_id, kind, key));
-        signed.any(|signed| Self::of(&signed) == *self)
+    /// The kind of the machine that has this ID and this key. `None` when it isn't theirs.
+    pub fn kind_of(&self, machine_id: &str, key: &VerifyKey) -> Option<Kind> {
+        let mut kinds = [Kind::Machine, Kind::Sandbox].into_iter();
+        kinds.find(|kind| Self::of(&Identity::signed(machine_id, *kind, key)) == *self)
     }
 }
 

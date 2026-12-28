@@ -279,9 +279,13 @@ impl Daemon {
 
     /// For a thread's journal. Only a token proves which one asks.
     pub fn caller_record(&self, asked: &Asked) -> CallerRecord {
+        if let Some(machine) = &asked.caller.machine {
+            let machine = machine.machine_id.clone();
+            return CallerRecord::Remote { machine };
+        }
         let token = match &asked.origin.claim {
             Claim::Token(token) | Claim::PythonWithin { token, .. } => Some(token),
-            Claim::Owner | Claim::Python(_) => None,
+            _ => None,
         };
         match token.and_then(|it| self.token_process(it).ok()) {
             Some((_, proc_num)) => CallerRecord::Thread {

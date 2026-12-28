@@ -3,25 +3,22 @@
 
 #[path = "support/home.rs"]
 mod home;
+#[path = "support/machines.rs"]
+mod machines;
 #[path = "support/hub.rs"]
 mod serving;
 
 use home::{Home, LIMIT};
+use machines::{Relay, call_it, machine};
 use meridian::hub::frame::{HubFrame, MachineFrame, Named, Names, Peer, Status, Tombstone};
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket;
-use meridian::limits::Claim;
-use meridian::machine::Machine;
-use meridian::wire::{ClientRequest, ClientResponse};
 use meridian::{ShimLock, service, transport};
 use serde_json::{Value, json};
 use serving::Hub;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpStream};
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
@@ -31,164 +28,11 @@ use tokio::time::sleep;
 
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
 
-/// A home whose machine has this name.
-fn machine(name: &str) -> Home {
-    let home = Home::new();
-    let opened = transport::Home::open(home.root.path()).unwrap();
-    Machine::read_or_create(&opened).unwrap();
-    call_it(&home, name);
-    home
-}
-
-fn call_it(home: &Home, name: &str) {
-    let path = home.root.path().join("machine.json");
-    let mut machine: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    machine["name"] = json!(name);
-    std::fs::write(&path, machine.to_string()).unwrap();
-}
-
-impl Home {
-    fn hub(&self, args: &[&str]) -> Value {
-        let args = [&["hub"], args, &["--json"]].concat();
-        serde_json::from_str(&self.run(&args)).unwrap()
-    }
-
-    fn hub_refusal(&self, args: &[&str]) -> String {
-        self.refusal(&[&["hub"], args].concat())
-    }
-
-    fn join(&self, hub: &Hub) -> Value {
-        self.join_with(&hub.url(), &hub.token(&[]))
-    }
-
-    fn join_with(&self, url: &str, token: &Token) -> Value {
-        let status = self.hub(&["join", url, "--token", &token.text(), "--no-service"]);
-        assert_eq!(status["connection"], "connected", "{status}");
-        status
-    }
-
-    fn status(&self) -> Value {
-        self.hub(&["status"])
-    }
-
-    fn id(&self) -> String {
-        self.status()["machine_id"].as_str().unwrap().to_owned()
-    }
-
-    fn fingerprint(&self) -> String {
-        self.status()["fingerprint"].as_str().unwrap().to_owned()
-    }
-
-    fn until(&self, args: &[&str], check: impl Fn(&Value) -> bool) -> Value {
-        let begun = Instant::now();
-        loop {
-            let answer = self.hub(args);
-            if check(&answer) {
-                return answer;
-            }
-            assert!(begun.elapsed() < LIMIT, "timed out at {answer}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// The row of another machine, once it is as it should be.
-    fn sees(&self, machine_id: &str, check: impl Fn(&Value) -> bool) -> Value {
-        let find = |list: &Value| {
-            let mut rows = list["machines"].as_array().unwrap().iter();
-            rows.find(|it| it["machine_id"] == machine_id && check(it))
-                .cloned()
-        };
-        find(&self.until(&["list"], |list| find(list).is_some())).unwrap()
-    }
-
-    fn trust(&self, other: &Home) -> Value {
-        let (id, fingerprint) = (other.id(), other.fingerprint());
-        self.sees(&id, |it| it["presence"] == "online");
-        self.hub(&["trust", &id, "--fingerprint", &fingerprint])
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-}
-
-impl Home {
-    /// What the daemon of a machine that is trusted here says to this one's, or why it says nothing.
-    fn ping(&self, machine: &str) -> Result<ClientResponse, String> {
-        let machine = Some(machine.to_owned());
-        match self.ask(Claim::Owner, None, ClientRequest::Ping { machine }) {
-            ClientResponse::Error { code, .. } => Err(code.unwrap()),
-            answer => Ok(answer),
-        }
-    }
-}
-
-/// There is no operation yet that a machine may ask of another. So its refusal, inside the connection of the two, is
-/// what shows that it was reached.
-const REACHED: &str = "nothing_remote";
-
 /// But not that agents end at a logout, which is so in some of the sessions that these tests can run in.
 fn problem_codes(status: &Value) -> Vec<&str> {
     let problems = status["problems"].as_array().unwrap().iter();
     let codes = problems.map(|it| it["code"].as_str().unwrap());
     codes.filter(|it| *it != "ends_at_logout").collect()
-}
-
-/// Passes on what a machine and its hub say, piece by piece, and after so many pieces no more.
-struct Relay {
-    url: String,
-    left: Arc<AtomicUsize>,
-    /// Something is held back: all that comes before it has been done.
-    held: Receiver<()>,
-}
-
-impl Relay {
-    fn start(hub: &Hub, pieces: usize) -> Self {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let left = Arc::new(AtomicUsize::new(pieces));
-        let (say, held) = channel();
-        let (hub, may) = (hub.url().replace("ws://", ""), left.clone());
-        std::thread::spawn(move || {
-            for machine in listener.incoming() {
-                let machine = machine.unwrap();
-                let Ok(hub) = TcpStream::connect(&hub) else {
-                    continue;
-                };
-                let back = (hub.try_clone().unwrap(), machine.try_clone().unwrap());
-                for (from, to) in [(machine, hub), back] {
-                    let (may, say) = (may.clone(), say.clone());
-                    std::thread::spawn(move || pass_on(from, to, &may, &say));
-                }
-            }
-        });
-        Self { url, left, held }
-    }
-
-    fn let_all_pass(&self) {
-        self.left.store(usize::MAX, Ordering::SeqCst);
-    }
-}
-
-fn pass_on(mut from: TcpStream, mut to: TcpStream, left: &AtomicUsize, say: &Sender<()>) {
-    let mut piece = [0; 16 << 10];
-    while let Ok(length @ 1..) = from.read(&mut piece) {
-        let one_less = |it: usize| it.checked_sub(1);
-        if left
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, one_less)
-            .is_err()
-        {
-            let _ = say.send(());
-            // Neither side hears that the connection is over.
-            loop {
-                std::thread::park();
-            }
-        }
-        if to.write_all(&piece[..length]).is_err() {
-            break;
-        }
-    }
-    let _ = to.shutdown(Shutdown::Both);
 }
 
 #[test]
@@ -285,22 +129,22 @@ fn trusted_machines_reach_each_other_through_a_hub() {
         // Only one of the two trusts the other.
         assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unreachable");
         desk.trust(&laptop);
-        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
-        assert_eq!(desk.ping(&laptop.id()).unwrap_err(), REACHED);
+        assert_eq!(laptop.ping("desk"), Ok(()));
+        assert_eq!(desk.ping(&laptop.id()), Ok(()));
         assert_eq!(other.ping("desk").unwrap_err(), "machine_unreachable");
         assert!(laptop.ping("other").is_err());
 
         // The moment after it has come back, and after this one has, and the hub.
         desk.kill_daemon();
         desk.status();
-        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+        assert_eq!(laptop.ping("desk"), Ok(()));
         laptop.kill_daemon();
         laptop.status();
-        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+        assert_eq!(laptop.ping("desk"), Ok(()));
         hub.restart();
         laptop.until(&["status"], |it| it["connection"] == "connected");
         desk.until(&["status"], |it| it["connection"] == "connected");
-        assert_eq!(laptop.ping("desk").unwrap_err(), REACHED);
+        assert_eq!(laptop.ping("desk"), Ok(()));
 
         desk.hub(&["trust", "--remove", "laptop"]);
         assert_eq!(laptop.ping("desk").unwrap_err(), "machine_unreachable");

@@ -54,7 +54,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   once. Only a process's own end is tried again by its supervisor.
 - **No text from an agent goes on the wire uncut.** A line there has 4 MiB at most, and one that is
   longer never arrives. `daemon/room.rs` cuts what a reply carries and names the file with all of it.
-- **Who may do what is checked in `daemon/requests.rs`, with `limits.rs`**, after the request's last `await`
+- **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` with `limits.rs`**, after the request's last `await`
   and before anything is journaled: a cancel, or a link that leads elsewhere, makes an earlier answer old.
   A bad token is refused, never taken for the owner. A Python session inside one of our processes presents
   both and gets the narrower of the two.
@@ -239,10 +239,30 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   prints the right one: an agent or a script would only paste it back.
 - **Whether a machine is trusted is read for each circuit, again when its turn comes, and never remembered**
   (`daemon/remote.rs`). Whatever ends a trust also calls `Link::cut`: a connection that is there asks no more.
-- **No request to another machine is ever sent twice.** `Daemon::reach` tries again only until there is a `Peer`, as
-  until then nothing was sent, and only while the other can be expected within seconds. Add no retry after it.
-- **What another machine asks is refused as a whole** (`nothing_remote` in `answer_machine`). Whoever lets something
-  through there must take who asks from `Peer::machine_id`, never from the request, and send no token of a caller here.
+- **A request to another machine is an ordinary request on a connection of its own.** The daemon here checks its caller,
+  dials, sends it on and passes back each answer (`daemon/forward.rs`). The other one settles who asks
+  (`daemon/remote.rs`) and hands it to the same `serve_client` that local clients get. There is no second set of
+  requests and no second dispatch: a new operation crosses once its row in `registry.rs` has a `remote_scope`. Before
+  you give it one, take out in `make_portable` what means something on one machine only, such as a directory, or an
+  environment, which is also secret.
+- **Whom a request is from is settled by the connection** (`Via`). Only a connection with another machine may say
+  `Claim::Elsewhere`, and it may say nothing else. That machine names which of its callers asks, and `authority` in
+  `daemon/remote.rs` is the one table of what such a caller may do. It is applied again after every wait, with the trust
+  and `[hub]` as they are then: so after an `await` call `identify_again`, or `admit` where a local caller needs no
+  second look. An invalid config.toml leaves the last valid one in use here too.
+- **The limits of another machine's agent don't come along**, since they name a directory there. `Authority::
+  AgentElsewhere` therefore refuses whatever depends on limits: such an agent looks and sends notes. Never read "it
+  has no limits" as "it is the owner".
+- **Between machines a bare handle is a thread of the machine that answers, and `<machine ID>/p42` one of another.** The
+  journal, request keys and parents have that form too, so p42 there is never taken for p42 here. Only the daemon whose
+  client asked turns IDs into names (`name_threads`). A new field that names a thread has to be in
+  `ClientResponse::names_mut`, or a client is given a handle that means another thread here.
+- **No request to another machine is sent twice, unless its row says `repeatable`.** `Daemon::reach` tries again only
+  until there is a connection, as until then nothing was sent, and only while the other can be expected within seconds.
+  When a connection is cut off later, the daemon closes its client's too, and `Client::ask` decides: it repeats, or says
+  that the outcome isn't known and how to look.
+- **A field that an older build must not overlook needs a new operation.** An unknown operation is refused with the
+  advice to upgrade; an unknown field is skipped, as everywhere on the wire.
 - **A machine that fails handshakes waits for its next** (`AFTER_FAILED`). A hub can repeat a trusted machine's opening
   without end, and each takes the daemon's one thread up to a millisecond.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
@@ -315,7 +335,7 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   every spawn that the service's daemon started. `Home::service_turn` keeps anyone from starting it meanwhile.
 - **On Linux the unit's file is in the home**, and systemd has links to it. `systemctl disable` needs that file, so a
   home deleted before its service was removed leaves dead links in `~/.config/systemd/user`.
-- **A test that kills something waits for what has been done, not for a time** (`Relay` in `tests/hub_link.rs`), and
+- **A test that kills something waits for what has been done, not for a time** (`Relay` in `tests/support/machines.rs`), and
   fails when no kill fell on a step. By the clock, every kill on a slow machine comes before anything has happened. Nor
   may a test depend on the session it runs in: `status` lists `ends_at_logout` only in some.
 - `tests/service.rs` makes real services of whoever runs it. When a run was killed before it cleaned up, look for

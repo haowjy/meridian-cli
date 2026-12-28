@@ -133,11 +133,22 @@ impl Home {
         key: Option<&str>,
         request: ClientRequest,
     ) -> ClientResponse {
+        self.ask_of(None, origin, key, request)
+    }
+
+    pub fn ask_of(
+        &self,
+        machine: Option<&str>,
+        origin: Origin,
+        key: Option<&str>,
+        request: ClientRequest,
+    ) -> ClientResponse {
         in_runtime(async {
             let home = transport::Home::open(self.root.path()).unwrap();
             let mut daemon = home.connect().await.unwrap();
             let hello = ClientHello {
                 build: "test".to_owned(),
+                machine: machine.map(str::to_owned),
                 origin,
                 key: key.map(str::to_owned),
                 request,
@@ -149,7 +160,7 @@ impl Home {
     }
 
     pub fn daemon(&self) -> u32 {
-        match self.ask(Claim::Owner, None, ClientRequest::Ping { machine: None }) {
+        match self.ask(Claim::Owner, None, ClientRequest::Ping) {
             ClientResponse::Pong { pid, .. } => pid,
             other => panic!("{other:?}"),
         }

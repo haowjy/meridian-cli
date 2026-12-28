@@ -100,11 +100,13 @@ impl Hub {
         std::fs::read_to_string(self.data.path().join("log")).unwrap()
     }
 
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn data_dir(&self) -> PathBuf {
         self.data.path().join("hub")
     }
 
     /// Where it keeps this machine.
+    #[allow(dead_code, reason = "not every test needs it")]
     pub fn file(&self, machine_id: &str) -> PathBuf {
         let name = format!("machines/{machine_id}.json");
         self.data_dir().join(name)

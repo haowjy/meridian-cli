@@ -163,7 +163,7 @@ impl Daemon {
     }
 
     /// The configuration for one of a project's roots, or for outside of any.
-    fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
+    pub fn configuration(&self, root: Option<&Path>) -> io::Result<Arc<CompiledConfig>> {
         let config = self.config.borrow_mut().fresh(root);
         config.map_err(|problem| unusable(&problem))
     }

@@ -105,10 +105,21 @@ pub enum Opening {
 }
 
 impl Opening {
+    /// A request to this machine.
     pub fn client(origin: Origin, key: Option<String>, request: ClientRequest) -> Self {
+        Self::client_of(None, origin, key, request)
+    }
+
+    pub fn client_of(
+        machine: Option<String>,
+        origin: Origin,
+        key: Option<String>,
+        request: ClientRequest,
+    ) -> Self {
         let build = BUILD.to_owned();
         Self::Client(Box::new(ClientHello {
             build,
+            machine,
             origin,
             key,
             request,
@@ -213,6 +224,10 @@ pub enum LogEvent {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClientHello {
     pub build: String,
+    /// Which machine is asked, by the name or ID it is trusted under, when the handle doesn't say. This one without
+    /// either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     #[serde(flatten)]
     pub origin: Origin,
     /// Repeating a request with its key gives the first attempt's answer and does nothing more.
@@ -226,11 +241,7 @@ pub struct ClientHello {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ClientRequest {
     #[serde(alias = "daemon.ping")]
-    Ping {
-        /// Ask the daemon of this trusted machine, by its name or ID.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        machine: Option<String>,
-    },
+    Ping,
     #[serde(alias = "spawn.create")]
     Spawn(SpawnRequest),
     /// Allow this client to start a chat's CLI in its own terminal. Then it tells how that went.
@@ -455,7 +466,7 @@ impl ClientRequest {
     /// What `op` is.
     pub fn wire_op(&self) -> &'static str {
         match self {
-            Self::Ping { .. } => "ping",
+            Self::Ping => "ping",
             Self::Spawn(_) => "spawn",
             Self::ChatStart(_) => "chat_start",
             Self::ChatStarted { .. } => "chat_started",
@@ -494,7 +505,7 @@ impl ClientRequest {
         }
     }
 
-    /// The thread it is about.
+    /// The thread it is about. One of another machine is `NAME/p42`.
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Spawn(SpawnRequest { resume, .. })
@@ -663,6 +674,34 @@ pub enum ClientResponse {
     },
 }
 
+impl ClientResponse {
+    /// Every field that names a thread, or who asked for something.
+    pub fn names_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            Self::Accepted(accepted) => vec![&mut accepted.handle],
+            Self::Thread(thread) | Self::Waited { thread, .. } => {
+                let one = [
+                    &mut thread.parent,
+                    &mut thread.moved_to,
+                    &mut thread.forked_from,
+                ];
+                let last = thread.last_message.as_mut().map(|it| &mut it.from);
+                std::iter::once(&mut thread.handle)
+                    .chain(one.into_iter().flatten())
+                    .chain(last)
+                    .chain(&mut thread.waiting_for)
+                    .chain(&mut thread.conflicted_with)
+                    .collect()
+            }
+            Self::Threads(list) => {
+                let threads = list.threads.iter_mut();
+                threads.flat_map(ThreadSummary::names_mut).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// A message is on disk and will be given to the CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Accepted {
@@ -691,6 +730,9 @@ pub enum WaitEnd {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadState {
     pub handle: String,
+    /// The one that it is on, and that its paths are of. Absent for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     pub parent: Option<String>,
     #[schemars(with = "String")]
     pub harness: HarnessKind,
@@ -712,6 +754,9 @@ pub struct ThreadState {
     pub permissions: Vec<Permission>,
     /// Spawns whose reports the assignment waits for.
     pub waiting_for: Vec<String>,
+    /// The latest that was taken for it, whether or not the CLI has it yet.
+    #[serde(default)]
+    pub last_message: Option<LastMessage>,
     /// Messages the CLI never got, or may not have.
     pub undelivered: Vec<Undelivered>,
     /// Commands that outlived the CLI and may still change files.
@@ -755,6 +800,15 @@ pub struct Permission {
     pub tool: String,
     pub detail: Value,
     pub opened_ms: u64,
+}
+
+/// Not its text. It lets a sender find out whether a message arrived whose answer was lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LastMessage {
+    /// `owner`, a handle, or either on another machine.
+    pub from: String,
+    /// UTC, as in the lists, by the clock of the machine that the thread is on.
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

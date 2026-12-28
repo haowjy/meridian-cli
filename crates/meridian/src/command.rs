@@ -4,9 +4,10 @@
 use crate::client::{Client, Preferences, unexpected};
 use crate::listing;
 use meridian::registry::describe as describe_operations;
+use meridian::transport::random_id;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, SpawnRequest, SpawnView, Status, ThreadState, WaitEnd,
-    refusal,
+    Accepted, ClientRequest, ClientResponse, LastMessage, SpawnRequest, SpawnView, Status,
+    ThreadState, WaitEnd, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -50,6 +51,10 @@ pub const USAGE: &str = "\
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
 
+  Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
+  spawns are <machine>/<handle>, such as desk/p42, for spawn show, wait, cancel and done, message and attach.
+  A spawn of yours can't be started there yet, nor an ended one there again.
+
   meridian-next work list [--done]
       This project's work items, or with --done those that are finished.
   meridian-next standing [--work <name>]
@@ -91,6 +96,7 @@ const WITH_VALUE: &[&str] = &[
     "--kind",
     "--limit",
     "--listen",
+    "--machine",
     "--may-join",
     "--model",
     "--program",
@@ -238,6 +244,7 @@ pub enum Action {
 
 pub struct Command {
     action: Action,
+    machine: Option<String>,
     json: bool,
 }
 
@@ -274,6 +281,7 @@ impl Command {
         let name = name.to_owned();
         let mut args = Args::new(args.split_off(length));
         let json = args.flag("--json") || preferences.json;
+        let machine = args.value("--machine")?;
         let action = match name.as_str() {
             "spawn" => parse_spawn(args, may_read_stdin)?,
             "wait" => {
@@ -297,6 +305,11 @@ impl Command {
                     may_join,
                 }
             }
+            "schema" if machine.is_some() => {
+                return Err(
+                    "`schema` tells of this program; run it on the other machine".to_owned(),
+                );
+            }
             "schema" => {
                 let mut words = args.words()?;
                 let name = words.pop();
@@ -316,10 +329,16 @@ impl Command {
                 }
             }
         };
-        Ok(Self { action, json })
+        Ok(Self {
+            action,
+            machine,
+            json,
+        })
     }
 
-    pub async fn perform(self, client: &Client) -> io::Result<Reply> {
+    pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
+        client.machine = self.machine;
+        let client = &client;
         let json = self.json;
         let mut code = DONE;
         let text = match self.action {
@@ -625,7 +644,8 @@ async fn wait(
             timeout_ms: left.map(|left| left.as_millis() as u64),
             through_permissions,
         };
-        match client.ask(request).await {
+        // Not `ask`, which would wait as long again.
+        match client.ask_once(request, &random_id()?).await {
             Ok(ClientResponse::Waited {
                 reason,
                 thread,
@@ -728,6 +748,14 @@ pub fn how_to_continue(handle: &str) -> String {
     format!("To continue with meridian:\nmeridian-next --continue {handle}")
 }
 
+/// Where a command about this thread has to be given that no other machine takes, and what it is called there.
+fn at_home(state: &ThreadState) -> (String, &str) {
+    match (&state.machine, state.handle.split_once('/')) {
+        (Some(machine), Some((_, handle))) => (format!("On {machine}: "), handle),
+        _ => (String::new(), &state.handle),
+    }
+}
+
 pub fn describe(state: &ThreadState) -> String {
     let status = json!(state.status);
     let status = status.as_str().unwrap_or_default().replace('_', " ");
@@ -757,12 +785,18 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     {
         lines.push(format!("{} session {native}", state.harness.name()));
     }
+    if let Some(machine) = &state.machine {
+        lines.push(format!("On {machine}, as are the files that it names"));
+    }
     if waited.is_none() {
         let path = |it: &Option<PathBuf>| it.as_ref().map(|it| it.display().to_string());
         let project = path(&state.project_root).map(|it| format!("{it} (ID {})", state.project));
         // Said only where it is another than what is said already.
         let task_dir = path(&state.task_dir).filter(|_| state.task_dir != state.cwd);
         let cwd = path(&state.cwd).filter(|_| state.cwd != state.project_root);
+        let last_message = state.last_message.as_ref();
+        let last_message =
+            last_message.map(|LastMessage { from, at }| format!("from {from} at {at}"));
         let about = [
             ("For", state.description.clone()),
             ("Agent", state.agent.clone()),
@@ -772,6 +806,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             ("Project", project),
             ("Works in", cwd),
             ("Asked to work in", task_dir),
+            ("Last message", last_message),
         ];
         let about = about.into_iter().filter_map(|(what, it)| Some((what, it?)));
         lines.extend(about.map(|(what, it)| format!("{what}: {it}")));
@@ -811,11 +846,15 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     }
     let is_chat = state.assignment.is_empty();
     if is_chat && state.ended {
-        lines.push(how_to_continue(handle));
+        let (place, handle) = at_home(state);
+        lines.push(place + &how_to_continue(handle));
     } else if state.status == Status::Failed || !state.undelivered.is_empty() {
         lines.push(match state.native_id {
             Some(_) => {
-                format!("To go on with it: meridian-next spawn --continue {handle} --prompt <text>")
+                let (place, handle) = at_home(state);
+                format!(
+                    "{place}To go on with it: meridian-next spawn --continue {handle} --prompt <text>"
+                )
             }
             None => "It never got as far as a conversation, so start a new spawn".to_owned(),
         });

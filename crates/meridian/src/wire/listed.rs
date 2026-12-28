@@ -34,6 +34,18 @@ pub struct ThreadList {
     pub truncated: bool,
 }
 
+impl ThreadSummary {
+    pub(super) fn names_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let others = [
+            &mut self.spawn_id,
+            &mut self.chat_id,
+            &mut self.parent,
+            &mut self.forked_from,
+        ];
+        std::iter::once(&mut self.handle).chain(others.into_iter().flatten())
+    }
+}
+
 /// One thread in a list. Times are UTC, as RFC 3339 has them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadSummary {

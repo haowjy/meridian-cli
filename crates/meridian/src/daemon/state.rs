@@ -324,6 +324,9 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     pub may_join: bool,
+    /// When it was journaled.
+    #[serde(skip)]
+    pub taken_ms: u64,
     #[serde(skip)]
     pub state: MessageState,
     #[serde(skip)]
@@ -346,6 +349,7 @@ impl Message {
             text,
             notice,
             may_join,
+            taken_ms: 0,
             state: MessageState::Waiting,
             interrupt_asked: false,
         }
@@ -652,7 +656,8 @@ impl State {
                 self.process.active.clear();
             }
             Fact::CliAuthorized { .. } => self.process.authorized = true,
-            Fact::Message(message) => {
+            Fact::Message(mut message) => {
+                message.taken_ms = ts_ms;
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),

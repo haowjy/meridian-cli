@@ -8,7 +8,9 @@ use super::state::{
 };
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
-use crate::wire::{Cursor, LogEvent, LogLine, Status, TerminalInfo, ThreadState, now_ms};
+use crate::wire::{
+    Cursor, LastMessage, LogEvent, LogLine, Status, TerminalInfo, ThreadState, now_ms, utc,
+};
 use meridian_engine::events::HarnessEvent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -602,6 +604,7 @@ impl Thread {
         }
         Ok(ThreadState {
             handle: self.handle.clone(),
+            machine: None,
             parent: state.parent.clone(),
             harness: recipe.harness,
             model: state.model.clone(),
@@ -616,6 +619,12 @@ impl Thread {
             exit_signal: exit.and_then(|it| it.signal),
             permissions,
             waiting_for: if settled { Vec::new() } else { holding },
+            last_message: found
+                .and_then(|it| it.messages.last())
+                .map(|it| LastMessage {
+                    from: it.from.clone(),
+                    at: utc(it.taken_ms),
+                }),
             undelivered,
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
