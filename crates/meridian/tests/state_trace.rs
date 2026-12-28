@@ -393,7 +393,10 @@ impl World {
             process.cancelling || state.open_assignment().is_none()
         );
         for assignment in &state.assignments {
-            if state.cancel.is_some() {
+            if assignment.proc_num < process.proc_num {
+                // Whoever asked for it is told how it went, whatever the thread does since.
+                prop_assert!(state.status(assignment).is_over());
+            } else if state.cancel.is_some() {
                 prop_assert_eq!(state.status(assignment), Status::Cancelling);
             }
         }
