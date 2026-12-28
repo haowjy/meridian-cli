@@ -55,6 +55,11 @@ impl Heard {
         self.answer(ClientResponse::Done);
     }
 
+    /// That it runs, and asks for these permissions.
+    fn stands(self, asks: &[&str]) {
+        self.answer(ClientResponse::Thread(Box::new(running(asks))));
+    }
+
     /// Its key, which has to be one of a start.
     fn start(&self) -> String {
         match &self.request {
@@ -265,6 +270,13 @@ async fn work(
                         return;
                     };
                     let ClientHello { key, request, .. } = *hello;
+                    if let ClientRequest::RemoteReport { state, .. } = &request
+                        && !state.status.is_over()
+                    {
+                        let _ = connection.send(&ClientResponse::Done).await;
+                        let _ = connection.finish().await;
+                        return;
+                    }
                     let (reply, answer) = oneshot::channel();
                     let _ = hears.send(Heard { key, request, reply });
                     if let Ok(answer) = answer.await {
@@ -432,7 +444,7 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
     for _ in 0..2 {
         assert!(matches!(
             laptop.ask(None, cancelled(L)),
-            ClientResponse::Done
+            ClientResponse::Thread(_)
         ));
     }
     let report = laptop.next();
@@ -444,7 +456,7 @@ fn a_cancel_ends_what_its_start_began_and_nothing_else() {
     desk.run(&again);
     assert!(matches!(
         laptop.ask(None, cancelled(L)),
-        ClientResponse::Done
+        ClientResponse::Thread(_)
     ));
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(desk.show(&there).status, Status::Running);
@@ -467,10 +479,10 @@ fn whoever_asks_after_a_start_gets_the_report_that_it_had() {
     let there = handle_of(laptop.ask(Some(K), started(&[])));
     laptop.next().done();
     desk.wait_for(&there, "report.taken");
-    let is_done = |answer| assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+    let is_known = |answer| assert!(matches!(answer, ClientResponse::Thread(_)), "{answer:?}");
     for asks in [
-        &(|| is_done(laptop.ask(None, known(K)))) as &dyn Fn(),
-        &|| is_done(laptop.ask(None, cancelled(K))),
+        &(|| is_known(laptop.ask(None, known(K)))) as &dyn Fn(),
+        &|| is_known(laptop.ask(None, cancelled(K))),
         &|| assert_eq!(handle_of(laptop.ask(Some(K), started(&[]))), there),
     ] {
         asks();
@@ -751,7 +763,7 @@ fn a_cancel_and_a_report_need_no_remote_access() {
     desk.configure("remote_access = \"off\"");
     assert!(matches!(
         laptop.ask(None, cancelled(K)),
-        ClientResponse::Done
+        ClientResponse::Thread(_)
     ));
     let report = laptop.next();
     assert_eq!(report.report().status, Status::Cancelled);
@@ -783,6 +795,18 @@ fn report(handle: &str, key: &str, state: &ThreadState) -> ClientRequest {
         start: key.to_owned(),
         state: Box::new(state.clone()),
     }
+}
+
+/// How p7 stands on desk.
+fn running(asks: &[&str]) -> ThreadState {
+    let ask = |id: &&str| json!({"id": id, "tool": "Bash", "detail": "rm x", "opened_ms": 1});
+    serde_json::from_value(json!({
+        "handle": "p7", "assignment": "x", "status": "running", "report": "", "unfinished_text": "so far",
+        "ended": false, "permissions": asks.iter().map(ask).collect::<Vec<_>>(), "waiting_for": [],
+        "undelivered": [], "leftovers": [], "leftovers_may_be_incomplete": false,
+        "cursor": {"proc_num": 1, "line": 1},
+    }))
+    .unwrap()
 }
 
 /// A state that says how one went, taken from a real one.
@@ -821,9 +845,12 @@ fn it_is_over_at_once_only_while_nobody_can_have_heard_of_it() {
     assert!(warning.contains("hasn't answered yet"), "{warning}");
     desk.is_missed(&laptop);
     laptop.kill_daemon();
-    let waits = laptop.show("p3");
+    let is_away = |it: &ThreadState| {
+        let why = it.runs_on.as_ref().unwrap().silence.as_ref();
+        why.is_some_and(|it| it.code == "machine_offline")
+    };
+    let waits = laptop.wait_until("p3", is_away);
     assert_eq!((waits.status, waits.ended), (Status::Starting, false));
-    assert!(waits.runs_on.unwrap().unreachable);
     desk.come_back();
     let third = desk.next();
     assert_eq!(third.start(), key);
@@ -837,7 +864,7 @@ fn it_is_over_at_once_only_while_nobody_can_have_heard_of_it() {
     );
     let known = desk.next();
     assert_eq!(known.known(), key);
-    known.done();
+    known.stands(&[]);
     desk.hears_nothing();
     let state = ended(&laptop, "all of it");
     for _ in 0..2 {
@@ -875,7 +902,7 @@ fn what_was_accepted_is_asked_after_once_whenever_either_machine_comes_back() {
     drop(desk.next());
     let again = desk.next();
     assert_eq!(again.known(), key);
-    again.done();
+    again.stands(&[]);
     desk.hears_nothing();
     // So soon that the hub never said that it was away.
     desk.vanish();
@@ -910,7 +937,7 @@ fn nothing_that_is_said_too_late_is_believed() {
     laptop.kill_daemon();
     let third = desk.next();
     assert_eq!(third.cancel(), key);
-    third.done();
+    third.stands(&[]);
     desk.hears_nothing();
     let mut state = ended(&laptop, "");
     (state.status, state.reason) = (Status::Cancelled, Some("cancelled".to_owned()));
@@ -955,16 +982,20 @@ fn whoever_gives_up_waits_no_longer_and_the_cancel_is_still_owed() {
     laptop.output(&["spawn", "cancel", "p2", "--give-up"]);
     let shown = laptop.show("p2");
     assert_eq!((shown.status, shown.ended), (Status::Cancelled, true));
-    let why = shown.reason.unwrap();
-    assert!(why.contains("may still run on desk as desk/p7"), "{why}");
+    assert_eq!(shown.reason.unwrap(), "given up");
+    let text = laptop.run(&["spawn", "show", "p2"]);
+    let expected = "It may still run there, and is cancelled once desk can be reached";
+    assert!(text.contains(expected), "{text}");
     assert!(cancel.wait_with_output().unwrap().status.code().is_some());
     laptop.kill_daemon();
     laptop.show("p2");
     desk.come_back();
     let owed = desk.next();
     assert_eq!(owed.cancel(), key);
-    owed.done();
+    owed.stands(&[]);
     laptop.wait_for("p2", "there.cancel_taken");
+    let text = laptop.run(&["spawn", "show", "p2"]);
+    assert!(!text.contains("may still run"), "{text}");
     laptop.kill_daemon();
     laptop.show("p2");
     desk.hears_nothing();
@@ -998,10 +1029,8 @@ fn a_report_of_another_start_is_taken_and_changes_nothing() {
     }
     assert!(!laptop.show("p2").ended);
     assert_eq!(laptop.show("p1").report, "echo: zero");
-    let mut open = state;
-    open.status = Status::Running;
-    let refused = desk.ask(None, report("p2", &key, &open));
-    assert!(matches!(refused, ClientResponse::Error { .. }));
+    let news = desk.ask(None, report("p2", &key, &running(&[])));
+    assert!(matches!(news, ClientResponse::Done));
     assert!(!laptop.show("p2").ended);
     desk.ask(None, cancelled("nothing"));
 }
@@ -1098,6 +1127,67 @@ fn a_text_from_another_machine_moves_no_terminal() {
     }
 }
 
+/// What it was told while the connection was cut it hears of by asking, and whatever came before that counts for nothing.
+#[test]
+fn a_request_that_opens_while_the_connection_is_cut_reaches_whoever_waits() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    let waits = laptop.in_background(&["spawn", "wait", "p2", "--json"]);
+    // Once to know what to wait for, and once to wait for it.
+    for _ in 0..2 {
+        let looks = desk.next();
+        assert!(matches!(looks.request, ClientRequest::Show { .. }));
+        looks.stands(&[]);
+    }
+    desk.vanish();
+    // It never got the news that p7 asks for something.
+    desk.come_back();
+    let known = desk.next();
+    assert_eq!(known.known(), key);
+    known.stands(&["ask-1"]);
+    let output = waits.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let waited: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (&waited["wait"], &waited["permissions"][0]["id"]),
+        (&json!("permission"), &json!("ask-1"))
+    );
+    let row = || laptop.json(&["spawn", "list"])["spawns"][0].clone();
+    assert_eq!(row()["waiting_permission"], true, "{}", row());
+
+    // An answer that is taken counts at once, though a list from before it still comes.
+    let live = laptop.in_background(&["live", "--refresh", "--json"]);
+    let list = desk.next();
+    let allow = ClientRequest::Answer {
+        handle: "p2".to_owned(),
+        request_id: "ask-1".to_owned(),
+        allow: true,
+        message: None,
+    };
+    let sent = std::thread::scope(|scope| {
+        let sent = scope.spawn(|| laptop.ask(Claim::Owner, None, allow));
+        desk.next().done();
+        sent.join().unwrap()
+    });
+    assert!(matches!(sent, ClientResponse::Done), "{sent:?}");
+    let mut old = row();
+    (old["handle"], old["spawn_id"]) = (json!("p7"), json!("p7"));
+    (old["waiting_permission"], old["machine"]) = (json!(true), Value::Null);
+    list.answer(ClientResponse::Threads(ThreadList {
+        threads: vec![serde_json::from_value(old).unwrap()],
+        ..ThreadList::default()
+    }));
+    let live = answer_of(live);
+    assert_eq!(live["spawns"].as_array().unwrap().len(), 1, "{live}");
+    assert_eq!(live["spawns"][0]["waiting_permission"], false, "{live}");
+}
+
 /// `ToldKept`.
 #[test]
 fn a_wait_says_once_that_the_machine_cannot_be_reached() {
@@ -1119,8 +1209,14 @@ fn a_wait_says_once_that_the_machine_cannot_be_reached() {
         (&waited["wait"], &waited["ended"]),
         (&json!("unreachable"), &json!(false))
     );
+    assert_eq!(waited["runs_on"]["silence"]["code"], "machine_offline");
     let table = laptop.run(&["spawn", "list"]);
-    assert!(table.contains("can't be reached, was "), "{table}");
+    for words in [
+        "can't be reached, was ",
+        "Note: desk isn't connected to the hub",
+    ] {
+        assert!(table.contains(words), "{table}");
+    }
     // It waits on, through another daemon too.
     let mut waits = laptop.in_background(&["spawn", "wait", "p2"]);
     std::thread::sleep(Duration::from_secs(2));

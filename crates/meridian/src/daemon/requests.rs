@@ -42,8 +42,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::{spawn_local, yield_now};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant as Moment, interval_at, sleep, timeout};
 
+/// How often whoever waits for a spawn elsewhere has that machine asked how it stands.
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
 /// As JSON. A shim has to be given it in one line, with what Meridian tells the agent before it.
 const LONGEST_MESSAGE: usize = 3 << 20;
 
@@ -400,7 +402,8 @@ impl Daemon {
                 self.converse(asked, &handle, delivery).await
             }
             ClientRequest::Show { handle, assignment } => {
-                self.look_there(asked, &handle).await?;
+                self.look_there(&handle).await?;
+                self.identify_again(asked)?;
                 let thread = self.thread(&handle)?;
                 let state = self.describe(&thread, assignment.as_deref())?;
                 Ok(ClientResponse::Thread(state))
@@ -1342,7 +1345,7 @@ impl Daemon {
     }
 
     async fn wait(
-        &self,
+        self: &Rc<Self>,
         handle: &str,
         assignment: &str,
         timeout_ms: Option<u64>,
@@ -1360,7 +1363,15 @@ impl Daemon {
         let mut timed_out = false;
         let is_told = |it: &Thread| it.state.process.remote().is_some_and(|it| it.is_told);
         let was_told = is_told(&thread.borrow());
+        // What was said last may be of before a connection was lost.
+        tokio::select! {
+            looked = self.look_there(handle) => looked?,
+            () = &mut timeout => timed_out = true,
+        }
+        let mut look = interval_at(Moment::now() + LOOK_AGAIN, LOOK_AGAIN);
         loop {
+            // Whoever waits is to learn that nothing comes any more, and nobody but that machine can tell.
+            let is_elsewhere = self.runs_there(handle).is_some();
             let change = changed.notified();
             let reason = {
                 let thread = thread.borrow();
@@ -1368,6 +1379,9 @@ impl Daemon {
                 match state.status(thread.assignment(assignment)?) {
                     it if it.is_over() => Some(WaitEnd::Finished),
                     _ if !state.process.permissions.is_empty() && !through_permissions => {
+                        Some(WaitEnd::Permission)
+                    }
+                    _ if !through_permissions && self.is_asking_there(&thread) => {
                         Some(WaitEnd::Permission)
                     }
                     // Whoever waits again knows it.
@@ -1382,6 +1396,7 @@ impl Daemon {
             tokio::select! {
                 () = change => {}
                 () = &mut timeout => timed_out = true,
+                _ = look.tick(), if is_elsewhere => self.look_there(handle).await?,
             }
         }
     }

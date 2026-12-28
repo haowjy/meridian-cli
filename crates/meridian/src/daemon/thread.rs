@@ -49,8 +49,6 @@ pub struct Thread {
     /// The processes whose shims aren't let in any more.
     /// With why, when that isn't in the journal.
     pub given_up: BTreeMap<u32, Option<String>>,
-    /// What the machine that runs it said of it last, and when. Not on disk: it is asked again.
-    pub said: Option<(u64, Box<ThreadState>)>,
     /// By process: wakes the task that serves its shim's connection. A new connection replaces it.
     pub connections: BTreeMap<u32, Rc<Notify>>,
     pub changed: Rc<Notify>,
@@ -72,7 +70,6 @@ impl Thread {
             stuck: false,
             rereading: None,
             given_up: BTreeMap::new(),
-            said: None,
             connections: BTreeMap::new(),
             changed: Rc::default(),
         }
@@ -287,6 +284,7 @@ impl Thread {
                 waiting_permission: !state.process.permissions.is_empty(),
                 terminal_label: terminal.and_then(terminal_label),
                 runs_on: remote.map(|it| it.asked.machine.as_str()),
+                started_for: assignment.and_then(|it| Some(it.report_to()?.machine.as_str())),
                 old_ids: &state.old_ids,
                 shows,
             },

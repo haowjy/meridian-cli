@@ -16,7 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -50,7 +50,9 @@ CREATE TABLE threads (
     waiting_permission INTEGER NOT NULL DEFAULT 0,
     terminal_label TEXT,
     -- The ID of the one that runs it, when that is another.
-    machine TEXT
+    machine TEXT,
+    -- The ID of the one that has it run here, when that is another.
+    started_for TEXT
 );
 CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
@@ -86,7 +88,7 @@ CREATE VIEW listed AS SELECT
     END AS status,
     harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
     updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label,
-    machine
+    machine, started_for
 -- Without a line in its journal there was never such a thread.
 FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
 CREATE TABLE requests (
@@ -169,6 +171,8 @@ pub struct Summary<'a> {
     pub terminal_label: Option<&'a str>,
     /// The ID of the machine that runs it, when that is another.
     pub runs_on: Option<&'a str>,
+    /// The ID of the machine that has it run here, when that is another.
+    pub started_for: Option<&'a str>,
     pub old_ids: &'a [String],
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
@@ -204,6 +208,7 @@ pub struct ThreadRow {
     pub waiting_permission: bool,
     pub terminal_label: Option<String>,
     pub machine: Option<String>,
+    pub started_for: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -474,8 +479,8 @@ impl Index {
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
-             waiting_permission, terminal_label, machine)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+             waiting_permission, terminal_label, machine, started_for)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -505,6 +510,7 @@ impl Index {
             thread.waiting_permission,
             thread.terminal_label,
             thread.runs_on,
+            thread.started_for,
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
@@ -562,6 +568,7 @@ impl Index {
             waiting_permission: row.get("waiting_permission")?,
             terminal_label: row.get("terminal_label")?,
             machine: row.get("machine")?,
+            started_for: row.get("started_for")?,
         })
     }
 
@@ -713,6 +720,7 @@ mod tests {
             waiting_permission: false,
             terminal_label: None,
             runs_on: None,
+            started_for: None,
             old_ids: &[],
             shows: None,
         }

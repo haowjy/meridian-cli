@@ -26,6 +26,22 @@ pub fn now_ms() -> u64 {
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
+/// As a person reads it.
+pub fn duration(seconds: u64) -> String {
+    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, _) => format!("{minutes}m"),
+        (0, _, _) => format!("{hours}h {}m", minutes % 60),
+        _ => format!("{days}d {}h", hours % 24),
+    }
+}
+
+/// Of a time in seconds since 1970.
+pub fn ago(at: u64) -> String {
+    format!("{} ago", duration(unix().saturating_sub(at)))
+}
+
 /// Seconds since 1970.
 pub fn unix() -> u64 {
     now_ms() / 1000
@@ -464,21 +480,22 @@ pub enum ClientRequest {
     /// other's. Its request key names it for good, so that asking again is safe.
     #[serde(rename = "remote.start")]
     RemoteStart(Box<RemoteStart>),
-    /// Answered with `done` once the cancel is on disk, or with an error of the code [`NEVER_STARTED`].
+    /// Answered with how it stands once the cancel is on disk, or with an error of the code [`NEVER_STARTED`].
     #[serde(rename = "remote.cancel")]
     RemoteCancel {
         /// The key of its start.
         start: String,
     },
     /// What became of a start that was accepted, asked after either machine may have been set back to an older copy.
-    /// Answered with `done` when it is known: its report comes, again if need be. With an error of the code
+    /// Answered with how it stands when it is known, and its report comes, again if need be. With an error of the code
     /// [`NEVER_STARTED`] when it isn't, and then it never begins.
     #[serde(rename = "remote.known")]
     RemoteKnown {
         /// Its key.
         start: String,
     },
-    /// How a spawn went that the other machine asked for. Answered once that is on disk there.
+    /// How a spawn went that the other machine asked for, answered once that is on disk there. Or how it stands, before
+    /// it is over: that it waits for somebody now, or goes on. That is news and nothing else, and nobody owes it.
     #[serde(rename = "remote.report")]
     RemoteReport {
         /// What it is called there.
@@ -876,8 +893,10 @@ pub struct RunsOn {
     pub machine: String,
     /// What it is called there. Absent until that machine has taken it.
     pub handle: Option<String>,
-    /// There is no connection with that machine now.
-    pub unreachable: bool,
+    /// Why nothing comes from that machine now, as far as is known, and what to do.
+    pub silence: Option<HubProblem>,
+    /// It is over here, and that machine is still to be told to cancel it.
+    pub owes_cancel: bool,
     /// How long ago that machine said how it stands. Absent when it hasn't since this daemon was started.
     pub said_seconds_ago: Option<u64>,
 }

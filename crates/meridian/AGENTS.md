@@ -152,6 +152,10 @@ is said at its head: read that before you change it.
   (`daemon/courier.rs`). What was accepted is asked after once more whenever either machine comes back, since one may
   have been set back to an older copy. `specs/remote_spawn.qnt` is the model of `run_there.rs` and `run_for.rs`:
   compare any change to them with it, as its scenarios show what each rule prevents.
+- **What another machine said of a thread is held in one place** (`daemon/heard.rs`), and what was said later counts.
+  Whatever hears of one puts it there (`hear_of`), and every list, wait and look reads it there. It is never journaled:
+  it settles nothing about a spawn.
+- **Why nothing comes from a machine is worked out in one place** (`Daemon::silence`), for every command that says so.
 - **No client's request to another machine is sent twice, unless its row says `repeatable`.** When a connection is cut
   off, `Client::ask` repeats it or says that the outcome isn't known and how to look.
 - **`Daemon::join_others` is the one place where other machines' threads join a list of this one's**, and it shows

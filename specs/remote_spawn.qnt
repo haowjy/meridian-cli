@@ -26,6 +26,8 @@ module remote_spawn {
   type Spawn = { phase: SpawnPhase, input: int, cancelled: bool }
 
   // `Known`: what became of the start that you have accepted?
+  // `Report` is only of a spawn that is over. How one stands before that goes the same way, and comes with the answers to
+  // `Known` and `Cancel` too, but it is news: neither side journals it, owes it or ends anything by it, so it isn't here.
   type Request = Start(int) | Known | Cancel | Report
   type Kind = StartKind | KnownKind | CancelKind | ReportKind
   type Answer = NoAnswer | HaveIt | WontRun | GotIt

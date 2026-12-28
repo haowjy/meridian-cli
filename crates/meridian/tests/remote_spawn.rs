@@ -423,7 +423,6 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     let state = laptop.end(&handle);
     assert_eq!(state.reason.as_deref(), Some("interrupted"), "{state:?}");
 
-    // What it asks for is seen by looking.
     let asks = start("two", &["--permission"]);
     let handle = laptop.run(&[&asks[..], &["--bg"]].concat());
     let asking = laptop.wait_until(&handle, |it| !it.permissions.is_empty());
@@ -446,6 +445,93 @@ fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
     laptop.run(&["spawn", "done", &handle]);
     assert_eq!(laptop.end(&handle).status, Status::Ok);
     assert_eq!(desk.end("p5").status, Status::Cancelled);
+}
+
+/// Nobody here looks at it, until it has said by itself how it stands.
+#[test]
+fn a_spawn_there_says_that_it_waits_for_somebody_and_that_it_goes_on() {
+    let mut hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let asks = start("one", &["--permission", "--hold-ms", "600000"]);
+    let output = laptop.output(&[&asks[..], &["--json"]].concat());
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let waited: Value = serde_json::from_str(&text(&output.stdout)).unwrap();
+    assert_eq!(waited["wait"], "permission", "{waited}");
+    let allow = |home: &Home, handle: &str| {
+        let mut attach = home.command(&["attach", handle]);
+        let mut attach = attach
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        writeln!(attach.stdin.as_mut().unwrap(), "/allow ask-1").unwrap();
+        desk.wait_until("p2", |it| it.permissions.is_empty());
+        attach.kill().unwrap();
+        attach.wait().unwrap();
+    };
+    let is_waiting = || {
+        let rows = laptop.json(&["spawn", "list"]);
+        rows["spawns"][0]["waiting_permission"] == true
+    };
+    assert!(is_waiting());
+    let table = desk.run(&["spawn", "list"]);
+    assert!(table.contains("[for laptop]"), "{table}");
+    // Somebody answers it on desk while the two can't hear each other.
+    hub.kill();
+    allow(&desk, "p2");
+    assert!(is_waiting());
+    hub.restart();
+    reconnect(&[&laptop, &desk]);
+    until("that it goes on", || !is_waiting());
+    laptop.output(&["spawn", "cancel", "p1"]);
+}
+
+/// Each is known to this machine in another way: by being refused, from the hub, and by itself.
+#[test]
+fn why_nothing_comes_from_a_machine_is_said_with_what_to_do() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let file = laptop.work.path().join("meridian.toml");
+    let config = "[project]\nid = \"both\"\n[timeouts]\nremote_unreachable_seconds = 1\n";
+    std::fs::write(file, config).unwrap();
+    let [handle, there] = laptop.start_long(&desk);
+    let says = |words: &str| {
+        for args in [
+            &["spawn", "show", &handle][..],
+            &["spawn", "list"],
+            &["live"],
+        ] {
+            let said = laptop.run(args);
+            assert!(said.contains(words), "{args:?}: {said}");
+        }
+    };
+    desk.hub(&["trust", "--remove", "laptop"]);
+    let waited = laptop.output(&["spawn", "wait", &handle]);
+    assert_eq!(waited.status.code(), Some(3), "{waited:?}");
+    let waited = text(&waited.stdout);
+    let refuses = "desk is there and refuses this machine. Most likely it doesn't trust it";
+    assert!(waited.contains(refuses), "{waited}");
+    assert!(waited.contains("hub trust laptop"), "{waited}");
+    says(refuses);
+    // It is asked on, so that nobody has to look once it is trusted again.
+    desk.trust(&laptop);
+    until("it is heard again", || {
+        !laptop.run(&["spawn", "list"]).contains("can't be reached")
+    });
+
+    desk.hub(&["leave"]);
+    until("the hub says so", || {
+        laptop.run(&["spawn", "list"]).contains("has left it")
+    });
+    says("the hub says that desk has left it");
+    laptop.output(&["spawn", "cancel", &handle, "--give-up"]);
+    let shown = laptop.run(&["spawn", "show", &handle]);
+    let expected = format!("To end it on desk: meridian-next spawn cancel {there}");
+    assert!(shown.contains(&expected), "{shown}");
+    assert!(!shown.contains("once desk can be reached"), "{shown}");
+    laptop.hub(&["trust", "--remove", "desk"]);
+    let shown = laptop.run(&["spawn", "show", &handle]);
+    assert!(shown.contains("isn't trusted here any more"), "{shown}");
 }
 
 /// What desk has by a name is one thing for `live`, for `spawn show` and for what is done to it.

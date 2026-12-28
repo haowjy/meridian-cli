@@ -243,12 +243,18 @@ impl Daemon {
         Ok(())
     }
 
-    /// Whether this start is known here. Its report then comes by itself.
+    fn stands(&self, accepted: &Accepted) -> io::Result<ClientResponse> {
+        let thread = self.thread(&accepted.handle)?;
+        let state = self.describe(&thread, Some(&accepted.assignment))?;
+        Ok(ClientResponse::Thread(state))
+    }
+
+    /// Whether this start is known here, and how it stands. Its report then comes by itself.
     pub fn known_for(self: &Rc<Self>, asked: &Asked, start: &str) -> io::Result<ClientResponse> {
         Ok(match self.begun(asked, start)? {
             Ok(accepted) => {
                 self.owe_again(&accepted)?;
-                ClientResponse::Done
+                self.stands(&accepted)?
             }
             Err(never) => never,
         })
@@ -271,28 +277,34 @@ impl Daemon {
             true => drop(self.cancel(&accepted.handle, None)?),
             false => self.owe_again(&accepted)?,
         }
-        Ok(ClientResponse::Done)
+        self.stands(&accepted)
     }
 
     /// Until that machine has it. While it is away or not trusted this costs nothing.
+    ///
+    /// Before the report it gets news on the same way, whenever the spawn begins to wait for somebody or goes on. Nobody
+    /// owes these: they aren't journaled, only the latest is sent, and a machine that was away asks how it stands.
     pub async fn deliver_report(self: Rc<Self>, thread: Shared, assignment: String) {
         let changed = thread.borrow().changed.clone();
         let mut turns = Turns::default();
+        let mut told = None;
         loop {
             let change = changed.notified();
             let news = self.link.news.notified();
-            let (to, is_over) = {
+            let (to, is_over, now) = {
                 let thread = thread.borrow();
                 let Ok(it) = thread.assignment(&assignment) else {
                     return;
                 };
-                let is_over = thread.state.status(it).is_over();
-                (it.untaken().cloned(), is_over)
+                let status = thread.state.status(it);
+                let asks = thread.state.process.permissions.iter();
+                let asks: Vec<_> = asks.map(|it| it.id.clone()).collect();
+                (it.untaken().cloned(), status.is_over(), (status, asks))
             };
             let Some(to) = to else {
                 break;
             };
-            if !is_over {
+            if !is_over && told.as_ref() == Some(&now) {
                 change.await;
                 continue;
             }
@@ -305,8 +317,13 @@ impl Daemon {
                 }
                 continue;
             }
-            match self.report_to(&thread, &assignment, to).await {
-                Ok(true) => break,
+            match self.report_to(&thread, &assignment, to, is_over).await {
+                Ok(true) if is_over => break,
+                Ok(true) => {
+                    told = Some(now);
+                    turns.answered();
+                    continue;
+                }
                 Ok(false) => {}
                 Err(why) => {
                     super::daemon_log!("can't report {}: {why}", thread.borrow().handle);
@@ -320,8 +337,14 @@ impl Daemon {
         self.forget_closed();
     }
 
-    /// Whether it is taken, and that is on disk.
-    async fn report_to(&self, thread: &Shared, assignment: &str, to: ReportTo) -> io::Result<bool> {
+    /// Whether it is taken, and if it is the report, that is on disk.
+    async fn report_to(
+        &self,
+        thread: &Shared,
+        assignment: &str,
+        to: ReportTo,
+        is_over: bool,
+    ) -> io::Result<bool> {
         let state = self.describe(thread, Some(assignment))?;
         let request = ClientRequest::RemoteReport {
             handle: to.handle,
@@ -335,6 +358,9 @@ impl Daemon {
             .await;
         if !matches!(answer, Ok(Some(ClientResponse::Done))) {
             return Ok(false);
+        }
+        if !is_over {
+            return Ok(true);
         }
         let assignment = assignment.to_owned();
         thread

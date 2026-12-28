@@ -3,7 +3,7 @@
 use crate::plain::plain_line;
 use meridian::wire::{
     ConfigReloaded, ConfigSetting, ConfigShown, HubPresence, OperationSchemas, OtherMachine,
-    StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, unix,
+    StandingOrders, ThreadList, ThreadSummary, WorkItem, WorkList, ago, duration,
 };
 use serde_json::{Value, json};
 
@@ -40,21 +40,6 @@ fn short(text: &str) -> String {
     }
 }
 
-pub fn duration(seconds: u64) -> String {
-    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
-    match (days, hours, minutes) {
-        (0, 0, 0) => format!("{seconds}s"),
-        (0, 0, _) => format!("{minutes}m"),
-        (0, _, _) => format!("{hours}h {}m", minutes % 60),
-        _ => format!("{days}d {}h", hours % 24),
-    }
-}
-
-/// Of a time in seconds since 1970.
-pub fn ago(at: u64) -> String {
-    format!("{} ago", duration(unix().saturating_sub(at)))
-}
-
 pub fn describe_presence(presence: HubPresence, last_at: Option<u64>) -> String {
     let last_seen = |what: &str| match last_at {
         Some(at) => format!("{what} {}", ago(at)),
@@ -73,8 +58,10 @@ pub fn describe_presence(presence: HubPresence, last_at: Option<u64>) -> String 
 
 fn state(thread: &ThreadSummary) -> String {
     match thread.machine_presence {
-        None if thread.unreachable => format!("can't be reached, was {}", state_as_said(thread)),
-        None | Some(HubPresence::Online) => state_as_said(thread),
+        None | Some(HubPresence::Online) => match thread.unreachable {
+            true => format!("can't be reached, was {}", state_as_said(thread)),
+            false => state_as_said(thread),
+        },
         Some(presence) => format!(
             "{}, was {}",
             describe_presence(presence, None),
@@ -100,32 +87,27 @@ fn state_as_said(thread: &ThreadSummary) -> String {
     }
 }
 
-/// How well another machine is known, where the rows don't say it.
+/// Why another machine's rows aren't as it is now, where that is more than how old they are.
 fn about(machine: &OtherMachine) -> Option<String> {
-    let name = &machine.name;
     let heard = machine.heard_seconds_ago.map(duration);
     let known = match &heard {
         Some(age) => format!("What it runs is from {age} ago"),
         None => "What it runs isn't known".to_owned(),
     };
-    Some(match (machine.presence, &machine.problem) {
-        (HubPresence::Online, Some(problem)) => {
-            format!(
-                "{name} can't be listed as it is now: {}. {known}.",
-                problem.message
-            )
+    match &machine.problem {
+        Some(problem) => {
+            let next_step = match problem.next_step.as_str() {
+                "" => String::new(),
+                next_step => format!(" {next_step}"),
+            };
+            Some(format!("Note: {}. {known}.{next_step}", problem.message))
         }
-        (HubPresence::Online, None) if machine.being_asked => format!(
-            "{name} hasn't answered yet. {known}. Look again in a moment, or with --refresh, which waits."
-        ),
-        (HubPresence::Online, None) => return None,
-        // The rows say from when they are, and a note why no more is known.
-        (HubPresence::Unknown, _) if heard.is_some() => return None,
-        (presence, _) => {
-            let presence = describe_presence(presence, machine.last_seen);
-            format!("{name}: {presence}. {known}.")
-        }
-    })
+        None if machine.being_asked && heard.is_none() => Some(format!(
+            "Note: {} hasn't answered yet. {known}. Look again in a moment, or with --refresh, which waits.",
+            machine.name
+        )),
+        None => None,
+    }
 }
 
 /// Rows of every project say which one, and with those of another machine all say which machine.
@@ -143,6 +125,9 @@ pub fn threads(list: &ThreadList, details: bool) -> String {
         let mut before = Vec::new();
         if is_global {
             before.push(thread.project_name.clone().unwrap_or_default());
+        }
+        if let Some(machine) = &thread.started_for {
+            before.push(format!("for {machine}"));
         }
         before.retain(|it| !it.is_empty());
         if !before.is_empty() {

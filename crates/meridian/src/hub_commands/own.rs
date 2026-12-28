@@ -9,7 +9,7 @@
 
 use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};
-use crate::listing::{ago, describe_presence, duration};
+use crate::listing::describe_presence;
 use meridian::ShimLock;
 use meridian::hub::keys::{Hash, Kind};
 use meridian::image::Image;
@@ -18,7 +18,7 @@ use meridian::transport::{Home, error};
 use meridian::wire::{
     ClientRequest, ClientResponse, HubAdmission, HubCandidate, HubChange, HubConnection,
     HubEnrolled, HubLeft, HubMachine, HubMachines, HubPresence, HubProblem, HubStatus, HubTrust,
-    unix,
+    ago, duration, unix,
 };
 use serde::Serialize;
 use serde_json::json;

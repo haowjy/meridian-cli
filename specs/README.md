@@ -78,6 +78,12 @@ The parent is the machine that asks, the target the one that runs the spawn. **W
 until it is answered:** the parent for a start or a cancel, the target for a report, which it sends by itself.
 An answer is the acknowledgement, so there is no other.
 
+**How a spawn stands before it is over is news and says nothing about its outcome.** The target sends it as it does a
+report when the spawn begins to wait for somebody or goes on, and has it in its answers to `Known` and `Cancel`. Neither
+side journals it or owes it, and the parent ends nothing by it, also when it says that the spawn is over: the report does.
+So the model leaves it out. A parent also asks `Known` again while the target refuses it, which to the model is a parent
+that was restarted: `heard` is empty then too.
+
 **Either machine can be set back to an older copy**, by a backup or a snapshot, and then neither would tell the other
 what it had said before. So the parent asks what became of a start that was accepted, by its key, once whenever its daemon
 starts or the target connects anew. The target either has it, and then owes its report again if that had been taken, or

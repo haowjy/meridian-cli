@@ -254,6 +254,12 @@ impl Link {
         }
     }
 
+    pub fn note_reached(&self, machine_id: &str, was_reached: bool) {
+        if let Some(Known::Machine(it)) = self.view.borrow_mut().known.get_mut(machine_id) {
+            it.was_reached = was_reached;
+        }
+    }
+
     /// To reach other machines with.
     pub fn online(&self) -> Option<(Circuits, Rc<Device>)> {
         self.online.borrow().clone()
@@ -618,6 +624,7 @@ impl Daemon {
                         kind,
                         fingerprint,
                         connection: peer.online.then_some(peer.connection.unwrap_or_default()),
+                        was_reached: false,
                         last_seen: peer.seen_ago.map(|it| unix().saturating_sub(it)),
                         admission: peer.status.admission,
                         retire_at: peer.status.retires_in.map(|it| from_now(it, unix())),

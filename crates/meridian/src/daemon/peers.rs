@@ -61,6 +61,9 @@ pub struct KnownMachine {
     pub fingerprint: Fingerprint,
     /// The one that it has now. An older hub doesn't tell them apart, and then it is 0.
     pub connection: Option<u64>,
+    /// It was reached since the hub last said something of it. The hub tells of each machine once a second at most, so
+    /// one that has just come may answer while the hub still has it as offline.
+    pub was_reached: bool,
     pub last_seen: Option<u64>,
     pub admission: Admission,
     pub retire_at: Option<u64>,
@@ -248,6 +251,7 @@ mod tests {
             kind: identity.kind,
             fingerprint: identity.fingerprint(),
             connection: Some(1),
+            was_reached: false,
             last_seen: None,
             admission: Admission::Accepting,
             retire_at: None,

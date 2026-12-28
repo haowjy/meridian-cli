@@ -205,6 +205,18 @@ impl Daemon {
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
+        // Of a thread there, when it was asked for, and which question of it this answers.
+        let asked_ms = matches!(hello.request, ClientRequest::Show { .. }).then(now_ms);
+        let answers = match &hello.request {
+            ClientRequest::Answer {
+                handle, request_id, ..
+            } => {
+                let there = spawn.is_some().then(|| self.runs_there(handle)?.1);
+                let there = there.flatten().unwrap_or_else(|| handle.clone());
+                Some((there, request_id.clone()))
+            }
+            _ => None,
+        };
         // As the client can name it.
         let target = hello.request.target_mut().map(|it| match spawn {
             Some(_) => it.clone(),
@@ -231,6 +243,19 @@ impl Daemon {
                         && code.as_deref() == Some("refused")
                     {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
+                    }
+                    let id = &machine.machine_id;
+                    match (&response, &answers) {
+                        (
+                            ClientResponse::Thread(it) | ClientResponse::Waited { thread: it, .. },
+                            _,
+                        ) => {
+                            self.hear_of(id, asked_ms.unwrap_or_else(now_ms), it);
+                        }
+                        (ClientResponse::Done, Some((there, request_id))) => {
+                            self.hear_answered(id, there, request_id);
+                        }
+                        _ => {}
                     }
                     if let Some(spawn) = spawn {
                         self.say_of(&machine.name, spawn, &mut response)?;
@@ -347,7 +372,6 @@ impl Daemon {
     ) -> io::Result<()> {
         match response {
             ClientResponse::Thread(state) => {
-                spawn.borrow_mut().said = Some((now_ms(), state.clone()));
                 *state = self.describe(spawn, None)?;
             }
             ClientResponse::Accepted(accepted) => {
@@ -465,14 +489,18 @@ impl Daemon {
                 None => gone,
                 Some((circuits, device)) => {
                     match peer::connect(&circuits, &device, &peer.into()).await {
-                        Ok(connected) => return Ok(connected),
+                        Ok(connected) => {
+                            self.note_met(machine_id, None);
+                            return Ok(connected);
+                        }
                         Err(failed) => failed,
                     }
                 }
             };
             let left = until.saturating_duration_since(Instant::now());
             if !self.may_come(&peer.machine_id, &failed, left) {
-                return Err(self.unreachable(&peer.name, &failed));
+                self.note_met(machine_id, Some(&failed));
+                return Err(self.unreachable(peer, &failed));
             }
             sleep(AGAIN).await;
         }
@@ -496,7 +524,8 @@ impl Daemon {
         }
     }
 
-    fn unreachable(&self, name: &str, why: &Failed) -> io::Error {
+    fn unreachable(&self, peer: &TrustedPeer, why: &Failed) -> io::Error {
+        let name = &peer.name;
         if !self.link.is_connected() {
             return self.not_connected();
         }
@@ -509,8 +538,13 @@ impl Daemon {
             Failed::Unproven(_) => "machine_unproven",
             _ => "machine_unreachable",
         };
+        const UNSENT: &str = "Nothing was sent to it.";
+        let (why, next_step) = match self.silence(&peer.machine_id) {
+            Some(it) => (it.message, format!("{} {UNSENT}", it.next_step)),
+            None => (why.to_string(), UNSENT.to_owned()),
+        };
         let message = format!("there is no connection with {name}: {why}");
-        failed(&problem(code, message, "Nothing was sent to it."))
+        failed(&problem(code, message, next_step))
     }
 }
 

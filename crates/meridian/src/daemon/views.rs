@@ -1,6 +1,7 @@
 //! Lists of threads, from the index alone: none reads a journal, so they take no longer for a long history.
 
 use super::Daemon;
+use super::heard::Word;
 use super::index::{SpawnListFilter, ThreadRow};
 use super::requests::{Asked, invalid};
 use super::settings::cache_ttl_ms;
@@ -8,7 +9,7 @@ use crate::config::load::CompiledConfig;
 use crate::machine;
 use crate::wire::{IdleSummary, SpawnView, Status, ThreadList, ThreadSummary, now_ms, utc};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -143,14 +144,30 @@ impl Daemon {
         });
         let mut threads: Vec<_> = threads.collect();
         let mut names = HashMap::new();
+        let mut silences = BTreeMap::new();
         for thread in &mut threads {
-            if let Some(id) = &thread.machine {
-                thread.unreachable = thread.duration_secs.is_none() && !self.link.is_there(id);
+            if let Some(id) = thread
+                .machine
+                .clone()
+                .filter(|_| thread.duration_secs.is_none())
+            {
+                if let Some((_, Some(there))) = self.runs_there(&thread.handle) {
+                    self.word_of(&id, &there, |word| stand_as(thread, word));
+                }
+                let silence = silences.entry(id);
+                let silence = silence.or_insert_with_key(|id| self.silence(id));
+                thread.unreachable = silence.is_some();
+            }
+            let ids = [&mut thread.machine, &mut thread.started_for];
+            for id in ids.into_iter().flatten() {
                 let name = names.entry(id.clone());
                 let name = name.or_insert_with(|| self.machine_name(id));
-                thread.machine = Some(name.clone());
+                id.clone_from(name);
             }
         }
+        let mut problems: Vec<_> = silences.into_values().flatten().collect();
+        // That the hub can't be reached is one problem, however many machines are behind it.
+        problems.dedup();
         ThreadList {
             threads,
             machine: machine::name(&self.home),
@@ -158,8 +175,25 @@ impl Daemon {
             project_id: scope.id.clone(),
             total_count: truncated.then_some(count),
             truncated,
+            problems,
             ..ThreadList::default()
         }
+    }
+}
+
+/// Of a spawn of this machine's, as the one that runs it said last. Whether it is over or being cancelled is known here
+/// first.
+fn stand_as(thread: &mut ThreadSummary, word: &Word) {
+    let there = &word.row;
+    if there.harness.is_some() {
+        thread.harness.clone_from(&there.harness);
+    }
+    thread.model.clone_from(&there.model);
+    thread.cache_age_seconds = Some(word.age_seconds());
+    if thread.status != "cancelling" && !word.is_over {
+        thread.status.clone_from(&there.status);
+        thread.waiting_permission = there.waiting_permission;
+        thread.idle.clone_from(&there.idle);
     }
 }
 
@@ -211,6 +245,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         status: row.status,
         // Its ID, for whoever knows the names.
         machine: row.machine,
+        started_for: row.started_for,
         unreachable: false,
         cache_age_seconds: None,
         machine_presence: None,

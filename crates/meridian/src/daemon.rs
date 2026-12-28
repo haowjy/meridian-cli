@@ -6,6 +6,7 @@ mod context;
 mod courier;
 mod forward;
 mod guests;
+mod heard;
 mod hub_files;
 mod hub_problems;
 mod hub_requests;
@@ -23,6 +24,7 @@ mod room;
 mod run_for;
 mod run_there;
 mod settings;
+mod silence;
 pub mod state;
 mod thread;
 mod views;
@@ -39,10 +41,11 @@ use crate::transport::{
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
 use forward::Route;
 use guests::{Guests, MOST_STARTING_FOR_ALL};
+use heard::Others;
 use index::{Found, Index};
 use link::Link;
-use live::Others;
 use remote::Via;
+use silence::Unmet;
 use state::{Fact, ProcessState, State};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -88,6 +91,7 @@ struct Daemon {
     link: Link,
     guests: Guests,
     others: Others,
+    unmet: Unmet,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
@@ -203,6 +207,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         link: Link::new()?,
         guests: Guests::default(),
         others: Others::default(),
+        unmet: Unmet::default(),
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()

@@ -101,7 +101,7 @@ impl Home {
 
     /// Only while no daemon runs. Returns where it was.
     fn delete_index(&self) -> PathBuf {
-        let index = self.state().join("index-v6.sqlite3");
+        let index = self.state().join("index-v7.sqlite3");
         for suffix in ["-wal", "-shm"] {
             let mut file = index.clone().into_os_string();
             file.push(suffix);

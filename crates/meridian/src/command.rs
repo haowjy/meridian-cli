@@ -8,7 +8,7 @@ use meridian::registry::describe as describe_operations;
 use meridian::transport::random_id;
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, LastMessage, RunsOn, SpawnRequest, SpawnView, Status,
-    ThreadState, WaitEnd, refusal,
+    ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -37,9 +37,9 @@ pub const USAGE: &str = "\
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
-                                   Its files stay there. That it asks for a permission is seen with `spawn show`, and
-                                   `spawn wait` waits on. --cwd with an absolute path names a directory there; that
-                                   and --program are for a person only. An ended one goes on only there
+                                   Its files stay there. When it asks for a permission, this and `spawn wait` return
+                                   with that, and `attach` answers it. --cwd with an absolute path names a directory
+                                   there; that and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
@@ -47,7 +47,8 @@ pub const USAGE: &str = "\
       What runs now: this project's spawns and open chats, here and on the other machines that you trust
       (`hub list`). A project is the same one there when both have the same `[project] id` in meridian.toml.
       HEARD says how long ago a machine told of a row. Each machine is asked when you look, and one that
-      takes longer than a moment is shown as last heard: look again, or use --refresh.
+      takes longer than a moment is shown as last heard: --refresh waits for it. A note says why nothing new comes
+      from one. [for <machine>] marks a spawn that runs here for another.
       Outside of any project it lists every project, of this machine alone.
       --global                     every project, on every machine
       --local                      only what runs on this machine
@@ -60,13 +61,16 @@ pub const USAGE: &str = "\
       How it stands: its report, or its text so far, and what it waits for.
   meridian-next spawn wait <handle> [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. It
-      also returns when the spawn asks for permission. It cancels nothing and can be repeated.
+      also returns when the spawn asks for permission, both with exit code 3. It cancels nothing and can be
+      repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
+      with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:
+      the spawn isn't over then, and `spawn show` says why and what to do.
   meridian-next message <handle> <text> [--may-join=false]
       Tell it something. A working spawn reads it in its running execution, or after that with
       --may-join=false. An ended one starts again.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
-      once that is back. --give-up ends it here now; it may run there until then.
+      once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
 
@@ -834,12 +838,17 @@ pub fn describe(state: &ThreadState) -> String {
     text
 }
 
-/// Of a spawn of this machine's on another one: how much of what is said of it is news.
+/// Of a spawn of this machine's on another one: how much of what is said of it is news, and why no more comes.
 fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>) -> Vec<String> {
     let ran = if state.ended { "Ran" } else { "Runs" };
     let RunsOn {
-        machine, handle, ..
+        machine,
+        handle,
+        silence,
+        owes_cancel,
+        said_seconds_ago,
     } = runs_on;
+    let own = &state.handle;
     let mut lines = Vec::new();
     lines.push(match handle {
         Some(there) => {
@@ -848,26 +857,54 @@ fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>)
         None if state.ended => format!("It was for {machine}"),
         None => format!("Asked for on {machine}, which hasn't answered yet"),
     });
+    // The others last until a person does something about them.
+    let may_pass = silence
+        .as_ref()
+        .is_none_or(|it| ["machine_offline", "hub_not_connected"].contains(&it.code.as_str()));
+    if *owes_cancel && may_pass {
+        lines.push(format!(
+            "It may still run there, and is cancelled once {machine} can be reached"
+        ));
+    } else if *owes_cancel {
+        let there = handle.as_deref().and_then(|it| it.split_once('/'));
+        let how = there.map_or(String::new(), |(_, it)| {
+            format!(". To end it on {machine}: meridian-next spawn cancel {it}")
+        });
+        lines.push(format!(
+            "It may still run there, and {machine} can't be told to cancel it{how}"
+        ));
+    }
+    if let Some(why) = silence {
+        lines.push(format!("{}. {}", why.message, why.next_step));
+    } else if waited == Some(WaitEnd::Unreachable) {
+        lines.push(format!("{machine} doesn't answer"));
+    }
     if state.ended {
         return lines;
     }
-    let ago = runs_on.said_seconds_ago;
-    let ago = ago.filter(|it| *it >= 5).map(crate::listing::duration);
-    if runs_on.unreachable || waited == Some(WaitEnd::Unreachable) {
-        let heard = ago.map_or(String::new(), |it| format!(". This is as it said {it} ago"));
-        let own = &state.handle;
-        lines.push(format!(
-            "{machine} can't be reached now, so it isn't known how it stands{heard}"
-        ));
-        lines.push(match state.status {
-            Status::Cancelling => format!(
-                "It is cancelled once {machine} is back. To end it here without waiting: meridian-next spawn cancel \
-                 {own} --give-up"
-            ),
-            _ => format!("It isn't over. To wait on: meridian-next spawn wait {own}"),
-        });
-    } else if let Some(ago) = ago {
-        lines.push(format!("As {machine} said {ago} ago"));
+    let ago = said_seconds_ago.filter(|it| *it >= 5).map(duration);
+    let is_silent = silence.is_some() || waited == Some(WaitEnd::Unreachable);
+    match ago {
+        Some(ago) if is_silent => lines.push(format!(
+            "How it stands now isn't known. This is as {machine} said {ago} ago"
+        )),
+        Some(ago) => lines.push(format!("As {machine} said {ago} ago")),
+        None if is_silent => lines.push("How it stands now isn't known".to_owned()),
+        None => {}
+    }
+    if !is_silent {
+        return lines;
+    }
+    let give_up =
+        format!("To end it here without waiting: meridian-next spawn cancel {own} --give-up");
+    match (state.status, may_pass) {
+        (Status::Cancelling, true) => lines.push(format!(
+            "It is cancelled once {machine} can be reached. {give_up}"
+        )),
+        (_, true) => lines.push(format!(
+            "It isn't over. To wait on: meridian-next spawn wait {own}"
+        )),
+        (_, false) => lines.push(format!("It isn't over. {give_up}")),
     }
     lines
 }

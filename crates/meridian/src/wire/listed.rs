@@ -35,7 +35,7 @@ pub struct ThreadList {
     /// The other machines that this list is of too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_machines: Vec<OtherMachine>,
-    /// Why other machines aren't in it, or not as they are now.
+    /// Why other machines aren't in it, or it isn't known how something on one is now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<HubProblem>,
 }
@@ -52,7 +52,7 @@ pub struct OtherMachine {
     pub heard_seconds_ago: Option<u64>,
     /// It hadn't answered yet when this list was made.
     pub being_asked: bool,
-    /// Why it didn't answer when it was last asked.
+    /// Why nothing new comes from it.
     pub problem: Option<HubProblem>,
 }
 
@@ -65,18 +65,6 @@ impl ThreadSummary {
             &mut self.forked_from,
         ];
         std::iter::once(&mut self.handle).chain(others.into_iter().flatten())
-    }
-
-    /// Take over what the machine that runs it says of it. Whether it is being cancelled is known here first.
-    pub fn stands_as(&mut self, there: Self) {
-        self.harness = there.harness;
-        self.model = there.model;
-        self.cache_age_seconds = there.cache_age_seconds;
-        if self.status != "cancelling" {
-            self.status = there.status;
-            self.waiting_permission = there.waiting_permission;
-            self.idle = there.idle;
-        }
     }
 }
 
@@ -121,9 +109,12 @@ pub struct ThreadSummary {
     /// The one that runs it. Absent for this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
-    /// There is no connection with that machine now.
+    /// Nothing comes from that machine now. The list's `problems` say why.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unreachable: bool,
+    /// The machine that it runs for, when that is another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_for: Option<String>,
     /// How long ago another machine said this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_age_seconds: Option<u64>,

@@ -277,11 +277,11 @@ pub static OPERATIONS: &[OperationSpec] = &[
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Spawn)
         .repeatable(),
-    internal("remote.cancel", "remote.cancel", &["done"])
+    internal("remote.cancel", "remote.cancel", &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
-    internal("remote.known", "remote.known", &["done"])
+    internal("remote.known", "remote.known", &["thread"])
         .by(CallerPolicy::Machine)
         .remotely(RemoteScope::Agreed)
         .repeatable(),
