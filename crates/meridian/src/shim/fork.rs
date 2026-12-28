@@ -1,7 +1,7 @@
 //! A fork that its CLI makes only when it is run in another way (`HarnessCapabilities::forks_apart`). That run calls no
 //! model and is over before the CLI itself is started on what it made.
 
-use super::{planned_environment, request, session_mode};
+use super::{Complaint, planned_environment, read_lines, request, session_mode};
 use crate::wire::ShimLaunch;
 use meridian_engine::adapter::{
     AdapterStep, CliAdapter, Connection, LaunchPlan, Readiness, adapter, plan_launch,
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// How often it looks at the clock and whether it is to stop.
 const LOOK: Duration = Duration::from_millis(250);
+/// How long what it wrote to stderr may take to arrive once it is gone.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// The attempt and record of that run, beside those of its thread's process.
 pub fn fork_attempt(attempt_id: &str, record_path: &Path) -> (String, PathBuf) {
@@ -59,6 +61,7 @@ impl Forking {
 struct Run {
     cli: RunningCli,
     stdin: File,
+    complaints: Receiver<Vec<u8>>,
 }
 
 fn start(
@@ -77,11 +80,14 @@ fn start(
         mode: LaunchMode::Contained,
         stdin_piped: true,
         stdout_piped: true,
-        // What goes wrong is in its replies.
-        stderr_piped: false,
+        stderr_piped: true,
     })
     .map_err(io::Error::other)?;
-    let CliStdio { stdin, stdout, .. } = stdio;
+    let CliStdio {
+        stdin,
+        stdout,
+        stderr,
+    } = stdio;
     let stdin = stdin.expect("it is piped");
     let (sender, lines) = channel();
     let emit = move |line| {
@@ -89,7 +95,15 @@ fn start(
     };
     let stdout = stdout.expect("it is piped");
     let input = Connection::Stdio.start(String::new(), &stdin, stdout, emit)?;
-    Ok((Run { cli, stdin }, input, lines))
+    let stderr = stderr.expect("it is piped");
+    let (sender, complaints) = channel();
+    thread::spawn(move || read_lines(stderr, |line| sender.send(line).is_ok()));
+    let run = Run {
+        cli,
+        stdin,
+        complaints,
+    };
+    Ok((run, input, lines))
 }
 
 impl Run {
@@ -97,8 +111,19 @@ impl Run {
     fn end_after(mut self, maker: Maker) -> Result<String, String> {
         let made = maker.make();
         let ended = self.cli.end(Some(self.stdin), DEFAULT_GRACE);
-        ended.map_err(|error| error.to_string())?;
-        made
+        let ended = ended.map_err(|error| error.to_string())?;
+        if let Some(native_id) = made? {
+            return Ok(native_id);
+        }
+        let mut complaint = Complaint::default();
+        while let Ok(line) = self.complaints.recv_timeout(LAST_WORDS) {
+            complaint.add(line);
+        }
+        let code = ended
+            .code
+            .map_or(String::new(), |code| format!(" with code {code}"));
+        let what = format!("the CLI ended{code} before it had made one");
+        Err(complaint.with(what.clone()).unwrap_or(what))
     }
 }
 
@@ -110,25 +135,25 @@ struct Maker {
 }
 
 impl Maker {
-    fn make(mut self) -> Result<String, String> {
+    /// The new session's ID, or `None` where the CLI ended without one.
+    fn make(mut self) -> Result<Option<String>, String> {
         let begun = Instant::now();
         // Which has it open the conversation, though none is ever sent.
         let mut step = self.adapter.on_message_waiting("");
         loop {
             if let Some(native_id) = self.carry_out(step)? {
-                return Ok(native_id);
+                return Ok(Some(native_id));
             }
+            // After each line too: its time runs out however much it prints.
+            let tick = self.adapter.on_tick(begun.elapsed().as_millis() as u64);
+            self.carry_out(tick)?;
             if self.stop.load(Ordering::Relaxed) {
                 return Err("it was stopped".to_owned());
             }
             step = match self.lines.recv_timeout(LOOK) {
                 Ok(Some(line)) => self.adapter.on_stdout_line(&line),
-                Err(RecvTimeoutError::Timeout) => {
-                    self.adapter.on_tick(begun.elapsed().as_millis() as u64)
-                }
-                Ok(None) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err("the CLI ended before it had made one".to_owned());
-                }
+                Err(RecvTimeoutError::Timeout) => AdapterStep::default(),
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => return Ok(None),
             };
         }
     }

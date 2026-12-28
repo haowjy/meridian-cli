@@ -634,17 +634,21 @@ impl Shim {
 }
 
 fn read_complaints(stream: File, sender: &mpsc::Sender<Event>) {
+    read_lines(stream, |line| {
+        sender.blocking_send(Event::Complaint(line)).is_ok()
+    });
+    let _ = sender.blocking_send(Event::ComplaintsEnded);
+}
+
+/// Until it ends or `take` wants no more.
+fn read_lines(stream: File, take: impl Fn(Vec<u8>) -> bool) {
     let mut stream = BufReader::new(stream);
     loop {
         let mut line = Vec::new();
-        if !matches!(stream.read_until(b'\n', &mut line), Ok(1..)) {
-            break;
-        }
-        if sender.blocking_send(Event::Complaint(line)).is_err() {
+        if !matches!(stream.read_until(b'\n', &mut line), Ok(1..)) || !take(line) {
             return;
         }
     }
-    let _ = sender.blocking_send(Event::ComplaintsEnded);
 }
 
 /// Reach a daemon, starting one if need be, and pass on its commands, again and again.
