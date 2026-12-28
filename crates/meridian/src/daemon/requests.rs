@@ -107,8 +107,9 @@ struct Takeover {
 
 /// What a new spawn is started by, as it was when it was asked for.
 pub struct Prepared {
-    project: Project,
-    profile: Option<Profile>,
+    pub project: Project,
+    pub profile: Option<Profile>,
+    pub warnings: Vec<String>,
 }
 
 /// Of the request without its environment, which may be secret and may differ when it is repeated.
@@ -672,8 +673,11 @@ impl Daemon {
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (cwd, _) = caller.child_limits(&request.cwd, max_depth)?;
         let Some(agent) = request.agent.take() else {
-            let profile = None;
-            return Ok(Prepared { project, profile });
+            return Ok(Prepared {
+                project,
+                profile: None,
+                warnings: Vec::new(),
+            });
         };
         if request.system_prompt.is_some() {
             return Err(invalid("an agent brings its own instructions"));
@@ -685,8 +689,11 @@ impl Daemon {
             mode: LaunchMode::Contained,
         };
         let profile = self.profile(&project, &cwd, wanted, &request.env).await?;
-        let profile = Some(profile);
-        Ok(Prepared { project, profile })
+        Ok(Prepared {
+            warnings: profile.warnings(),
+            project,
+            profile: Some(profile),
+        })
     }
 
     /// Check all of it as it stands now, and have the spawn on disk before anything of it runs. `report_to` when it is
@@ -695,7 +702,11 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &Asked,
         request: SpawnRequest,
-        Prepared { project, profile }: Prepared,
+        Prepared {
+            project,
+            profile,
+            warnings,
+        }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         self.takes_new_work()?;
@@ -721,7 +732,6 @@ impl Daemon {
             recipe.limits = profile.narrow(recipe.limits)?;
         }
         let thread = self.next_thread(&project.id, 'p')?;
-        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         if let Some(profile) = profile {
             profile.apply(&mut recipe, &thread)?;
         }
@@ -1156,8 +1166,9 @@ impl Daemon {
         }
         if asked.caller.machine.is_some() {
             return Err(invalid(format!(
-                "{handle} has ended, and so far only a command on its own machine starts it again: a message, or \
-                 `meridian-next spawn --continue {handle}`"
+                "{handle} has ended, and so far only its own machine goes on with it. There, by its name without the \
+                 machine's: meridian-next spawn --continue <handle> --prompt <text>. `spawn --machine` starts a new one \
+                 there from here"
             )));
         }
         let proc_num = thread.borrow().state.process.proc_num;

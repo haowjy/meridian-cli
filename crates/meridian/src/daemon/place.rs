@@ -89,13 +89,15 @@ impl Daemon {
             [_] => Ok(found.remove(0)),
             [] => Err(refused_as(
                 "project_unknown",
-                "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. A \
-                 person can name the directory with --cwd and an absolute path. After that it is known",
+                "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. Only \
+                 a person can say where, with --cwd and the absolute path of its directory here: an agent asks its own. \
+                 After that it is known, if the meridian.toml there has the same `project.id`",
             )),
             _ => {
                 let roots: Vec<_> = found.iter().map(|it| it.1.display().to_string()).collect();
                 let message = format!(
-                    "this project is in several places on this machine: {}. A person can name one with --cwd",
+                    "this project is in several places on this machine: {}. Only a person can say which one is \
+                     meant, with --cwd: an agent asks its own",
                     roots.join(", ")
                 );
                 Err(refused_as("project_ambiguous", message))

@@ -23,17 +23,22 @@
 use super::courier::{Turns, until};
 use super::place::directory_at;
 use super::remote::Via;
-use super::requests::{Asked, invalid};
+use super::requests::{Asked, Prepared, invalid};
 use super::state::{Fact, ReportTo};
 use super::{Daemon, Shared};
-use crate::limits::{Authority, Caller, Limits, Who, refused};
+use crate::limits::{
+    Authority, Caller, Limits, Who, child_environment, is_variable, refused, with_configured,
+};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
     Accepted, ClientRequest, ClientResponse, NEVER_STARTED, NOT_NOW, RemoteScope, RemoteStart,
-    refused_as,
+    SpawnRequest, refused_as,
 };
+use meridian_engine::adapter::{LaunchRequest, SessionMode, plan_launch};
+use meridian_engine::resolve_executable;
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::io;
 use std::rc::Rc;
 use std::time::Duration;
@@ -126,10 +131,30 @@ impl Daemon {
             }
             None => self.project_at(&request.cwd)?,
         };
+        let elsewhere = start.asked_in.as_ref();
+        let elsewhere = elsewhere.filter(|it| !project.shared || **it != project.id);
+        let elsewhere = elsewhere.map(|asked_in| {
+            let place = request.cwd.display();
+            let found = match (&project.root, project.shared) {
+                (Some(_), true) => format!("in the project `{}`", project.id),
+                (Some(_), false) => {
+                    format!("in a project without a `project.id` ({})", project.id)
+                }
+                (None, _) => "in no project".to_owned(),
+            };
+            format!(
+                "{place} is {found} there, and this was asked for in the project `{asked_in}`. That machine doesn't \
+                 know by this where `{asked_in}` is: name its directory there with --cwd once"
+            )
+        });
         let shell = LoginShell::of_user()?;
+        let about_path = shell.about_path();
         let prepare = async {
             request.env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
-            self.prepare(&caller, project, &mut request).await
+            let mut prepared = self.prepare(&caller, project, &mut request).await?;
+            self.must_have_program(&caller, &request, &prepared, &about_path)?;
+            prepared.warnings.extend(elsewhere);
+            Ok::<_, io::Error>(prepared)
         };
         let prepared = self
             .guests
@@ -155,6 +180,47 @@ impl Daemon {
             );
         }
         Ok(answer)
+    }
+
+    /// Whoever asks can't look at this machine, so what is missing is said before it is taken.
+    fn must_have_program(
+        &self,
+        caller: &Caller,
+        request: &SpawnRequest,
+        prepared: &Prepared,
+        about_path: &str,
+    ) -> io::Result<()> {
+        let profile = prepared.profile.as_ref().map(|it| it.harness);
+        let Some(harness) = profile.or(request.harness) else {
+            return Ok(());
+        };
+        let launch = LaunchRequest {
+            cli_path: request.program.clone(),
+            ..LaunchRequest::new(harness, SessionMode::Fresh, request.cwd.clone())
+        };
+        // What else is wrong with it its shim says.
+        let Ok(plan) = plan_launch(&launch) else {
+            return Ok(());
+        };
+        let env = with_configured(request.env.clone(), prepared.project.env_for(caller));
+        let env = child_environment(env, &self.home.root, &self.home.launchers(), String::new())?;
+        let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));
+        let path = path.map(|(_, it)| OsStr::new(it));
+        let is_relative = plan.program.components().count() > 1 && !plan.program.is_absolute();
+        if is_relative || resolve_executable(&plan.program, path).is_ok() {
+            return Ok(());
+        }
+        let program = plan.program.display();
+        Err(refused_as(
+            "program_not_found",
+            match plan.program.components().count() {
+                1 => format!(
+                    "{program} isn't on the PATH here. A spawn for another machine gets that of {about_path}. A \
+                     person can also name the program's path with --program"
+                ),
+                _ => format!("{program} isn't a program on this machine"),
+            },
+        ))
     }
 
     /// Who starts it, held to what they may give it: an agent to its limits there as this machine can hold it to them,

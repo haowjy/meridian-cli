@@ -67,7 +67,8 @@ pub const USAGE: &str = "\
       the spawn isn't over then, and `spawn show` says why and what to do.
   meridian-next message <handle> <text> [--may-join=false]
       Tell it something. A working spawn reads it in its running execution, or after that with
-      --may-join=false. An ended one starts again.
+      --may-join=false. An ended one starts again, but one that ran on another machine does so only by a
+      command there. While it runs there, a message from here reaches it, by either of its names.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.

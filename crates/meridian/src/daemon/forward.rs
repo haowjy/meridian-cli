@@ -15,8 +15,8 @@ use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, ThreadSummary, now_ms,
-    refused_as, unix,
+    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadSummary,
+    now_ms, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -306,6 +306,20 @@ impl Daemon {
         let name = &machine.name;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         if operation.remote_scope == RemoteScope::None {
+            if let ClientRequest::Spawn(SpawnRequest {
+                resume: Some(there),
+                ..
+            }) = &hello.request
+            {
+                return Err(refused_as(
+                    "not_remote",
+                    format!(
+                        "so far a spawn is continued only on its own machine. Run it on {name}: meridian-next spawn --continue \
+                         {there} --prompt <text>. From here `meridian-next spawn show {name}/{there}` has its report, \
+                         and `spawn --machine {name}` starts a new one there"
+                    ),
+                ));
+            }
             let what = operation.cli_command.unwrap_or(operation.name);
             return Err(refused_as(
                 "not_remote",

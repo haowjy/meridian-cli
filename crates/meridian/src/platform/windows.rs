@@ -463,6 +463,13 @@ impl LoginShell {
         Ok(Self)
     }
 
+    /// For whoever misses a program on the `PATH` that it gives.
+    pub fn about_path(&self) -> String {
+        "this user's environment variables, as Windows has them. The directory belongs in the `Path` there, and not in a \
+         PowerShell profile"
+            .to_owned()
+    }
+
     /// It runs nothing, so it needs no limit.
     pub fn environment(&self, _limit: Duration) -> io::Result<Vec<(String, String)>> {
         let mut token = null_mut();

@@ -52,6 +52,27 @@ impl LoginShell {
         })
     }
 
+    /// For whoever misses a program on the `PATH` that it gives.
+    pub fn about_path(&self) -> String {
+        let shell = self.shell.display();
+        let name = std::path::Path::new(&self.shell).file_name();
+        let how = match name.and_then(|it| it.to_str()) {
+            Some("zsh") => {
+                "It reads .zshenv, .zprofile and .zlogin, and not .zshrc: the line that adds its directory belongs in \
+                 ~/.zprofile"
+            }
+            Some("bash") => {
+                "It reads .bash_profile, or .profile where there is none, and nothing in .bashrc that is only for an \
+                 interactive shell: the line that adds its directory belongs in the first of these two that is there"
+            }
+            _ => {
+                "It is asked as a login shell that isn't interactive: the line that adds its directory belongs in what \
+                 that reads"
+            }
+        };
+        format!("this user's login shell, {shell}. {how}")
+    }
+
     /// Run it for this long at most, and end it with whatever it started that is still there.
     pub fn environment(&self, limit: Duration) -> io::Result<Vec<(String, String)>> {
         let shell = self.shell.display();

@@ -522,6 +522,10 @@ pub struct RemoteStart {
     pub project: Option<String>,
     /// What an agent may give it. A person has no limits.
     pub limits: Option<PortableLimits>,
+    /// The ID of the project that it was asked for in, when its directory was named instead of that. Only to say so if
+    /// that directory is in another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_in: Option<String>,
 }
 
 /// What an agent was given, for another machine to hold a spawn of the agent's to.

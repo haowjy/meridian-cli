@@ -147,6 +147,8 @@ impl Daemon {
         let project = project.with_variables(caller, &request.env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (cwd, limits) = caller.child_limits(&request.cwd, max_depth)?;
+        let asked_in = request.cwd_there.is_some() && project.shared;
+        let asked_in = asked_in.then(|| project.id.clone());
         let (project_id, root) = match (&request.cwd_there, &project.root) {
             (Some(_), _) => (None, None),
             (None, Some(root)) if project.shared => (Some(project.id.clone()), Some(root)),
@@ -176,6 +178,7 @@ impl Daemon {
             spawn: request,
             project: project_id,
             limits: portable,
+            asked_in,
         };
         if serde_json::to_vec(&start)?.len() + serde_json::to_vec(&prompt)?.len() > LONGEST_START {
             return Err(invalid(
