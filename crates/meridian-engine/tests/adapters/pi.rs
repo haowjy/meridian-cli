@@ -650,7 +650,7 @@ fn pi_launch_says_all_that_pi_would_not_miss() {
     request.system_prompt_file = Some("/prompt.md".into());
     request.skills = vec!["/a/skill".into()];
     request.extensions = vec!["/a/gate.ts".into()];
-    request.sandbox = Some(asks_first());
+    ask_first(&mut request);
     let line = |request: &LaunchRequest| {
         let args = plan_launch(request).unwrap().args;
         let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();

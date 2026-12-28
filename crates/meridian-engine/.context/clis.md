@@ -300,7 +300,7 @@ empty directories, which git doesn't see, an empty `config.worktree`, and a `com
 meanwhile reads its own project file, so that one is a file which sets nothing (`empty_project_file`): over a directory
 OpenCode answers every request for the project with a 500 (`EISDIR`), and Claude complains of one, and of `{}` too.
 
-- **A ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in the policy's `ledger`, a directory of
+- **A ledger says what is laid and which CLIs need it**, by PID and birth: `stand-ins.json` in the launch's `ledger`, a directory of
   the host's that `for_cli` closes to every CLI, for reading too. Whatever lay beside the agents' work they could change, lock or
   lead elsewhere. A launch whose ledger can't be written is refused.
 - **A path is in it before anything is laid there, and until that is gone.** The end of an attempt settles its own paths, and a

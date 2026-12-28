@@ -22,10 +22,6 @@ pub struct SandboxPolicy {
     /// They needn't exist. Then they can't be created either.
     pub deny_write: Vec<PathBuf>,
     pub network: NetworkPolicy,
-    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it lays among the
-    /// agents' work. It has to be there, and all launches of a host have the same. No CLI may read or write it, which is
-    /// the engine's to add.
-    pub ledger: PathBuf,
 }
 
 /// Who is asked about an action that the CLI doesn't do unasked.
@@ -72,7 +68,7 @@ pub enum NetworkPolicy {
 
 impl SandboxPolicy {
     /// It reads, and asks the host for everything else.
-    pub fn read_and_ask(ledger: PathBuf) -> Self {
+    pub fn read_and_ask() -> Self {
         Self {
             approvals: Approvals::Confirm,
             extra_roots: Vec::new(),
@@ -80,7 +76,6 @@ impl SandboxPolicy {
             deny_read: Vec::new(),
             deny_write: Vec::new(),
             network: NetworkPolicy::Off,
-            ledger,
         }
     }
 
@@ -118,12 +113,15 @@ impl SandboxPolicy {
     }
 
     /// What no CLI could be given safely. A path goes into the rules of a CLI, where some characters are patterns.
-    pub(crate) fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self, ledger: &Path) -> Result<(), String> {
+        if ledger.as_os_str().is_empty() {
+            return Err("the launch names no directory for Meridian's ledger".into());
+        }
         let roots = self.extra_roots.iter().map(|root| &root.real_path);
         let links = self.allowed_symlink_patterns.iter().map(|it| &it.base);
         let named = roots.chain(links);
         // The longer path would open it again.
-        if let Some(path) = named.clone().find(|it| it.starts_with(&self.ledger)) {
+        if let Some(path) = named.clone().find(|it| it.starts_with(ledger)) {
             return Err(format!("{} is in Meridian's ledger", path.display()));
         }
         for path in named.chain(&self.deny_read).chain(&self.deny_write) {
@@ -319,7 +317,7 @@ pub struct UserSetup {
 /// before the CLI starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountPoints {
-    /// [`SandboxPolicy::ledger`].
+    /// `LaunchRequest::ledger`.
     pub ledger: PathBuf,
     pub stand_ins: Vec<StandIn>,
     /// Removed at the end where they are empty: the CLI may have been killed before it could.
@@ -337,7 +335,11 @@ pub struct StandIn {
 
 impl MountPoints {
     /// For the policy's protected paths, and with what else the CLI leaves.
-    pub(crate) fn new(policy: &SandboxPolicy, litter: impl IntoIterator<Item = PathBuf>) -> Self {
+    pub(crate) fn new(
+        policy: &SandboxPolicy,
+        ledger: &Path,
+        litter: impl IntoIterator<Item = PathBuf>,
+    ) -> Self {
         let protected = policy.deny_write.iter();
         let stand_ins = protected
             .filter(|path| {
@@ -357,7 +359,7 @@ impl MountPoints {
             })
             .collect();
         Self {
-            ledger: policy.ledger.clone(),
+            ledger: ledger.into(),
             stand_ins,
             litter: litter.into_iter().collect(),
         }

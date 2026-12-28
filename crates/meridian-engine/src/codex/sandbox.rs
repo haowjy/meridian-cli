@@ -146,7 +146,7 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
         host_rule: host_rule(request).cloned(),
         report: report(request, policy, profile),
         mount_points: match request.system {
-            System::Linux => Some(MountPoints::new(policy, litter(policy))),
+            System::Linux => Some(MountPoints::new(policy, &request.ledger, litter(policy))),
             _ => None,
         },
     }

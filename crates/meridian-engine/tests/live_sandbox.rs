@@ -209,6 +209,7 @@ impl Scene {
         request.cli_version = Some(version(self.kind));
         request.user = Some(read_user_setup(&request).unwrap());
         request.sandbox = policy;
+        request.ledger = self.at("ledger");
         request
     }
 
@@ -319,7 +320,6 @@ impl Scene {
             deny_read: vec![self.at("keys")],
             deny_write: protected.iter().flat_map(|it| self.protected(it)).collect(),
             network: NetworkPolicy::Off,
-            ledger: self.at("ledger"),
         };
         if !writable.contains(&"main") {
             policy.extra_roots.push(ExtraRoot {
@@ -1316,7 +1316,7 @@ fn live_sandbox_asks_the_host() {
             for (call, file) in [((tool, input), file), (scene.write("main/asked"), by_tool)] {
                 let model = ScriptedModel::new(vec![call]);
                 scene.configure(&model.url, true, "");
-                let mut policy = SandboxPolicy::read_and_ask(scene.at("ledger"));
+                let mut policy = SandboxPolicy::read_and_ask();
                 policy.deny_read = vec![scene.at("keys")];
                 let request = scene.request(&model, Some(policy));
                 let report = plan_launch(&request).unwrap().enforcement.unwrap();

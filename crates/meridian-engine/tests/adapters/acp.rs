@@ -575,7 +575,7 @@ fn acp_launch_is_of_the_program_it_names() {
     assert_eq!(plan.program, std::path::Path::new("/bin/agent"));
     assert_eq!(plan.args, ["acp"]);
     assert_eq!(plan.env, [("AGENT_HOME".into(), "/accounts/work".into())]);
-    asked.sandbox = Some(asks_first());
+    ask_first(&mut asked);
     assert_eq!(
         refusal(&asked),
         "acp can't take a policy that asks the host"

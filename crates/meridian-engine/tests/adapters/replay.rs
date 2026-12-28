@@ -90,13 +90,14 @@ pub struct Run {
 }
 
 /// With a whole path, on any system.
-pub fn asks_first() -> SandboxPolicy {
-    let ledger = if cfg!(windows) {
+pub fn ask_first(request: &mut LaunchRequest) {
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.ledger = if cfg!(windows) {
         r"C:\ledger"
     } else {
         "/ledger"
-    };
-    SandboxPolicy::read_and_ask(ledger.into())
+    }
+    .into();
 }
 
 impl Run {
@@ -104,7 +105,9 @@ impl Run {
         let mut request = LaunchRequest::new(kind, mode, "/work".into());
         // The recordings are from there.
         request.system = System::Linux;
-        request.sandbox = asks_first.then(self::asks_first);
+        if asks_first {
+            ask_first(&mut request);
+        }
         Self::of(&request, recording)
     }
 

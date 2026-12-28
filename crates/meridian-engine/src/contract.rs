@@ -154,6 +154,10 @@ pub struct LaunchRequest {
     /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
     /// [`LaunchPlan::enforcement`].
     pub sandbox: Option<SandboxPolicy>,
+    /// A directory of the host's, by its canonical path and outside of every repository, where the engine writes down what it
+    /// lays among the agents' work. A launch with a policy needs it, and it has to be there. All launches of a host have the
+    /// same. No CLI with a policy may read or write it, which is the engine's to see to.
+    pub ledger: PathBuf,
     /// From [`crate::read_user_setup`]. Without it a policy takes the directory for one that the user doesn't trust,
     /// and nothing counts as enforced.
     pub user: Option<UserSetup>,
@@ -181,6 +185,7 @@ impl LaunchRequest {
             system_prompt: None,
             system_prompt_file: None,
             sandbox: None,
+            ledger: PathBuf::new(),
             user: None,
             system: System::CURRENT,
             account_dir: None,
@@ -367,7 +372,7 @@ impl LaunchPlan {
         }
         if let Some(policy) = &request.sandbox {
             policy
-                .check()
+                .check(&request.ledger)
                 .map_err(|reason| LaunchError::PolicyInvalid { reason })?;
         }
         let program = match &request.cli_path {

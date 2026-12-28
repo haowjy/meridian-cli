@@ -193,7 +193,7 @@ fn launches_say_what_was_asked() {
         line(&request).0,
         "app-server --stdio -c allow_login_shell=false"
     );
-    request.sandbox = Some(asks_first());
+    ask_first(&mut request);
     let (args, _) = line(&request);
     for setting in [
         r#"-c default_permissions=":read-only""#,

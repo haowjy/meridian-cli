@@ -1,6 +1,5 @@
 //! What each CLI's settings and report make of a policy. What the settings do is `tests/live_sandbox.rs`'s.
 
-use crate::replay::asks_first;
 use meridian_engine::adapter::{
     AcpProgram, Approvals, Axis, Enforcement, ExtraRoot, HarnessKind, LaunchPlan, LaunchRequest,
     NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, System, UserSetup,
@@ -36,13 +35,13 @@ fn worktree() -> SandboxPolicy {
         deny_read: vec![at("/keys")],
         deny_write: vec![at("/wt/.claude"), at("/work/.git/commondir")],
         network: NetworkPolicy::Off,
-        ledger: at("/ledger"),
     }
 }
 
 fn request(kind: HarnessKind, system: System, policy: SandboxPolicy) -> LaunchRequest {
     let mut request = LaunchRequest::new(kind, SessionMode::Fresh, at("/work"));
     request.sandbox = Some(policy);
+    request.ledger = at("/ledger");
     request.system = system;
     request.user = Some(UserSetup::default());
     request.cli_version = Some("9.0.0".into());
@@ -210,7 +209,7 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
     assert_eq!(*network, json!({ "enabled": true, "domains": domains }));
 
     // With nothing denied, a rule of the user's would run a command outside of the sandbox.
-    asked.sandbox = Some(asks_first());
+    asked.sandbox = Some(SandboxPolicy::read_and_ask());
     let thread = codex_thread(&asked);
     if cfg!(unix) {
         let files = &thread["config"]["permissions"]["meridian"]["filesystem"];
@@ -228,7 +227,7 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
 
 #[test]
 fn a_policy_that_rules_would_misread_is_refused() {
-    let refusals: [fn(&mut SandboxPolicy); 9] = [
+    let refusals: [fn(&mut SandboxPolicy); 8] = [
         |it| {
             it.allowed_symlink_patterns = vec![SymlinkPattern {
                 base: at("/wt"),
@@ -241,7 +240,6 @@ fn a_policy_that_rules_would_misread_is_refused() {
         |it| it.extra_roots[0].real_path = at("/"),
         |it| it.extra_roots[0].real_path = at("/wt"),
         |it| it.extra_roots[0].real_path = at("/ledger/in"),
-        |it| it.ledger = PathBuf::new(),
         |it| {
             it.network = NetworkPolicy::Filtered {
                 allow_hosts: vec!["https://example.com".into()],
@@ -249,11 +247,15 @@ fn a_policy_that_rules_would_misread_is_refused() {
             };
         },
     ];
+    let refusal = |asked: &LaunchRequest| plan_launch(asked).unwrap_err().to_string();
+    let mut asked = request(HarnessKind::Codex, System::Linux, worktree());
+    asked.ledger = PathBuf::new();
+    assert!(refusal(&asked).contains("no directory"));
     for (number, change) in refusals.iter().enumerate() {
         let mut policy = worktree();
         change(&mut policy);
         let asked = request(HarnessKind::Codex, System::Linux, policy);
-        let why = plan_launch(&asked).unwrap_err().to_string();
+        let why = refusal(&asked);
         assert!(
             why.starts_with("the sandbox policy is invalid"),
             "{number}: {why}"
@@ -312,7 +314,7 @@ fn opencode_opens_no_session_where_a_policy_lets_tools_run_unasked() {
         { "action": "experimental.tool.auto", "resource": "shell:git *", "effect": "allow" },
     ] } });
     for (documents, is_safe) in [(json!([own]), true), (json!([users, own]), false)] {
-        let policy = asks_first();
+        let policy = SandboxPolicy::read_and_ask();
         let mut opencode = opened(&request(HarnessKind::OpenCode, System::Linux, policy));
         opencode.stdout_line(r#"{"stream":"open"}"#);
         let connected = json!({ "event": { "id": "evt_7", "type": "server.connected" } });

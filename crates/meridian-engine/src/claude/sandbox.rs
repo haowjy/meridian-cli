@@ -81,7 +81,7 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
     // Claude writes its memory without asking, and later sessions read it. Off, it still writes where the user's own
     // setting leads.
     settings["autoMemoryEnabled"] = json!(false);
-    settings["autoMemoryDirectory"] = json!(policy.ledger.join("memory"));
+    settings["autoMemoryDirectory"] = json!(request.ledger.join("memory"));
     // Claude takes only the last one.
     flag("--settings", &settings.to_string());
     if let Some(sources) = sources {
@@ -99,6 +99,7 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
                 let left = LEFT.split_whitespace();
                 Some(MountPoints::new(
                     policy,
+                    &request.ledger,
                     left.map(|name| request.cwd.join(name)),
                 ))
             }

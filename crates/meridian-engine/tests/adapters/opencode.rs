@@ -993,7 +993,7 @@ fn opencode_never_waits_for_good() {
 fn opencode_launch_is_a_server_of_its_own_that_keeps_what_the_user_denied() {
     let mut asked = request(SessionMode::Fresh);
     asked.cli_version = Some("opencode v2.6.7".into());
-    asked.sandbox = Some(asks_first());
+    ask_first(&mut asked);
     let plan = plan_launch(&asked).unwrap();
     assert_eq!(plan.args, ["serve", "--stdio", "--port", "0"]);
     assert!(matches!(plan.connection, Connection::Http(_)));

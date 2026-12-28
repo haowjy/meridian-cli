@@ -84,12 +84,12 @@ pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
 
 /// With directories that every CLI takes, whatever a host made them of.
 pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
+    let ledger = plain_path(&request.ledger);
     let mut sandbox = request.sandbox.clone();
     if let Some(policy) = &mut sandbox {
-        policy.ledger = plain_path(&policy.ledger);
         // Even a lock that an agent holds there would stop every launch.
-        policy.deny_read.push(policy.ledger.clone());
-        policy.deny_write.push(policy.ledger.clone());
+        policy.deny_read.push(ledger.clone());
+        policy.deny_write.push(ledger.clone());
         let roots = policy.extra_roots.iter_mut().map(|it| &mut it.real_path);
         let links = policy.allowed_symlink_patterns.iter_mut();
         let paths = roots.chain(links.map(|it| &mut it.base));
@@ -104,6 +104,7 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
         cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
         sandbox,
+        ledger,
         ..request.clone()
     }
 }

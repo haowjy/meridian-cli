@@ -52,7 +52,8 @@ fn live_pi() {
     request.system_prompt = Some("The first code word is HERON-58.".into());
     request.skills = vec![skill];
     request.extensions = vec![gate];
-    request.sandbox = Some(SandboxPolicy::read_and_ask(cli.directory("ledger")));
+    request.sandbox = Some(SandboxPolicy::read_and_ask());
+    request.ledger = cli.directory("ledger");
 
     let mut pi = cli.start(&request);
     pi.input(message(
