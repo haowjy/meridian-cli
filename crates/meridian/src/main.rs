@@ -9,7 +9,9 @@ mod hub_commands;
 mod mcp;
 
 use client::Client;
-use command::{Args, Command, absolute, asks_for_help, environment, parse_harness, parse_program};
+use command::{
+    Args, Command, JSON_USAGE, absolute, asks_for_help, environment, parse_harness, parse_program,
+};
 use meridian::transport::Home;
 use meridian::wire::ChatStartRequest;
 use meridian::{daemon, service, shim};
@@ -43,10 +45,14 @@ State is kept in $MERIDIAN_NEXT_HOME, or ~/.meridian-next without it.";
 
 fn usage() -> String {
     format!(
-        "{CHAT_USAGE}{}{}{END_OF_USAGE}",
+        "{CHAT_USAGE}{}\n{}\n{JSON_USAGE}\n{END_OF_USAGE}",
         command::USAGE,
         hub_commands::usage()
     )
+}
+
+fn hub_usage() -> String {
+    format!("{}\n{JSON_USAGE}", hub_commands::usage())
 }
 
 fn main() -> ExitCode {
@@ -59,7 +65,7 @@ fn main() -> ExitCode {
     };
     if asks_for_help(&args) {
         match args[0].as_str() {
-            "hub" => println!("{}", hub_commands::usage()),
+            "hub" => println!("{}", hub_usage()),
             _ => println!("{}", usage()),
         }
         return ExitCode::SUCCESS;
@@ -76,7 +82,7 @@ fn main() -> ExitCode {
         ["hub", ..] => match hub_commands::Command::parse(args[1..].to_vec()) {
             Ok(command) => command.run(),
             Err(problem) => {
-                eprintln!("meridian-next: {problem}\n\n{}", hub_commands::usage());
+                eprintln!("meridian-next: {problem}\n\n{}", hub_usage());
                 return ExitCode::from(2);
             }
         },

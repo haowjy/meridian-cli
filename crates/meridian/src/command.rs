@@ -36,8 +36,10 @@ pub const USAGE: &str = "\
       End it and every spawn below it, and wait until they are gone.
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
+";
 
---json prints one JSON object.";
+/// Goes last, for the commands listed before it.
+pub const JSON_USAGE: &str = "--json prints one JSON object.";
 
 const DONE: u8 = 0;
 const FAILED: u8 = 1;

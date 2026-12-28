@@ -40,8 +40,7 @@ pub use own::AGENT_USAGE;
 
 pub fn usage() -> String {
     format!(
-        "Your machines in a hub:\n{}\nThe hub itself, on the machine that runs it:\n{SERVER_USAGE}\nEach of these takes --json, and prints \
-         one JSON object.\n",
+        "Your machines in a hub:\n{}\nThe hub itself, on the machine that runs it:\n{SERVER_USAGE}",
         own::USAGE
     )
 }
@@ -49,19 +48,22 @@ pub fn usage() -> String {
 const DEFAULT_LISTEN: &str = "127.0.0.1:7447";
 const DEFAULT_TTL: &str = "15m";
 
-enum Action {
+pub enum Command {
     Own(own::Command),
+    Hub {
+        action: Action,
+        data_dir: Option<PathBuf>,
+        json: bool,
+    },
+}
+
+/// Of the hub itself.
+pub enum Action {
     Serve {
         listen: SocketAddr,
         tls: Option<(PathBuf, PathBuf)>,
     },
     Ask(AdminRequest),
-}
-
-pub struct Command {
-    action: Action,
-    data_dir: Option<PathBuf>,
-    json: bool,
 }
 
 fn parse_kind(name: Option<String>) -> Result<Kind, String> {
@@ -89,11 +91,7 @@ impl Command {
     /// What follows `hub`.
     pub fn parse(mut args: Vec<String>) -> Result<Self, String> {
         if args.first().is_some_and(|it| own::NAMES.contains(&&**it)) {
-            return Ok(Self {
-                action: Action::Own(own::Command::parse(args)?),
-                data_dir: None,
-                json: false,
-            });
+            return own::Command::parse(args).map(Self::Own);
         }
         let words: Vec<&str> = args.iter().map(String::as_str).take(2).collect();
         let (name, length) = match words[..] {
@@ -151,7 +149,7 @@ impl Command {
                 })
             }
         };
-        Ok(Self {
+        Ok(Self::Hub {
             action,
             data_dir,
             json,
@@ -165,24 +163,30 @@ impl Command {
                 .enable_all()
                 .build()
         };
-        let data_dir = match self.data_dir {
-            Some(path) => path,
-            None => Home::from_environment()?.root.join("hub-server"),
-        };
-        match self.action {
-            Action::Own(command) => {
+        let (action, data_dir, json) = match self {
+            Self::Own(command) => {
                 let client = Client::from_environment()?;
                 let Reply { text, code } = in_runtime()?.block_on(command.perform(&client))?;
                 println!("{text}");
                 return Ok(code.into());
             }
+            Self::Hub {
+                action,
+                data_dir,
+                json,
+            } => (action, data_dir, json),
+        };
+        let data_dir = match data_dir {
+            Some(path) => path,
+            None => Home::from_environment()?.root.join("hub-server"),
+        };
+        match action {
             Action::Serve { listen, tls } => {
                 let options = Options {
                     listen,
                     data_dir,
                     tls,
                 };
-                let json = self.json;
                 server::run(options, |Ready { listen, hub_id }| {
                     // Its reader may have what it wanted and be gone.
                     let _ = match json {
@@ -203,7 +207,7 @@ impl Command {
                     ));
                 }
                 let response = in_runtime()?.block_on(ask(&data_dir, &request))?;
-                println!("{}", describe(&request, &response, self.json)?);
+                println!("{}", describe(&request, &response, json)?);
             }
         }
         Ok(ExitCode::SUCCESS)

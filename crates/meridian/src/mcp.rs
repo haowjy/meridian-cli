@@ -2,7 +2,7 @@
 //! on stdin and stdout.
 
 use crate::client::Client;
-use crate::command::{Command, Reply, USAGE, asks_for_help};
+use crate::command::{Command, JSON_USAGE, Reply, USAGE, asks_for_help};
 use crate::hub_commands;
 use meridian::limits::Origin;
 use meridian_engine::adapter::caller_of_tool;
@@ -159,7 +159,7 @@ async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool
 }
 
 fn usage() -> String {
-    format!("{USAGE}\n{}", hub_commands::AGENT_USAGE)
+    format!("{USAGE}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE)
 }
 
 fn answer(reply: io::Result<Reply>) -> (String, bool) {
