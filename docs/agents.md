@@ -451,7 +451,9 @@ Without a default, `meridian` starts the harness with no profile. Name one in `m
 agent = "product-manager"
 ```
 
-`meridian config set primary.agent product-manager` writes the same line. `meridian --dry-run`
+`meridian config set primary.agent product-manager` writes the same line. `meridian init --add`
+writes it for you when the package names an agent and the project has no default
+([getting started](getting-started.md#for-one-project)). `meridian --dry-run`
 then shows `--agent product-manager` in the command. `-a ""` clears it for one launch, and
 `meridian -a NAME` picks another. Meridian no longer reads `primary.model` or `primary.harness` (it warns
 `Ignoring 'primary.model' ... delete it`). The primary's model comes from the agent's `models`

@@ -6,6 +6,11 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.14] - 2026-12-28
+
+### Added
+- Every agent you launch gets a few short working rules: keep files it didn't make, check a path before deleting or overwriting, treat a new message as an addition to the task, carry on after the conversation is summarized, and run independent tool calls together. Codex, Pi and OpenCode agents also get a line or two about their own tools or messages. Launches without an agent don't change. See [Working rules every agent gets](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#working-rules-every-agent-gets).
+
 ## [0.44.13] - 2026-12-28
 
 ### Upgrade notes

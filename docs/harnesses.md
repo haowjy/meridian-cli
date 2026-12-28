@@ -631,14 +631,31 @@ leaves the spawn row unchanged and the interactive conversation untracked.
 Fresh interactive launches and spawns use a custom agent (`--agent`) by default. Run
 `meridian mars sync` to write its file under `.agy/agents/`. A spawn without that file
 composes the profile into its first stdin message instead, without `--agent` or a plugin.
-With `custom_agent = false`, spawns use this first-message delivery too. The guidance
-in that message may be summarized away if agy compacts; native custom-agent profiles
-remain agy's own instructions.
+With `custom_agent = false`, spawns use this first-message delivery too.
+
+Sync also puts the full text of the profile's loaded skills in that file. agy keeps the file as
+its instructions when it compacts a long conversation, so the agent keeps its profile and those
+skills. A spawn's first message carries only the skills the file doesn't hold as they are now:
+
+- skills you add with `--skills`;
+- skills from your `~/.mars` or from Meridian itself, which Mars keeps out of a project's agent
+  files;
+- a skill you edited since the last sync, or your own copy of a project skill. The message tells
+  the agent to follow this version instead of the one in the file.
+
+Run `meridian mars sync` after you edit a skill to move its text back into the file. agy reads the
+file only when a conversation starts, so a continued spawn gets its skills in the message again if
+the file has changed since then.
+
+When agy compacts, it keeps the start of a long first message and cuts the rest: on agy 1.6.4,
+about 49,000 characters stay. Meridian puts the report instructions near the top so a spawn still
+reports properly afterwards. Text further down, such as a large `-f` file or a long `--skills`
+skill, can be lost, so give a long-running spawn a path to read instead.
 
 If custom-agent billing changes, set `[harness.agy] custom_agent = false`, run
 `meridian mars sync`, and launch fresh. The sync removes agent files Mars wrote; the command
-then runs agy's default agent, and the plugin hook delivers the profile body and its skills
-line in a system message headed `# Agent Profile: <profile>`. A resume keeps the block; after
+then runs agy's default agent, and the plugin hook delivers the profile body and its loaded
+skills in a system message headed `# Agent Profile: <profile>`. A resume keeps the block; after
 compaction the hook injects it again. Conversations that started as custom agents keep that
 mode when continued.
 
