@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// In the file's name, so a new version starts a new file.
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE threads (
@@ -108,8 +108,9 @@ CREATE TABLE debts (
     spawn TEXT NOT NULL,
     assignment TEXT NOT NULL,
     ready_ms INTEGER NOT NULL,
-    PRIMARY KEY (recipient, spawn, assignment)
+    PRIMARY KEY (spawn, assignment, recipient)
 ) WITHOUT ROWID;
+CREATE INDEX debts_by_recipient ON debts (recipient);
 CREATE TABLE tool_calls (
     handle TEXT NOT NULL,
     proc_num INTEGER NOT NULL,
@@ -191,8 +192,8 @@ pub struct Summary<'a> {
     /// The key of the start in either case.
     pub start: Option<&'a str>,
     pub old_ids: &'a [String],
-    /// Its reports that the index may not have yet, each with whom it is owed to.
-    pub debts: Vec<(String, Owed)>,
+    /// Its reports that the index may have otherwise, each with all who are owed it.
+    pub debts: Vec<(Owed, Vec<String>)>,
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
 }
@@ -578,11 +579,17 @@ impl Index {
             let done = self.database.execute(statement, [old_id, thread.handle]);
             done.map_err(failed)?;
         }
-        for (recipient, Owed { debt, ready_ms }) in &thread.debts {
-            let statement = "INSERT OR IGNORE INTO debts VALUES (?, ?, ?, ?)";
+        for (Owed { debt, ready_ms }, recipients) in &thread.debts {
+            let statement = "DELETE FROM debts WHERE spawn = ? AND assignment = ?";
             let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
-            let done = statement.execute(params![recipient, debt.spawn, debt.assignment, ready_ms]);
+            let done = statement.execute([&debt.spawn, &debt.assignment]);
             done.map_err(failed)?;
+            let statement = "INSERT INTO debts VALUES (?, ?, ?, ?)";
+            let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
+            for recipient in recipients {
+                let values = params![recipient, debt.spawn, debt.assignment, ready_ms];
+                statement.execute(values).map_err(failed)?;
+            }
         }
         if let Some(shows) = &thread.shows {
             let statement = "DELETE FROM screens WHERE shown_by = ?";
@@ -596,11 +603,12 @@ impl Index {
         }
         transaction.map_or(Ok(()), |it| it.commit().map_err(failed))?;
         let mut owed = self.owed.borrow_mut();
-        for (recipient, it) in &thread.debts {
-            if let Some(owed) = owed.get_mut(recipient)
-                && !owed.iter().any(|known| known.debt == it.debt)
-            {
-                owed.push(it.clone());
+        for (it, recipients) in &thread.debts {
+            for (recipient, owed) in &mut *owed {
+                owed.retain(|known| known.debt != it.debt);
+                if recipients.contains(recipient) {
+                    owed.push(it.clone());
+                }
             }
         }
         if !requests.is_empty() {
@@ -841,6 +849,37 @@ mod tests {
             .collect();
         open.sort();
         assert_eq!(open, vec!["c1", "p1"]);
+    }
+
+    #[test]
+    fn a_report_is_owed_to_those_that_the_thread_named_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, _) = Index::open(dir.path()).unwrap();
+        let debt = Debt {
+            spawn: "p3".to_owned(),
+            assignment: "a".to_owned(),
+        };
+        let owed = Owed {
+            debt,
+            ready_ms: Some(1),
+        };
+        let names = |recipients: &[&str]| {
+            let recipients = recipients.iter().map(|it| (*it).to_owned()).collect();
+            let mut summary = summary("p3", false, 10);
+            summary.debts = vec![(owed.clone(), recipients)];
+            index.update(&summary, &[]).unwrap();
+        };
+        index.owed_to("p1", |_| false).unwrap();
+        for recipients in [&["p1", "p2"][..], &["p2"], &["p1"], &[]] {
+            names(recipients);
+            for recipient in ["p1", "p2"] {
+                let expected = recipients.contains(&recipient).then(|| owed.clone());
+                let in_memory = index.owed_to(recipient, |_| false).unwrap();
+                assert_eq!(in_memory, Vec::from_iter(expected.clone()));
+                let on_disk = index.ever_owed_to(recipient).unwrap();
+                assert_eq!(on_disk, Vec::from_iter(expected));
+            }
+        }
     }
 
     #[test]

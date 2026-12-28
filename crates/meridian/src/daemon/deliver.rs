@@ -225,8 +225,10 @@ impl Daemon {
     fn owed_in_memory(&self) -> HashMap<String, Vec<Owed>> {
         let mut owed: HashMap<_, Vec<_>> = HashMap::new();
         for thread in self.threads.borrow().values() {
-            for (recipient, it) in thread.borrow().reports_owed() {
-                owed.entry(recipient).or_default().push(it);
+            for (it, recipients) in thread.borrow().reports_owed() {
+                for recipient in recipients {
+                    owed.entry(recipient).or_default().push(it.clone());
+                }
             }
         }
         owed

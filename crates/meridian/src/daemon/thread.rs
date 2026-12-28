@@ -264,8 +264,9 @@ impl Thread {
         };
         self.journal_length = append_line(&self.journal_path(), self.journal_length, &entry)?;
         let requests: Vec<_> = entry.request.clone().into_iter().collect();
-        let is_owed_anew = |it: &Fact| matches!(it, Fact::ReportOwedTo { .. });
-        if entry.facts.iter().any(is_owed_anew) {
+        let changes_debts =
+            |it: &Fact| matches!(it, Fact::ReportOwedTo { .. } | Fact::ReportNotOwedTo { .. });
+        if entry.facts.iter().any(changes_debts) {
             self.indexed_reports = 0;
         }
         self.state.apply(entry);
@@ -347,15 +348,15 @@ impl Thread {
         assignments.saturating_sub(usize::from(is_open))
     }
 
-    /// The reports of its latest assignment, and of those before it that the index doesn't have, each with whom it is
-    /// owed to.
-    pub fn reports_owed(&self) -> impl Iterator<Item = (String, Owed)> {
+    /// The reports of its latest assignment, and of those before it that the index may have otherwise, each with all who
+    /// are owed it.
+    pub fn reports_owed(&self) -> impl Iterator<Item = (Owed, Vec<String>)> {
         let assignments = &self.state.assignments;
         let last = assignments.len().saturating_sub(1);
         let from = self.indexed_reports.min(last);
         let ready = self.ready_reports();
         let assignments = assignments.iter().enumerate().skip(from);
-        assignments.flat_map(move |(at, assignment)| {
+        assignments.map(move |(at, assignment)| {
             let owed = Owed {
                 debt: Debt {
                     spawn: self.handle.clone(),
@@ -364,7 +365,7 @@ impl Thread {
                 ready_ms: assignment.ended_ms.filter(|_| at < ready),
             };
             let recipients = State::owed_to(assignment).into_iter();
-            recipients.map(move |it| (it.to_owned(), owed.clone()))
+            (owed, recipients.map(str::to_owned).collect())
         })
     }
 
@@ -390,7 +391,7 @@ impl Thread {
         let debts = match self.is_unindexed() {
             true => self
                 .reports_owed()
-                .filter(|it| it.1.ready_ms.is_some())
+                .filter(|it| it.0.ready_ms.is_some())
                 .collect(),
             false => Vec::new(),
         };
