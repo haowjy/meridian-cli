@@ -599,7 +599,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.PRIMARY,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(agent="reviewer"), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
@@ -641,7 +640,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.PRIMARY,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
@@ -673,7 +671,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.PRIMARY,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(agent="default-agent"),
             config=MeridianConfig(),
@@ -696,7 +693,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.PRIMARY,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(agent="default-agent"),
             config=MeridianConfig(),
@@ -723,7 +719,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.PRIMARY,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(agent="default-agent"),
             config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
@@ -747,7 +742,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             SurfacePolicyInput(
                 surface=LaunchCompositionSurface.PRIMARY,
                 catalog=catalog,
-                mars_agents=None,
                 layers=(
                     RuntimeOverrides(harness=missing_source.harness),
                     RuntimeOverrides(),
@@ -774,7 +768,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.SPAWN_PREPARE,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
@@ -797,7 +790,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.SPAWN_PREPARE,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(deny_headless_harnesses=("agy",)),
@@ -833,7 +825,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.SPAWN_PREPARE,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
@@ -857,7 +848,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
         SurfacePolicyInput(
             surface=LaunchCompositionSurface.SPAWN_PREPARE,
             catalog=catalog,
-            mars_agents=None,
             layers=(RuntimeOverrides(agent="inbox-router"), RuntimeOverrides()),
             config_overrides=RuntimeOverrides(),
             config=MeridianConfig(),
@@ -890,7 +880,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             SurfacePolicyInput(
                 surface=LaunchCompositionSurface.PRIMARY,
                 catalog=catalog,
-                mars_agents=None,
                 layers=(RuntimeOverrides(), RuntimeOverrides()),
                 config_overrides=RuntimeOverrides(agent="default-agent"),
                 config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
@@ -913,7 +902,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             SurfacePolicyInput(
                 surface=LaunchCompositionSurface.PRIMARY,
                 catalog=catalog,
-                mars_agents=None,
                 layers=(RuntimeOverrides(agent="reviewer"), RuntimeOverrides()),
                 config_overrides=RuntimeOverrides(agent="default-agent"),
                 config=MeridianConfig(primary=PrimaryConfig(agent="default-agent")),
@@ -950,7 +938,6 @@ def test_policy_delegates_inherited_ranking_to_mars(
             SurfacePolicyInput(
                 surface=LaunchCompositionSurface.PRIMARY,
                 catalog=catalog,
-                mars_agents=None,
                 layers=(RuntimeOverrides(), RuntimeOverrides()),
                 config_overrides=RuntimeOverrides(approval="never"),
                 config=MeridianConfig(primary=PrimaryConfig(approval="never")),

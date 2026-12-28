@@ -737,12 +737,13 @@ def test_append_instructions_lifecycle_and_new_conversation(
     """Pins agy hook delivery: once, after compaction, on model change, and on /new."""
     from meridian.lib.core.domain import AppendInstructionPiece
     from meridian.lib.core.launch_policy_snapshot import LaunchPolicySnapshot
-    from meridian.lib.harness.agy.state import PROJECT_ENV
+    from meridian.lib.harness.agy.state import AGENT_ENV, PROJECT_ENV
     from meridian.lib.ops.runtime import resolve_runtime_root
     from meridian.lib.state import spawn_store
 
     monkeypatch.delenv("_MERIDIAN_AGY_RUNNER", raising=False)
     monkeypatch.setenv(PROJECT_ENV, str(agy_home))
+    monkeypatch.setenv(AGENT_ENV, "coder")
     pid = os.getpid()
     runtime_root = resolve_runtime_root(agy_home)
 

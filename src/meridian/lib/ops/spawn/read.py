@@ -20,6 +20,7 @@ from meridian.lib.core.domain import (
 from meridian.lib.core.refs import RefNotFound
 from meridian.lib.core.sink import OutputSink
 from meridian.lib.core.spawn_start import resolve_spawn_display_label
+from meridian.lib.launch.policy_snapshot import recorded_agent_profile
 from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.message.reply import can_receive_reply
 from meridian.lib.ops.locate import (
@@ -52,6 +53,7 @@ from meridian.lib.state.primary_meta import (
 from meridian.lib.state.project_identity import ADHOC_PROJECT_ID_PREFIX, ProjectNames
 from meridian.lib.state.runtime_root import runtime_root_project_id
 from meridian.lib.state.session_fold import SessionRecord
+from meridian.lib.state.session_identity import get_row_launch_policy
 from meridian.lib.state.spawn.model import SpawnRecord
 from meridian.lib.state.spawn_status import (
     overlay_derived,
@@ -799,6 +801,11 @@ def spawn_subagents_sync(
     by_name = {entry.name: entry for entry in catalog}
     caller = by_name.get(agent) if agent is not None else None
     declared = frozenset(caller.subagents) if caller is not None else frozenset[str]()
+    if spawner_row is not None and runtime_root is not None:
+        # A session keeps the list it started with; the catalog's is for one that recorded none.
+        started_with = recorded_agent_profile(get_row_launch_policy(runtime_root, spawner_row))
+        if started_with is not None:
+            declared = frozenset(started_with.subagents)
     if payload.all:
         entries = catalog
     elif declared:

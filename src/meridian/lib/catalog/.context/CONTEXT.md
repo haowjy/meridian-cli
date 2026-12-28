@@ -54,7 +54,9 @@ See the [agent catalog](../../launch/.context/CONTEXT.md).
 
 Meridian has no agent lookup of its own: Mars resolves every name, and Meridian parses
 the file Mars chose (`parse_agent_profile` on the bundle's `agent_source_path`, or
-`mars agents show` through `ops/mars.py` where no bundle is built). A second lookup could
+`MarsAgentView.profile` in `ops/mars.py`, from `mars agents show`, where no bundle is built).
+`subagents` is the one field not taken from the file: Mars sends the list with the user's
+`[agents.NAME]` edits applied, and `parse_agent_profile` takes it as an argument. A second lookup could
 pick a different file than the one that runs. Mars reads profile skills when building the
 launch bundle for the same reason. Every by-name call to Mars sends `mars_content_args`
 (`mars_cli.py`): this build's bundle directory as `--provided-root`, plus, with

@@ -10,7 +10,7 @@ url = "https://github.com/haowjy/creative-writing-skills"
 [settings]
 targets = [".claude", ".pi", ".opencode", ".codex", ".agy"]
 models_cache_ttl_hours = 24
-min_mars_version = "0.50.0"
+min_mars_version = "0.55.12"
 
 [settings.meridian.fanout]
 agents = [
@@ -21,3 +21,7 @@ agents = [
 [settings.native_agents]
 harnesses = ["claude"]
 every_agent = false
+
+# Probing Meridian means starting agents. A prober in any other project has no need to.
+[agents.prober]
+subagents = ["subagent"]

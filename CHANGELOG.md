@@ -6,6 +6,29 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.8] - 2026-12-28
+
+### Added
+- Choose which agents an installed agent is offered, and so whether it may start any when it runs as a spawn, with `[agents.NAME] subagents = [...]` in Mars config. An empty list takes the permission away. `--continue` keeps the list a session started with. See [Let an agent start other agents](https://github.com/haowjy/meridian-cli/blob/main/docs/agents.md#let-an-agent-start-other-agents).
+
+### Changed
+- Meridian requires Mars 0.55.12, installed with it.
+
+### Fixed
+- An `agy` session whose agent can't be found or read can no longer start agents. Before, it could, even if the agent's profile forbade it.
+- An `agy` conversation keeps the agent it started with, whichever process reopens it. Reopening it from another agent's session could give it that agent's permission to start agents, or take its own away.
+- An `agy` conversation whose stored launch settings are missing or damaged keeps its agent. It used to reopen with no agent and could start others.
+- `--continue` of a session with no stored launch settings keeps its agent and uses the agent's current profile.
+- `meridian spawn subagents` keeps showing the list a session started with when the config changes later.
+
+## [0.44.7] - 2026-12-28
+
+### Added
+- Agent profiles take a top-level `standing-context` key (boolean, default `true`). With
+  `standing-context: false`, a launch no longer tells the agent to run `meridian standing`, so a
+  blind agent such as a reader simulator never sees the project's standing orders or the work
+  item's goal. Paths, chat lines and a `--goal` you pass still reach it.
+
 ## [0.44.6] - 2026-12-27
 
 ### Added

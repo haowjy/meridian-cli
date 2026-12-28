@@ -47,7 +47,9 @@ from meridian.lib.platform import get_home_path
 # ``--provided-root`` in place), adds ``[settings.native_agents]``, and writes ``.mars/.gitignore``
 # itself. 0.54.0 is the first that installs one item per name, so a missing agent is only ever
 # ``agent_not_found``, and names an agent by its filename; an older one renames its files back.
-MARS_MIN_VERSION = "0.54.0"
+# 0.55.12 is the first that applies ``[agents.<name>] subagents``, in ``agents list`` and
+# ``agents show`` as well as the bundle; an older one ignores a list the user emptied.
+MARS_MIN_VERSION = "0.55.12"
 MARS_UPGRADE_HINT = (
     f"Meridian requires mars >= {MARS_MIN_VERSION}. Upgrade Meridian (for uv tools: "
     "uv tool upgrade meridian-cli); Meridian prefers its bundled Mars over PATH."

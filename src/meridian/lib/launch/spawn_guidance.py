@@ -191,9 +191,14 @@ def build_capabilities_prompt(
     chat_id: str | None = None,
     context_config: ContextConfig | None = None,
     resolved_context: ResolvedContextPaths | None = None,
+    standing_context: bool,
     policy: RunPromptPolicy,
 ) -> str:
-    """Describe how this session runs Meridian and where its context lives."""
+    """Describe how this session runs Meridian and where its context lives.
+
+    ``standing_context`` is the profile's ``standing-context``: false leaves out the pointer
+    to standing orders and the work item's goal, for agents that must know only their brief.
+    """
 
     shell_env = policy.meridian_shell_env
 
@@ -255,15 +260,16 @@ def build_capabilities_prompt(
         # work-item ID and its scratch directory: either would go stale mid-run.
         lines.append(_work_link_line(work_link, env=shell_env))
 
-    # The goal text never enters a prompt: it is per-conversation state that can be
-    # edited mid-conversation, and a primary with no task must start no turn. The
-    # command resolves the item itself, so the pointer carries no ID that could go
-    # stale after `work switch`.
-    lines.append(
-        "- Run `meridian standing` when you start, and again after a compaction or "
-        "`meridian work switch`: it prints the standing orders for you on this project "
-        "and your work item's goal and status."
-    )
+    if standing_context:
+        # The goal text never enters a prompt: it is per-conversation state that can be
+        # edited mid-conversation, and a primary with no task must start no turn. The
+        # command resolves the item itself, so the pointer carries no ID that could go
+        # stale after `work switch`.
+        lines.append(
+            "- Run `meridian standing` when you start, and again after a compaction or "
+            "`meridian work switch`: it prints the standing orders for you on this project "
+            "and your work item's goal and status."
+        )
 
     lines.extend(_chat_lines(chat_id, project_root, env=shell_env))
 

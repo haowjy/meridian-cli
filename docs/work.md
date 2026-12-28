@@ -225,7 +225,10 @@ directories and files yourself.
 
 Agents read them with `meridian standing`. Every session Meridian launches, primary or spawned,
 is told to run it when it starts and again after a compaction or `meridian work switch`; nothing
-puts the text into a prompt.
+puts the text into a prompt. The exception is an agent whose profile sets
+[`standing-context: false`](reference/agent-profile.md#standing-context), such as a blind reader
+that must judge a draft knowing only its brief: it is never told about standing orders or the
+work item's goal.
 
 ```console
 $ meridian standing
