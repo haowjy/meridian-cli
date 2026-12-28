@@ -35,7 +35,8 @@ async def _watcher(
     proc_dir: Path, *, report_polls: bool = False
 ) -> AsyncIterator[asyncio.subprocess.Process]:
     process = await asyncio.create_subprocess_exec(
-        *watch._command(proc_dir.name, CONVERSATION, report_polls=report_polls),
+        *watch._command(proc_dir.name, report_polls=report_polls),
+        env={**os.environ, "ANTIGRAVITY_CONVERSATION_ID": CONVERSATION, "PATH": "/usr/bin:/bin"},
         stdout=asyncio.subprocess.PIPE,
     )
     try:

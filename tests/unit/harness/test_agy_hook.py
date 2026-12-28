@@ -17,7 +17,6 @@ from meridian.lib.harness.agy.notices import send_owed_notices
 from meridian.lib.harness.agy.state import (
     ADOPT_ENV,
     agy_root,
-    asked_path,
     busy_path,
     format_adopt_handle,
     inflight_path,
@@ -255,15 +254,13 @@ def test_stop_asks_for_the_watcher_once_a_turn_then_ends_the_turn(agy_home: Path
 
     assert reply["decision"] == "continue"
     assert "/usr/bin/perl" in reply["reason"]
-    assert f"{proc.name} c1" in reply["reason"]
+    assert f"{proc.name}`" in reply["reason"]
     assert "Bypass" not in reply["reason"]
     assert busy_path(proc, "c1").exists()  # the turn goes on
-    assert asked_path(proc, "c1").exists()
 
     # The continuation's own Stop: declined or not, the turn ends and nothing asks again.
-    assert _stop_after_turn(agy_home, "c1") is None
+    assert _stop_after_turn(agy_home, "c1", executionNum=1) is None
     assert not busy_path(proc, "c1").exists()
-    assert not asked_path(proc, "c1").exists()
 
 
 @pytest.mark.parametrize("reason", ["watcher", "cancelled", "subagent", "print-mode"])
@@ -310,7 +307,8 @@ def test_stop_backs_off_after_two_declined_asks_then_asks_again_on_schedule(
 
     def declined_ask() -> None:
         assert _stop_after_turn(agy_home, "c1") is not None  # asked
-        assert _stop_after_turn(agy_home, "c1") is None  # the continuation ended, no watcher
+        # the continuation ended, no watcher
+        assert _stop_after_turn(agy_home, "c1", executionNum=1) is None
 
     declined_ask()
     declined_ask()
@@ -514,8 +512,8 @@ def test_meridian_prompts_expire_when_the_cache_goes_cold(agy_home: Path) -> Non
 
     claimed = turn_queue.claim("c1", None, proc_dir=agy_home / "proc", clock=clock)
     assert [e.text for e in claimed] == ["live", "near expiry", "old", "from a peer"]
-    assert "received it" not in live.render_steps()[0]
-    assert "say in your reply that you received it" in peer.render_steps()[0]
+    assert "Message the sender back" not in live.render_steps()[0]
+    assert "Message the sender back" in peer.render_steps()[0]
 
     # Shown nowhere, so ``confirm`` re-queues them; one that expired since the claim is dropped.
     clock.advance(1)

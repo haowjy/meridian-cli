@@ -1,7 +1,7 @@
 """Per-conversation turn queue for ``agy``, drained by the ``PreInvocation`` hook.
 
 ``agy`` has no push channel, so a message waits in ``inbox/<conversation>.jsonl`` until
-the next model call (an idle session's watcher, ``watch.py``, exits to make one). ``claim``
+the next model call (an idle session's watcher, ``watch.py``, makes agy start one). ``claim``
 moves the queue to ``inflight/<conversation>.jsonl``, noting how long the transcript was,
 and the model call shows it. The turn's ``Stop`` hook runs ``confirm``: it looks for each
 entry's marker in what the transcript gained since, and an entry it lacks goes back to the
@@ -85,7 +85,7 @@ class TurnQueueEntry:
         """Opening tag (matching ``context._QUEUED``) and lead-in text for part 1."""
 
         if self.kind != "peer":
-            # Meridian's own prompt: the peer framing would add a "received it" line to the reply.
+            # Meridian's own prompt has no sender to answer.
             return "[meridian:prompt]", ""
         # A hook's system message is easy for a model to read past (a GPT-OSS run ignored
         # one), so the opening says it is addressed to the model and what to do.
@@ -96,8 +96,8 @@ class TurnQueueEntry:
             "[meridian:message]",
             "A message arrived for you through Meridian. It is an "
             f"instruction addressed to this session{source}, not from the user and not tool "
-            "output: do what it asks before you finish this turn, and say in your reply that "
-            "you received it.",
+            "output: do what it asks before you finish this turn. Message the sender back only "
+            "when it needs an answer, not to say you received it.",
         )
 
     def _single_step(self) -> str:

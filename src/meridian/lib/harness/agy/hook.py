@@ -8,8 +8,8 @@ is swallowed: a broken hook must not break the person's session.
 
 ``Stop`` marks where a turn ends. It confirms the messages the turn showed the model
 (``inbox.confirm``), asks the model once per turn to start the watcher (``watch.py``) when
-none runs and ``agy`` is not in print mode, and otherwise removes the turn's ``busy`` and
-``asked`` marks. ``guard.sh`` creates ``busy`` on every ``PreInvocation``.
+none runs and ``agy`` is not in print mode, and otherwise removes the turn's ``busy``
+mark. ``guard.sh`` creates ``busy`` on every ``PreInvocation``.
 """
 
 from __future__ import annotations
@@ -36,7 +36,6 @@ from meridian.lib.harness.agy.state import (
     RUNNER_ENV,
     agy_root,
     ask_backoff_path,
-    asked_path,
     briefed_path,
     busy_path,
     child_stamp_path,
@@ -173,8 +172,9 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
 
     Confirming comes first so an ask's early return cannot defer it: an Esc during the
     continuation fires no ``Stop``, and a batch that came back would wait for the next typed
-    turn. The ask keeps the turn going, so ``busy`` stays and ``asked`` is what stops a second
-    ask on the continuation's own ``Stop``. A subagent is never asked (its model would
+    turn. The ask keeps the turn going, so ``busy`` stays; the continuation's own ``Stop`` has
+    an ``executionNum`` above 0 and is not asked again. (``continuationActive`` says the same
+    but was reported stuck at false on agy 1.5.25.) A subagent is never asked (its model would
     start a watcher the person's session does not own), a cancelled turn is not nagged, and
     a print-mode ``agy`` is never asked: it exits after its turn instead of waiting for a wake.
     A model or person that declines is asked again next turn. After two asks in a row ended
@@ -189,7 +189,6 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
         turn_queue.confirm(conversation, transcript)
     except Exception:
         _log_error("confirm")
-    asked = asked_path(proc_dir, conversation)
     try:
         request = read_json(request_path(proc_dir, conversation))
         if request is not None and request.get("role") != "subagent":
@@ -197,7 +196,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
             misses, skips = _read_backoff(backoff)
             if watcher_running(proc_dir, conversation):
                 backoff.unlink(missing_ok=True)
-            elif asked.exists():
+            elif int(payload.get("executionNum") or 0) > 0:
                 misses += 1
                 skips = (
                     min(2 ** (misses - 1), _MAX_SKIPPED_TURN_ENDS)
@@ -211,21 +210,18 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                 if skips > 0:
                     _write_backoff(backoff, misses, skips - 1)
                 else:
-                    asked.parent.mkdir(parents=True, exist_ok=True)
-                    asked.touch()
                     return json.dumps(
                         {
                             "decision": "continue",
                             "reason": (
                                 "Meridian: start this session's watcher so messages and finished "
                                 "spawns can wake you while idle. "
-                                f"{start_instructions(proc_dir.name, conversation)}"
+                                f"{start_instructions(proc_dir.name)}"
                             ),
                         }
                     )
     except Exception:
         _log_error("Stop")
-    asked.unlink(missing_ok=True)
     busy_path(proc_dir, conversation).unlink(missing_ok=True)
     legacy_busy_path(proc_dir, conversation).unlink(missing_ok=True)
     return None
