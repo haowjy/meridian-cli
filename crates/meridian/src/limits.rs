@@ -6,6 +6,7 @@
 
 use crate::transport::{HOME_VARIABLE, error};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
+use meridian_engine::plain_path;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -65,6 +66,7 @@ impl Limits {
         } else if b.starts_with(a) {
             b
         } else {
+            let (a, b) = (plain_path(a), plain_path(b));
             let (a, b) = (a.display(), b.display());
             return Err(refused(format!(
                 "the workspace {a} is outside the caller's, {b}"
@@ -345,7 +347,8 @@ impl Caller {
             Some(limits) => {
                 limits.may_start()?;
                 if !cwd.starts_with(&limits.workspace) {
-                    let (cwd, workspace) = (cwd.display(), limits.workspace.display());
+                    let (cwd, workspace) = (plain_path(cwd), plain_path(&limits.workspace));
+                    let (cwd, workspace) = (cwd.display(), workspace.display());
                     return Err(refused(format!(
                         "{cwd} is outside this session's workspace, {workspace}"
                     )));
@@ -384,7 +387,8 @@ impl Caller {
     ) -> io::Result<(PathBuf, Limits)> {
         let cwd = real_directory(cwd)?;
         if !cwd.starts_with(&granted.workspace) {
-            let (cwd, workspace) = (cwd.display(), granted.workspace.display());
+            let (cwd, workspace) = (plain_path(&cwd), plain_path(&granted.workspace));
+            let (cwd, workspace) = (cwd.display(), workspace.display());
             return Err(refused(format!(
                 "its directory is now {cwd}, outside its workspace, {workspace}"
             )));
