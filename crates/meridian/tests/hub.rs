@@ -1,5 +1,7 @@
 //! Machines and a real `hub serve`, which is killed, asked twice and lied to.
 
+#[path = "support/by_hand.rs"]
+mod by_hand;
 #[allow(dead_code, reason = "one test needs a home")]
 #[path = "support/home.rs"]
 mod home;
@@ -8,14 +10,12 @@ mod peer;
 #[path = "support/hub.rs"]
 mod serving;
 
-use meridian::hub::dial::{self, Welcomed};
+use by_hand::{Connected, Mine, address};
 use meridian::hub::frame::{
-    Capabilities, HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
+    Capabilities, HubFrame, MachineFrame, PROTOCOL_VERSION, Peer, Refusal, Status,
 };
-use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
-use meridian::hub::socket::{self, Address, Ended, Socket};
-use meridian::machine::Machine;
-use meridian::transport::{Home, random_id};
+use meridian::hub::keys::{Nonce, Session, Token};
+use meridian::hub::socket::{self, Ended, Socket};
 use serving::Hub;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -25,61 +25,7 @@ use tokio::time::{sleep, timeout};
 
 const LIMIT: Duration = Duration::from_secs(30);
 
-fn address(hub: &Hub) -> Address {
-    Address::parse(&hub.url()).unwrap()
-}
-
-/// A machine, as its files make it.
-#[derive(Clone)]
-struct Mine {
-    key: Arc<SigningKey>,
-    identity: Identity,
-    names: Names,
-    instance: String,
-}
-
 impl Mine {
-    fn new(name: &str) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let home = Home::open(home.path()).unwrap();
-        let machine = Machine::read_or_create(&home).unwrap();
-        assert_eq!(machine, Machine::read_or_create(&home).unwrap());
-        Self::with_id(&machine.id, name)
-    }
-
-    fn with_id(id: &str, name: &str) -> Self {
-        let key = SigningKey::generate();
-        Self {
-            identity: Identity::sign(&key, id, Kind::Machine),
-            key: Arc::new(key),
-            names: Names {
-                name: name.to_owned(),
-                was: Vec::new(),
-            },
-            instance: random_id().unwrap(),
-        }
-    }
-
-    /// The same files on another machine.
-    fn copied(&self) -> Self {
-        Self {
-            instance: random_id().unwrap(),
-            ..self.clone()
-        }
-    }
-
-    fn id(&self) -> &str {
-        &self.identity.machine_id
-    }
-
-    async fn enroll(&self, hub: &Hub, token: &Token) -> Result<Named, Ended> {
-        let greeted = dial::greet(&address(hub), None, token.hub_id).await?;
-        let (key, identity) = (self.key.clone(), self.identity.clone());
-        greeted
-            .enroll(key, token.clone(), identity, self.names.clone())
-            .await
-    }
-
     /// Ask to be enrolled, and hear no answer.
     async fn ask_to_enroll(&self, hub: &Hub, token: &Token) -> Socket {
         let mut socket = socket::connect(&address(hub), None).await.unwrap();
@@ -109,24 +55,6 @@ impl Mine {
         socket.sender.send(&enroll).await.unwrap();
         socket
     }
-
-    async fn connect(&self, hub: &Hub) -> Result<Connected, Ended> {
-        let greeted = dial::greet(&address(hub), None, hub.id).await?;
-        let (key, id, run) = (
-            self.key.clone(),
-            self.id().to_owned(),
-            self.instance.clone(),
-        );
-        let status = Status::default();
-        let hello = greeted.hello(key, id, run, self.names.clone(), status);
-        let Welcomed { socket, named } = hello.await?;
-        Ok(Connected { socket, named })
-    }
-}
-
-struct Connected {
-    socket: Socket,
-    named: Named,
 }
 
 impl Connected {

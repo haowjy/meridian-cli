@@ -79,11 +79,7 @@ pub async fn attach(
 }
 
 fn is_over(state: &ThreadState) -> bool {
-    let settled = matches!(
-        state.status,
-        Status::Ok | Status::Failed | Status::Cancelled
-    );
-    settled && state.ended
+    state.status.is_over() && state.ended
 }
 
 async fn act(

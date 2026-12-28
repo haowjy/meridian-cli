@@ -1,7 +1,6 @@
 //! The environment that a user's login shell sets up. Something that nobody at this machine starts gets it, such as a
 //! spawn that another machine asks for. It may hold secrets, so it goes nowhere but to what is started.
 
-use crate::transport::{error, random_id};
 use std::ffi::{CStr, CString, OsString};
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStringExt;
@@ -9,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// More is no environment: no program could be started with it.
 const LONGEST: u64 = 8 << 20;
@@ -26,7 +25,7 @@ impl LoginShell {
     /// Not on two threads at once.
     pub fn of_user() -> io::Result<Self> {
         let unknown = || {
-            error(
+            io::Error::new(
                 io::ErrorKind::NotFound,
                 "the system doesn't know this user's login shell",
             )
@@ -57,15 +56,14 @@ impl LoginShell {
     pub fn environment(&self, limit: Duration) -> io::Result<Vec<(String, String)>> {
         let shell = self.shell.display();
         let failed = |why: String| {
-            error(
-                io::ErrorKind::Other,
-                format!(
-                    "the environment for it can't be had from this machine's login shell, {shell}: {why}"
-                ),
-            )
+            io::Error::other(format!(
+                "the environment for it can't be had from this machine's login shell, {shell}: {why}"
+            ))
         };
         // Its start-up files may print anything before and after.
-        let mark = format!("meridian-{}", random_id()?);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |it| it.as_nanos());
+        let mark = format!("meridian-{}-{now}", std::process::id());
         let script = format!("printf %s {mark}; /usr/bin/env -0; printf %s {mark}");
         let mut command = Command::new(&self.shell);
         command

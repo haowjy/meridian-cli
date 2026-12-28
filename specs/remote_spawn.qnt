@@ -17,7 +17,8 @@ module remote_spawn {
   // The parent's record of a spawn. `Reported`, `NeverRan` and `Gone` are ends, told to the agent that asked.
   type AskedPhase = NotAsked | Open | Reported | NeverRan | Gone
   type CancelState = NoCancel | CancelOwed | CancelDone
-  type Asked = { phase: AskedPhase, input: int, cancel: CancelState, told: bool }
+  // `there`: the target has said that it has it, so nobody asks for it again.
+  type Asked = { phase: AskedPhase, input: int, cancel: CancelState, told: bool, there: bool }
   // The target's. `Never` is a refusal, or a cancel that came first or before the start. `Ended` owes a report.
   type SpawnPhase = Unknown | Never | Accepted | Running | Ended | Taken
   type Spawn = { phase: SpawnPhase, input: int, cancelled: bool }
@@ -46,7 +47,7 @@ module remote_spawn {
   }
   var s: State
 
-  pure val noAsked: Asked = { phase: NotAsked, input: 0, cancel: NoCancel, told: false }
+  pure val noAsked: Asked = { phase: NotAsked, input: 0, cancel: NoCancel, told: false, there: false }
   pure val noSpawn: Spawn = { phase: Unknown, input: 0, cancelled: false }
   pure val nothingSeen: Seen = {
     asked: false, input: 0, started: 0, ranWith: 0, ends: 0, reports: 0, notices: 0,
@@ -88,9 +89,11 @@ module remote_spawn {
     machine(t, side).draining,
     match side {
       | Parent => t.asked.keys().forall(i => t.asked.get(i).phase != Open or not(keeps(t, DrainCountsAll)))
+      // A report to a machine that isn't trusted can't be sent. Once it is trusted again, it counts again.
       | Target => t.spawns.keys().forall(i => {
           val phase = t.spawns.get(i).phase
-          if (keeps(t, DrainCountsAll)) not(owes(phase)) else phase != Running
+          if (keeps(t, DrainCountsAll)) not(owes(phase)) or (phase == Ended and t.target.trusts == 0)
+          else phase != Running
         })
     }
   }
@@ -102,7 +105,7 @@ module remote_spawn {
     val a = t.asked.get(i)
     and {
       match r {
-        | Start(v) => a.phase == Open and a.cancel == NoCancel and a.input == v
+        | Start(v) => a.phase == Open and a.cancel == NoCancel and a.input == v and not(a.there)
         | Cancel => a.cancel == CancelOwed and Set(Open, Gone).contains(a.phase)
         | Report => t.spawns.get(i).phase == Ended
       },
@@ -148,8 +151,9 @@ module remote_spawn {
   pure def takeCancel(t: State, i: int): (State, Answer) = {
     val it = t.spawns.get(i)
     if (Set(Unknown, Never).contains(it.phase)) (refuse(t, i), WontRun)
-    else if (it.phase == Accepted) (keepSpawn(t, CancelTakenKept, i, { ...it, phase: Never }), WontRun)
-    else if (it.phase == Running) (keepSpawn(t, CancelTakenKept, i, { ...it, cancelled: true }), HaveIt)
+    // One that hasn't started yet never does. It ends as every other does, with a report.
+    else if (Set(Accepted, Running).contains(it.phase))
+      (keepSpawn(t, CancelTakenKept, i, { ...it, cancelled: true }), HaveIt)
     else (t, HaveIt)
   }
   pure def takeReport(t: State, i: int): (State, Answer) = {
@@ -185,7 +189,14 @@ module remote_spawn {
     val u = { ...t, net: t.net.exclude(Set(c)),
       wronged: t.wronged or machine(t, caller(c.request)).trusts != c.calleeKey }
     match c.answer {
-      | HaveIt => { ...u, heard: u.heard.union(Set((i, kind(c.request)))) }
+      | HaveIt =>
+          if (kind(c.request) == CancelKind) {
+            if (a.phase == Gone) keepAsked(u, EndKept, i, withoutCancel(a))
+            else { ...u, heard: u.heard.union(Set((i, CancelKind))) }
+          } else if (a.phase == Open and a.cancel == NoCancel) {
+            pure def has(it: Asked): Asked = { ...it, there: true }
+            { ...u, asked: u.asked.setBy(i, has), askedOnDisk: u.askedOnDisk.setBy(i, has) }
+          } else u // too late: the cancel is what counts
       | WontRun => {
           val closed = withoutCancel(a)
           if (a.phase == Open)
@@ -257,9 +268,9 @@ module remote_spawn {
 
   // ---- the target ----
 
-  // Its environment is made between accepting and starting, so trust is looked at again.
+  // The process that holds the CLI is made between accepting and starting, so trust is looked at again.
   action start(i: int): bool = all {
-    s.target.up, s.spawns.get(i).phase == Accepted, s.target.trusts != 0 or not(keeps(s, TrustWhenDone)),
+    s.target.up, s.spawns.get(i).phase == Accepted, not(s.spawns.get(i).cancelled), s.target.trusts != 0 or not(keeps(s, TrustWhenDone)),
     s' = note({ ...keepSpawn(s, StartedKept, i, { ...s.spawns.get(i), phase: Running }),
         wronged: s.wronged or s.target.trusts == 0 },
       i, x => { ...x, started: x.started + 1, ranWith: s.spawns.get(i).input,
@@ -375,7 +386,8 @@ module remote_spawn {
   val onlyTrusted = not(s.wronged)
   val drainTakesNothing = not(s.tookDraining)
   val drainedOwesNothing = and {
-    drained(s, Target) implies each((a, it, x) => not(owes(it.phase))),
+    drained(s, Target) implies each((a, it, x) =>
+      not(owes(it.phase)) or (it.phase == Ended and s.target.trusts == 0)),
     drained(s, Parent) implies each((a, it, x) => a.phase != Open)
   }
   val onlyTheOwnerGivesUp = each((a, it, x) => a.phase == Gone implies x.gaveUp)
@@ -391,7 +403,7 @@ module remote_spawn {
   pure def talk(t: State): State = t.asked.keys().fold(t, (u, i) => {
     val told = exchange(exchange(u, i, Start(u.asked.get(i).input)), i, Cancel)
     val it = told.spawns.get(i)
-    exchange(if (it.phase == Running and it.cancelled) finishNow(told, i) else told, i, Report)
+    exchange(if (owes(it.phase) and it.phase != Ended and it.cancelled) finishNow(told, i) else told, i, Report)
   })
   pure def together(t: State): State = {
     ...t, net: Set(), parent: { ...t.parent, up: true, trusts: t.target.key },

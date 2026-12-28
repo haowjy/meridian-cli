@@ -471,11 +471,7 @@ impl Daemon {
             let remote = process.remote().filter(|it| is_it(&it.asked));
             match (remote, &process.ended) {
                 (Some(_), None) => {
-                    let is_over = matches!(
-                        state.status,
-                        Status::Ok | Status::Failed | Status::Cancelled
-                    );
-                    if !is_over || !is_handle(&state.handle) {
+                    if !state.status.is_over() || !is_handle(&state.handle) {
                         return Err(invalid("this isn't how a spawn went"));
                     }
                     thread.end_reported(state)?;
@@ -609,11 +605,15 @@ impl Daemon {
                 unreachable!("it was made one just now");
             };
             let own = std::mem::replace(state, *there);
-            let is_settled_here = is_over || own.status == Status::Cancelling;
-            if is_settled_here {
-                (state.status, state.reason) = (own.status, own.reason);
-                state.ended = own.ended;
+            // It is over here once its report is, whatever that machine has said when somebody looked.
+            let is_early = !is_over && state.status.is_over();
+            if is_early {
+                state.unfinished_text = std::mem::take(&mut state.report);
             }
+            if is_over || is_early || own.status == Status::Cancelling {
+                (state.status, state.reason) = (own.status, own.reason);
+            }
+            state.ended = own.ended;
             state.handle = own.handle;
             state.parent = own.parent;
             state.assignment = own.assignment;

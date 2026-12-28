@@ -35,7 +35,8 @@ module remote_spawn_scenarios {
   run lostAnswerIsAskedAgainTest =
     begin(Set()).then(ask(1, 1)).then(send(1, Start(1))).then(arrives(1, StartKind)).then(start(1))
       .then(answerIsLost(1, StartKind)).then(restarts(Parent)).then(exchanged(1, Start(1)))
-      .expect(s.seen.get(1).started == 1 and s.heard == Set((1, StartKind)))
+      .expect(s.seen.get(1).started == 1 and s.asked.get(1).there)
+      .then(restarts(Parent)).expect(not(isDue(s, 1, Start(1))))
       .then(finish(1)).then(exchanged(1, Report))
       .expect(parentHas(1) == Reported and targetHas(1) == Taken and s.seen.get(1).reports == 1 and safety)
 
@@ -62,7 +63,13 @@ module remote_spawn_scenarios {
       .expect(parentHas(1) == NeverRan and s.seen.get(1).started == 0 and safety)
 
   run cancelBeforeTheStartIsKeptTest =
-    accepted(Set()).then(cancel(1)).then(exchanged(1, Cancel)).then(restarts(Target)).then(start(1).fail())
+    accepted(Set()).then(cancel(1)).then(exchanged(1, Cancel)).then(restarts(Target))
+      .expect(parentHas(1) == Open).then(start(1).fail())
+
+  run aSpawnThatIsCancelledBeforeItStartsReportsThatTest =
+    accepted(Set()).then(cancel(1)).then(exchanged(1, Cancel)).expect(parentHas(1) == Open)
+      .then(finish(1)).then(exchanged(1, Report))
+      .expect(parentHas(1) == Reported and s.seen.get(1).started == 0 and safety)
 
   run cancelOfARunningSpawnBringsItsReportTest =
     running(Set()).then(cancel(1)).then(exchanged(1, Cancel)).then(restarts(Target))
@@ -147,10 +154,11 @@ module remote_spawn_scenarios {
     ended(Set()).then(exchanged(1, Report)).then(forgetSpawn(1)).then(forgetAsked(1))
       .expect(parentHas(1) == NotAsked and targetHas(1) == Unknown and safety)
 
-  // It never drains: its owner has no way to say that a parent won't come back (README.md).
-  run aParentThatIsNeverTrustedAgainIsOwedForEverTest =
-    ended(Set()).then(drain(Target, true)).then(distrust(Target)).then(enrollAgain(Parent))
-      .expect(not(drained(s, Target)) and not(canSend(s, 1, Report)) and safety)
+  // Removing the trust is how the target's owner says that a parent won't come back.
+  run whatAnUntrustedParentIsOwedHoldsUpNoDrainTest =
+    ended(Set()).then(drain(Target, true)).expect(not(drained(s, Target)))
+      .then(distrust(Target)).expect(drained(s, Target) and not(canSend(s, 1, Report)) and safety)
+      .then(trust(Target)).expect(not(drained(s, Target)))
 
   // ---- without a rule ----
 
@@ -180,7 +188,7 @@ module remote_spawn_scenarios {
 
   run withoutCancelTakenKeptACancelledSpawnStartsTest =
     accepted(Set(CancelTakenKept)).then(cancel(1)).then(exchanged(1, Cancel)).then(restarts(Target)).then(start(1))
-      .expect(not(neverRanIsFinal))
+      .expect(not(nobodyWaitsForEver))
 
   // As the design has it: a refusal is an answer and nothing more.
   run withoutRefusalRememberedARefusedSpawnStartsTest =
@@ -227,8 +235,8 @@ module remote_spawn_scenarios {
       .expect(not(onlyTrusted))
 
   run withoutRecordsByMachineTest =
-    running(Set(RecordsByMachine)).then(restarts(Parent)).then(enrollAgain(Parent)).then(trust(Target))
-      .then(exchanged(1, Start(1))).then(start(1)).expect(not(startsOnce))
+    begin(Set(RecordsByMachine)).then(ask(1, 1)).then(send(1, Start(1))).then(arrives(1, StartKind)).then(start(1))
+      .then(answerIsLost(1, StartKind)).then(enrollAgain(Parent)).then(trust(Target)).then(exchanged(1, Start(1))).then(start(1)).expect(not(startsOnce))
 
   run withoutDrainRefusesTest =
     begin(Set(DrainRefuses)).then(drain(Target, true)).expect(drained(s, Target))

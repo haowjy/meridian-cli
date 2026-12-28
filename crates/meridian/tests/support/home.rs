@@ -179,7 +179,11 @@ impl Drop for Home {
         let threads = projects.flat_map(|it| entries(it.unwrap().path().join("threads")));
         for thread in threads {
             let handle = thread.unwrap().file_name().into_string().unwrap();
-            let _ = self.output(&["spawn", "cancel", &handle]);
+            // One that another machine runs isn't waited for.
+            let gave_up = self.output(&["spawn", "cancel", &handle, "--give-up"]);
+            if !gave_up.status.success() {
+                let _ = self.output(&["spawn", "cancel", &handle]);
+            }
             // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
             for _ in 0..100 {
                 let shown = text(&self.output(&["spawn", "show", &handle, "--json"]).stdout);

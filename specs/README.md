@@ -70,20 +70,22 @@ OS/filesystem implementation.
 ## A spawn on another machine
 
 `remote_spawn.qnt` was written before the code, for step 6a of the rewrite (`hub.md` in its design). It
-departs from that design where the design was wrong or needed more than it has to. The manifest names what
-the daemon already does of it: request keys, and drain. **Whoever builds the rest adds its functions there.**
+departs from that design where the design was wrong or needed more than it has to. In `crates/meridian/src/daemon/`,
+`run_there.rs` is the parent of the model and `run_for.rs` the target. `tests/remote_spawn/one_side.rs` plays the other
+side by hand and names the rule that each test is about.
 
 The parent is the machine that asks, the target the one that runs the spawn. **Whoever owes something asks
 until it is answered:** the parent for a start or a cancel, the target for a report, which it sends by itself.
 An answer is the acknowledgement, so there is no other.
 
-| Who | Writes | Before | New |
+| Who | Writes | Before | Only for these |
 |---|---|---|---|
-| parent | asked: the spawn's ID, the machine's ID, the whole input | it sends the start | yes |
+| parent | asked: the spawn's key, the machine's ID, the whole input | it sends the start | yes |
+| parent | that the target has it | it stops asking for it, also after a restart | yes |
 | parent | cancel | it sends the cancel | no |
 | parent | told that the machine can't be reached | nothing else: the same line is the notice | yes |
 | parent | the end: the report, that it never ran, or that the owner gave up, which is a cancel too | it answers a report, or tells anyone | no |
-| target | accepted, with the parent's machine ID and spawn ID as the request key | it answers the start | no |
+| target | accepted, with the parent's machine ID and the spawn's key as the request key | it answers the start | no |
 | target | started | the CLI runs | no |
 | target | cancel | it answers the cancel | no |
 | target | ended, with the report | it sends the report | no |
@@ -96,7 +98,11 @@ process it was sent to, and a later one isn't sent. That holds for as long as
 - there is no way to resume a TLS session between two machines, nor early data;
 - each side listens only to the last connection that it opened for a spawn;
 - what is remembered or on disk is forgotten only when it was last asked about longer ago than a request may
-  be on its way. So a target closes a connection whose request doesn't arrive in time.
+  be on its way. So a target closes a connection whose request doesn't arrive in time (`REQUEST_LIMIT`).
+
+**Nothing forgets yet:** no code deletes threads or request keys, so `forgetAsked` and `forgetSpawn` have none. Whoever
+builds that has `KeepWhatIsOwed` and `ForgetInQuiet` to keep. The key is random, as a machine that is set back to an
+older copy gives its handles again.
 
 The rest of the rules are the `Rule`s in the model. For each there is a scenario that leaves it out and shows
 which invariant breaks, so a rule can be dropped once its scenario no longer fails.
@@ -118,13 +124,18 @@ npx --yes @informalsystems/quint@0.35.1 verify specs/remote_spawn.qnt --backend 
 
 `nobodyWaitsForEver` stands for liveness: from every state it lets both machines run and trust each other, sends what is due
 once, and looks whether anyone still waits. So it says nothing about machines that never meet again.
-**A target whose parent is never trusted again owes it for ever, and never counts as drained.**
+A target whose parent is never trusted again owes it for ever. That holds up no drain: only what it can send counts, so
+removing the trust is how its owner says that a parent won't come back.
 
-Coarser than what is to be built, so not checked here:
+Coarser than the code, so not checked here:
 
-- A spawn has one assignment and no messages. One report can answer several messages of the parent, and must name each.
+- A spawn has one assignment and no messages. A message to a running one is passed on once and joins it. To wake an ended
+  one from the parent, the model has to be extended first; the code refuses it.
+- The target makes the environment and asks Mars before it accepts. Until then the start has left no trace, so in the model
+  it hasn't arrived.
 - Reading a request, checking it, writing and answering are one step, and so are writing and starting. In the
-  code nothing may be awaited between the check and the write.
+  code nothing may be awaited between the check and the write. Between accepting and starting the target makes the
+  shim, so trust, `hub.remote_access` and drain are looked at again.
 - A record is written whole or not at all, and a disk never goes back to an older copy.
 - Time is absent: being unreachable, forgetting and giving up can happen at any moment.
 - From the end on, the report goes to the parent's agent as a local one does (`shim_delivery.qnt`).

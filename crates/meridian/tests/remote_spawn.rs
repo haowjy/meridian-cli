@@ -1,10 +1,14 @@
 //! A spawn that one machine starts on another: two real daemons at a real hub, and a fake agent. What can go wrong
 //! between them is in `specs/remote_spawn.qnt`.
 
+#[path = "support/by_hand.rs"]
+mod by_hand;
 #[path = "support/home.rs"]
 mod home;
 #[path = "support/machines.rs"]
 mod machines;
+#[path = "remote_spawn/one_side.rs"]
+mod one_side;
 #[path = "support/hub.rs"]
 mod serving;
 
@@ -13,8 +17,9 @@ use machines::{Relay, machine};
 use meridian::wire::Status;
 use serde_json::{Value, json};
 use serving::Hub;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Child, Output, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
@@ -81,7 +86,9 @@ impl Home {
     }
 
     fn spawns(&self) -> usize {
-        let list = self.json(&["spawn", "list", "--global", "--view", "all"]);
+        let list = self.json(&[
+            "spawn", "list", "--global", "--view", "all", "--limit", "999",
+        ]);
         list["spawns"].as_array().unwrap().len()
     }
 }
@@ -108,16 +115,20 @@ fn two(hub: &Hub) -> [Home; 2] {
     let [laptop, desk] = &both;
     laptop.trust(desk);
     desk.trust(laptop);
-    desk.run(&[
-        "spawn",
-        "--harness",
-        "fake",
-        "--program",
-        AGENT,
-        "--prompt",
-        "zero",
-    ]);
+    zero(desk);
     both
+}
+
+/// From its first spawn on a machine knows where the project is.
+fn zero(home: &Home) {
+    let args = ["spawn", "--harness", "fake", "--program", AGENT];
+    home.run(&[&args[..], &["--prompt", "zero"]].concat());
+}
+
+/// An agent may name no program, so this one has to be where the machine looks for a harness's own.
+fn install_agent(home: &Home) {
+    let name = std::path::Path::new(AGENT).file_name().unwrap();
+    std::fs::copy(AGENT, home.file("run/bin").join(name)).unwrap();
 }
 
 #[test]
@@ -129,6 +140,392 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     let report = text(&output.stdout);
     assert!(report.contains("echo: one"), "{report}");
     let shown = laptop.json(&["spawn", "show", "p1"]);
-    println!("{shown:#}\n{}", laptop.run(&["spawn", "show", "p1"]));
-    println!("{}\n{}", laptop.said("p1"), desk.said("p2"));
+    let runs_on = &shown["runs_on"];
+    assert_eq!(
+        (&runs_on["machine"], &runs_on["handle"], &shown["status"]),
+        (&json!("desk"), &json!("desk/p2"), &json!("ok"))
+    );
+    let shown = laptop.run(&["spawn", "show", "p1"]);
+    assert!(shown.contains("Ran on desk as desk/p2"), "{shown}");
+    // Asked for, taken there, and its end: a line for each.
+    let journal = laptop.said("p1");
+    assert_eq!(journal.lines().count(), 3, "{journal}");
+    desk.wait_for("p2", "report.taken");
+    // It works in the same place of the project there.
+    let place = desk.show("p2").cwd.unwrap();
+    assert_eq!(place, desk.work.path().canonicalize().unwrap());
+
+    // Either name is the one spawn here, which only desk goes on with.
+    for name in ["p1", "desk/p2"] {
+        let (_, message) = laptop.error(&["spawn", "--continue", name, "--prompt", "x"]);
+        let expected = "On desk: meridian-next spawn --continue p2";
+        assert!(message.contains(expected), "{message}");
+        let (_, message) = laptop.error(&["message", name, "x"]);
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(laptop.json(&["spawn", "show", name])["handle"], "p1");
+    }
+
+    // Any directory there, by its path.
+    let elsewhere = desk.root.path().canonicalize().unwrap();
+    let place = ["--cwd", elsewhere.to_str().unwrap()];
+    laptop.run(&[&start("two", &[])[..], &place].concat());
+    assert_eq!(desk.show("p3").cwd.unwrap(), elsewhere);
+    let nowhere = ["--cwd", "/no/such/place"];
+    let (_, message) = laptop.error(&[&start("x", &[])[..], &nowhere].concat());
+    let expected = "p3 never started: desk answers: ";
+    assert!(
+        message.contains(expected) && message.contains(nowhere[1]),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_agent_starts_one_by_its_shell_and_by_its_tool_and_waits_for_it() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    for home in [&laptop, &desk] {
+        install_agent(home);
+    }
+    let spawn = |prompt| {
+        let args = ["spawn", "--harness", "fake", "--prompt", prompt];
+        json!([&args[..], &DESK].concat()).to_string()
+    };
+    let (by_shell, by_tool) = (spawn("by shell"), spawn("by tool"));
+    let named = {
+        let mut args: Vec<Value> = serde_json::from_str(&spawn("x")).unwrap();
+        args.extend([json!("--program"), json!(AGENT)]);
+        json!(args).to_string()
+    };
+    let mut args = vec![
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--prompt",
+        "one",
+    ];
+    for (way, args_of_it) in [
+        ("--run-meridian", &by_shell),
+        ("--meridian-tool", &by_tool),
+        ("--run-meridian", &named),
+    ] {
+        args.extend(["--arg", way, "--arg", args_of_it]);
+    }
+    let report = laptop.run(&args);
+    for words in ["echo: by shell", "only a person names a program"] {
+        assert!(report.contains(words), "{report}");
+    }
+    let children = laptop.json(&["spawn", "list", "--view", "all"]);
+    let children: Vec<_> = children["spawns"].as_array().unwrap().iter().collect();
+    let children: Vec<_> = children.iter().filter(|it| it["parent"] == "p1").collect();
+    assert_eq!(children.len(), 2, "{children:?}");
+    for child in children {
+        assert_eq!(child["machine"], "desk", "{child}");
+        let state = laptop.end(child["handle"].as_str().unwrap());
+        assert_eq!(state.status, Status::Ok);
+        assert!(state.report.contains("echo: by "), "{state:?}");
+    }
+    assert_eq!(desk.show("p2").parent.unwrap(), "laptop/p1");
+}
+
+#[test]
+fn what_an_agent_started_there_ends_with_it() {
+    let mut hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    install_agent(&desk);
+    let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "two"];
+    let child = [
+        &child[..],
+        &DESK,
+        &["--arg", "--hold-ms", "--arg", "600000"],
+    ]
+    .concat();
+    let child = json!(child).to_string();
+    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
+    args.extend([
+        "--prompt",
+        "one",
+        "--arg",
+        "--run-meridian",
+        "--arg",
+        &child,
+    ]);
+    assert_eq!(laptop.run(&args), "p1");
+    // The parent is done and waits for the report of what it started.
+    laptop.wait_until("p1", |it| {
+        it.status == Status::Waiting && it.waiting_for == ["p2"]
+    });
+    desk.wait_until("p2", |it| !it.unfinished_text.is_empty());
+    hub.kill();
+    let cancel = laptop.in_background(&["spawn", "cancel", "p1", "--json"]);
+    let waits = laptop.wait_until("p1", |it| {
+        it.status == Status::Cancelling && it.waiting_for == ["p2"]
+    });
+    assert!(!waits.waiting_for.is_empty());
+    hub.restart();
+    reconnect(&[&laptop, &desk]);
+    let output = cancel.wait_with_output().unwrap();
+    let state: Value = serde_json::from_str(&text(&output.stdout)).unwrap();
+    assert_eq!(state["status"], "cancelled", "{state}");
+    assert_eq!(laptop.show("p2").status, Status::Cancelled);
+    assert_eq!(desk.end("p2").status, Status::Cancelled);
+}
+
+#[test]
+fn what_only_that_machine_can_do_it_does_for_the_spawn_here() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    // Its text so far, a message that joins, and its end.
+    let [handle, there] = laptop.start_long(&desk);
+    assert_eq!(laptop.show(&handle).unfinished_text, "echo: one");
+    let sent = laptop.json(&["message", &handle, "more"]);
+    assert_eq!(
+        (&sent["handle"], &sent["joined"]),
+        (&json!("p1"), &json!(true))
+    );
+    desk.wait_until(&there, |it| it.unfinished_text.contains("more"));
+    let live = laptop.json(&["live", "--refresh"]);
+    let rows = live["spawns"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{live}");
+    assert_eq!(
+        (&rows[0]["handle"], &rows[0]["machine"], &rows[0]["status"]),
+        (&json!("p1"), &json!("desk"), &json!("running"))
+    );
+    assert!(rows[0]["cache_age_seconds"].is_u64(), "{live}");
+    let only = laptop.json(&["live", "--refresh", "--machine", "desk"]);
+    assert_eq!(only["spawns"][0]["handle"], "p1", "{only}");
+    assert_eq!(only["spawns"].as_array().unwrap().len(), 1, "{only}");
+    // On desk it is desk's own, and once.
+    let own = desk.json(&["live", "--refresh"]);
+    let own: Vec<_> = own["spawns"].as_array().unwrap().iter().collect();
+    assert_eq!((own.len(), &own[0]["handle"]), (1, &json!("p2")), "{own:?}");
+
+    let mut attach = laptop.command(&["attach", &handle]);
+    let attach = attach.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut attach = attach.stderr(Stdio::piped()).spawn().unwrap();
+    writeln!(attach.stdin.take().unwrap(), "/interrupt").unwrap();
+    attach.wait_with_output().unwrap();
+    let state = laptop.end(&handle);
+    assert_eq!(state.reason.as_deref(), Some("interrupted"), "{state:?}");
+
+    // What it asks for is seen by looking.
+    let asks = start("two", &["--permission"]);
+    let handle = laptop.run(&[&asks[..], &["--bg"]].concat());
+    let asking = laptop.wait_until(&handle, |it| !it.permissions.is_empty());
+    let mut attach = laptop.command(&["attach", &handle]);
+    let attach = attach.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut attach = attach.stderr(Stdio::piped()).spawn().unwrap();
+    let id = &asking.permissions[0].id;
+    writeln!(attach.stdin.take().unwrap(), "/allow {id}").unwrap();
+    attach.wait_with_output().unwrap();
+    assert_eq!(laptop.end(&handle).status, Status::Ok);
+
+    // Without waiting for its own spawn.
+    install_agent(&desk);
+    let child = ["spawn", "--bg", "--harness", "fake", "--prompt", "three"];
+    let child = json!([&child[..], &["--arg", "--hold-ms", "--arg", "600000"]].concat());
+    let child = child.to_string();
+    let waits = start("four", &["--run-meridian", &child]);
+    let handle = laptop.run(&[&waits[..], &["--bg"]].concat());
+    laptop.wait_until(&handle, |it| it.waiting_for == ["desk/p5"]);
+    laptop.run(&["spawn", "done", &handle]);
+    assert_eq!(laptop.end(&handle).status, Status::Ok);
+    assert_eq!(desk.end("p5").status, Status::Cancelled);
+}
+
+#[test]
+fn neither_machine_is_drained_while_one_waits_for_the_other() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let [handle, there] = laptop.start_long(&desk);
+    let admission = |home: &Home| home.status()["admission"].as_str().unwrap().to_owned();
+    for home in [&laptop, &desk] {
+        home.hub(&["drain"]);
+        assert_eq!(admission(home), "draining");
+    }
+    let (code, message) = laptop.error(&start("two", &[]));
+    assert_eq!(code, "machine_draining", "{message}");
+    assert_eq!(laptop.spawns(), 1, "nothing was asked for");
+    laptop.hub(&["drain", "--cancel"]);
+    let (code, message) = laptop.error(&start("two", &[]));
+    assert_eq!(code, "machine_draining", "{message}");
+    laptop.hub(&["drain"]);
+    // What was accepted before goes on.
+    laptop.run(&["message", &handle, "more"]);
+    laptop.output(&["spawn", "cancel", &handle]);
+    for home in [&laptop, &desk] {
+        home.until(&["status"], |it| it["admission"] == "drained");
+    }
+    assert_eq!(count(&desk.said(&there), "report.taken"), 1);
+}
+
+#[test]
+fn whoever_ends_a_trust_hears_what_still_runs() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    let [handle, there] = laptop.start_long(&desk);
+    let said = laptop.run(&["hub", "trust", "--remove", "desk"]);
+    let words = format!("Still running there for this machine: {handle}.");
+    assert!(said.contains(&words), "{said}");
+    let said = desk.run(&["hub", "trust", "--remove", "laptop"]);
+    let words = format!("Still running here for it: {there}.");
+    assert!(said.contains(&words), "{said}");
+    assert_eq!(desk.show(&there).status, Status::Running);
+    // Nothing is owed to a machine that can't be told.
+    desk.output(&["spawn", "cancel", &there]);
+    desk.hub(&["drain"]);
+    desk.until(&["status"], |it| it["admission"] == "drained");
+    let (_, message) = laptop.error(&["message", &handle, "x"]);
+    assert!(message.contains("trusted"), "{message}");
+    assert!(!laptop.show(&handle).ended);
+    // Given again, it brings back what was owed.
+    laptop.trust(&desk);
+    desk.trust(&laptop);
+    assert_eq!(laptop.end(&handle).status, Status::Cancelled);
+    desk.wait_for(&there, "report.taken");
+}
+
+/// What is killed while something is on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Killed {
+    /// Only the connection.
+    Nothing,
+    Hub,
+    There,
+    Here,
+    Command,
+}
+
+/// At every step between this machine and the hub: of a start and its report, and of a cancel and its.
+#[test]
+fn a_spawn_runs_once_and_reports_once_whatever_is_killed_and_nobody_waits_for_ever() {
+    use Killed::{Command, Here, Hub, Nothing, There};
+    let tests = [Nothing, Hub, There, Here, Command].map(|killed| {
+        [false, true].map(|cancels| std::thread::spawn(move || kill_at_each_step(killed, cancels)))
+    });
+    // All of them, so that each cleans up after itself.
+    let ended: Vec<_> = tests.into_iter().flatten().map(|it| it.join()).collect();
+    for steps in ended {
+        assert!(steps.unwrap() > 3, "hardly a kill fell on a step");
+    }
+}
+
+/// At once, instead of when they next try. With each time that is later.
+fn reconnect(homes: &[&Home]) {
+    for home in homes {
+        home.until(&["status"], |it| {
+            let is_there = it["connection"] == "connected";
+            if !is_there {
+                home.output(&["hub", "reconnect"]);
+            }
+            is_there
+        });
+    }
+}
+
+/// How many steps there were.
+fn kill_at_each_step(killed: Killed, cancels: bool) -> usize {
+    let mut hub = Hub::start();
+    let relay = Relay::start(&hub, usize::MAX);
+    let [laptop, desk] = ["laptop", "desk"].map(machine);
+    laptop.share();
+    desk.share();
+    laptop.join_with(&relay.url, &hub.token(&[]));
+    desk.join(&hub);
+    laptop.trust(&desk);
+    desk.trust(&laptop);
+    zero(&desk);
+    let desk_id = desk.id();
+    let mut step = 0;
+    loop {
+        reconnect(&[&laptop, &desk]);
+        laptop.sees(&desk_id, |it| it["presence"] == "online");
+        let words = format!("{killed:?} {cancels} step {step}.");
+        let (before, there_before) = (laptop.spawns(), desk.spawns());
+        let long = if cancels { &LONG[..] } else { &[] };
+        let started = start(&words, long);
+        let handle = format!("p{}", before + 1);
+        let args = match cancels {
+            false => [&started[..], &["--json"]].concat(),
+            true => {
+                assert_eq!(laptop.run(&[&started[..], &["--bg"]].concat()), handle);
+                vec!["spawn", "cancel", &handle, "--json"]
+            }
+        };
+        relay.let_pass(step);
+        let mut command = laptop.in_background(&args);
+        let begun = Instant::now();
+        let is_done = loop {
+            if relay.held.recv_timeout(Duration::from_millis(5)).is_ok() {
+                break false;
+            }
+            if command.try_wait().unwrap().is_some() {
+                break true;
+            }
+            assert!(begun.elapsed() < LIMIT, "{words} It hangs");
+        };
+        if !is_done {
+            match killed {
+                Killed::Nothing => {}
+                Killed::Hub => hub.restart(),
+                Killed::There => desk.kill_daemon(),
+                Killed::Here => kill(laptop.daemon()),
+                Killed::Command => command.kill().unwrap(),
+            }
+        }
+        relay.let_all_pass();
+        relay.cut();
+        reconnect(&[&laptop, &desk]);
+        let output = command.wait_with_output().unwrap();
+        if laptop.spawns() == before {
+            // The command was killed before its daemon had read it.
+            assert_eq!(killed, Killed::Command, "{words} {output:?}");
+            assert_eq!(desk.spawns(), there_before, "{words}");
+            step += 1;
+            continue;
+        }
+        if cancels && !laptop.said(&handle).contains("cancel.requested") {
+            // Killed before its daemon had read it, too.
+            assert_eq!(killed, Killed::Command, "{words} {output:?}");
+            laptop.output(&["spawn", "cancel", &handle]);
+        }
+        let state = laptop.end(&handle);
+        let is_told = killed == Killed::Command && !is_done;
+        let journal = laptop.said(&handle);
+        assert_eq!(count(&journal, "process.ended"), 1, "{words} {journal}");
+        assert_eq!(count(&journal, "assignment.ended"), 1, "{words} {journal}");
+        let Some(there) = state.runs_on.and_then(|it| it.handle) else {
+            // Only what nobody can have heard of ends without having run.
+            assert_eq!(state.status, Status::Failed, "{words} {journal}");
+            assert_eq!(desk.spawns(), there_before, "{words} {journal}");
+            step += 1;
+            continue;
+        };
+        assert_eq!(laptop.spawns(), before + 1, "{words}");
+        assert_eq!(desk.spawns(), there_before + 1, "{words}");
+        let there = there.strip_prefix("desk/").unwrap();
+        desk.wait_for(there, "report.taken");
+        let run = desk.said(there);
+        assert_eq!(count(&run, "cli.authorized"), 1, "{words} {run}");
+        assert_eq!(count(&run, "report.taken"), 1, "{words} {run}");
+        let expected = if cancels {
+            Status::Cancelled
+        } else {
+            Status::Ok
+        };
+        assert_eq!(state.status, expected, "{words} {journal}");
+        if !cancels {
+            assert_eq!(state.report, format!("echo: {words}"));
+        }
+        if !is_told {
+            let answer: Value = serde_json::from_str(&text(&output.stdout)).unwrap();
+            assert_eq!(answer["status"], json!(expected), "{words} {answer}");
+        }
+        if is_done {
+            println!("[REMOTE SPAWN] {killed:?}, cancels {cancels}: {step} steps");
+            return step;
+        }
+        step += 1;
+    }
 }

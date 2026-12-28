@@ -250,9 +250,35 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   `daemon/remote.rs` is the one table of what such a caller may do. It is applied again after every wait, with the trust
   and `[hub]` as they are then: so after an `await` call `identify_again`, or `admit` where a local caller needs no
   second look. An invalid config.toml leaves the last valid one in use here too.
-- **The limits of another machine's agent don't come along**, since they name a directory there. `Authority::
-  AgentElsewhere` therefore refuses whatever depends on limits: such an agent looks and sends notes. Never read "it
-  has no limits" as "it is the owner".
+- **The limits of another machine's agent come along only with a start** (`PortableLimits`), as they name a directory
+  there. This machine takes the narrower of those and its own settings, and refuses what it can't hold a CLI to. For
+  everything else such an agent is `Authority::AgentElsewhere`, which refuses whatever depends on limits: it looks and
+  sends notes. Never read "it has no limits" as "it is the owner".
+- **A spawn on another machine is an ordinary thread here**, `p9`, and one there, `p7`. The process of `p9` is supervised by
+  asking that machine (`daemon/run_there.rs`), where a shim would be, and `Runs::There` in its state says so. Parents,
+  lists, waits, cancels and drain work by `p9` alone, so give none of them a second path. That machine's half is
+  `daemon/run_for.rs`: `p7` is an ordinary spawn that also owes a report.
+- **Whoever owes another machine something asks until it is answered, and the answer is the acknowledgement**
+  (`daemon/courier.rs`): this one its starts and cancels, the one that runs a spawn its report. `specs/remote_spawn.qnt`
+  is the model of that. Compare any change to the two files with it: its scenarios show what each rule prevents.
+- **"It never ran" needs an answer, or that nothing was ever sent.** A daemon that has only just started can't know the
+  second, so it asks. No connection, a lost one and `not_trusted` say nothing, and it asks again.
+- **What a machine has told another as final it must go on telling it**: a refusal, or the cancel of a start that hasn't
+  come (`Daemon::settled_starts`). Memory is enough, since a start that was sent before can't outlive the daemon it
+  was sent to. An answer that isn't meant to be final has to have the code `not_trusted`.
+- **A start leaves no trace before the line that accepts it**: first the environment, then Mars, then the checks. So a
+  lost connection repeats only that. Trust, `hub.remote_access` and drain are looked at right before that line, and
+  again right before `cli.authorized` (`may_run_for`), with no `await` between looking and writing.
+- **`remote.cancel` and `remote.report` need trust and the matching key, and nothing else.** With `hub.remote_access` on
+  `off`, `p9` would otherwise wait for ever while the other machine works on. A cancel ends only what its start began,
+  never what that machine's owner has had `p7` do since.
+- **A spawn that was started from here has one name here.** `desk/p7` becomes `p9` where a request's machine is looked up
+  (`Daemon::addressee`), and what desk says of `p7` is said of `p9` (`name_threads`). Otherwise rights and waits could be
+  decided by a thread that this machine doesn't have.
+- **What another machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). `p9` is over only
+  once its report is on disk here, whatever that machine has answered to a look.
+- **A spawn for another machine gets the environment of this user's login shell** (`platform::LoginShell`), never its
+  caller's or the daemon's. The shell has 10 seconds and is ended with all it started; what else it prints is skipped.
 - **Between machines a bare handle is a thread of the machine that answers, and `<machine ID>/p42` one of another.** The
   journal, request keys and parents have that form too, so p42 there is never taken for p42 here. Only the daemon whose
   client asked turns IDs into names (`name_threads`). A new field that names a thread has to be in
@@ -263,11 +289,12 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   wait for the hub or a machine there without that limit; only `--refresh` does.
 - **`Daemon::join_others` is the one place where other machines' threads join a list of this one's.** It shows only what a
   machine said that is trusted now, with the key it is trusted for, and it matches projects only when their ID is shared
-  on both sides. The cache can't add to that.
+  on both sides. The cache can't add to that. A spawn that a machine runs for this one has its row already, that of its
+  thread here, and is only told how it stands. Asked by another, each machine leaves out what others run for it.
 - **`hub/cache.json` can be lost at any time**, so it is the one file there that is taken for an empty one when it can't be
   read. It is for a daemon that starts while another machine is away. Whatever ends a trust calls
   `Daemon::end_dealings`, which deletes it, and it is written again without that machine.
-- **No request to another machine is sent twice, unless its row says `repeatable`.** `Daemon::reach` tries again only
+- **No client's request to another machine is sent twice, unless its row says `repeatable`.** `Daemon::reach` tries again only
   until there is a connection, as until then nothing was sent, and only while the other can be expected within seconds.
   When a connection is cut off later, the daemon closes its client's too, and `Client::ask` decides: it repeats, or says
   that the outcome isn't known and how to look.
@@ -278,7 +305,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
 - **Draining is checked where work begins** (`takes_new_work`): in `begin`, `start_chat` and `wake`, right before
   the process is journaled, and in `profile`, before Mars is asked. A new way to start or wake a CLI has to check it too.
-  `drained` is worked out, never stored. `--retire-at` is only told to others: nothing happens at that time.
+  `drained` is worked out, never stored: nothing runs, here or for this machine elsewhere, and no machine that is trusted
+  waits for a report. `--retire-at` is only told to others: nothing happens at that time.
 - **Only the owner changes anything about the hub**, by the rows of `registry.rs`. An agent, the `meridian` tool
   included, reads `status`, without the hub's address (`show_status`), and `list`. A new request there is the owner's
   unless it only looks, and none has a `remote_scope`. `token create`, `revoke` and `unquarantine` go to the hub, which

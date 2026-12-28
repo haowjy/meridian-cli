@@ -20,9 +20,45 @@
   },
   "targets": [
     {
+      "file": "crates/meridian/src/daemon/run_there.rs",
+      "symbols": [
+        "due",
+        "end_unstarted",
+        "end_cancelled",
+        "Daemon::begin_there",
+        "Daemon::supervise_there",
+        "Daemon::tell_there",
+        "Daemon::tell_at",
+        "Daemon::take_report",
+        "Daemon::give_up"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/run_for.rs",
+      "symbols": [
+        "is_final",
+        "not_yet",
+        "Daemon::start_for",
+        "Daemon::known_start",
+        "Daemon::try_start_for",
+        "Daemon::may_run_for",
+        "Daemon::cancel_for",
+        "Daemon::deliver_report",
+        "Daemon::report_to"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/courier.rs",
+      "symbols": [
+        "Daemon::next_turn",
+        "Daemon::ask_machine"
+      ]
+    },
+    {
       "file": "crates/meridian/src/daemon/requests.rs",
       "symbols": [
         "Asked::record",
+        "Asked::start_id",
         "input_hash",
         "Daemon::repeated"
       ]
@@ -37,7 +73,8 @@
       "file": "crates/meridian/src/daemon/link.rs",
       "symbols": [
         "Daemon::admission",
-        "Daemon::running"
+        "Daemon::running",
+        "Daemon::owes_reports"
       ]
     }
   ],

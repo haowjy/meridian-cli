@@ -94,6 +94,21 @@ impl Home {
         self.hub(&["trust", &id, "--fingerprint", &fingerprint])
     }
 
+    /// `[hub]` without what it had of what others may do, and with this.
+    pub fn configure(&self, hub: &str) {
+        let path = self.file("config.toml");
+        let config = std::fs::read_to_string(&path).unwrap();
+        let (before, after) = config.split_once("[hub]\n").unwrap();
+        let after: Vec<_> = after
+            .lines()
+            .filter(|it| !it.starts_with("remote_"))
+            .collect();
+        let config = format!("{before}[hub]\n{hub}\n{}\n", after.join("\n"));
+        std::fs::write(&path, config).unwrap();
+        // By itself it is read within a moment.
+        self.run(&["config", "reload"]);
+    }
+
     pub fn file(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
     }

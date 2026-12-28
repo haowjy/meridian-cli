@@ -35,7 +35,8 @@ pub const USAGE: &str = "\
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
                                    this project, which needs the same `project.id` there, and with the environment
                                    of that user's login shell. It is one of your spawns here, by its handle here.
-                                   Its files stay there. --cwd with an absolute path names a directory there; that
+                                   Its files stay there. That it asks for a permission is seen with `spawn show`, and
+                                   `spawn wait` waits on.  --cwd with an absolute path names a directory there; that
                                    and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]

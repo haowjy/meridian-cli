@@ -1,0 +1,941 @@
+//! One of the two machines is the test itself, so that it can answer late, twice, or not at all. **Each of these breaks
+//! when one rule of `specs/remote_spawn.qnt` is left out**, and says which.
+
+use super::by_hand::{Here, Mine};
+use super::home::{Home, LIMIT, in_runtime, text};
+use super::machines::machine;
+use super::serving::Hub;
+use super::{AGENT, LONG, count, install_agent, start, until, zero};
+use meridian::hub::keys::Fingerprint;
+use meridian::hub::peer::{self, Trusted};
+use meridian::limits::{Claim, Origin, Sandbox, Who};
+use meridian::transport::Connection;
+use meridian::wire::{
+    Accepted, ClientHello, ClientRequest, ClientResponse, NEVER_STARTED, Opening, PortableLimits,
+    RemoteStart, SpawnRequest, Status, ThreadState,
+};
+use meridian_engine::adapter::HarnessKind;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::task::{LocalSet, spawn_local};
+
+/// Longer than it takes to ask again the first times.
+const QUIET: Duration = Duration::from_secs(4);
+
+enum Command {
+    /// Without a request it only connects.
+    Ask(Option<Box<Opening>>, Sender<Option<ClientResponse>>),
+    Leave(Sender<()>),
+    ComeBack(Sender<()>),
+}
+
+/// What the other machine asks of this one. Dropped, it is cut off without an answer.
+struct Heard {
+    key: Option<String>,
+    request: ClientRequest,
+    reply: oneshot::Sender<ClientResponse>,
+}
+
+impl Heard {
+    fn answer(self, answer: ClientResponse) {
+        // It may not listen any more, which is what some of these are about.
+        let _ = self.reply.send(answer);
+    }
+
+    fn done(self) {
+        self.answer(ClientResponse::Done);
+    }
+
+    /// Its key, which has to be one of a start.
+    fn start(&self) -> String {
+        match &self.request {
+            ClientRequest::RemoteStart(start) => {
+                assert!(start.spawn.env.is_empty());
+                self.key.clone().unwrap()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn cancel(&self) -> String {
+        match &self.request {
+            ClientRequest::RemoteCancel { start } => start.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn report(&self) -> ThreadState {
+        match &self.request {
+            ClientRequest::RemoteReport { state, .. } => *state.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A machine on a thread of its own, since commands of the other one are waited for here.
+struct Hand {
+    hub: Shared,
+    id: String,
+    commands: mpsc::UnboundedSender<Command>,
+    heard: Receiver<Heard>,
+}
+
+impl Hand {
+    /// It and that home trust each other.
+    fn start(hub: &Shared, name: &'static str, other: &Home) -> Self {
+        let trusted = Trusted {
+            machine_id: other.id(),
+            fingerprint: Fingerprint::parse(&other.fingerprint()).unwrap(),
+        };
+        let (commands, asked) = mpsc::unbounded_channel();
+        let (hears, heard) = channel();
+        let (say, mine) = channel();
+        let its = hub.clone();
+        std::thread::spawn(move || {
+            in_runtime(LocalSet::new().run_until(async {
+                let here = Here::new(&*its.lock().await, name).await;
+                say.send(here.mine.clone()).unwrap();
+                work(&its, here, &trusted, asked, hears).await;
+            }));
+        });
+        let mine: Mine = mine.recv().unwrap();
+        let id = mine.id().to_owned();
+        other.sees(&id, |it| it["presence"] == "online");
+        let fingerprint = mine.identity.fingerprint().to_string();
+        other.hub(&["trust", &id, "--fingerprint", &fingerprint]);
+        Self {
+            hub: hub.clone(),
+            id,
+            commands,
+            heard,
+        }
+    }
+
+    /// Send it, and hear the answer when the receiver is read.
+    fn send(
+        &self,
+        key: Option<&str>,
+        who: Who,
+        request: ClientRequest,
+    ) -> Receiver<Option<ClientResponse>> {
+        let (say, answer) = channel();
+        let opening = Opening::client(Origin::elsewhere(who), key.map(str::to_owned), request);
+        let command = Command::Ask(Some(Box::new(opening)), say);
+        self.commands.send(command).ok().unwrap();
+        answer
+    }
+
+    fn ask(&self, key: Option<&str>, request: ClientRequest) -> ClientResponse {
+        self.ask_as(Who::Owner, key, request)
+    }
+
+    fn ask_as(&self, who: Who, key: Option<&str>, request: ClientRequest) -> ClientResponse {
+        let mut said = None;
+        // Nothing comes while its daemon is being replaced.
+        until("an answer", || {
+            let answer = self.send(key, who.clone(), request.clone());
+            said = answer
+                .recv_timeout(LIMIT)
+                .expect("it answers or is cut off");
+            said.is_some()
+        });
+        said.unwrap()
+    }
+
+    /// What it is asked next.
+    fn next(&self) -> Heard {
+        self.heard.recv_timeout(LIMIT).expect("it is asked")
+    }
+
+    fn hears_nothing(&self) {
+        match self.heard.recv_timeout(QUIET) {
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(gone) => panic!("{gone}"),
+            Ok(heard) => panic!("{:?}", heard.request),
+        }
+    }
+
+    fn change(&self, command: impl FnOnce(Sender<()>) -> Command) {
+        let (say, done) = channel();
+        self.commands.send(command(say)).ok().unwrap();
+        done.recv_timeout(LIMIT).unwrap();
+    }
+
+    /// Its connections end. The hub says for 45 seconds more that it is there.
+    fn vanish(&self) {
+        self.change(Command::Leave);
+    }
+
+    /// And one that has been started again says that it isn't.
+    fn leave(&self, other: &Home) {
+        self.vanish();
+        self.is_missed(other);
+    }
+
+    fn is_missed(&self, other: &Home) {
+        self.hub.blocking_lock().restart();
+        other.output(&["hub", "reconnect"]);
+        other.sees(&self.id, |it| it["presence"] == "offline");
+    }
+
+    fn come_back(&self) {
+        self.change(Command::ComeBack);
+    }
+}
+
+async fn work(
+    hub: &Shared,
+    here: Here,
+    trusted: &Trusted,
+    mut asked: mpsc::UnboundedReceiver<Command>,
+    hears: Sender<Heard>,
+) {
+    let mine = here.mine.clone();
+    let mut here = Some(here);
+    loop {
+        let incoming = async {
+            match &here {
+                Some(here) => here.circuits.accept().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            command = asked.recv() => match command {
+                None => return,
+                Some(Command::Ask(opening, say)) => {
+                    let Some(here) = &here else {
+                        let _ = say.send(None);
+                        continue;
+                    };
+                    let (circuits, device) = (here.circuits.clone(), mine.device());
+                    let trusted = trusted.clone();
+                    spawn_local(async move {
+                        let peer = peer::connect(&circuits, &device, &trusted).await;
+                        let answer = async {
+                            let mut asking = Connection::new(peer.ok()?);
+                            if let Some(opening) = opening {
+                                asking.send(&opening).await.ok()?;
+                            }
+                            let answer = asking.receive().await.ok()?;
+                            spawn_local(async move { asking.finish().await });
+                            answer
+                        };
+                        let _ = say.send(answer.await);
+                    });
+                }
+                Some(Command::Leave(done)) => {
+                    let gone = here.take().unwrap();
+                    gone.link.abort();
+                    let _ = gone.link.await;
+                    drop(gone.circuits);
+                    done.send(()).unwrap();
+                }
+                Some(Command::ComeBack(done)) => {
+                    here = Some(Here::connect(&*hub.lock().await, mine.clone()).await);
+                    done.send(()).unwrap();
+                }
+            },
+            incoming = incoming => {
+                let Some(incoming) = incoming else {
+                    return;
+                };
+                let (device, trusted, hears) = (mine.device(), trusted.clone(), hears.clone());
+                spawn_local(async move {
+                    let Ok(peer) = peer::accept(incoming, &device, &trusted).await else {
+                        return;
+                    };
+                    let mut connection = Connection::new(peer);
+                    let Ok(Some(Opening::Client(hello))) = connection.receive().await else {
+                        return;
+                    };
+                    let ClientHello { key, request, .. } = *hello;
+                    let (reply, answer) = oneshot::channel();
+                    let _ = hears.send(Heard { key, request, reply });
+                    if let Ok(answer) = answer.await {
+                        let _ = connection.send(&answer).await;
+                        let _ = connection.finish().await;
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Also by the machine that is played here, from its own thread.
+type Shared = Arc<Mutex<Hub>>;
+
+fn hub() -> Shared {
+    Arc::new(Mutex::new(Hub::start()))
+}
+
+/// A real one that has worked in the project which both have.
+fn real(hub: &Shared, name: &str) -> Home {
+    let home = machine(name);
+    home.share();
+    home.join(&hub.blocking_lock());
+    zero(&home);
+    home
+}
+
+fn asks_for(agent: &[&str]) -> RemoteStart {
+    let args = [&["--fill", "3"], agent].concat();
+    RemoteStart {
+        handle: "p9".to_owned(),
+        spawn: SpawnRequest {
+            prompt: "one".to_owned(),
+            harness: Some(HarnessKind::Fake),
+            program: Some(AGENT.into()),
+            args: args.iter().map(|it| (*it).to_owned()).collect(),
+            ..SpawnRequest::default()
+        },
+        project: Some("both".to_owned()),
+        limits: None,
+    }
+}
+
+fn started(agent: &[&str]) -> ClientRequest {
+    ClientRequest::RemoteStart(Box::new(asks_for(agent)))
+}
+
+fn cancelled(key: &str) -> ClientRequest {
+    ClientRequest::RemoteCancel {
+        start: key.to_owned(),
+    }
+}
+
+fn handle_of(answer: ClientResponse) -> String {
+    match answer {
+        ClientResponse::Accepted(accepted) => accepted.handle,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn code_of(answer: ClientResponse) -> String {
+    match answer {
+        ClientResponse::Error { code, message } => code.unwrap_or(message),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn error(code: &str) -> ClientResponse {
+    ClientResponse::Error {
+        message: format!("no: {code}"),
+        code: Some(code.to_owned()),
+    }
+}
+
+fn accepted() -> ClientResponse {
+    ClientResponse::Accepted(Accepted {
+        handle: "p7".to_owned(),
+        message: "m1".to_owned(),
+        assignment: "m1".to_owned(),
+        joined: false,
+        note: false,
+        warnings: Vec::new(),
+    })
+}
+
+// ---- the machine that runs it ----
+
+/// `AcceptedKept`, and the first half of `RefusalRemembered`.
+#[test]
+fn a_start_that_comes_again_runs_once_and_a_refusal_stays_one() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let owner = || Who::Owner;
+    // Both arrive before either is accepted.
+    let both = ["k", "k"].map(|key| laptop.send(Some(key), owner(), started(&LONG)));
+    let both = both.map(|it| handle_of(it.recv_timeout(LIMIT).unwrap().unwrap()));
+    assert_eq!(both, ["p2", "p2"]);
+    desk.wait_for("p2", "cli.authorized");
+    desk.kill_daemon();
+    assert_eq!(handle_of(laptop.ask(Some("k"), started(&LONG))), "p2");
+    assert_eq!(count(&desk.said("p2"), "cli.authorized"), 1);
+
+    desk.hub(&["drain"]);
+    let refused = || code_of(laptop.ask(Some("late"), started(&[])));
+    assert_eq!(refused(), "machine_draining");
+    desk.hub(&["drain", "--cancel"]);
+    // That machine has said that it never runs.
+    assert_eq!(refused(), "machine_draining");
+    assert_eq!(desk.spawns(), 2);
+    assert_eq!(handle_of(laptop.ask(Some("new"), started(&[]))), "p3");
+}
+
+/// The other machine forgets what it was asked only once nothing about it can still be on its way.
+#[test]
+fn a_connection_that_asks_for_nothing_is_ended() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let (say, answer) = channel();
+    laptop.commands.send(Command::Ask(None, say)).ok().unwrap();
+    // It gets 10 seconds.
+    let answer = answer.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(answer.is_none(), "{answer:?}");
+}
+
+/// The other half: a cancel that overtakes its start.
+#[test]
+fn a_cancel_ends_what_its_start_began_and_nothing_else() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    assert_eq!(code_of(laptop.ask(None, cancelled("k"))), NEVER_STARTED);
+    assert_eq!(
+        code_of(laptop.ask(Some("k"), started(&LONG))),
+        NEVER_STARTED
+    );
+    assert_eq!(desk.spawns(), 1);
+
+    let there = handle_of(laptop.ask(Some("l"), started(&LONG)));
+    for _ in 0..2 {
+        assert!(matches!(
+            laptop.ask(None, cancelled("l")),
+            ClientResponse::Done
+        ));
+    }
+    let report = laptop.next();
+    assert_eq!(report.report().status, Status::Cancelled);
+    report.done();
+    desk.wait_for(&there, "report.taken");
+    // What its owner has it do since isn't that machine's to end.
+    let again = ["spawn", "--continue", &there, "--bg", "--prompt", "for me"];
+    desk.run(&again);
+    assert!(matches!(
+        laptop.ask(None, cancelled("l")),
+        ClientResponse::Done
+    ));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(desk.show(&there).status, Status::Running);
+    desk.output(&["spawn", "cancel", &there]);
+    laptop.hears_nothing();
+}
+
+/// `AskUntilAnswered`, `OnlyAnswersSettle`, `TakenKept` and `DrainCountsAll`.
+#[test]
+fn a_report_is_sent_until_it_is_taken_and_until_then_nothing_is_drained() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let there = handle_of(laptop.ask(Some("k"), started(&[])));
+    desk.wait_for(&there, "cli.authorized");
+    desk.hub(&["drain"]);
+    let state = |it: &Value| it["admission"].as_str().unwrap().to_owned();
+    // Cut off, refused, and cut off again by this one's end.
+    drop(laptop.next());
+    laptop.next().answer(error("not_trusted"));
+    let third = laptop.next();
+    assert_eq!(state(&desk.status()), "draining");
+    desk.kill_daemon();
+    drop(third);
+    assert_eq!(state(&desk.status()), "draining");
+    let last = laptop.next();
+    let ClientRequest::RemoteReport { handle, start, .. } = &last.request else {
+        panic!("{:?}", last.request);
+    };
+    assert_eq!((handle.as_str(), start.as_str()), ("p9", "k"));
+    let report = last.report();
+    assert_eq!(
+        (report.status, report.handle.as_str()),
+        (Status::Ok, &*there)
+    );
+    assert!(report.report.contains("echo: one"), "{report:?}");
+    last.done();
+    desk.until(&["status"], |it| state(it) == "drained");
+    desk.kill_daemon();
+    laptop.hears_nothing();
+    assert_eq!(state(&desk.status()), "drained");
+}
+
+/// `TrustWhenDone`, at its last moment: accepted, and the CLI not begun.
+#[test]
+fn a_spawn_whose_machine_loses_its_trust_never_begins() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let fingerprint = desk.sees(&laptop.id, |_| true)["fingerprint"].clone();
+    // The daemon and its shim are quicker sometimes.
+    for tries in 1.. {
+        assert!(tries < 40, "the trust never ended in time");
+        let there = handle_of(laptop.ask(Some(&format!("k{tries}")), started(&LONG)));
+        let distrust = ClientRequest::HubDistrust {
+            machine: laptop.id.clone(),
+        };
+        let answer = desk.ask(Claim::Owner, None, distrust);
+        assert!(matches!(answer, ClientResponse::HubTrust(_)), "{answer:?}");
+        let had_begun = desk.said(&there).contains("cli.authorized");
+        if !had_begun {
+            let state = desk.end(&there);
+            assert_eq!(state.status, Status::Failed);
+            let why = state.reason.unwrap();
+            assert!(why.contains("doesn't trust"), "{why}");
+            assert!(!desk.said(&there).contains("cli.authorized"));
+            break;
+        }
+        desk.output(&["spawn", "cancel", &there]);
+        let fingerprint = fingerprint.as_str().unwrap();
+        desk.hub(&["trust", &laptop.id, "--fingerprint", fingerprint]);
+    }
+    // Once it is trusted again it is told.
+    let fingerprint = fingerprint.as_str().unwrap();
+    desk.hub(&["trust", &laptop.id, "--fingerprint", fingerprint]);
+    loop {
+        let heard = laptop.next();
+        let status = heard.report().status;
+        heard.done();
+        if status == Status::Failed {
+            break;
+        }
+    }
+}
+
+#[test]
+fn what_an_agent_may_give_its_spawn_goes_along() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    install_agent(&desk);
+    std::fs::create_dir(desk.work.path().join("part")).unwrap();
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let agent = || Who::Thread("p3".to_owned());
+    let limits = |change: &dyn Fn(&mut PortableLimits)| {
+        let mut limits = PortableLimits {
+            may_spawn: true,
+            remaining_depth: 2,
+            sandbox: Sandbox::DangerFullAccess,
+            workspace: String::new(),
+        };
+        change(&mut limits);
+        limits
+    };
+    let asked = |number: u32, limits: PortableLimits, change: &dyn Fn(&mut RemoteStart)| {
+        let mut start = asks_for(&[]);
+        start.spawn.program = None;
+        start.limits = Some(limits);
+        change(&mut start);
+        let start = ClientRequest::RemoteStart(Box::new(start));
+        laptop.ask_as(agent(), Some(&format!("k{number}")), start)
+    };
+    let says = |answer: ClientResponse, words: &str| match answer {
+        ClientResponse::Error { message, .. } => assert!(message.contains(words), "{message}"),
+        other => panic!("{other:?}"),
+    };
+    let nothing = |_: &mut RemoteStart| {};
+    let all = limits(&|_| {});
+    // No sandbox can be enforced yet, whoever wants one.
+    for sandbox in [Sandbox::ReadOnly, Sandbox::WorkspaceWrite] {
+        let narrow = limits(&|it| it.sandbox = sandbox);
+        says(asked(sandbox as u32, narrow, &nothing), "sandbox");
+    }
+    says(
+        asked(10, all.clone(), &|it| it.spawn.program = Some(AGENT.into())),
+        "only a person",
+    );
+    says(
+        asked(11, all.clone(), &|it| it.project = None),
+        "only in its own project",
+    );
+    says(
+        asked(12, all.clone(), &|it| it.limits = None),
+        "what whoever asks may give",
+    );
+    says(
+        asked(13, all.clone(), &|it| it.spawn.cwd = "../x".into()),
+        "isn't a place below",
+    );
+    let part = limits(&|it| it.workspace = "part".to_owned());
+    says(
+        asked(14, part, &nothing),
+        "outside this session's workspace",
+    );
+    assert_eq!(desk.spawns(), 1);
+
+    // It holds desk's own spawn to them.
+    let child = json!(["spawn", "--bg", "--harness", "fake", "--prompt", "two"]).to_string();
+    let with_child = |it: &mut RemoteStart| {
+        it.spawn.args = vec!["--run-meridian".to_owned(), child.clone()];
+    };
+    let report_of = |answer| {
+        let there = handle_of(answer);
+        let heard = laptop.next();
+        let report = heard.report();
+        heard.done();
+        assert_eq!(report.handle, there);
+        assert_eq!(report.parent.unwrap(), format!("{}/p3", laptop.id));
+        report.report
+    };
+    let none = limits(&|it| it.may_spawn = false);
+    says(asked(20, none, &nothing), "may not spawn");
+    let last = limits(&|it| it.remaining_depth = 0);
+    let report = report_of(asked(21, last, &with_child));
+    assert!(report.contains("deepest level"), "{report}");
+    let report = report_of(asked(22, all.clone(), &with_child));
+    assert!(report.ends_with("p4"), "{report}");
+
+    // And an owner's to what this one's owner allows.
+    desk.configure("remote_sandbox_ceiling = \"workspace-write\"");
+    says(laptop.ask(Some("o"), started(&[])), "sandbox");
+    says(asked(23, all, &nothing), "sandbox");
+}
+
+#[test]
+fn a_start_that_this_machine_cannot_place_says_what_to_do() {
+    let hub = hub();
+    let desk = machine("desk");
+    desk.share();
+    desk.join(&hub.blocking_lock());
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    assert_eq!(
+        code_of(laptop.ask(Some("a"), started(&[]))),
+        "project_unknown"
+    );
+    zero(&desk);
+    assert_eq!(handle_of(laptop.ask(Some("b"), started(&[]))), "p2");
+    laptop.next().done();
+    // A second checkout.
+    let other = desk.root.path().join("other");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    std::fs::write(other.join("meridian.toml"), "[project]\nid = \"both\"\n").unwrap();
+    let mut args = vec![
+        "spawn",
+        "--harness",
+        "fake",
+        "--program",
+        AGENT,
+        "--prompt",
+        "x",
+    ];
+    args.extend(["--cwd", other.to_str().unwrap()]);
+    desk.run(&args);
+    assert_eq!(
+        code_of(laptop.ask(Some("c"), started(&[]))),
+        "project_ambiguous"
+    );
+    let mut there = asks_for(&[]);
+    (there.project, there.spawn.cwd) = (None, other.clone());
+    let there = ClientRequest::RemoteStart(Box::new(there));
+    assert_eq!(handle_of(laptop.ask(Some("d"), there)), "p4");
+    assert_eq!(laptop.next().report().status, Status::Ok);
+}
+
+/// Neither is a new thing to ask for: without them the other machine's spawn would hang here for ever.
+#[test]
+fn a_cancel_and_a_report_need_no_remote_access() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let there = handle_of(laptop.ask(Some("k"), started(&LONG)));
+    desk.wait_for(&there, "cli.authorized");
+    for access in ["off", "read-only"] {
+        desk.configure(&format!("remote_access = \"{access}\""));
+        assert_eq!(
+            code_of(laptop.ask(Some(access), started(&[]))),
+            "remote_policy_denied"
+        );
+    }
+    desk.configure("remote_access = \"off\"");
+    assert!(matches!(
+        laptop.ask(None, cancelled("k")),
+        ClientResponse::Done
+    ));
+    let report = laptop.next();
+    assert_eq!(report.report().status, Status::Cancelled);
+    report.done();
+}
+
+// ---- the machine that asks ----
+
+impl Home {
+    /// Asked for on desk, with whatever that is answered.
+    fn asks_desk(&self) -> std::process::Child {
+        let args = [&start("one", &[])[..], &["--bg", "--json"]].concat();
+        self.in_background(&args)
+    }
+
+    fn status_of(&self, handle: &str) -> Status {
+        self.show(handle).status
+    }
+}
+
+fn answer_of(child: std::process::Child) -> Value {
+    let output = child.wait_with_output().unwrap();
+    serde_json::from_str(&text(&output.stdout)).unwrap_or_else(|_| panic!("{output:?}"))
+}
+
+fn report(handle: &str, key: &str, state: &ThreadState) -> ClientRequest {
+    ClientRequest::RemoteReport {
+        handle: handle.to_owned(),
+        start: key.to_owned(),
+        state: Box::new(state.clone()),
+    }
+}
+
+/// A state that says how one went, taken from a real one.
+fn ended(home: &Home, text: &str) -> ThreadState {
+    let mut state = home.show("p1");
+    (state.handle, state.report) = ("p7".to_owned(), text.to_owned());
+    state
+}
+
+/// `FailOnlyUnsent`, `AskUntilAnswered` and `AskedKept`.
+#[test]
+fn it_is_over_at_once_only_while_nobody_can_have_heard_of_it() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    desk.leave(&laptop);
+    let (code, message) = laptop.error(&start("one", &[]));
+    assert_eq!(code, "machine_offline");
+    assert!(message.contains("p2 never started"), "{message}");
+    assert!(laptop.show("p2").ended);
+
+    desk.come_back();
+    laptop.sees(&desk.id, |it| it["presence"] == "online");
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    drop(first);
+    // Asked once more, by a daemon that can't know what became of it, once desk is there.
+    let second = desk.next();
+    assert_eq!(second.start(), key);
+    // While it seems to be there, each try to reach it fails.
+    desk.vanish();
+    let answer = answer_of(asked);
+    assert_eq!(answer["handle"], "p3", "{answer}");
+    let warning = answer["warnings"][0].as_str().unwrap();
+    assert!(warning.contains("hasn't answered yet"), "{warning}");
+    desk.is_missed(&laptop);
+    laptop.kill_daemon();
+    let waits = laptop.show("p3");
+    assert_eq!((waits.status, waits.ended), (Status::Starting, false));
+    assert!(waits.runs_on.unwrap().unreachable);
+    desk.come_back();
+    let third = desk.next();
+    assert_eq!(third.start(), key);
+    third.answer(accepted());
+    laptop.wait_for("p3", "\"p7\"");
+    // It has it, so nobody asks again.
+    laptop.kill_daemon();
+    assert_eq!(
+        laptop.show("p3").runs_on.unwrap().handle.unwrap(),
+        "desk/p7"
+    );
+    desk.hears_nothing();
+    let state = ended(&laptop, "all of it");
+    for _ in 0..2 {
+        let done = desk.ask(None, report("p3", &key, &state));
+        assert!(matches!(done, ClientResponse::Done));
+    }
+    let shown = laptop.show("p3");
+    assert_eq!(
+        (shown.status, shown.report.as_str()),
+        (Status::Ok, "all of it")
+    );
+    assert_eq!(
+        count(&laptop.said("p3"), "all of it"),
+        0,
+        "the text has a file"
+    );
+    assert_eq!(count(&laptop.said("p3"), "assignment.ended"), 1);
+}
+
+/// `LatestIsHeard` and `CancelKept`.
+#[test]
+fn nothing_that_is_said_too_late_is_believed() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    let cancel = laptop.in_background(&["spawn", "cancel", "p2", "--json"]);
+    let second = desk.next();
+    assert_eq!(second.cancel(), key);
+    first.answer(error("machine_draining"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(laptop.status_of("p2"), Status::Cancelling);
+    // Still owed after both of these.
+    drop(second);
+    laptop.kill_daemon();
+    let third = desk.next();
+    assert_eq!(third.cancel(), key);
+    third.done();
+    desk.hears_nothing();
+    let mut state = ended(&laptop, "");
+    (state.status, state.reason) = (Status::Cancelled, Some("cancelled".to_owned()));
+    desk.ask(None, report("p2", &key, &state));
+    let shown = laptop.end("p2");
+    assert_eq!(shown.status, Status::Cancelled);
+    for mut child in [asked, cancel] {
+        child.wait().unwrap();
+    }
+
+    // What isn't trusted now may be later, and is no answer.
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(error("not_trusted"));
+    let second = desk.next();
+    assert_eq!(second.start(), key);
+    // And a build that doesn't know the request never will.
+    second.answer(error("unknown_operation"));
+    let answer = answer_of(asked);
+    assert_eq!(answer["error"]["code"], "unknown_operation", "{answer}");
+    assert!(laptop.show("p3").ended);
+    desk.hears_nothing();
+}
+
+/// `GiveUpKept` and `GiveUpCancels`.
+#[test]
+fn whoever_gives_up_waits_no_longer_and_the_cancel_is_still_owed() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    assert_eq!(answer_of(asked)["handle"], "p2");
+    desk.leave(&laptop);
+    let cancel = laptop.in_background(&["spawn", "cancel", "p2"]);
+    laptop.wait_until("p2", |it| it.status == Status::Cancelling);
+    let text = laptop.run(&["spawn", "show", "p2"]);
+    assert!(text.contains("spawn cancel p2 --give-up"), "{text}");
+    laptop.output(&["spawn", "cancel", "p2", "--give-up"]);
+    let shown = laptop.show("p2");
+    assert_eq!((shown.status, shown.ended), (Status::Cancelled, true));
+    let why = shown.reason.unwrap();
+    assert!(why.contains("may still run on desk as desk/p7"), "{why}");
+    assert!(cancel.wait_with_output().unwrap().status.code().is_some());
+    laptop.kill_daemon();
+    laptop.show("p2");
+    desk.come_back();
+    let owed = desk.next();
+    assert_eq!(owed.cancel(), key);
+    owed.done();
+    laptop.wait_for("p2", "there.cancel_taken");
+    laptop.kill_daemon();
+    laptop.show("p2");
+    desk.hears_nothing();
+    // Its report changes nothing any more, and is taken.
+    let done = desk.ask(None, report("p2", &key, &ended(&laptop, "late")));
+    assert!(matches!(done, ClientResponse::Done));
+    assert_eq!(laptop.status_of("p2"), Status::Cancelled);
+}
+
+/// A machine that was set back to an older copy gives a name again.
+#[test]
+fn a_report_of_another_start_is_taken_and_changes_nothing() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let other = Hand::start(&hub, "other", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    let state = ended(&laptop, "not this one's");
+    for (from, handle, key) in [
+        (&desk, "p2", "an older one"),
+        (&desk, "p99", &*key),
+        (&desk, "p1", &*key),
+        (&other, "p2", &*key),
+    ] {
+        let done = from.ask(None, report(handle, key, &state));
+        assert!(matches!(done, ClientResponse::Done), "{handle}: {done:?}");
+    }
+    assert!(!laptop.show("p2").ended);
+    assert_eq!(laptop.show("p1").report, "echo: zero");
+    let mut open = state;
+    open.status = Status::Running;
+    let refused = desk.ask(None, report("p2", &key, &open));
+    assert!(matches!(refused, ClientResponse::Error { .. }));
+    assert!(!laptop.show("p2").ended);
+    desk.ask(None, cancelled("nothing"));
+}
+
+/// `ToldKept`.
+#[test]
+fn a_wait_says_once_that_the_machine_cannot_be_reached() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let project = laptop.work.path().join("meridian.toml");
+    let config = "[project]\nid = \"both\"\n[timeouts]\nremote_unreachable_seconds = 1\n";
+    std::fs::write(project, config).unwrap();
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    let waits = laptop.in_background(&["spawn", "wait", "p2", "--json"]);
+    desk.leave(&laptop);
+    let waited = answer_of(waits);
+    assert_eq!(
+        (&waited["wait"], &waited["ended"]),
+        (&json!("unreachable"), &json!(false))
+    );
+    let table = laptop.run(&["spawn", "list"]);
+    assert!(table.contains("can't be reached, was "), "{table}");
+    // It waits on, through another daemon too.
+    let mut waits = laptop.in_background(&["spawn", "wait", "p2"]);
+    std::thread::sleep(Duration::from_secs(2));
+    laptop.kill_daemon();
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(waits.try_wait().unwrap().is_none());
+    assert_eq!(
+        count(&laptop.said("p2"), "there.told"),
+        1,
+        "{}",
+        laptop.said("p2")
+    );
+    desk.come_back();
+    // A machine that has only just come back knows of its report first.
+    until("the report", || {
+        let sent = desk.send(
+            None,
+            Who::Owner,
+            report("p2", &key, &ended(&laptop, "done")),
+        );
+        matches!(sent.recv_timeout(LIMIT), Ok(Some(ClientResponse::Done)))
+    });
+    let output = waits.wait_with_output().unwrap();
+    assert!(text(&output.stdout).contains("done"), "{output:?}");
+}
+
+/// What isn't asked for twice, nobody here says was done.
+#[test]
+fn a_message_that_is_cut_off_may_have_arrived() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    first.answer(accepted());
+    answer_of(asked);
+    // By either name it is this machine's own, and desk is told its own name for it.
+    for name in ["p2", "desk/p7"] {
+        let sent = laptop.in_background(&["message", name, "more", "--json"]);
+        let heard = desk.next();
+        let ClientRequest::Message {
+            handle, text, env, ..
+        } = &heard.request
+        else {
+            panic!("{:?}", heard.request);
+        };
+        assert_eq!(
+            (handle.as_str(), text.as_str(), env.len()),
+            ("p7", "more", 0)
+        );
+        drop(heard);
+        assert_eq!(answer_of(sent)["error"]["code"], "outcome_unknown");
+    }
+    let sent = laptop.in_background(&["message", "p2", "more", "--json"]);
+    desk.next().answer(accepted());
+    assert_eq!(answer_of(sent)["handle"], "p2");
+}

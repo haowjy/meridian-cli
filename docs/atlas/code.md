@@ -252,8 +252,8 @@ server there, so that each call counts for the conversation it came from. Codex'
 app-server that a shim holds, through a proxy in that shim which sees the same. `meridian-next hub
 serve` is where a person's machines find each other: the daemon of each one that joined keeps a
 connection to it, which says who is there and whom this machine trusts. The hub also carries connections between
-two machines, encrypted from one to the other: a daemon takes them from the machines it trusts, and refuses
-whatever they ask for so far. Joining also makes that daemon a service of its user. `meridian-next` has a home of its own and isn't released.
+two machines, encrypted from one to the other. Over them a daemon asks the machines it trusts what they run, and
+has them run spawns of its own, whose reports come back. Joining also makes that daemon a service of its user. `meridian-next` has a home of its own and isn't released.
 
 - Kind: package
 - Paths: `src/meridian/lib/artifact`, `src/meridian/lib/autosync`, `crates/meridian-sync`, `crates/meridian-engine`, `crates/meridian`, `src/meridian/lib/kg`, `src/meridian/lib/markdown`, `src/meridian/lib/mermaid`, `src/meridian/dev`

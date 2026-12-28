@@ -1,92 +1,24 @@
 //! Two machines that speak with each other through a real `hub serve`.
 
+use super::by_hand::{Here, Mine};
 use super::home::Home;
+use super::in_runtime;
 use super::serving::Hub;
-use super::{Mine, in_runtime};
 use meridian::hub::frame::CircuitEnd;
-use meridian::hub::keys::{Device, Fingerprint};
+use meridian::hub::keys::Fingerprint;
 use meridian::hub::peer::{self, CutOff, Failed, Peer, Trusted};
-use meridian::hub::socket::{Ended, Outbox, Socket};
-use meridian::hub::stream::{Circuits, Line};
+use meridian::hub::socket::Ended;
 use meridian::transport::Connection;
 use serde_json::{Value, json};
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, split};
 use tokio::join;
-use tokio::task::{JoinHandle, spawn_local};
+use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout};
 
 const MIB: usize = 1 << 20;
 
-impl Mine {
-    fn device(&self) -> Device {
-        Device {
-            key: self.key.clone(),
-            identity: self.identity.clone(),
-        }
-    }
-
-    fn trusted(&self) -> Trusted {
-        Trusted {
-            machine_id: self.id().to_owned(),
-            fingerprint: self.identity.fingerprint(),
-        }
-    }
-}
-
-/// A machine that is connected to the hub, as a daemon would be.
-struct Here {
-    mine: Mine,
-    circuits: Circuits,
-    link: JoinHandle<Ended>,
-}
-
 impl Here {
-    async fn new(hub: &Hub, name: &str) -> Self {
-        let mine = Mine::new(name);
-        mine.enroll(hub, &hub.token(&[])).await.unwrap();
-        Self::connect(hub, mine).await
-    }
-
-    async fn connect(hub: &Hub, mine: Mine) -> Self {
-        let socket = mine.connect(hub).await.unwrap().socket;
-        let outbox = Rc::new(Outbox::default());
-        let line = Line::new(outbox.clone());
-        let circuits = line.circuits();
-        let link = spawn_local(async move {
-            let Socket {
-                mut sender,
-                mut receiver,
-            } = socket;
-            let listen = async {
-                loop {
-                    let received = receiver.receive_any().await;
-                    if let Err(ended) = received.and_then(|it| line.take(it)) {
-                        return ended;
-                    }
-                }
-            };
-            tokio::select! {
-                ended = listen => ended,
-                ended = sender.work(&outbox, || line.next()) => ended.unwrap_err(),
-            }
-        });
-        Self {
-            mine,
-            circuits,
-            link,
-        }
-    }
-
-    async fn call(&self, other: &Mine) -> Result<Peer, Failed> {
-        self.call_trusted(&other.trusted()).await
-    }
-
-    async fn call_trusted(&self, other: &Trusted) -> Result<Peer, Failed> {
-        peer::connect(&self.circuits, &self.mine.device(), other).await
-    }
-
     async fn answer(&self, other: &Mine) -> Result<Peer, Failed> {
         let incoming = self.circuits.accept().await.unwrap();
         assert_eq!(incoming.from(), other.id());

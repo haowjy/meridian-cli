@@ -1350,7 +1350,7 @@ impl Daemon {
                 let thread = thread.borrow();
                 let state = &thread.state;
                 match state.status(thread.assignment(assignment)?) {
-                    Status::Ok | Status::Failed | Status::Cancelled => Some(WaitEnd::Finished),
+                    it if it.is_over() => Some(WaitEnd::Finished),
                     _ if !state.process.permissions.is_empty() && !through_permissions => {
                         Some(WaitEnd::Permission)
                     }

@@ -919,6 +919,12 @@ pub enum Status {
     Cancelled,
 }
 
+impl Status {
+    pub fn is_over(self) -> bool {
+        matches!(self, Self::Ok | Self::Failed | Self::Cancelled)
+    }
+}
+
 /// What the daemon said no to, with its word for why that a program can go by.
 #[derive(Debug)]
 pub struct Refusal {

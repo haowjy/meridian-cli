@@ -44,20 +44,6 @@ impl Home {
         error_of(&self.output(&[args, &["--json"]].concat()))
     }
 
-    fn configure(&self, hub: &str) {
-        let path = self.file("config.toml");
-        let config = std::fs::read_to_string(&path).unwrap();
-        let (before, after) = config.split_once("[hub]\n").unwrap();
-        let after: Vec<_> = after
-            .lines()
-            .filter(|it| !it.starts_with("remote_"))
-            .collect();
-        let config = format!("{before}[hub]\n{hub}\n{}\n", after.join("\n"));
-        std::fs::write(&path, config).unwrap();
-        // By itself it is read within a moment.
-        self.run(&["config", "reload"]);
-    }
-
     fn wait_for_journal(&self, handle: &str, words: &str) {
         let begun = Instant::now();
         while !std::fs::read_to_string(self.journal(handle))

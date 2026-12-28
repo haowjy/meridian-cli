@@ -16,7 +16,7 @@ use crate::limits::{Authority, Caller, Limits, Sandbox, Who, refused};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
-    ClientRequest, ClientResponse, NEVER_STARTED, RemoteScope, RemoteStart, Status, refused_as,
+    ClientRequest, ClientResponse, NEVER_STARTED, RemoteScope, RemoteStart, refused_as,
 };
 use std::cell::Cell;
 use std::io;
@@ -245,8 +245,7 @@ impl Daemon {
                 let Ok(it) = thread.assignment(&assignment) else {
                     return;
                 };
-                let status = thread.state.status(it);
-                let is_over = matches!(status, Status::Ok | Status::Failed | Status::Cancelled);
+                let is_over = thread.state.status(it).is_over();
                 (it.untaken().cloned(), is_over)
             };
             let Some(to) = to else {
