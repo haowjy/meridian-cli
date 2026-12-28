@@ -43,6 +43,12 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **An adapter that can't write a message now says so in `readiness`** and never holds one. While a message waits,
   the core calls `on_message_waiting` after every step, which begins a handshake that only a message is worth, and can
   still withdraw it. A process that can't be used any more is `Never`: the core fails what waits, with the reason.
+- **While an adapter is behind on what the CLI did (`Readiness::Behind`), the core sends it nothing that addresses what
+  runs.** That may be over already, and an interrupt would then stop what came after. The core keeps the interrupt and the
+  answers, and sends those that still apply once the adapter is level. An adapter only says that it is behind: it needs no
+  care of its own in `on_interrupt` or `on_answer_permission`.
+- **An adapter that catches up settles first what became of the execution it knew**, which runs on, ended or is gone, and
+  then tells the later ones, oldest first.
 - **An adapter waits for nothing without a time.** `owes` names from its state all that the CLI owes: a reply, an
   interrupted execution's end, how things stand after a lost connection. `Owed` gives each a time of its own, which only
   its own coming ends. A single timer that every request sets anew lets an interrupt wait for good.
@@ -58,9 +64,10 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   that is there and can't be read is a change of the protocol. What a transcript tells is checked like an event.
 - **Only a result known to mean success completes an execution.** Claude sets `is_error` on some good reports;
   `outcome` in `claude.rs` says which.
-- **No diagnostic names the account or opens it.** Each event passes `HarnessEvent::scrubbed`, which leaves e-mail
-  addresses, account IDs, tokens and keys out of every reason, detail and exit error. `HarnessEvent::unknown` does the
-  same to a preview before it cuts it. What the model or the person wrote stays as it is, and so does what a permission
+- **No diagnostic opens the account.** Each event passes `HarnessEvent::scrubbed`: private fields go out of JSON by their
+  names, and out of free text go words that are an e-mail address or begin like a key or a token. An account's name in free
+  text stays, since a rule that guessed at it damaged messages that say what to do. `HarnessEvent::unknown` does the same to
+  a preview before it cuts it. What the model or the person wrote stays as it is, and so does what a permission
   asks to run: only the request's own fields are checked there.
 
 - **A fork during a tool call holds that call with a made-up result**: Claude's says that the session ended, Codex's
@@ -78,18 +85,25 @@ one when a CLI's protocol changes instead of editing an old one.
 The `live_*` tests run the real CLIs, and only when asked (`--ignored`; `--no-fail-fast` goes on to the next file after
 a failure). Each starts its CLI with `LiveCli` in `tests/support/live_cli.rs`, which fails where the CLI is missing
 and deletes the sessions at the end. A new CLI says there where it keeps its sign-in and its sessions. A shell
-command that has to wait comes from `wait_and_say`, since `cmd.exe` has no `sleep`.
+command that has to wait comes from `wait_and_say`, since `cmd.exe` has no `sleep`, or from `wait_to_say` where the test
+says when it ends: how fast the model answers then doesn't matter.
 
 `tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated
 conversations, against the model written again in Rust, and over histories Quint made. A change to what the
 core decides changes both and the model. `PROPTEST_CASES=20000` searches longer than the 256 it runs by default.
+
+`tests/recovery/` holds the catching up of OpenCode and of Codex's shared thread to what a simulated server did, in
+orders made at random: what it does, takes in, sends, repeats and loses. **When you change how an adapter catches up, run
+it with `PROPTEST_CASES=200000` and `--release`**, a minute or two: the 500 of a plain run find a common mistake and may
+miss a rare one. If it fails, look for the rule that is wrong, and don't add a case for that order. Where a server may do
+a thing, the simulation lets it, so a new finding about a server belongs there too.
 
 ## Beside a person's TUI
 
 `tui::attach_to_tui` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
 connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
 settings and executions are the person's. An execution goes through the same functions as in a process of our own, so
-the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Sending::lost`,
+the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Reply::Lost`,
 `Permission::repeated`). Most of what it does with them is in `codex/attached.rs`, and how it answers and what it takes for
 proof in `Session` in `codex.rs`: put a new difference in one of those.
 

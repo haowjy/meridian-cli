@@ -13,7 +13,8 @@ crate's `AGENTS.md`.
   such message, and an `init` with another session ID ends the process: a spawn has one conversation for good.
 - **Claude also takes a name for a session, and Pi a path or the beginning of an ID**, of which it picks the first that
   fits. So each may open or fork another session than was meant, and a fork's new ID wouldn't show it. A launch of
-  these two needs the whole ID (`needs_whole_session_id`). A resume that opens another is noticed with every CLI.
+  these two needs the whole ID (`needs_whole_session_id`). A resume that opens another is noticed with every CLI. One
+  case stays open: where the session isn't there any more, Pi forks one whose custom ID begins with the ID it was given.
 - **Claude takes only the last `--settings`**, so a chat refuses the person's own beside Meridian's hooks.
 
 ## Codex
@@ -42,12 +43,17 @@ crate's `AGENTS.md`.
   `turn/steer` comes before that, and Codex can still drop the message.
 - **Codex doesn't notice a message sent twice**, even with the same `clientId`. One whose connection was lost before
   its item came is looked for in the thread and never sent again. Codex drops a request when the connection closes
-  right behind it, so such a message may be nowhere.
+  right behind it, so such a message may be nowhere. In a thread that isn't saved it can't be looked for, and waits its
+  time.
 - **No event is repeated after a lost connection, but open approvals are.** The reply to `thread/resume` holds the
   newest turns as they stand, and the approvals follow it. `thread/turns/list` gives the older ones, and the adapter
   reads back to the last turn that it told. Where the person took that one back, the adapter reports that turns are
-  missing and tells only what runs. The reply to a `thread/read` sent after it comes later than all
+  missing and tells only what runs. A turn that it told as running and that is gone ends with an error, before any later
+  one begins. The reply to a `thread/read` sent after it comes later than all
   of them: an approval that wasn't repeated by then was answered.
+- **A turn that is about to begin reads as `interrupted`** in the thread, as does one that was cut off while it began. It
+  hasn't `completedAt`, and only the newest can still begin. The adapter waits for its events and doesn't take it for one
+  that is told.
 - **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
 - **Every client gets each approval, and may answer for the person.** So one is opened only in a turn that began with a
   message of ours, and only while that turn runs. The TUI asks for the rest.
@@ -102,11 +108,23 @@ crate's `AGENTS.md`.
 - **OpenCode repeats no event after its stream was lost**, and a piece of text doesn't say where it belongs. The
   adapter then holds what comes and reads how things stand (`Look`), and every event and every part of the transcript
   is told by its ID, so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
+- **A look counts only if no execution began or ended while it was taken**, by the events or by the transcript, which is
+  read last. Its parts are of different moments, and only then do they fit together. Otherwise all of it is thrown away
+  and taken again with the next tick, and so is one with a request that failed. Mending one with the endings that came
+  meanwhile was tried: each order needed a rule of its own.
 - **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Its
   IDs ascend within a server's process, and an ending's marker in the transcript has its event's ID with another
   prefix. So all up to the last ending told is dropped by its ID.
 - **An OpenCode event that can't be read is a gap like a lost stream**, and the adapter looks again. A second one, with
-  nothing readable between, ends the process. A look's request that fails is asked again until the look's time is over.
+  nothing readable between, ends the process.
+- **A transcript entry with the ID of our message is that message**, whatever its type is called.
+- **OpenCode asks the model again under the same message ID** (`session.retry.scheduled`), though only where nothing had
+  come of it but beginnings. Its texts then start from nothing. The event may arrive after a look that told the new
+  text already, so it only marks the parts, and the next whole text says whether it goes on or begins anew.
+- **An OpenCode interrupt names the session and no execution**, so one that is on its way as an execution ends may stop
+  the next. While it stops, it also takes back the wake-up of a message that just came: that one would lie in the inbox
+  until something else wakes the session. The adapter withdraws it at the end of an execution that it was to interrupt,
+  and the core sends it again.
 - **An OpenCode request that failed is never repeated by `http.rs`.** `unsent` means that the server can't have it all,
   `unanswered` that it may have acted on it.
 - **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
