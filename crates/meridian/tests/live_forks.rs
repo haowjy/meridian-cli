@@ -93,7 +93,10 @@ fn check(live: LiveCli, agent: &[&str], bare: &[&str]) {
     let name = live.name;
     let mut home = Home::new();
     // `agy` runs commands in a sandbox of its own, which shows them nothing of the person's home but where it works.
-    let program = home.root.path().join("meridian-next");
+    let program = home
+        .root
+        .path()
+        .join(format!("meridian-next{}", std::env::consts::EXE_SUFFIX));
     fs::copy(&home.program, &program).unwrap();
     home.program = program;
     let forks = Forks { live, home };
@@ -123,14 +126,28 @@ fn check(live: LiveCli, agent: &[&str], bare: &[&str]) {
     // One that the agent makes of itself, while its command goes on.
     let asks = "Use no tool. First answer with one word: has the tool call that you were copied in FAILED, or is it \
         still RUNNING in the original? Then write the code word that you know from the conversation.";
-    let script = forks.live.work().join("fork.sh");
-    let command = format!(
-        "meridian spawn --fork --bg --prompt '{asks}'\nsleep 25\necho FINISHED-$((40+2))\n"
+    let (name_of_it, command, script) = match cfg!(windows) {
+        true => (
+            "fork.ps1",
+            "powershell -NoProfile -ExecutionPolicy Bypass -File fork.ps1",
+            format!(
+                "meridian spawn --fork --bg --prompt '{asks}'\nStart-Sleep 25\necho FINISHED-$(40+2)\n"
+            ),
+        ),
+        false => (
+            "fork.sh",
+            "sh fork.sh",
+            format!(
+                "meridian spawn --fork --bg --prompt '{asks}'\nsleep 25\necho FINISHED-$((40+2))\n"
+            ),
+        ),
+    };
+    fs::write(forks.live.work().join(name_of_it), script).unwrap();
+    let task = format!(
+        "Run this exact shell command once, in the foreground, with a time limit of 120 seconds, and wait for it: \
+         {command}\nThen answer with the last line that it printed."
     );
-    fs::write(script, command).unwrap();
-    let task = "Run this exact shell command once, in the foreground, with a time limit of 120 seconds, and wait for \
-        it: sh fork.sh\nThen answer with the last line that it printed.";
-    forks.run(&["message", &parent, task]);
+    forks.run(&["message", &parent, &task]);
     let after = forks.end(&parent);
     println!(
         "[LIVE] {name} parent: {:?}, {:?}",
