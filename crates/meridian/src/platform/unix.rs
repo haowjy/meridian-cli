@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod linux;
+#[path = "no_directory.rs"]
+mod no_directory;
 #[cfg(target_os = "linux")]
 #[path = "systemd.rs"]
 pub mod service;
@@ -8,6 +10,7 @@ pub mod service;
 #[path = "launchd.rs"]
 pub mod service;
 
+use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -134,7 +137,7 @@ pub fn private_directory(path: &Path, whole: &Path) -> io::Result<()> {
     let user = unsafe { libc::geteuid() };
     let whole = whole.to_string_lossy().replace('\'', r"'\''");
     let (why, repair) = if !found.is_dir() {
-        crate::transport::no_directory(path, found.file_type())
+        no_directory(path, found.file_type())
     } else if found.uid() != user {
         let repair = format!("sudo chown -R {user} '{whole}'");
         let why = "it belongs to another user. To make it yours, run:";

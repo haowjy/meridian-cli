@@ -34,9 +34,9 @@ pub const USAGE: &str = "\
   meridian-next hub leave
       Leave the hub, delete this machine's key and ID here, and remove the service. It works without the hub
       too. The machines trusted here stay trusted. When it joins again it is a new machine, which the others
-      have to trust anew. A copy of this home stays in the hub, as it has the key too. When nobody is to use
-      that key again, because this machine was stolen or you give this home away, run `hub revoke` on the
-      hub's computer.
+      have to trust anew. If there is a copy of this home, it stays in the hub, as it has the key too. When
+      nobody is to use that key again, because this machine was stolen or you give this home away, run
+      `hub revoke` on the hub's computer.
   meridian-next hub status
       How the connection stands, what is wrong and what to do about it, and this machine's fingerprint.
   meridian-next hub list
@@ -691,7 +691,7 @@ fn describe_left(departure: &Departure) -> String {
         ));
     }
     lines.push(format!(
-        "A copy of this home stays in the hub, as it has the key too. If nobody is to use that key again, run \
+        "If there is a copy of this home, it stays in the hub, as it has the key too. If nobody is to use that key again, run \
          `meridian-next hub revoke {id}` on the hub's computer."
     ));
     if left.trusted.is_none_or(|it| it > 0) {
