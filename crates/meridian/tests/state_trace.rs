@@ -140,7 +140,7 @@ impl World {
 
     /// A process of the thread's that isn't proved gone.
     fn runs(&self) -> bool {
-        self.state.process.recipe.is_some() && self.state.process.ended.is_none()
+        self.state.process.runs.is_some() && self.state.process.ended.is_none()
     }
 
     fn has_read_all(&self) -> bool {

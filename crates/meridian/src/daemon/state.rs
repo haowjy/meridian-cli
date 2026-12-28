@@ -117,6 +117,25 @@ impl Recipe {
     }
 }
 
+/// Where a process runs, and so who follows it.
+#[derive(Debug, Clone)]
+pub enum Runs {
+    /// Its CLI was started here, by this recipe.
+    Here(Box<Recipe>),
+    /// Another machine runs it, and this one has asked for it.
+    There(Box<There>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct There {
+    /// The machine's ID, as its name can change.
+    pub machine: String,
+    /// Random, so that with this machine's ID it means this start and no other for good.
+    pub key: String,
+    /// What whoever asked for it may give it, as this machine has it.
+    pub limits: Limits,
+}
+
 /// The first line of every journal.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Created {
@@ -469,7 +488,8 @@ pub struct ProcessState {
     /// 0 stands for the TUI of another chat, in which this conversation began.
     pub proc_num: u32,
     pub attempt_id: String,
-    pub recipe: Option<Recipe>,
+    /// Absent before the first.
+    pub runs: Option<Runs>,
     pub started_ms: Option<u64>,
     pub ended_ms: Option<u64>,
     /// Its CLI may run.
@@ -512,25 +532,42 @@ pub fn first_message_id(attempt_id: &str) -> String {
 }
 
 impl ProcessState {
-    pub fn new(proc_num: u32, attempt_id: String, recipe: Recipe) -> Self {
+    pub fn new(proc_num: u32, attempt_id: String, runs: Runs) -> Self {
         Self {
             proc_num,
             attempt_id,
-            recipe: Some(recipe),
+            runs: Some(runs),
             last_seq: START,
             ..Self::default()
         }
     }
 
+    /// Of one that runs here.
+    pub fn recipe(&self) -> Option<&Recipe> {
+        match &self.runs {
+            Some(Runs::Here(recipe)) => Some(recipe),
+            _ => None,
+        }
+    }
+
+    pub fn limits(&self) -> Option<&Limits> {
+        self.runs.as_ref().map(|runs| match runs {
+            Runs::Here(recipe) => &recipe.limits,
+            Runs::There(there) => &there.limits,
+        })
+    }
+
     pub fn is_tui(&self) -> bool {
-        let recipe = self.recipe.as_ref();
-        recipe.is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
+        self.recipe()
+            .is_some_and(|recipe| recipe.mode == LaunchMode::NativeTui)
     }
 
     /// Whether the TUI is a client of a server that a shim runs, so that there is a log.
     pub fn has_server(&self) -> bool {
-        let recipe = self.recipe.as_ref();
-        self.is_tui() && recipe.is_some_and(|it| capabilities(it.harness).tui_has_server)
+        self.is_tui()
+            && self
+                .recipe()
+                .is_some_and(|it| capabilities(it.harness).tui_has_server)
     }
 
     /// Whether it is known how it exited, or why it never ran.
@@ -593,7 +630,7 @@ impl State {
     pub fn running(&self) -> impl Iterator<Item = &ProcessState> {
         let last = std::iter::once(&self.process);
         let all = self.moved_on.iter().chain(last);
-        all.filter(|it| it.recipe.is_some() && it.ended.is_none())
+        all.filter(|it| it.runs.is_some() && it.ended.is_none())
     }
 
     pub fn running_process(&self, proc_num: u32) -> Option<&ProcessState> {
@@ -627,7 +664,7 @@ impl State {
                     self.follow_recipe(recipe);
                     self.process.ended = Some(ProcessEnd::default());
                 }
-                self.process.recipe = created.recipe;
+                self.process.runs = created.recipe.map(|it| Runs::Here(Box::new(it)));
                 self.cwd = created.cwd.or(self.cwd.take());
                 self.agent = created.agent.or(self.agent.take());
             }
@@ -640,10 +677,10 @@ impl State {
                 self.follow_recipe(&recipe);
                 self.rebuild_recipe_on_next_start = false;
                 self.idle = None;
-                let mut started = ProcessState::new(proc_num, attempt_id, *recipe);
+                let mut started = ProcessState::new(proc_num, attempt_id, Runs::Here(recipe));
                 started.started_ms = Some(ts_ms);
                 let last = std::mem::replace(&mut self.process, started);
-                if last.recipe.is_some() && last.ended.is_none() {
+                if last.runs.is_some() && last.ended.is_none() {
                     self.moved_on.push(last);
                 }
                 self.show_own();

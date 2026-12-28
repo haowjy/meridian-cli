@@ -241,7 +241,7 @@ impl Thread {
         let assignment = state.assignments.last();
         let status = self.status(assignment);
         let status = serde_json::json!(status);
-        let recipe = state.process.recipe.as_ref();
+        let recipe = state.process.recipe();
         let open = self.is_open();
         let terminal = recipe.and_then(|it| it.terminal.as_ref());
         let shows = state.is_chat().then(|| {
@@ -576,8 +576,9 @@ impl Thread {
             Some(id) => Some(self.assignment(id)?),
             None => state.assignments.last(),
         };
-        let recipe = state.process.recipe.as_ref();
-        let recipe = recipe.ok_or_else(|| error(io::ErrorKind::NotFound, "it never started"))?;
+        if state.process.runs.is_none() {
+            return Err(error(io::ErrorKind::NotFound, "it never started"));
+        }
         let (ended, exit) = (state.process.ended.as_ref(), state.process.exit.as_ref());
         let settled = found.is_some_and(|it| it.outcome.is_some());
         let mut room = Room::new(Room::REPLY);
@@ -606,7 +607,7 @@ impl Thread {
             handle: self.handle.clone(),
             machine: None,
             parent: state.parent.clone(),
-            harness: recipe.harness,
+            harness: state.process.recipe().map(|it| it.harness),
             model: state.model.clone(),
             native_id: state.native_id.clone(),
             assignment: found.map_or(String::new(), |it| it.id.clone()),

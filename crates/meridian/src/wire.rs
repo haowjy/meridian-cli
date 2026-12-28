@@ -734,8 +734,10 @@ pub struct ThreadState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     pub parent: Option<String>,
-    #[schemars(with = "String")]
-    pub harness: HarnessKind,
+    /// Absent while another machine runs it and hasn't said which.
+    #[serde(default)]
+    #[schemars(with = "Option<String>")]
+    pub harness: Option<HarnessKind>,
     pub model: Option<String>,
     pub native_id: Option<String>,
     /// Empty for a chat, which has none.

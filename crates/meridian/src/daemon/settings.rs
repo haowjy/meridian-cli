@@ -267,7 +267,7 @@ impl Daemon {
             let config = config.unwrap_or_else(|_| user.clone());
             let mut thread = thread.borrow_mut();
             let state = &thread.state;
-            let Some(recipe) = &state.process.recipe else {
+            let Some(recipe) = state.process.recipe() else {
                 continue;
             };
             let harness = recipe.harness.name();

@@ -63,7 +63,7 @@ impl Daemon {
         let thread = thread.borrow();
         let process = thread.state.running_process(proc_num);
         let (process, recipe) = process
-            .and_then(|it| Some((it, it.recipe.as_ref()?)))
+            .and_then(|it| Some((it, it.recipe()?)))
             .ok_or_else(|| refused("this session's process has ended"))?;
         if process.cancelling {
             return Err(refused("this session was cancelled"));
@@ -213,7 +213,7 @@ impl Daemon {
         let gone = || error(io::ErrorKind::NotFound, "its process has ended");
         let process = thread.state.running_process(proc_num);
         let process = process.ok_or_else(gone)?;
-        let recipe = process.recipe.clone().ok_or_else(gone)?;
+        let recipe = process.recipe().cloned().ok_or_else(gone)?;
         let is_it = |it: &&Conversation| it.native_id == native_id;
         let held = process.held.iter().find(is_it).cloned();
         let is_held = held.is_some();
@@ -296,8 +296,8 @@ impl Daemon {
             let thread = thread.borrow();
             let process = thread.state.running_process(proc_num);
             process.is_some_and(|process| {
-                let recipe = process.recipe.as_ref();
-                let follow = recipe
+                let follow = process
+                    .recipe()
                     .is_some_and(|it| capabilities(it.harness).late_results_follow_the_screen);
                 let shown = process.shown.as_ref();
                 follow && shown.is_some_and(|it| it.thread != asked.caller.key())

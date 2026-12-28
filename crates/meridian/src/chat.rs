@@ -27,10 +27,10 @@ pub async fn chat(
     let harness = match &request.resume {
         Some(handle) => {
             let state = client.show(handle, None).await?;
-            if let Some(native_id) = &state.native_id {
-                request.begin_again = !is_session_saved(state.harness, native_id)?;
+            if let (Some(harness), Some(native_id)) = (state.harness, &state.native_id) {
+                request.begin_again = !is_session_saved(harness, native_id)?;
             }
-            Some(state.harness)
+            state.harness
         }
         None => request.harness,
     };

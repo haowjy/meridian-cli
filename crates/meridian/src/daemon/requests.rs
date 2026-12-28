@@ -10,7 +10,8 @@ use super::remote::Via;
 use super::room::Room;
 use super::settings::Project;
 use super::state::{
-    Created, Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, server_ended,
+    Created, Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Runs, Server,
+    server_ended,
 };
 use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
@@ -747,7 +748,11 @@ impl Daemon {
         let plan = self.plan_chat(&thread.borrow(), &recipe, native_id.as_deref(), None)?;
         let handle = thread.borrow().handle.clone();
         let (proc_num, attempt_id, _) = self.next_attempt(&thread);
-        let process = ProcessState::new(proc_num, attempt_id.clone(), recipe.clone());
+        let process = ProcessState::new(
+            proc_num,
+            attempt_id.clone(),
+            Runs::Here(Box::new(recipe.clone())),
+        );
         let has_server = process.has_server();
         let (tui_attempt_id, record_path) = tui_attempt(&thread.borrow(), &process);
         let launch = ChatLaunch {
@@ -863,7 +868,7 @@ impl Daemon {
                         return Err(invalid(server_ended(SERVER_ENDED, error.as_deref())));
                     }
                     Some(Server::Ready(url)) => {
-                        let recipe = process.recipe.as_ref().ok_or_else(ended)?;
+                        let recipe = process.recipe().ok_or_else(ended)?;
                         let server = TuiServer {
                             url,
                             secret_variable: PROXY_SECRET_VARIABLE,
@@ -902,7 +907,7 @@ impl Daemon {
         let thread = thread.borrow();
         let state = &thread.state;
         let (Some(recipe), Some(granted), true) =
-            (&state.process.recipe, &state.granted, state.is_chat())
+            (state.process.recipe(), &state.granted, state.is_chat())
         else {
             return Err(invalid(format!(
                 "{handle} is a spawn; `meridian-next spawn --continue {handle}` wakes it"
@@ -983,7 +988,7 @@ impl Daemon {
                  `meridian-next --continue {handle}`"
             )));
         }
-        if let Some(recipe) = &thread.borrow().state.process.recipe {
+        if let Some(recipe) = thread.borrow().state.process.recipe() {
             must_be_takeable(recipe.harness, &delivery.text)?;
         }
         let changed = thread.borrow().changed.clone();
@@ -1003,7 +1008,7 @@ impl Daemon {
                         return Err(invalid(format!("{handle} is running; send it a message")));
                     }
                     if !note {
-                        check_control(caller, state.process.recipe.as_ref())?;
+                        check_control(caller, &state.process)?;
                     }
                     if let Some(other) = conflicts.first() {
                         return Err(invalid(format!(
@@ -1105,8 +1110,8 @@ impl Daemon {
             })?;
             let mut recipe = state
                 .process
-                .recipe
-                .clone()
+                .recipe()
+                .cloned()
                 .ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
@@ -1428,11 +1433,12 @@ fn must_be_takeable(harness: HarnessKind, message: &str) -> io::Result<()> {
 fn may_control(caller: &Caller, thread: &Shared) -> io::Result<()> {
     let thread = thread.borrow();
     match thread.state.process.ended {
-        None => check_control(caller, thread.state.process.recipe.as_ref()),
+        None => check_control(caller, &thread.state.process),
         Some(_) => Ok(()),
     }
 }
 
-fn check_control(caller: &Caller, recipe: Option<&Recipe>) -> io::Result<()> {
-    recipe.map_or(Ok(()), |recipe| caller.may_control(&recipe.limits))
+fn check_control(caller: &Caller, process: &ProcessState) -> io::Result<()> {
+    let limits = process.limits();
+    limits.map_or(Ok(()), |limits| caller.may_control(limits))
 }

@@ -781,9 +781,9 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         lines.push(describe(state));
     }
     if waited.is_none()
-        && let Some(native) = &state.native_id
+        && let (Some(harness), Some(native)) = (state.harness, &state.native_id)
     {
-        lines.push(format!("{} session {native}", state.harness.name()));
+        lines.push(format!("{} session {native}", harness.name()));
     }
     if let Some(machine) = &state.machine {
         lines.push(format!("On {machine}, as are the files that it names"));

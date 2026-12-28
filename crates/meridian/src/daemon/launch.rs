@@ -254,7 +254,7 @@ impl Daemon {
         let (recipe, is_due) = {
             let thread = thread.borrow();
             let state = &thread.state;
-            let Some(recipe) = state.process.recipe.clone() else {
+            let Some(recipe) = state.process.recipe().cloned() else {
                 return Ok(None);
             };
             let is_due = state.rebuild_recipe_on_next_start;
