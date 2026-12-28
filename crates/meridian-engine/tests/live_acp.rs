@@ -4,7 +4,7 @@
 #[path = "support/live_cli.rs"]
 mod live_cli;
 
-use live_cli::{DrivenCli, LiveCli, ending, wait_and_say};
+use live_cli::{DrivenCli, LiveCli, ending, wait_and_say, wait_to_say};
 use meridian_engine::adapter::{AcpProgram, HarnessKind, SessionMode};
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
@@ -52,9 +52,11 @@ fn drive(agent: &Agent, cli: &LiveCli) {
 
     // A reply with a tool call, whose permission is given.
     let mut driven = start(SessionMode::Fresh, agent.model);
+    // A model can work out what `wait_and_say` prints, and then runs nothing.
+    let (command, go) = wait_to_say(&cli.work(), "ran");
+    fs::write(go, "").unwrap();
     driven.send(&format!(
-        "Run the shell command `{}` and answer with its output alone.",
-        wait_and_say(0, "ran")
+        "Run the shell command `{command}` and answer with its output alone."
     ));
     let id = driven.native_id();
     let answer = driven.until(0, ending).unwrap();
