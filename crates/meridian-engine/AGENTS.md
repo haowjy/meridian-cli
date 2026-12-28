@@ -26,6 +26,9 @@ goes there.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs` (its layer, `harnesses` and `pure_files`). Its tests are a module of `tests/adapters/`.
 
+- **An adapter never sees a `\\?\` directory of Windows that works without it.** `adapter.rs` and `start_cli` take it off
+  with `resolve::plain_path`, for every host. Give a directory that enters elsewhere to that function too: Pi can't
+  start in one, and OpenCode's `cmd.exe` then works in `C:\Windows` and reports success.
 - **`LaunchPlan::new` refuses what the CLI's capabilities leave out**: a fork, skills, extensions, a missing
   program. A setting that the CLI would ignore in silence is refused in its own `plan_launch`, as
   `LaunchError::SettingUnsupported`.
@@ -57,6 +60,11 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 
 `tests/adapters/` replays recordings of real CLIs (`tests/fixtures/README.md`). Record a new
 one when a CLI's protocol changes instead of editing an old one.
+
+The `live_*` tests run the real CLIs, and only when asked (`--ignored`; `--no-fail-fast` goes on to the next file after
+a failure). Each starts its CLI with `LiveCli` in `tests/support/live_cli.rs`, which fails where the CLI is missing
+and deletes the sessions at the end. A new CLI says there where it keeps its sign-in and its sessions. A shell
+command that has to wait comes from `wait_and_say`, since `cmd.exe` has no `sleep`.
 
 `tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated
 conversations, against the model written again in Rust, and over histories Quint made. A change to what the

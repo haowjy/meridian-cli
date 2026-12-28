@@ -11,6 +11,7 @@ pub use crate::tui::{
 };
 
 use crate::contract::Harness;
+use crate::resolve::plain_path;
 
 /// One list for both, or a CLI could be driven and not be found by its name.
 macro_rules! register {
@@ -54,11 +55,20 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 }
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    request.kind.harness().plan_launch(request)
+    request.kind.harness().plan_launch(&for_cli(request))
 }
 
 pub fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
-    request.kind.harness().adapter(request)
+    request.kind.harness().adapter(&for_cli(request))
+}
+
+/// With directories that every CLI takes, whatever a host made them of.
+fn for_cli(request: &LaunchRequest) -> LaunchRequest {
+    LaunchRequest {
+        cwd: plain_path(&request.cwd),
+        account_dir: request.account_dir.as_deref().map(plain_path),
+        ..request.clone()
+    }
 }
 
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.

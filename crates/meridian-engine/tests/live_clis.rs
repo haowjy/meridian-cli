@@ -3,10 +3,10 @@
 //! Skipped by default so CI and normal `cargo test` never spend tokens or require installed CLIs.
 //! Run with: `cargo test --locked --test live_clis -- --ignored --nocapture`
 
-#[path = "support/driven_cli.rs"]
-mod driven_cli;
+#[path = "support/live_cli.rs"]
+mod live_cli;
 
-use driven_cli::{DrivenCli, ending};
+use live_cli::{LiveCli, drain, ending};
 use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode};
 use meridian_engine::events::HarnessEvent;
 use meridian_engine::{
@@ -17,28 +17,9 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const OS: &str = std::env::consts::OS;
-
-fn current_env() -> Vec<(OsString, OsString)> {
-    std::env::vars_os().collect()
-}
-
-fn find_on_path(names: &[&str]) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
 
 fn wait_for_pid_file(path: &Path, timeout: Duration) -> Option<u32> {
     let deadline = Instant::now() + timeout;
@@ -88,50 +69,25 @@ fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
 
 #[test]
 #[ignore = "live: runs installed CLIs with --version (zero tokens)"]
-fn live_version_resolve_and_contain_all_installed_clis() {
-    let dir = tempfile::tempdir().unwrap();
-    let candidates: &[(&str, &[&str])] = if cfg!(windows) {
-        &[
-            ("claude", &["claude.exe", "claude.cmd"]),
-            ("codex", &["codex.cmd", "codex.exe"]),
-            ("opencode", &["opencode.exe", "opencode.cmd"]),
-            ("pi", &["pi.cmd", "pi.exe"]),
-            ("agy", &["agy.exe", "agy.cmd"]),
-        ]
-    } else {
-        &[
-            ("claude", &["claude"]),
-            ("codex", &["codex"]),
-            ("opencode", &["opencode"]),
-            ("pi", &["pi"]),
-            ("agy", &["agy"]),
-        ]
-    };
-
-    let mut tested = 0usize;
-    for (label, names) in candidates {
-        let Some(found) = find_on_path(names) else {
-            println!("[LIVE {OS}] {label}: not installed, skipped");
-            continue;
-        };
-        let resolved = resolve_executable(&found, None).unwrap_or_else(|e| {
-            panic!("{label} ({}) failed to resolve: {e}", found.display());
-        });
-        println!(
-            "[LIVE {OS}] {label}: {} -> {} {:?}",
-            found.display(),
-            resolved.program.display(),
-            resolved.args
-        );
-        let attempt_id = format!("live-ver-{label}");
-        let record_path = dir.path().join(format!("{attempt_id}.json"));
+fn live_version_and_contain_all_clis() {
+    let names = ["claude", "codex", "opencode", "pi", "agy", "grok"];
+    let missing = names.iter().filter(|name| {
+        let found = resolve_executable(Path::new(name), None);
+        println!("[LIVE {OS}] {name}: {found:?}");
+        found.is_err()
+    });
+    let missing: Vec<_> = missing.collect();
+    for name in names.iter().filter(|name| !missing.contains(name)) {
+        let dir = tempfile::tempdir().unwrap();
+        let attempt_id = format!("live-ver-{name}");
+        let record_path = dir.path().join("attempt.json");
         let (mut cli, stdio) = start_cli(AttemptSpec {
             attempt_id: attempt_id.clone(),
             record_path: record_path.clone(),
-            program: found,
+            program: name.into(),
             args: vec!["--version".into()],
             cwd: Some(dir.path().to_path_buf()),
-            env: current_env(),
+            env: std::env::vars_os().collect(),
             mode: LaunchMode::Contained,
             stdin_piped: false,
             stdout_piped: true,
@@ -143,7 +99,7 @@ fn live_version_resolve_and_contain_all_installed_clis() {
             let _ = stdout.read_to_string(&mut out);
         }
         let exit = cli.end(None, Duration::from_secs(10)).unwrap();
-        assert_eq!(exit.code, Some(0), "{label} --version failed: {exit:?}");
+        assert_eq!(exit.code, Some(0), "{name} --version failed: {exit:?}");
         let cleanup = cleanup_attempt(&attempt_id, &record_path, Duration::from_secs(5)).unwrap();
         assert!(
             matches!(
@@ -153,122 +109,38 @@ fn live_version_resolve_and_contain_all_installed_clis() {
                     ..
                 }
             ),
-            "{label} cleanup unexpected: {cleanup:?}"
+            "{name} cleanup unexpected: {cleanup:?}"
         );
         println!(
-            "[LIVE {OS}] {label} --version ok: {} (pid={})",
+            "[LIVE {OS}] {name} --version ok: {} (pid={})",
             out.lines().next().unwrap_or("").trim(),
             cli.record().pid
         );
-        tested += 1;
     }
-    assert!(tested > 0, "no real CLIs found on PATH");
-}
-
-/// Read a stream to its end on a thread of its own, so that the CLI never blocks on a full pipe.
-fn drain(stream: Option<File>) -> JoinHandle<String> {
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(mut stream) = stream {
-            let _ = stream.read_to_string(&mut text);
-        }
-        text
-    })
+    assert!(missing.is_empty(), "not found here: {missing:?}");
 }
 
 /// Launch inputs for a long-command live CLI scenario.
 struct LiveCliLaunch {
     args: Vec<OsString>,
-    extra_env: Vec<(OsString, OsString)>,
     stdin_line: Option<String>,
-}
-
-/// Deletes an `agy` conversation created by a live test when dropped.
-struct AgyConversationGuard {
-    program: Option<PathBuf>,
-    conv_id: Arc<Mutex<Option<String>>>,
-}
-
-impl Drop for AgyConversationGuard {
-    fn drop(&mut self) {
-        let Some(program) = &self.program else {
-            return;
-        };
-        let Some(id) = self.conv_id.lock().unwrap().take() else {
-            return;
-        };
-        let output = std::process::Command::new(program)
-            .args(["conversations", "clean", "--yes", &id])
-            .output();
-        match output {
-            Ok(out) if out.status.success() => {
-                println!(
-                    "[LIVE {OS}] agy cleaned conversation {id}: {}",
-                    String::from_utf8_lossy(&out.stdout).trim()
-                );
-            }
-            Ok(out) => {
-                println!(
-                    "[LIVE {OS}] agy clean {id} failed ({:?}): {}",
-                    out.status.code(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
-            Err(err) => {
-                println!("[LIVE {OS}] agy clean {id} spawn error: {err}");
-            }
-        }
-    }
-}
-
-fn record_agy_conv_id(line: &str, slot: &Arc<Mutex<Option<String>>>) {
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(line)
-        && val.get("event").and_then(|v| v.as_str()) == Some("init")
-        && let Some(id) = val.get("conversation_id").and_then(|v| v.as_str())
-    {
-        *slot.lock().unwrap() = Some(id.to_owned());
-    }
-}
-
-/// Drain a stream line-by-line on a thread of its own, recording any `agy` `init` conversation ID.
-fn drain_lines(
-    stream: Option<impl Read + Send + 'static>,
-    conv_id: Arc<Mutex<Option<String>>>,
-) -> JoinHandle<String> {
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(stream) = stream {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                record_agy_conv_id(&line, &conv_id);
-                text.push_str(&line);
-                text.push('\n');
-            }
-        }
-        text
-    })
 }
 
 /// Start a CLI whose prompt makes it run a long command, and wait for that command's PID.
 fn start_long_command(
+    live: &LiveCli,
     attempt_id: &str,
-    dir: &Path,
-    program: &Path,
+    record_path: &Path,
     launch: LiveCliLaunch,
     pid_file: &Path,
-    conv_id: Arc<Mutex<Option<String>>>,
 ) -> (RunningCli, u32) {
-    let mut env = current_env();
-    for (k, v) in launch.extra_env {
-        env.retain(|(existing, _)| existing != &k);
-        env.push((k, v));
-    }
     let (mut cli, stdio) = start_cli(AttemptSpec {
         attempt_id: attempt_id.to_owned(),
-        record_path: dir.join("attempt.json"),
-        program: program.to_owned(),
+        record_path: record_path.to_owned(),
+        program: live.name.into(),
         args: launch.args,
-        cwd: Some(dir.to_owned()),
-        env,
+        cwd: Some(live.work()),
+        env: live.environment(),
         mode: LaunchMode::Contained,
         stdin_piped: true,
         stdout_piped: true,
@@ -280,7 +152,7 @@ fn start_long_command(
         stdout,
         stderr,
     } = stdio;
-    let (stdout, stderr) = (drain_lines(stdout, conv_id), drain(stderr));
+    let (stdout, stderr) = (drain(stdout), drain(stderr));
     if let Some(line) = launch.stdin_line
         && let Some(mut s) = stdin.take()
     {
@@ -324,32 +196,17 @@ fn release_tool(tool_pid: u32, release_file: &Path) -> bool {
     wait_pid_gone(tool_pid, Duration::from_secs(5))
 }
 
-fn run_long_command_scenarios(
-    label: &str,
-    program: PathBuf,
-    clean_agy_conversations: bool,
-    make_launch: impl Fn(&str) -> LiveCliLaunch,
-) {
+fn run_long_command_scenarios(label: &'static str, make_launch: impl Fn(&str) -> LiveCliLaunch) {
+    let live = LiveCli::new(label);
     // Scenario A: Living CLI running a long tool -> cli.end(2s) kills BOTH CLI and tool.
     {
-        let conv_id = Arc::new(Mutex::new(None));
-        let _guard = AgyConversationGuard {
-            program: clean_agy_conversations.then(|| program.clone()),
-            conv_id: Arc::clone(&conv_id),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("tool_end.pid");
-        let release_file = dir.path().join("release");
+        let dir = live.directory("tool_end");
+        let pid_file = dir.join("pid");
+        let release_file = dir.join("release");
         let launch = make_launch(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-end");
-        let (mut cli, tool_pid) = start_long_command(
-            &attempt_id,
-            dir.path(),
-            &program,
-            launch,
-            &pid_file,
-            conv_id,
-        );
+        let (mut cli, tool_pid) =
+            start_long_command(&live, &attempt_id, &live.record(), launch, &pid_file);
         let cli_pid = cli.record().pid;
         let exit = cli.end(None, Duration::from_secs(2)).unwrap();
         let cli_gone = wait_pid_gone(cli_pid, Duration::from_secs(5));
@@ -367,39 +224,30 @@ fn run_long_command_scenarios(
     // Scenario B (Windows): kill the program that holds the job -> the job takes CLI and tool along.
     #[cfg(windows)]
     {
-        let conv_id = Arc::new(Mutex::new(None));
-        let _guard = AgyConversationGuard {
-            program: clean_agy_conversations.then(|| program.clone()),
-            conv_id: Arc::clone(&conv_id),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("tool_owner.pid");
-        let release_file = dir.path().join("release");
+        let dir = live.directory("tool_owner");
+        let pid_file = dir.join("pid");
+        let release_file = dir.join("release");
         let launch = make_launch(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-owner");
-        let record_path = dir.path().join("attempt.json");
+        let record_path = live.record();
         let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_fake_cli"));
         cmd.arg("run-owner")
             .arg(&record_path)
             .arg(&attempt_id)
-            .arg(&program)
+            .arg(live.name)
             .args(launch.args)
-            .current_dir(dir.path());
-        for (k, v) in launch.extra_env {
-            cmd.env(k, v);
-        }
+            .env_clear()
+            .envs(live.environment())
+            .current_dir(live.work());
         if let Some(line) = launch.stdin_line {
-            cmd.env("FAKE_CLI_OWNER_STDIN", line)
-                .stdout(std::process::Stdio::piped());
+            cmd.env("FAKE_CLI_OWNER_STDIN", line);
         }
         let mut owner = cmd.spawn().unwrap();
-        let owner_stdout = drain_lines(owner.stdout.take(), conv_id);
         let tool_pid = wait_for_pid_file(&pid_file, Duration::from_secs(45));
         let record = meridian_engine::read_attempt(&record_path);
         let running = tool_pid.is_some_and(pid_alive);
         owner.kill().unwrap();
         owner.wait().unwrap();
-        let _ = owner_stdout.join();
         let tool_pid = tool_pid.expect("Scenario B: tool PID file never appeared");
         assert!(running, "{label} tool {tool_pid} already dead");
         let Ok(meridian_engine::AttemptFile::Started(record)) = record else {
@@ -433,25 +281,14 @@ fn run_long_command_scenarios(
     // cleanup_attempt returns Clean and lists tool via MERIDIAN_ATTEMPT_ID without killing it.
     #[cfg(unix)]
     {
-        let conv_id = Arc::new(Mutex::new(None));
-        let _guard = AgyConversationGuard {
-            program: clean_agy_conversations.then(|| program.clone()),
-            conv_id: Arc::clone(&conv_id),
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("tool_kill.pid");
-        let release_file = dir.path().join("release");
+        let dir = live.directory("tool_kill");
+        let pid_file = dir.join("pid");
+        let release_file = dir.join("release");
         let launch = make_launch(&long_command(&pid_file, &release_file));
         let attempt_id = format!("live-{label}-hardkill");
-        let record_path = dir.path().join("attempt.json");
-        let (cli, tool_pid) = start_long_command(
-            &attempt_id,
-            dir.path(),
-            &program,
-            launch,
-            &pid_file,
-            conv_id,
-        );
+        let record_path = live.record();
+        let (cli, tool_pid) =
+            start_long_command(&live, &attempt_id, &record_path, launch, &pid_file);
         let cli_pid = cli.record().pid;
         // Hard-kill ONLY the CLI process itself and reap it directly (without running end(),
         // which would kill its descendants). Forget `cli` so Drop doesn't waitpid/kill again.
@@ -515,16 +352,7 @@ fn run_long_command_scenarios(
 #[test]
 #[ignore = "live: runs real Claude (haiku) with a long shell tool"]
 fn live_claude_long_command_end_and_hard_kill() {
-    let names: &[&str] = if cfg!(windows) {
-        &["claude.exe", "claude.cmd"]
-    } else {
-        &["claude"]
-    };
-    let Some(program) = find_on_path(names) else {
-        println!("[LIVE {OS}] claude not installed, skipping");
-        return;
-    };
-    run_long_command_scenarios("claude", program, false, |command| {
+    run_long_command_scenarios("claude", |command| {
         let prompt = format!(
             "Run this exact command using Bash right now and do not explain: {}",
             command
@@ -539,7 +367,6 @@ fn live_claude_long_command_end_and_hard_kill() {
                 "2".into(),
                 prompt.into(),
             ],
-            extra_env: Vec::new(),
             stdin_line: None,
         }
     });
@@ -548,16 +375,7 @@ fn live_claude_long_command_end_and_hard_kill() {
 #[test]
 #[ignore = "live: runs real Codex (low reasoning) with a long shell tool"]
 fn live_codex_long_command_end_and_hard_kill() {
-    let names: &[&str] = if cfg!(windows) {
-        &["codex.cmd", "codex.exe"]
-    } else {
-        &["codex"]
-    };
-    let Some(program) = find_on_path(names) else {
-        println!("[LIVE {OS}] codex not installed, skipping");
-        return;
-    };
-    run_long_command_scenarios("codex", program, false, |command| {
+    run_long_command_scenarios("codex", |command| {
         let prompt = format!("Run this exact shell command right now: {}", command);
         let model =
             std::env::var("MERIDIAN_LIVE_CODEX_MODEL").unwrap_or_else(|_| "gpt-6-luna".to_owned());
@@ -572,7 +390,6 @@ fn live_codex_long_command_end_and_hard_kill() {
                 "model_reasoning_effort=\"low\"".into(),
                 prompt.into(),
             ],
-            extra_env: Vec::new(),
             stdin_line: None,
         }
     });
@@ -581,16 +398,7 @@ fn live_codex_long_command_end_and_hard_kill() {
 #[test]
 #[ignore = "live: runs real Antigravity (gemini-4-hydrogen-low) with a long shell tool"]
 fn live_agy_long_command_end_and_hard_kill() {
-    let names: &[&str] = if cfg!(windows) {
-        &["agy.exe", "agy.cmd"]
-    } else {
-        &["agy"]
-    };
-    let Some(program) = find_on_path(names) else {
-        println!("[LIVE {OS}] agy not installed, skipping");
-        return;
-    };
-    run_long_command_scenarios("agy", program, true, |command| {
+    run_long_command_scenarios("agy", |command| {
         let prompt = format!(
             "Run this exact shell command right now and do not explain: {}",
             command
@@ -621,7 +429,6 @@ fn live_agy_long_command_end_and_hard_kill() {
                 "low".into(),
                 "--dangerously-skip-permissions".into(),
             ],
-            extra_env: vec![("_MERIDIAN_AGY_RUNNER".into(), "1".into())],
             stdin_line: Some(stdin_line),
         }
     });
@@ -630,26 +437,17 @@ fn live_agy_long_command_end_and_hard_kill() {
 #[test]
 #[ignore = "live: runs a real OpenCode server (zero tokens)"]
 fn live_opencode_serve_stdio() {
-    let names: &[&str] = if cfg!(windows) {
-        &["opencode.exe", "opencode.cmd"]
-    } else {
-        &["opencode"]
-    };
-    let Some(program) = find_on_path(names) else {
-        println!("[LIVE {OS}] opencode not installed, skipping");
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let record_path = dir.path().join("attempt.json");
-    let mut env = current_env();
+    let live = LiveCli::new("opencode");
+    let record_path = live.record();
+    let mut env = live.environment();
     env.retain(|(name, _)| name != "OPENCODE_SERVER_PASSWORD");
     env.push(("OPENCODE_SERVER_PASSWORD".into(), "test-pw".into()));
     let (mut cli, mut stdio) = start_cli(AttemptSpec {
         attempt_id: "live-opencode-serve".into(),
         record_path: record_path.clone(),
-        program,
+        program: live.name.into(),
         args: ["serve", "--stdio", "--port", "0"].map(Into::into).to_vec(),
-        cwd: Some(dir.path().to_path_buf()),
+        cwd: Some(live.work()),
         env,
         mode: LaunchMode::Contained,
         stdin_piped: true,
@@ -700,20 +498,16 @@ fn session_files(directory: &Path, native_id: &str) -> Vec<PathBuf> {
 }
 
 /// Forks a real session that is idle, one in the middle of a tool call and one that isn't there.
-/// `sessions` is where the CLI saves them, and `bare` resumes one without the engine and asks it something.
-fn check_forks(
-    request: LaunchRequest,
-    sessions: &Path,
-    bare: impl Fn(&str, &str) -> std::process::Command,
-) {
-    let label = request.kind.name();
-    let records = tempfile::tempdir().unwrap();
-    let start = |mode, record: &str| {
+/// `sessions` is where the CLI saves them, and `bare` resumes one without the engine to ask it something: the
+/// session's ID and the question follow.
+fn check_forks(live: &LiveCli, request: LaunchRequest, sessions: &Path, bare: &[&str]) {
+    let label = live.name;
+    let start = |mode| {
         let request = LaunchRequest {
             mode,
             ..request.clone()
         };
-        DrivenCli::start(&request, &records.path().join(record))
+        live.start(&request)
     };
     let transcript = |native_id: &str| {
         let files = session_files(sessions, native_id);
@@ -725,14 +519,14 @@ fn check_forks(
     let question =
         "What is the code word that I told you? Use no tool. Answer with that word alone.";
 
-    let mut parent = start(SessionMode::Fresh, "parent");
+    let mut parent = start(SessionMode::Fresh);
     let told = parent.ask("The code word is HERON-58. Remember it. Answer with OK alone.");
     told.unwrap();
     let parent_id = parent.native_id();
 
     let check_fork = |record: &str| {
         let before = transcript(&parent_id);
-        let mut fork = start(SessionMode::Fork(parent_id.clone()), record);
+        let mut fork = start(SessionMode::Fork(parent_id.clone()));
         let answer = fork.ask(question).unwrap();
         let fork_id = fork.native_id();
         let usage = fork.events.iter().filter_map(|event| match event {
@@ -779,10 +573,8 @@ fn check_forks(
             !saved.contains(fork_id.as_str()),
             "{label}: the parent names its fork"
         );
-        let output = bare(fork_id, question)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap();
+        let asked = bare.iter().copied().chain([fork_id, question]);
+        let output = live.command(asked).output().unwrap();
         let answer = String::from_utf8_lossy(&output.stdout);
         println!(
             "[LIVE {OS}] {label} bare resume of {fork_id}: {:?}",
@@ -795,100 +587,54 @@ fn check_forks(
     }
 
     let missing = SessionMode::Fork("01a2b98e-0000-7000-8000-000000000000".into());
-    let mut fork = start(missing, "fork-of-missing");
+    let mut fork = start(missing);
     let refusal = fork.ask(question).unwrap_err();
     println!("[LIVE {OS}] {label} fork of a missing session: {refusal}");
     assert!(refusal.starts_with("fork_failed: "), "{label}: {refusal}");
     fork.end();
 }
 
-/// Deletes the sessions that a live test saved in the person's own account: those of its directory.
-struct ClaudeProjectGuard(PathBuf);
-
-impl Drop for ClaudeProjectGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 #[ignore = "live: forks real Claude (haiku) sessions"]
 fn live_claude_fork() {
-    let names: &[&str] = if cfg!(windows) {
-        &["claude.exe", "claude.cmd"]
-    } else {
-        &["claude"]
-    };
-    let Some(program) = find_on_path(names) else {
-        println!("[LIVE {OS}] claude not installed, skipping");
-        return;
-    };
-    // Claude renews its sign-in by replacing the file, which a scratch account would keep to itself.
-    let account = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    let account = account.unwrap_or_else(|| std::env::home_dir().unwrap().join(".claude"));
-    let work = tempfile::tempdir().unwrap();
-    let cwd = fs::canonicalize(work.path()).unwrap();
-    // Claude names a project's directory after its path, with a dash for all but letters and digits.
-    let project = cwd.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    let project = project.replace(|it: char| !it.is_ascii_alphanumeric(), "-");
-    let sessions = account.join("projects").join(project);
-    let _guard = ClaudeProjectGuard(sessions.clone());
-    let mut request = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, cwd.clone());
+    let live = LiveCli::new("claude");
+    let mut request = live.request(HarnessKind::Claude, SessionMode::Fresh);
     request.model = Some("haiku".into());
     request.effort = Some("low".into());
     request.lockdown = true;
-    request.cli_path = Some(program.clone());
-    check_forks(request, &sessions, |native_id, question| {
-        let mut command = std::process::Command::new(&program);
-        command.env_remove("CLAUDECODE").current_dir(&cwd);
-        command.args(["-p", "--model", "haiku", "--effort", "low"]);
-        command.args(["--setting-sources", "", "--resume", native_id, question]);
-        command
-    });
+    let bare = [
+        "-p",
+        "--model",
+        "haiku",
+        "--effort",
+        "low",
+        "--setting-sources",
+        "",
+        "--resume",
+    ];
+    check_forks(&live, request, live.projects.as_ref().unwrap(), &bare);
 }
 
 #[test]
 #[ignore = "live: forks real Codex (low reasoning) sessions"]
 fn live_codex_fork() {
-    let names: &[&str] = if cfg!(windows) {
-        &["codex.cmd", "codex.exe"]
-    } else {
-        &["codex"]
-    };
-    let Some(program) = find_on_path(names) else {
-        println!("[LIVE {OS}] codex not installed, skipping");
-        return;
-    };
-    let own = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-    let own = own.unwrap_or_else(|| std::env::home_dir().unwrap().join(".codex"));
-    let account = tempfile::tempdir().unwrap();
-    let sign_in = account.path().join("auth.json");
-    // A link, so that a renewed sign-in reaches the person's own account.
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(own.join("auth.json"), sign_in).unwrap();
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_file(own.join("auth.json"), sign_in).unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let live = LiveCli::new("codex");
     let model =
         std::env::var("MERIDIAN_LIVE_CODEX_MODEL").unwrap_or_else(|_| "gpt-5.6-luna".to_owned());
-    let mut request =
-        LaunchRequest::new(HarnessKind::Codex, SessionMode::Fresh, work.path().into());
+    let mut request = live.request(HarnessKind::Codex, SessionMode::Fresh);
     request.model = Some(model.clone());
     request.effort = Some("low".into());
     request.lockdown = true;
-    request.account_dir = Some(account.path().into());
-    request.cli_path = Some(program.clone());
-    check_forks(
-        request,
-        &account.path().join("sessions"),
-        |native_id, question| {
-            let mut command = std::process::Command::new(&program);
-            command
-                .env("CODEX_HOME", account.path())
-                .current_dir(work.path());
-            command.args(["exec", "resume", "--skip-git-repo-check", "-m", &model]);
-            command.args(["-c", "model_reasoning_effort=\"low\"", native_id, question]);
-            command
-        },
-    );
+    let sessions = request.account_dir.clone().unwrap().join("sessions");
+    let effort = "model_reasoning_effort=\"low\"";
+    let bare = [
+        "exec",
+        "resume",
+        "--skip-git-repo-check",
+        "-m",
+        &model,
+        "-c",
+        effort,
+    ];
+    check_forks(&live, request, &sessions, &bare);
 }

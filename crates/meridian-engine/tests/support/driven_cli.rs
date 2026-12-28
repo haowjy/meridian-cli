@@ -5,14 +5,13 @@ use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use meridian_engine::{AttemptSpec, CliStdio, LaunchMode, RunningCli, http, start_cli};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-#[allow(dead_code, reason = "only a server has a stream to cut")]
 #[path = "stream_cutter.rs"]
 mod stream_cutter;
 pub use stream_cutter::StreamCutter;
@@ -26,7 +25,6 @@ pub struct DrivenCli {
     /// Where the lines for a server go.
     requests: Option<Sender<String>>,
     /// Of a server.
-    #[allow(dead_code, reason = "not every CLI is a server")]
     pub cutter: Option<StreamCutter>,
     stdout: Receiver<String>,
     stderr: Option<JoinHandle<String>>,
@@ -34,6 +32,17 @@ pub struct DrivenCli {
     pub events: Vec<Event>,
     /// What every request for permission is answered with. None leaves it open.
     pub grants: Option<bool>,
+}
+
+/// Read a stream to its end on a thread of its own, so that the CLI never blocks on a full pipe.
+pub fn drain(stream: Option<File>) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(mut stream) = stream {
+            let _ = stream.read_to_end(&mut text);
+        }
+        String::from_utf8_lossy(&text).into_owned()
+    })
 }
 
 /// A CLI may take a message whose ID it has seen before for one that it has read, so none comes twice.
@@ -105,7 +114,7 @@ impl DrivenCli {
             requests,
             cutter,
             stdout: lines,
-            stderr: Some(super::drain(stderr)),
+            stderr: Some(drain(stderr)),
             started: Instant::now(),
             events: Vec::new(),
             grants: Some(true),
