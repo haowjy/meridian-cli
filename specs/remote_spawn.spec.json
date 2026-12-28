@@ -1,0 +1,56 @@
+{
+  "spec": "./remote_spawn.qnt",
+  "extraSpecs": [
+    "./remote_spawn_scenarios.qnt"
+  ],
+  "main": "remote_spawn",
+  "invariant": "safety",
+  "simulation": {
+    "maxSamples": 10000,
+    "maxSteps": 45
+  },
+  "tests": {
+    "spec": "./remote_spawn_scenarios.qnt",
+    "maxSamples": 1
+  },
+  "verify": {
+    "backend": "tlc",
+    "init": "initSmall",
+    "step": "stepSmall"
+  },
+  "targets": [
+    {
+      "file": "crates/meridian/src/daemon/requests.rs",
+      "symbols": [
+        "Asked::record",
+        "input_hash",
+        "Daemon::repeated"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/hub_requests.rs",
+      "symbols": [
+        "Daemon::takes_new_work"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/link.rs",
+      "symbols": [
+        "Daemon::admission",
+        "Daemon::running"
+      ]
+    }
+  ],
+  "approval": {
+    "symbols": {
+      "crates/meridian/src/daemon/requests.rs#Asked::record": "5855505f6e71134894e790c5f8482b263f278ed4cae1abc30791f0043815d807",
+      "crates/meridian/src/daemon/requests.rs#input_hash": "7cab95fc524452031ebd895578c2e61c6eb7f8dcdb5e2597b98f5fed35906abe",
+      "crates/meridian/src/daemon/requests.rs#Daemon::repeated": "f3bece9c90cd8ec80c4d92b263b2070d08cc90bd76e34e97c266188bb45434a6",
+      "crates/meridian/src/daemon/hub_requests.rs#Daemon::takes_new_work": "603a438194b2a95a487b2cc60d9a5dccbb99d5820fad79784a302c8e0608ae06",
+      "crates/meridian/src/daemon/link.rs#Daemon::admission": "b872c1439a711e94107e55283318e6ae99a41468b22228a3690ec72d3a99d9c3",
+      "crates/meridian/src/daemon/link.rs#Daemon::running": "6c869f8fe01d764418d054f8214f89656dc8fc427e82236678fe9fdc93794e76"
+    },
+    "fingerprint": "5e3e61d4bd5838dc179117debbde4ee6f1654dc8aa844685d8f037701f4b76c9",
+    "specFingerprint": "b61d0dd46c87bb2b814e4c5efa191e401011402e9fffe6be9c7644f8c15d8cc2"
+  }
+}
