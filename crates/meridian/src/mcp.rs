@@ -1,5 +1,9 @@
 //! `meridian-next mcp`: the `meridian` tool, for the agent whose harness starts this. JSON-RPC, a line each,
 //! on stdin and stdout.
+//!
+//! **`meridian-next mcp` never takes the conversation from its environment**, which names the one that Claude started
+//! the server in, for good. Codex names it in the call's `_meta`. Claude names only the call there
+//! (`claudecode/toolUseId`), and its `PreToolUse` hook has reported before which conversation that call is from.
 
 use crate::client::{Client, Preferences, code_of};
 use crate::command::{Command, JSON_USAGE, USAGE, asks_for_help, asks_for_json, error_json};

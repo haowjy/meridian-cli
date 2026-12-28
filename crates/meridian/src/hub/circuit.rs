@@ -5,6 +5,16 @@
 //! Windows go from one machine to the other: the hub holds no bytes that the reader hasn't asked for, and no more
 //! than a window of them. What a connection carries goes in this order: windows and sudden ends, then a turn for each
 //! circuit in which it sends one frame.
+//!
+//! **The hub keeps what it must still say of a circuit in that circuit**, and makes the frame when it can go. Never
+//! queue one: whoever opens and closes circuits without end would fill the memory for a machine that reads slowly.
+//!
+//! **A circuit counts for each of its two machines until it is over for that one** (`Port::circuits`). Counting what
+//! the hub still holds for one machine for the other one too would let whoever reads nothing use up everybody it
+//! calls.
+//!
+//! **A machine is in the relay from its accepted `hello` until its connection ends** (`Relay::join`, `leave`), and no
+//! frame brings it back in: one that was revoked or driven out would use it.
 
 use super::frame::{
     CircuitEnd, DATA_CUT, HubFrame, MOST_CIRCUITS, MOST_FROM_ONE, MOST_UNHEARD, MachineFrame,

@@ -1,5 +1,13 @@
 //! What a process is started with beyond what its caller says: an agent's profile, which Mars works out, and
 //! the settings that say what may be started at all.
+//!
+//! **Mars is asked only for a thread with an agent**, in the caller's environment and never the daemon's
+//! (`daemon/launch.rs`). It may take seconds: afterwards the caller is identified, and a repeated request looked for,
+//! again. What it answers is kept in `inputs/` and stays the same until the model changes or `config reload --force`
+//! has asked for a new one, so that the prompt cache survives. The harness and the conversation never change with it.
+//!
+//! **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
+//! profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 
 use super::requests::{Asked, invalid};
 use super::settings::Project;

@@ -1,5 +1,21 @@
 //! Which machines a hub has, what they are called and which are there. It decides and does no I/O:
 //! `server.rs` tells it what happened and carries out the [`Outcome`].
+//!
+//! **`hub/presence.rs` decides and does no I/O.** `Hub::settle` carries out what it says. An enrollment is one file:
+//! how often a token was used is counted from the machines' files, so never keep a count beside them.
+//!
+//! **What a machine still has to be told of the others is a set of their IDs, not a queue of frames.** The frame is
+//! made when it can be sent, so a machine that reads slowly takes no memory. Don't queue frames for it.
+//!
+//! **Leaving marks a machine and ends no key** (`Machines::leave`). A copy of its home may still have that key, and
+//! the hub can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a
+//! key because it left, never remove such an entry after a while, and don't look for signs of a copy: each guess has
+//! locked an original out. Only `hub revoke` ends a key, and only the hub's owner a quarantine, whoever leaves.
+//!
+//! **A name that several machines of a hub have or had means none of them** (`Machines::find`): the owner's command
+//! lists them and wants an ID. A machine that left or was revoked gives up its name, so another often has it. If one
+//! of them were preferred, `hub revoke <name>` given twice could end the keys of two. For the same reason a next step
+//! that is printed on one computer for another names a machine by its ID.
 
 use super::frame::{
     HubFrame, LEASE, Named, Names, Peer, Refusal, Status, Tombstone, from_now, until,

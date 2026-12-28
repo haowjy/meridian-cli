@@ -3,6 +3,9 @@
 //!
 //! What a machine sends keeps its place at the hub, and what it hears shows that the hub lives. Neither says
 //! anything of the other: a hub that has much to tell still lets go of a machine that it doesn't hear.
+//!
+//! **A machine pings on a clock of its own, never put off by what it hears** (`hub/retry.rs`). The hub ends one that
+//! it doesn't hear for 45 seconds, however much it sends it.
 
 use super::frame::{HEARTBEAT, LEASE};
 use std::time::{Duration, Instant, SystemTime};

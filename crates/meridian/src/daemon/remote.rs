@@ -1,6 +1,9 @@
 //! What another machine asks. Each request is a connection of its own through the hub (`hub/peer.rs`), and what is said
 //! on it are the JSON lines that a client on this machine speaks. It is answered as one from here is, once it is settled
 //! whom it is from and what they may do. Asking another machine is `forward.rs`.
+//!
+//! **A machine that fails handshakes waits for its next** (`AFTER_FAILED`). A hub can repeat a trusted machine's
+//! opening without end, and each takes the daemon's one thread up to a millisecond.
 
 use super::guests::Guest;
 use super::peers::TrustedPeer;

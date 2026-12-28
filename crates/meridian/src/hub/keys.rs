@@ -28,6 +28,14 @@
 //! [`SigningKey::sign_tls`] signs nothing that doesn't begin so.
 //!
 //! `tests/fixtures/hub-vectors.json` has an example of each, for another language to check.
+//!
+//! **The bytes a signature covers are written down in `hub/keys.rs`**, and `tests/fixtures/hub-vectors.json` has
+//! examples that another implementation (OpenSSL) has checked. After a release a field can be added to a frame, but
+//! what is signed changes only together with its first field, which names the purpose and version. Otherwise an older
+//! hub would ignore the new field, and anyone could change it on the way.
+//!
+//! **The device key signs for TLS only through `SigningKey::sign_tls`**, which refuses anything that isn't TLS's.
+//! Give `rustls` no copy of the key: it would sign whatever it is asked to.
 
 pub use crate::config::schema::HubKind as Kind;
 use crate::machine::is_machine_id;

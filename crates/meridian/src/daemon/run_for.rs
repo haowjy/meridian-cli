@@ -4,6 +4,21 @@
 //! **A start leaves no trace before the line that accepts it.** Until then it can be asked for again, and what was told
 //! to that machine as final, a refusal or a cancel, is remembered for as long as this daemon lives: a start that was
 //! sent before it can't outlive the daemon that it was sent to.
+//!
+//! **An answer to a start that isn't meant to be final has to have a code that says so** (`is_final`): `not_trusted`
+//! or `not_now`. Every other refusal ends the spawn on the machine that asked.
+//!
+//! **The order of a start:** first the environment, then Mars, then the checks, so a lost connection repeats only
+//! that. Trust, `hub.remote_access` and drain are looked at right before the accepting line, and again right before
+//! `cli.authorized` (`may_run_for`), with no `await` between looking and writing.
+//!
+//! **`remote.cancel`, `remote.known` and `remote.report` need trust and the matching key, and nothing else.** With
+//! `hub.remote_access` on `off`, the asking machine's thread would otherwise wait for ever while the other machine
+//! works on. A cancel ends only what its start began, never what this machine's owner has had the thread do since.
+//!
+//! **A spawn for another machine gets the environment of this user's login shell** (`platform::LoginShell`), never
+//! its caller's or the daemon's. The shell has 10 seconds and is ended with all it started; what else it prints is
+//! skipped.
 
 use super::courier::{Turns, until};
 use super::place::directory_at;

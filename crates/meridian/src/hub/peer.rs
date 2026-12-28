@@ -43,6 +43,12 @@
 //!   of what arrived. It stays the one it was. What the hub gives as the reason isn't passed on: a caller that
 //!   believed "it isn't there" would send again what has been acted on.
 //! - **What was written may not have arrived**, even after `shutdown`. Only an answer says so.
+//!
+//! **`connect` and `accept` take a `Trusted`**, an ID and the fingerprint its owner approved. An `Identity` would do
+//! as well and come from the hub.
+//!
+//! **Every failed proof is one failure, `Failed::Unproven`, and its text advises nothing.** A machine with a new key
+//! looks the same as a hub that interferes, and a person who trusts the new key then trusts the attacker.
 
 use super::frame::CircuitEnd;
 use super::keys::{Device, Fingerprint, Kind, SigningKey, VerifyKey};

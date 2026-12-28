@@ -1,6 +1,24 @@
 //! The daemon's one connection to the hub that `[hub]` names: made, kept and made again, and what the hub says of
 //! the other machines. Without `hub.url` there is no task for it. Nothing here is waited for by anything
 //! local, and nothing the hub says counts as true.
+//!
+//! **`Daemon::follow_hub` starts and ends the link from the last valid configuration**, whenever `[hub]` in that has
+//! changed (`subscribe_hub`).
+//!
+//! **The connection counts as there once the hub has named every machine** (`peers_end`), and what the hub said
+//! before is replaced as a whole at that moment (`Daemon::take_frame`). Whoever acts on "all machines" would else act
+//! on some.
+//!
+//! **A connection that ends without a word is tried again soon; a refusal is not** (`Ended::is_lasting`). Taking the
+//! first for the second keeps a machine away for five minutes whenever the hub restarts. A clone's refusal is tried
+//! again like that too: once its copy is gone nobody has to tell it.
+//!
+//! **A new daemon has a new instance ID, and one that comes back after another drove it out is a clone.** Never keep
+//! an instance ID on disk: every copy of the machine would have the same.
+//!
+//! **A machine keeps what it hears of one that left or was revoked only if it trusts that one**
+//! (`Daemon::take_frame`). Those entries grow for ever, and it ends a connection on which a hub names more machines
+//! than it will hold.
 
 use super::Daemon;
 use super::hub_files::HubFiles;

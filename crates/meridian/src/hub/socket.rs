@@ -1,5 +1,11 @@
 //! A connection between a machine and a hub, from either end: TCP, TLS unless both are on this machine, and
 //! frames in a WebSocket.
+//!
+//! **The connection to the hub takes little ahead of what is sent** (`platform::limit_unsent`). With the system's own
+//! buffers, a ping behind a large upload on a slow link is answered too late, and the connection is dropped.
+//!
+//! **Silence is measured in bytes at the TCP connection** (`Heard`), below TLS and frames. Pings are WebSocket's own,
+//! and a hub answers them only while it reads.
 
 use super::circuit::Said;
 use super::frame::{self, Closed, MAX_FRAME, PATH, Refusal};

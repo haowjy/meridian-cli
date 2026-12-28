@@ -1,5 +1,14 @@
 //! A chat: the CLI has this terminal to itself, and this program waits beside it. Nothing passes through
 //! here, so the CLI runs on when this program is killed.
+//!
+//! **A chat's CLI has the terminal to itself** (`chat.rs`). `meridian-next` starts it, waits beside it and relays
+//! nothing, so the CLI runs on when `meridian-next` is killed. Its environment is made there, and only that of a chat
+//! whose TUI has a server goes to the daemon, for the server's shim. Of any other chat's, only the `MERIDIAN_*`
+//! variables that a launch reads go. A shell with job control takes the terminal back once `meridian-next` is dead,
+//! and Claude then exits: only a relay could prevent that.
+//!
+//! **A chat is begun again under the same native ID when the harness has saved no session yet** (`is_session_saved`),
+//! as Claude does until there is a message. The client looks, as it has the person's environment.
 
 use crate::client::{Client, unexpected};
 use crate::command::how_to_continue;

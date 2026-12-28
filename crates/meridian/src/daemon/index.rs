@@ -1,6 +1,9 @@
 //! What the journals add up to, in columns: for finding threads and requests without reading history.
 //! Never the only copy of anything that has to last: only `tool_calls` is nowhere else. When it can't be
 //! trusted, it is thrown away and built again.
+//!
+//! **`tool_calls` is the one thing only the index has.** A call is asked for once, right after its hook, or when the
+//! person has answered its permission prompt. Losing the table refuses that call and nothing else.
 
 use super::state::RequestRecord;
 use crate::platform;

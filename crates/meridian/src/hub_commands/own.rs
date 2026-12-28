@@ -1,4 +1,11 @@
 //! `meridian-next hub`, for this machine's own place at a hub: the daemon does it, and this asks and explains.
+//!
+//! **`run/hub.lock` is held by the command line for the whole of `join` or `leave`** (`turn` in
+//! `hub_commands/own.rs`), as the service is put in and removed outside the daemon. It must not be the service's own
+//! lock (`Home::service_turn`), which the daemon that is waited for needs.
+//!
+//! **`hub join` installs the service and `hub leave` removes it from here**, because the daemon that answers is
+//! stopped for the service's. Joining succeeds without a service, and says why there is none.
 
 use crate::client::{Client, Preferences, unexpected};
 use crate::command::{Args, Reply, absolute};

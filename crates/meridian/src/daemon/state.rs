@@ -1,5 +1,8 @@
 //! What a thread's journal adds up to, and what follows from it. No I/O: entries in, answers out, so
 //! a restarted daemon that reads the same journal and log decides the same.
+//!
+//! **After `harness.exited` an assignment ends only with its process.** Until cleanup is done nobody can say why the
+//! CLI died, and the lines just before it look like an ordinary failure.
 
 use crate::limits::{Limits, Who};
 use crate::wire::{

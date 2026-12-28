@@ -1,6 +1,10 @@
 //! What clients ask for. `identify` settles who asks, and does so again after every wait: a cancel may
 //! have come meanwhile. Each request then checks what it needs of its caller, and nothing may `await`
 //! between those checks and the journal.
+//!
+//! **A message to a closing CLI isn't accepted until the old CLI is gone.** So when the daemon is replaced meanwhile,
+//! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
+//! dropped, with nothing journaled.
 
 use super::launch::{
     Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,

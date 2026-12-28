@@ -1,6 +1,10 @@
 //! `<home>/hub/`: this machine's key, the machines it trusts, and whether it takes new work. Each file is written
 //! whole and read when it is needed, so a repaired one counts at once. One that can't be read is refused with its
 //! path: taking it for an absent one would lose a key, a trust or a drain.
+//!
+//! **`cache.json` can be lost at any time**, so it is the one file here that is taken for an empty one when it can't
+//! be read. It is for a daemon that starts while another machine is away. Whatever ends a trust calls
+//! `Daemon::end_dealings`, which deletes it, and it is written again without that machine.
 
 use super::peers::{self, TrustedPeer};
 use crate::hub::keys::{Device, Identity, SigningKey};

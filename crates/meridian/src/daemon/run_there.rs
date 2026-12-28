@@ -1,6 +1,12 @@
 //! A spawn that another machine runs, seen from the one that asked for it. It is a thread here as every spawn is, with
 //! one process that this daemon follows by asking that machine, where a shim would be. The other side is `run_for.rs`,
 //! and `specs/remote_spawn.qnt` is the model of both.
+//!
+//! **"It never ran" needs an answer, or that nothing was ever sent.** A daemon that has only just started can't know
+//! the second, so it asks. No connection, a lost one and `not_trusted` say nothing, and it asks again.
+//!
+//! **What the other machine says of a spawn while it runs is shown and never journaled** (`Thread::said`). The thread
+//! here is over only once its report is on disk here, whatever that machine has answered to a look.
 
 use super::courier::{Turns, until};
 use super::forward::{answered, not_trusted, with_names};

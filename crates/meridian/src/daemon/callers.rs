@@ -1,5 +1,12 @@
 //! Who asks. A client says so itself, and everything it says is checked here: its token, and which of its
 //! process's conversations it speaks for.
+//!
+//! **Every call from a TUI names its conversation** (`Origin::conversations`), and one that names none is refused,
+//! even when the TUI has been in only one: hooks may be off, and then nobody knows that it moved. Limits come from
+//! the process, whichever conversation is named.
+//!
+//! **A Python session inside one of our processes calls as that process's own thread**, since the conversations its
+//! harness names are its own and not ours.
 
 use super::index::ToolCall;
 use super::remote::Via;

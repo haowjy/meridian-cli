@@ -1,4 +1,7 @@
 //! The owner's other machines, as they are asked for and shown: which there are, and whom this machine trusts.
+//!
+//! **A fingerprint is computed here from the signed record**, never copied from a frame, and a refusal never prints
+//! the right one: an agent or a script would only paste it back.
 
 use super::Daemon;
 use super::hub_problems::{failed, invalid, not_joined, problem};

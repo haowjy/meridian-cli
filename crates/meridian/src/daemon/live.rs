@@ -3,6 +3,11 @@
 //! Another machine is asked when somebody looks, and never otherwise. The answer waits for it no longer than nobody
 //! notices, and has what it said before if that isn't enough. What it runs is asked of all projects at once, so one
 //! answer serves every way of looking.
+//!
+//! **`live` answers from this daemon, also about other machines** (`daemon/live.rs`), and is never passed on. A
+//! machine is asked when somebody looks and not otherwise, for all its projects at once. The answer waits 25 ms for
+//! that and has what the machine said last if it isn't enough, with its age, since `live` may take 50 ms whatever the
+//! others do. Never wait for the hub or a machine there without that limit; only `--refresh` does.
 
 use super::Daemon;
 use super::hub_files::HubFiles;

@@ -1,5 +1,14 @@
 //! A process from its journaled start to its proven end: starting its shim, telling it what to do,
 //! and cleaning up after it.
+//!
+//! **A shim is started from the daemon's own running file** (`platform::running_image`), never from the installed
+//! path, which may hold another build by then. macOS can't run a file that was replaced, so there it can still
+//! happen. The shim is told the installed path only to start a daemon from.
+//!
+//! **The daemon waits for the process that a chat's record names** (`follow_tui`) and never ends it. How it exited
+//! only `meridian-next` can say, being its parent, so without that the code stays unknown, and the chat's end counts
+//! as `ok`. It may say so after the process has ended (`chat_exited`). The wait has a thread of its own: chats last
+//! for days, and would use up the runtime's few blocking ones.
 
 use super::state::{
     Fact, Message, ProcessEnd, ProcessState, Recipe, RequestRecord, Server, first_message_id,

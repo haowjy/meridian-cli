@@ -1,5 +1,18 @@
 //! What the owner asks of this machine's place at a hub: joining and leaving, whom it trusts, and whether it takes
 //! new work. Each step is on disk before the next, in an order that lets the same request finish it.
+//!
+//! **`join` greets the hub, then writes the device key, then enrolls, then installs the service, then writes `[hub]`.
+//! `leave` tells the hub, then forgets the ID, then clears `[hub]`, then deletes the key, then removes the service.**
+//! Run again, either goes on from wherever it was killed. In another order the hub could know a key that nobody has.
+//! What the machine was is in the key's file, so after that kill only this says it right. A new key is deleted at
+//! once when the hub's own answer is no, never after one that can't be read; and one without `[hub]` is no
+//! membership.
+//!
+//! **Joining is two requests, `Enroll` and `Join`, with the service between them**, so that only the daemon that
+//! stays dials. From `Enroll` on, neither the service nor a slow hub makes the command fail: the answer says what is
+//! missing.
+//!
+//! **Leaving a hub keeps the trusted peers.** Trust is in a machine's key, and a hub can't use it.
 
 use super::Daemon;
 use super::hub_files::Drain;

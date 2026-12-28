@@ -1,5 +1,14 @@
 //! `meridian-next hub serve`: lets machines in, tells them of each other and connects them. All of it runs on one thread;
 //! signing, checking signatures and writing files go to a few others.
+//!
+//! **A machine is told that it is enrolled only once its file is written**, and the writing goes on when its
+//! connection ends meanwhile. Asked again, the hub gives the same answer.
+//!
+//! **What a machine says of itself reaches the others once a second at most, and gets no more of a connection than
+//! its circuits** (`PACE` and `share` in `hub/server.rs`). Otherwise one machine uses up the connections of all.
+//!
+//! **Why to close a connection counts in the middle of a frame too** (`Sender::work`), and one frame may take a
+//! minute. Whoever has stopped reading would otherwise stay after it was revoked.
 
 use super::admin::{AdminRequest, AdminResponse, DataDir, LOCK};
 use super::circuit::Relay;

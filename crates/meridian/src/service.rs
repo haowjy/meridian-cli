@@ -3,6 +3,20 @@
 //!
 //! The mark in the home decides ([`Home::has_service`]). What the system has without it starts nothing, so
 //! whichever step an installation or a removal was killed at, the home can get a daemon.
+//!
+//! **Logging out can end the daemon and its agents**, a service or not (`platform::ends_at_logout`). Meridian says so
+//! and changes nothing: lingering is the person's setting.
+//!
+//! **Installing writes the mark last, and removing deletes it first.**
+//!
+//! **The exit code of `daemon --service` is what the system goes by**: 0 only when it was told to stop, and then it
+//! stays stopped until something needs it or the next login. Anything else is started again, ten seconds later at the
+//! soonest. The unit, the plist and `tasks.rs` each say so; change them together. Each `platform::service::start`
+//! cuts that pause short, or a client would wait it out after an upgrade.
+//!
+//! **`meridian-next service <home>` is what the system runs**, since launchd and the Task Scheduler hand on every
+//! variable that the person has set. It passes on only `Home::environment`. On Unix it then becomes the daemon. On
+//! Windows it stays and starts the daemon again when it ends, because the scheduler doesn't.
 
 use crate::limits::{Claim, Origin};
 use crate::platform;

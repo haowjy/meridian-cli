@@ -1,4 +1,24 @@
 //! A Meridian home, and how programs on this machine reach its daemon.
+//!
+//! **What a daemon that can't start says goes to `run/daemon.log`, and whoever waits for it passes that on**
+//! (`transport::DaemonLog`). A person hears of nothing else.
+//!
+//! **One program at a time starts a daemon** (`run/start.lock`), and whoever else needs one waits for that, so slow
+//! starts don't pile up. It is also all that a client in an agent's job on Windows has to go by: that job lets no
+//! daemon out, so the client starts none and the agent's shim does. A shim must therefore begin within the 5 seconds
+//! after which a client gives up, and it does so 1 to 3 seconds after it lost a daemon, also one that left before the
+//! shim had reached it.
+//!
+//! **A daemon that was started is waited for while its process runs**, up to `START_LIMIT`, whichever way it was
+//! started (`Home::comes`). Time alone says nothing: the first run of a new program took 3 to 7 seconds on an idle
+//! Windows PC with Defender on, and 33 on a busy one. For the service the system is asked
+//! (`platform::service::has_process`), and otherwise what `platform::detach` returned. A start that brought none
+//! counts towards the 5 seconds after which a client gives up.
+//!
+//! **With a service `start_daemon` starts that**, and a daemon without it only when none has come within three
+//! seconds and the system isn't running the service's program. A system may report a start that it never made, as
+//! Windows does while nobody is logged in. The service's daemon asks whoever holds the lock to stop, so the home
+//! always ends up with that one.
 
 use crate::ShimLock;
 use crate::platform;

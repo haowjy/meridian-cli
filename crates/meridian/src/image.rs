@@ -1,4 +1,8 @@
 //! The program file this process was started from, and whether an install has put another in its place.
+//!
+//! **The daemon leaves by itself once the path it was launched from holds another file** (`image.rs`), and finishes
+//! handing out launches first: no other daemon has those environments. It watches that path with its links, never the
+//! resolved one, and never takes one from a client.
 
 use crate::platform::{self, Identity};
 use crate::transport::Home;
