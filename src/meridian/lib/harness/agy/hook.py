@@ -165,7 +165,7 @@ def _woken_after_esc(proc_dir: Path, conversation: str) -> bool:
     """Whether Meridian, not the person, started this turn after an Esc.
 
     The watcher test covers what ``last_turn_end`` can't see: after an Esc a sandboxed watcher
-    can only exit, and ``agy`` holds that back until the person types.
+    can only exit, and ``agy`` holds that back until the person types, even ``/compact``.
     """
 
     from meridian.lib.harness.agy.turn_end import last_turn_end
@@ -174,7 +174,7 @@ def _woken_after_esc(proc_dir: Path, conversation: str) -> bool:
     return (
         last is not None
         and last.cancelled
-        and watcher_running(proc_dir, conversation, create=False)
+        and (last.compacted or watcher_running(proc_dir, conversation, create=False))
     )
 
 
@@ -193,6 +193,8 @@ def _append_injections(proc_dir: Path, conversation: str, records: list[dict[str
 # doubles the turn ends skipped before the next ask, up to the cap.
 _MISSES_BEFORE_BACKOFF = 2
 _MAX_SKIPPED_TURN_ENDS = 32
+# How ``Stop`` names an Esc and a typed ``/compact``.
+_NOT_ASKED = ("USER_CANCELED", "TERMINAL_CUSTOM_HOOK")
 
 
 def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, Any]) -> str | None:
@@ -203,7 +205,8 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
     turn. The ask keeps the turn going, so ``busy`` stays; the continuation's own ``Stop`` has
     an ``executionNum`` above 0 and is not asked again. (``continuationActive`` says the same
     but was reported stuck at false on agy 1.5.25.) A subagent is never asked (its model would
-    start a watcher the person's session does not own), a cancelled turn is not nagged, and
+    start a watcher the person's session does not own), a cancelled turn is not nagged, a
+    ``/compact`` is not asked (it runs no model, and the ask would start a turn), and
     a print-mode ``agy`` is never asked: it exits after its turn instead of waiting for a wake.
     A model or person that declines is asked again next turn. After two asks in a row ended
     with no watcher, the hook skips 2 turn ends, then asks again, then skips 4, 8 and so on
@@ -232,7 +235,7 @@ def _stop(agy_pid: int, proc_dir: Path, conversation: str, payload: dict[str, An
                     else 0
                 )
                 _write_backoff(backoff, misses, skips)
-            elif payload.get("terminationReason") != "USER_CANCELED" and not runs_print_mode(
+            elif payload.get("terminationReason") not in _NOT_ASKED and not runs_print_mode(
                 agy_pid
             ):
                 if skips > 0:

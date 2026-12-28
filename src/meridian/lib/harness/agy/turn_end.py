@@ -16,11 +16,15 @@ from meridian.lib.harness.agy.state import native_store
 # An ``executor_metadata`` row's fields, and the reason for an Esc.
 _REASON_FIELD, _LAST_STEP_FIELD = 1, 3
 _USER_CANCELED = 2
+# A typed ``/compact``: a turn of its own, with no model call.
+_COMMAND = 9
 
 
 @dataclass(frozen=True)
 class TurnEnd:
+    # Whether Esc ended it, or the turn before it when it was a ``/compact``.
     cancelled: bool
+    compacted: bool
     # When the turn's last step ended; 0 when it has no end, as for a prompt never answered.
     ended_at_ns: int
 
@@ -33,21 +37,21 @@ def last_turn_end(conversation: str) -> TurnEnd | None:
     database = native_store().parent / "conversations" / f"{conversation}.db"
     try:
         with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True, timeout=0.2)) as db:
-            found = db.execute(
-                "SELECT e.data, s.idx, s.metadata FROM executor_metadata e,"
-                " (SELECT idx, metadata FROM steps ORDER BY idx DESC LIMIT 1) s"
-                " ORDER BY e.idx DESC LIMIT 1"
+            step = db.execute(
+                "SELECT idx, metadata FROM steps ORDER BY idx DESC LIMIT 1"
             ).fetchone()
+            rows = db.execute("SELECT data FROM executor_metadata ORDER BY idx DESC")
+            turn = _fields(next(rows, (b"",))[0])
+            last_step = turn.get(_LAST_STEP_FIELD, 0)  # protobuf leaves out a zero
+            if step is None or _REASON_FIELD not in turn or step[0] > last_step:
+                return None
+            reason = turn[_REASON_FIELD]
+            compacted = reason == _COMMAND
+            while reason == _COMMAND:
+                reason = _fields(next(rows, (b"",))[0]).get(_REASON_FIELD)
     except (sqlite3.Error, ValueError):
         return None
-    if found is None or not isinstance(found[0], bytes):
-        return None
-    data, newest_step, metadata = found
-    fields = _fields(data)
-    last_step = fields.get(_LAST_STEP_FIELD, 0)  # protobuf leaves out a zero
-    if _REASON_FIELD not in fields or not isinstance(last_step, int) or newest_step > last_step:
-        return None
-    return TurnEnd(fields[_REASON_FIELD] == _USER_CANCELED, _step_ended_ns(metadata))
+    return TurnEnd(reason == _USER_CANCELED, compacted, _step_ended_ns(step[1]))
 
 
 def _varint(blob: bytes, pos: int) -> tuple[int, int]:

@@ -251,7 +251,7 @@ same transcript reader as interactive sessions.
   PID of `agy`'s, so it works inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
-  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn or an `agy`
+  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn, a `/compact` or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
   which exits instead of waiting for a wake. When it
   doesn't ask, it removes `busy`. After two asks in a row end with no watcher, it

@@ -61,6 +61,11 @@ stateDiagram-v2
   while agy holds back the exit of a background command after Esc: agy stores that prompt only
   after the hook. The hook therefore also requires a running watcher, which in the sandbox has
   exited by then.
+  A typed `/compact` is a turn too, but asks the model for nothing: the turn before it decides
+  whether the user stopped the work, and agy no longer holds exits back, so the watcher test is
+  skipped. Its hook injects waiting messages, which the compaction then drops (its summary may
+  quote them, but no model call follows), so `Stop` puts those back in the queue
+  (`turn_queue.confirm`). `Stop` doesn't ask for a watcher after one: the ask would start a turn.
   The note is a `userMessage` step: Claude took the same text for tool output as a system message
   after a tool result. Idle prompts are skipped, since Gemini ignored that note beside a reminder.
 - The sandboxed command polls empty stamps, never the inbox or the child results.
