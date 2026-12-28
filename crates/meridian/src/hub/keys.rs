@@ -729,9 +729,8 @@ mod tests {
             "admission": "draining",
             "retires_in": 7200,
             "capabilities": {
-                "os": "linux", "arch": "x86_64", "harnesses": ["claude", "codex"], "tags": ["gpu"],
+                "os": "linux", "arch": "x86_64", "tags": ["gpu"],
             },
-            "projects": ["mellow-hollow-brood"],
         }));
         let build = "0.0.0".to_owned();
         let named = frame::Named {

@@ -246,9 +246,6 @@ pub struct Status {
     pub retires_in: Option<i64>,
     #[serde(default)]
     pub capabilities: Capabilities,
-    /// IDs of the projects it has. With too many for [`MAX_STATUS`], those used last.
-    #[serde(default)]
-    pub projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,8 +254,6 @@ pub struct Capabilities {
     pub os: String,
     #[serde(default)]
     pub arch: String,
-    #[serde(default)]
-    pub harnesses: Vec<String>,
     #[serde(default)]
     pub tags: Vec<String>,
 }
@@ -315,17 +310,10 @@ impl Names {
 impl Status {
     /// Whether it may be passed on: it fits, and no text in it can move a terminal's cursor.
     pub fn is_valid(&self) -> bool {
-        let Capabilities {
-            os,
-            arch,
-            harnesses,
-            tags,
-        } = &self.capabilities;
-        let mut texts = [os, arch].into_iter().chain(harnesses).chain(tags);
+        let Capabilities { os, arch, tags } = &self.capabilities;
+        let mut texts = [os, arch].into_iter().chain(tags);
         let clean = |text: &String| !text.contains(char::is_control);
-        texts.all(clean)
-            && self.projects.iter().all(clean)
-            && serde_json::to_vec(self).is_ok_and(|json| json.len() <= MAX_STATUS)
+        texts.all(clean) && serde_json::to_vec(self).is_ok_and(|json| json.len() <= MAX_STATUS)
     }
 }
 
@@ -483,9 +471,9 @@ mod tests {
             ..Status::default()
         };
         while status.is_valid() {
-            status.projects.push("\"".repeat(100));
+            status.capabilities.tags.push("\"".repeat(100));
         }
-        status.projects.pop();
+        status.capabilities.tags.pop();
         let session = Session {
             hub_id: key.hub_id(),
             machine_nonce: Nonce::random(),

@@ -82,11 +82,8 @@ fn own_status(config: &HubConfig, admission: Admission) -> Status {
         capabilities: Capabilities {
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
-            // What can be launched here depends on the login shell's environment, which nobody asks for yet.
-            harnesses: Vec::new(),
             tags: config.tags.clone(),
         },
-        projects: Vec::new(),
     }
 }
 

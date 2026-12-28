@@ -54,18 +54,11 @@
         "admission": "draining",
         "capabilities": {
           "arch": "x86_64",
-          "harnesses": [
-            "claude",
-            "codex"
-          ],
           "os": "linux",
           "tags": [
             "gpu"
           ]
         },
-        "projects": [
-          "mellow-hollow-brood"
-        ],
         "retires_in": 7200
       },
       "type": "peer",
@@ -141,18 +134,11 @@
         "admission": "draining",
         "capabilities": {
           "arch": "x86_64",
-          "harnesses": [
-            "claude",
-            "codex"
-          ],
           "os": "linux",
           "tags": [
             "gpu"
           ]
         },
-        "projects": [
-          "mellow-hollow-brood"
-        ],
         "retires_in": 7200
       },
       "type": "hello",
@@ -164,18 +150,11 @@
       "admission": "draining",
       "capabilities": {
         "arch": "x86_64",
-        "harnesses": [
-          "claude",
-          "codex"
-        ],
         "os": "linux",
         "tags": [
           "gpu"
         ]
       },
-      "projects": [
-        "mellow-hollow-brood"
-      ],
       "retires_in": 7200,
       "type": "status"
     },

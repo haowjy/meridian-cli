@@ -10,7 +10,7 @@ mod serving;
 
 use meridian::hub::dial::{self, Welcomed};
 use meridian::hub::frame::{
-    HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
+    Capabilities, HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
 };
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket::{self, Address, Ended, Socket};
@@ -421,7 +421,10 @@ fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
         // It is told of each in some 40 KB, and all that is more than the system keeps for it.
         for other in &mut others {
             let status = Status {
-                projects: vec!["a".repeat(30_000)],
+                capabilities: Capabilities {
+                    tags: vec!["a".repeat(30_000)],
+                    ..Capabilities::default()
+                },
                 ..Status::default()
             };
             let status = MachineFrame::Status(status);
