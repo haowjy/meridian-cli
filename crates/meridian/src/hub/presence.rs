@@ -1,8 +1,11 @@
 //! Which machines a hub has, what they are called and which are there. It decides and does no I/O:
 //! `server.rs` tells it what happened and carries out the [`Outcome`].
 
-use super::frame::{HubFrame, LEASE, Named, Names, Peer, Refusal, Status, Tombstone};
-use super::keys::{Hash, Identity, Kind};
+use super::frame::{
+    HubFrame, LEASE, Named, Names, Peer, Place, Refusal, Status, Tombstone, from_now, until,
+};
+use super::keys::{Identity, Kind, TokenId, TokenKey};
+use super::retry::Now;
 use crate::machine::is_machine_id;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,16 +33,23 @@ pub struct Record {
     pub name: String,
     #[serde(default)]
     pub was: Vec<String>,
-    /// The tokens it was enrolled with, one for each time. How often a token was used is counted here, so that
+    /// IDs of the tokens it was enrolled with, one for each time. How often a token was used is counted here, so that
     /// one file, written whole, is all there is to an enrollment.
     #[serde(default)]
-    pub tokens: Vec<Hash>,
+    pub tokens: Vec<TokenId>,
+    /// Without `retires_in`, which was only true when it was said: `retire_at` is that by this hub's clock.
     #[serde(default)]
     pub status: Status,
+    #[serde(default)]
+    pub retire_at: Option<u64>,
     #[serde(default)]
     pub last_seen: Option<u64>,
     #[serde(default)]
     pub quarantined: bool,
+    /// The hub's owner has let it in again after that. It stays known that there was a copy, which may
+    /// be cleaned up at any later time.
+    #[serde(default)]
+    pub let_in: bool,
     #[serde(default)]
     pub revoked_at: Option<u64>,
     /// It was the machine itself that said so.
@@ -47,10 +57,11 @@ pub struct Record {
     pub left: bool,
 }
 
-/// An enrollment token, as its file has it: everything but the token.
+/// An enrollment token, as its file has it: what checks it, and not the token.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenRecord {
-    pub hash: Hash,
+    pub id: TokenId,
+    pub key: TokenKey,
     pub kind: Kind,
     pub uses: u32,
     pub expires_at: u64,
@@ -59,7 +70,19 @@ pub struct TokenRecord {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum File {
     Machine(String),
-    Token(Hash),
+    Token(TokenId),
+}
+
+/// What the hub's owner reads in its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    Enrolled,
+    Left,
+    /// One of the homes that are this machine.
+    CopyLeft,
+    Quarantined,
+    LetIn,
+    Revoked,
 }
 
 /// What is to be done after something happened. All of it may be done late, and in any order.
@@ -70,6 +93,8 @@ pub struct Outcome {
     /// To be written as they are by then, or removed when they are gone.
     pub unsaved: BTreeSet<File>,
     pub closing: Vec<(Conn, Refusal)>,
+    /// Each with a machine's ID.
+    pub events: Vec<(String, Event)>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -126,12 +151,37 @@ impl Machine {
         }
         self.returns.len() >= CLONE_RETURNS
     }
+
+    /// Whether another home may be this machine too, besides the one that leaves now. Also before that is certain:
+    /// taking the place from the wrong one costs its owner far more than a row that is left over.
+    fn is_shared(&self, instance: &str, now: Instant) -> bool {
+        let is_other = |it: &String| it != instance;
+        let is_there = matches!(&self.link, Link::Connected { instance, .. } if is_other(instance));
+        let mut driven_out = self.driven_out.iter();
+        self.record.let_in
+            || is_there
+            || driven_out.any(|(it, at)| is_other(it) && now.duration_since(*at) < CLONE_WINDOW)
+    }
+
+    fn end_quarantine(&mut self) {
+        self.record.quarantined = false;
+        self.driven_out.clear();
+        self.returns.clear();
+    }
+}
+
+/// When it goes away, by this hub's clock.
+fn take_retirement(status: &mut Status, unix: u64) -> Option<u64> {
+    status
+        .retires_in
+        .take()
+        .map(|seconds| from_now(seconds, unix))
 }
 
 #[derive(Debug, Default)]
 pub struct Machines {
     machines: BTreeMap<String, Machine>,
-    tokens: BTreeMap<Hash, TokenRecord>,
+    tokens: BTreeMap<TokenId, TokenRecord>,
     outcome: Outcome,
 }
 
@@ -140,7 +190,7 @@ impl Machines {
         let machine = |it: Record| (it.identity.machine_id.clone(), Machine::new(it));
         Self {
             machines: records.into_iter().map(machine).collect(),
-            tokens: tokens.into_iter().map(|it| (it.hash, it)).collect(),
+            tokens: tokens.into_iter().map(|it| (it.id, it)).collect(),
             outcome: Outcome::default(),
         }
     }
@@ -154,12 +204,16 @@ impl Machines {
         self.outcome.unsaved.insert(File::Machine(id.to_owned()));
     }
 
+    fn happened(&mut self, id: &str, event: Event) {
+        self.outcome.events.push((id.to_owned(), event));
+    }
+
     pub fn record(&self, id: &str) -> Option<&Record> {
         self.machines.get(id).map(|machine| &machine.record)
     }
 
-    pub fn token(&self, hash: &Hash) -> Option<&TokenRecord> {
-        self.tokens.get(hash)
+    pub fn token(&self, id: &TokenId) -> Option<&TokenRecord> {
+        self.tokens.get(id)
     }
 
     /// Everything there is to say to a machine that has just come.
@@ -169,7 +223,7 @@ impl Machines {
     }
 
     /// What the others are told of a machine.
-    pub fn view(&self, id: &str) -> Option<HubFrame> {
+    pub fn view(&self, id: &str, unix: u64) -> Option<HubFrame> {
         let Machine {
             record,
             link,
@@ -183,7 +237,7 @@ impl Machines {
             return Some(HubFrame::Tombstone(Tombstone {
                 machine_id: id.to_owned(),
                 kind: record.identity.kind,
-                at,
+                ago: unix.saturating_sub(at),
                 left: record.left,
             }));
         }
@@ -195,8 +249,14 @@ impl Machines {
                 was: record.was.clone(),
             },
             online,
-            last_seen: record.last_seen.filter(|_| !online),
-            status: record.status.clone(),
+            seen_ago: record
+                .last_seen
+                .filter(|_| !online)
+                .map(|at| unix.saturating_sub(at)),
+            status: Status {
+                retires_in: record.retire_at.map(|at| until(at, unix)),
+                ..record.status.clone()
+            },
         })))
     }
 
@@ -217,15 +277,15 @@ impl Machines {
     }
 
     pub fn add_token(&mut self, token: TokenRecord) {
-        self.tokens.insert(token.hash, token);
+        self.tokens.insert(token.id, token);
     }
 
-    pub fn remove_token(&mut self, hash: &Hash) {
-        self.tokens.remove(hash);
+    pub fn remove_token(&mut self, id: &TokenId) {
+        self.tokens.remove(id);
     }
 
-    fn check_token(&self, unix: u64, hash: &Hash, identity: &Identity) -> Result<(), Refusal> {
-        let token = self.tokens.get(hash).ok_or(Refusal::TokenUnknown)?;
+    fn check_token(&self, unix: u64, id: &TokenId, identity: &Identity) -> Result<(), Refusal> {
+        let token = self.tokens.get(id).ok_or(Refusal::TokenUnknown)?;
         let known = self.record(&identity.machine_id);
         if known.is_some_and(|it| it.revoked_at.is_some() && it.identity.is_same(identity)) {
             return Err(Refusal::IdentityRevoked);
@@ -240,7 +300,7 @@ impl Machines {
             return Err(Refusal::AlreadyEnrolled);
         }
         let used = self.machines.values().flat_map(|it| &it.record.tokens);
-        match used.filter(|it| *it == hash).count() < token.uses as usize {
+        match used.filter(|it| *it == id).count() < token.uses as usize {
             true => Ok(()),
             false => Err(Refusal::TokenUsed),
         }
@@ -252,7 +312,7 @@ impl Machines {
     pub fn enroll(
         &mut self,
         unix: u64,
-        token: &Hash,
+        token: &TokenId,
         identity: Identity,
         names: Names,
     ) -> Result<Named, Refusal> {
@@ -280,8 +340,10 @@ impl Machines {
             was: names.was,
             tokens,
             status: Status::default(),
+            retire_at: None,
             last_seen: None,
             quarantined: false,
+            let_in: false,
             revoked_at: None,
             left: false,
         });
@@ -301,6 +363,7 @@ impl Machines {
         };
         if machine.pending.take().is_some() {
             self.outcome.changed.insert(id.to_owned());
+            self.happened(id, Event::Enrolled);
         }
         true
     }
@@ -321,12 +384,12 @@ impl Machines {
     /// A machine that has proved it is the one with this identity.
     pub fn hello(
         &mut self,
-        now: Instant,
+        now: Now,
         conn: Conn,
         identity: &Identity,
         instance: &str,
         names: Names,
-        status: Status,
+        mut status: Status,
     ) -> Result<Named, Refusal> {
         let id = &identity.machine_id;
         let is_free = self.is_free(id, &names.name);
@@ -347,10 +410,11 @@ impl Machines {
             instance: other,
         } = link
         {
-            if other != instance && machine.is_clone(other, instance, now) {
+            if other != instance && machine.is_clone(other, instance, now.instant) {
                 machine.record.quarantined = true;
                 self.outcome.closing.push((old, Refusal::Duplicate));
                 self.change(id);
+                self.happened(id, Event::Quarantined);
                 return Err(Refusal::Duplicate);
             }
             self.outcome.closing.push((old, Refusal::Superseded));
@@ -362,10 +426,15 @@ impl Machines {
             true => names.name.clone(),
             false => record.name.clone(),
         };
-        let is_same = record.name == name && record.was == names.was && record.status == status;
+        let retire_at = take_retirement(&mut status, now.unix());
+        let is_same = record.name == name
+            && record.was == names.was
+            && record.status == status
+            && record.retire_at == retire_at;
         record.name = name.clone();
         record.was = names.was;
         record.status = status;
+        record.retire_at = retire_at;
         if !is_same {
             self.change(id);
         } else if !was_online {
@@ -382,11 +451,13 @@ impl Machines {
         matches!(machine.link, Link::Connected { conn: it, .. } if it == conn).then_some(machine)
     }
 
-    pub fn status(&mut self, id: &str, conn: Conn, status: Status) {
+    pub fn status(&mut self, id: &str, conn: Conn, unix: u64, mut status: Status) {
+        let retire_at = take_retirement(&mut status, unix);
         if let Some(machine) = self.connected(id, conn)
-            && machine.record.status != status
+            && (machine.record.status != status || machine.record.retire_at != retire_at)
         {
             machine.record.status = status;
+            machine.record.retire_at = retire_at;
             self.change(id);
         }
     }
@@ -440,31 +511,77 @@ impl Machines {
         found.map(|(id, _)| id.clone())
     }
 
-    /// The machine wants to be here no longer, and says so on its connection, which then ends without a word from
-    /// here. Its key is refused from now on, as a revoked one is.
-    pub fn leave(&mut self, id: &str, conn: Conn, unix: u64) -> bool {
-        let Some(machine) = self.connected(id, conn) else {
-            return false;
+    /// The machine has proved that it wants to be here no longer. Its key is refused from now on, as a revoked one
+    /// is, unless another home may have that key too. Asked again, it says the same.
+    pub fn leave(
+        &mut self,
+        now: Now,
+        identity: &Identity,
+        instance: &str,
+    ) -> Result<Place, Refusal> {
+        let id = &identity.machine_id;
+        let machine = self.machines.get_mut(id).ok_or(Refusal::UnknownMachine)?;
+        if !machine.record.identity.is_same(identity) || machine.pending.is_some() {
+            return Err(Refusal::UnknownMachine);
+        }
+        if machine.record.revoked_at.is_some() {
+            return Err(Refusal::Revoked);
+        }
+        let place = match machine.record.quarantined {
+            true if !machine.record.let_in => Place::ShutOut,
+            // Its owner has let it in before the copy was gone. Now it is.
+            true => {
+                machine.end_quarantine();
+                self.change(id);
+                Place::Kept
+            }
+            false if machine.is_shared(instance, now.instant) => Place::Kept,
+            false => {
+                self.end(id, now.unix(), true);
+                Place::GivenUp
+            }
         };
-        machine.record.revoked_at = Some(unix);
-        machine.record.left = true;
-        machine.link = Link::Offline;
-        self.change(id);
-        true
+        // Whoever has left stays with no connection either, also where the other home keeps the place.
+        if let Some(machine) = self.machines.get(id)
+            && let Link::Connected { conn, instance: it } = &machine.link
+            && it == instance
+        {
+            self.outcome.closing.push((*conn, Refusal::Revoked));
+        }
+        let is_over = place == Place::GivenUp;
+        self.happened(
+            id,
+            if is_over {
+                Event::Left
+            } else {
+                Event::CopyLeft
+            },
+        );
+        Ok(place)
     }
 
-    /// False when it was revoked before.
-    pub fn revoke(&mut self, id: &str, unix: u64) -> bool {
-        let Some(machine) = self.machines.get_mut(id).filter(|it| it.is_active()) else {
-            return false;
+    /// Its key is worth nothing here any more.
+    fn end(&mut self, id: &str, unix: u64, left: bool) {
+        let Some(machine) = self.machines.get_mut(id) else {
+            return;
         };
         machine.record.revoked_at = Some(unix);
+        machine.record.left = left;
         machine.pending = None;
         let link = std::mem::replace(&mut machine.link, Link::Offline);
         if let Link::Connected { conn, .. } = link {
             self.outcome.closing.push((conn, Refusal::Revoked));
         }
         self.change(id);
+    }
+
+    /// False when it was revoked before.
+    pub fn revoke(&mut self, id: &str, unix: u64) -> bool {
+        if !self.machines.get(id).is_some_and(Machine::is_active) {
+            return false;
+        }
+        self.end(id, unix, false);
+        self.happened(id, Event::Revoked);
         true
     }
 
@@ -473,10 +590,10 @@ impl Machines {
         let Some(machine) = self.machines.get_mut(id).filter(|it| it.record.quarantined) else {
             return false;
         };
-        machine.record.quarantined = false;
-        machine.driven_out.clear();
-        machine.returns.clear();
+        machine.end_quarantine();
+        machine.record.let_in = true;
         self.change(id);
+        self.happened(id, Event::LetIn);
         true
     }
 }

@@ -142,7 +142,24 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   is replaced as a whole at that moment (`Daemon::take_frame`). Whoever acts on "all machines" would else act on some.
 - **A connection that ends without a word is tried again soon; a refusal is not** (`Ended::is_lasting`). Taking the
   first for the second keeps a machine away for five minutes whenever the hub restarts.
-- **`machine.json` is never made again when it is damaged.** The machine would get another ID.
+  A clone's refusal is tried again like that too: once its copy is gone nobody has to tell it.
+- **`machine.json` is never made again when it is damaged.** The machine would get another ID. Only `leave` deletes it
+  (`Machine::forget`), when the hub goes on holding its ID for a key that this home hasn't: it takes no other key for it.
+- **A token stays on the machine that enrolls.** The hub gets its ID and an HMAC over what is signed, and keeps the ID
+  and the HMAC's key (`hub/keys.rs`). Never send the token, print it but in `token create`, or suggest it as an argument.
+- **Leaving is a first frame of its own, signed**, not one said on a connection that is there. A proxy that ends TLS can't
+  put it in, and a copy that leaves drives out nobody.
+- **A copy that leaves takes nothing from the original** (`Machines::leave`). While two homes are one machine, by a
+  quarantine, by another instance that is there or was just driven out, or by an `unquarantine` since it enrolled
+  (`Record::let_in`), the place is kept, whoever leaves first. The price is a stale entry when such a machine leaves
+  for good, which `hub revoke` ends. No clock decides it: a person may clean up a copy whenever.
+- **Times cross the wire as how long until or since**, never as a time of day (`frame::until`, `frame::from_now`): two
+  machines' clocks may differ by hours. Each side keeps them by its own clock.
+- **Why to close a connection counts in the middle of a frame too** (`Sender::work`), and one frame may take a minute.
+  Whoever has stopped reading would otherwise stay after it was revoked.
+- **The hub's log is made in `hub/log.rs`**, a line for each event, and the same refusal of the same proven key or token
+  once. Whoever has proved nothing is only counted, and nothing they sent is printed: they could fill the disk or
+  write lines of their own.
 - **A home without a `hub.url` has no link**: no task, timer or socket. `Daemon::follow_hub` starts and ends it
   from the last valid configuration, whenever `[hub]` in that has changed (`subscribe_hub`). A request that depends
   on what the file says at this moment calls `reread_user_configuration` first: the look at the files' times that
@@ -152,9 +169,11 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A private file is written whole by `transport::replace_private`** and nothing else, over a temporary file of a
   fixed name, so that a killed program leaves one at most. Beside a file of the person's that name could be theirs too:
   `replace` and `write_beside` use one that is only that call's.
-- **`join` writes the device key, then enrolls, then installs the service, then writes `[hub]`. `leave` tells the
-  hub, then clears `[hub]`, then deletes the key, then removes the service.** Run again, either goes on from
-  wherever it was killed. In another order the hub could know a key that nobody has.
+- **`join` greets the hub, then writes the device key, then enrolls, then installs the service, then writes `[hub]`.
+  `leave` tells the hub, then forgets the ID if the hub goes on holding it, then clears `[hub]`, then deletes the key,
+  then removes the service.** Run again, either goes on from wherever it was killed. In another order the hub could know
+  a key that nobody has. A key that the hub has clearly refused is deleted at once, and one without `[hub]` is no
+  membership.
 - **Joining is two requests, `Enroll` and `Join`, with the service between them**, so that only the daemon that stays
   dials. From `Enroll` on, neither the service nor a slow hub makes the command fail: the answer says what is missing.
 - **`run/hub.lock` is held by the command line for the whole of `join` or `leave`** (`turn` in
@@ -188,7 +207,8 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   acts: don't check it again in a handler, which adds only what follows from the limits of a running process.
   Operations from before the registry keep their old `op` on the wire, since an older client knows no other.
 - **A refused request is journaled in the thread that asked** (`Daemon::note_refusal`), once and then each time
-  its count has doubled. For that its error has to be `PermissionDenied`, as `limits::refused` makes it.
+  its count has doubled. For that its error has to be `PermissionDenied`, as `limits::refused` makes it,
+  or `wire::refused_as` with a code of its own. A code belongs in `Refusal`, not only in the text.
 - **A list never reads a journal** (`daemon/views.rs`): what it shows has to be a column of the index first.
 - **Configuration comes from `Daemon::project_at`, for a directory, or `Daemon::project_of`, for a thread**, which
   look at the files' times and give the last valid reading. A thread that began outside any project stays
@@ -211,6 +231,13 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **An agent's sandbox narrows its limits for good, and one that can't be enforced is refused.** What else of its
   profile isn't applied yet is said in `Accepted::warnings`: take a name off that list once it is.
 - What differs between systems is in `platform/`, and nothing outside asks which one it is on.
+- **A directory that others can open is refused with the command that repairs the whole home**
+  (`platform::private_directory`), never repaired silently. After a change to that command run it on a copied home,
+  and then Meridian: on Windows one that looks right can leave the files with no access for anyone.
+- **What a daemon that can't start says goes to `run/daemon.log`, and whoever waits for it passes that on**
+  (`transport::DaemonLog`). A person hears of nothing else.
+- **Logging out can end the daemon and its agents**, a service or not (`platform::ends_at_logout`). Meridian says so
+  and changes nothing: lingering is the person's setting.
 - **Whether a home has a service is said by its mark alone** (`run/service`, `Home::has_service`), never by what
   the system has. The service's daemon runs only for a home with the mark, so what a killed installation or
   removal left in the system starts nothing. Installing writes the mark last; removing deletes it first.

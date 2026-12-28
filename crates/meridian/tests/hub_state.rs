@@ -1,8 +1,9 @@
 //! What a hub decides about its machines, and when a machine dials: from lists of events, with no I/O.
 
-use meridian::hub::frame::{HubFrame, LEASE, Names, Refusal, Status};
-use meridian::hub::keys::{Hash, Identity, Kind, SigningKey};
-use meridian::hub::presence::{File, Machines, Record, TokenRecord};
+use meridian::hub::frame::{HubFrame, LEASE, Names, Place, Refusal, Status};
+use meridian::hub::keys::{Hash, Identity, Kind, Nonce, SigningKey};
+use meridian::hub::log::Log;
+use meridian::hub::presence::{Event, File, Machines, Record, TokenRecord};
 use meridian::hub::retry::{Now, Retry, Step};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,7 +27,8 @@ fn names(name: &str) -> Names {
 
 fn token(name: &str, uses: u32) -> TokenRecord {
     TokenRecord {
-        hash: Hash::of(name.as_bytes()),
+        id: Hash::of(name.as_bytes()),
+        key: Nonce::random(),
         kind: Kind::Machine,
         uses,
         expires_at: UNIX + 900,
@@ -67,11 +69,33 @@ impl Hub {
             .record(&who.machine_id)
             .map(|it| it.name.clone());
         let name = names(&name.unwrap_or("nobody".to_owned()));
-        let now = self.start + seconds(at);
+        let now = self.now(at);
         let machines = &mut self.machines;
         machines
             .hello(now, conn, who, run, name, Status::default())
             .map(drop)
+    }
+
+    fn now(&self, at: u64) -> Now {
+        Now {
+            instant: self.start + seconds(at),
+            wall: SystemTime::UNIX_EPOCH + seconds(UNIX + at),
+        }
+    }
+
+    fn leave(&mut self, at: u64, who: &Identity, run: &str) -> Result<Place, Refusal> {
+        self.machines.leave(self.now(at), who, run)
+    }
+
+    /// Two copies drive each other out, until the hub has seen enough.
+    fn fight(&mut self, at: u64, who: &Identity) {
+        for turn in 0..20 {
+            let run = if turn % 2 == 0 { "original" } else { "copy" };
+            if self.hello(at + turn, at + turn, who, run) == Err(Refusal::Duplicate) {
+                return;
+            }
+        }
+        panic!("no clone was seen");
     }
 
     fn tick(&mut self, at: u64) {
@@ -83,7 +107,7 @@ impl Hub {
     }
 
     fn online(&self, id: &str) -> bool {
-        match self.machines.view(id) {
+        match self.machines.view(id, UNIX) {
             Some(HubFrame::Peer(peer)) => peer.online,
             _ => false,
         }
@@ -139,7 +163,10 @@ fn an_enrollment_that_cant_be_written_never_was() {
     hub.machines
         .enroll(UNIX, &hash, a.clone(), names("a"))
         .unwrap();
-    assert!(hub.machines.view(A).is_none(), "nobody hears of it yet");
+    assert!(
+        hub.machines.view(A, UNIX).is_none(),
+        "nobody hears of it yet"
+    );
     assert_eq!(hub.hello(0, 1, &a, "run"), Err(Refusal::UnknownMachine));
     hub.machines.withdraw(A);
     let unsaved = hub.machines.take_outcome().unsaved;
@@ -162,7 +189,7 @@ fn a_name_is_one_machines() {
         let status = Status::default();
         let named = hub
             .machines
-            .hello(hub.start, 1, who, "run", names(name), status)
+            .hello(hub.now(0), 1, who, "run", names(name), status)
             .unwrap();
         (named.name, named.name_conflict)
     };
@@ -239,6 +266,127 @@ fn only_two_copies_that_drive_each_other_out_are_a_clone() {
     assert_eq!(hub.hello(1, 2, &a, "z"), Ok(()));
 }
 
+/// In whatever order the copy leaves and the owner lets the machine in again, and whatever the copy did in between.
+#[test]
+fn a_copy_that_leaves_takes_nothing_from_the_original() {
+    let a = identity(A);
+    let shut_out = || {
+        let mut hub = Hub::new();
+        hub.enroll("many", &a, "a").unwrap();
+        hub.fight(0, &a);
+        hub.restart(&[A])
+    };
+    let mut hub = shut_out();
+    assert_eq!(hub.leave(100, &a, "copy"), Ok(Place::ShutOut));
+    assert_eq!(hub.hello(101, 1, &a, "original"), Err(Refusal::Duplicate));
+    assert!(hub.machines.unquarantine(A));
+    assert_eq!(hub.hello(102, 2, &a, "original"), Ok(()));
+
+    let mut hub = shut_out();
+    assert!(hub.machines.unquarantine(A));
+    hub.hello(100, 1, &a, "original").unwrap();
+    hub.closing();
+    // The answer was lost.
+    for _ in 0..2 {
+        assert_eq!(hub.leave(101, &a, "copy"), Ok(Place::Kept));
+    }
+    assert_eq!(hub.closing(), [], "the original's connection goes on");
+    assert!(hub.online(A));
+
+    let mut hub = shut_out();
+    assert!(hub.machines.unquarantine(A));
+    hub.fight(200, &a);
+    let mut hub = hub.restart(&[A]);
+    assert_eq!(hub.leave(300, &a, "copy"), Ok(Place::Kept));
+    assert_eq!(hub.hello(301, 1, &a, "original"), Ok(()));
+    // The copy is cleaned up long after.
+    let mut hub = hub.restart(&[A]);
+    assert_eq!(hub.leave(30 * DAY, &a, "copy"), Ok(Place::Kept));
+}
+
+#[test]
+fn a_copy_that_leaves_before_it_is_known_takes_nothing_either() {
+    let a = identity(A);
+    let mut hub = Hub::new();
+    hub.enroll("many", &a, "a").unwrap();
+    hub.hello(0, 1, &a, "original").unwrap();
+    assert_eq!(hub.leave(1, &a, "copy"), Ok(Place::Kept));
+    // Its daemon had come in first.
+    hub.hello(2, 2, &a, "copy").unwrap();
+    assert_eq!(hub.leave(3, &a, "copy"), Ok(Place::Kept));
+    assert_eq!(hub.hello(4, 3, &a, "original"), Ok(()));
+    hub.closing();
+    // Nobody else was there for a while: it is the only one, also after its own restart.
+    hub.machines.closed(A, 3, hub.start + seconds(100));
+    hub.hello(101, 4, &a, "restarted").unwrap();
+    hub.machines.take_outcome();
+    assert_eq!(hub.leave(102, &a, "restarted"), Ok(Place::GivenUp));
+    let outcome = hub.machines.take_outcome();
+    assert_eq!(outcome.closing, [(4, Refusal::Revoked)]);
+    assert_eq!(outcome.events, [(A.to_owned(), Event::Left)]);
+    assert_eq!(hub.leave(103, &a, "restarted"), Err(Refusal::Revoked));
+    assert_eq!(
+        hub.leave(103, &identity(A), "x"),
+        Err(Refusal::UnknownMachine)
+    );
+}
+
+/// What a machine says of a time counts from the moment it says it, and what is said of it from the moment that is.
+#[test]
+fn times_are_told_by_nobodys_clock() {
+    let a = identity(A);
+    let mut hub = Hub::new();
+    hub.enroll("many", &a, "a").unwrap();
+    let status = Status {
+        retires_in: Some(7200),
+        ..Status::default()
+    };
+    let now = hub.now(0);
+    let hello = hub
+        .machines
+        .hello(now, 1, &a, "run", names("a"), status.clone());
+    hello.unwrap();
+    let seen = |hub: &Hub, at: u64| match hub.machines.view(A, UNIX + at) {
+        Some(HubFrame::Peer(peer)) => (peer.status.retires_in, peer.seen_ago),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(seen(&hub, 200), (Some(7000), None));
+    hub.machines.take_outcome();
+    // It says the same, a while later.
+    let later = Status {
+        retires_in: Some(6200),
+        ..Status::default()
+    };
+    hub.machines.status(A, 1, UNIX + 1000, later);
+    assert!(hub.machines.take_outcome().changed.is_empty());
+    hub.machines.closed(A, 1, hub.start + seconds(1000));
+    hub.tick(1100);
+    let hub = hub.restart(&[A]);
+    assert_eq!(seen(&hub, 7300), (Some(-100), Some(6300)));
+}
+
+#[test]
+fn the_log_says_what_happened_once_and_only_counts_strangers() {
+    let mut log = Log::default();
+    let start = Instant::now();
+    let refused = |log: &mut Log| log.refused(A, "a", Refusal::Revoked);
+    assert!(refused(&mut log).unwrap().contains("revoked"));
+    assert_eq!(refused(&mut log), None);
+    log.let_in(A);
+    assert!(refused(&mut log).is_some());
+    let line = log.happened(A, "a", Event::Quarantined);
+    assert!(line.contains(&format!("unquarantine {A}")), "{line}");
+    assert_eq!(log.refused(A, "a", Refusal::Duplicate), None);
+    assert_eq!(log.count(start), None);
+    let mut lines = Vec::new();
+    for second in 0..3600 {
+        (0..100).for_each(|_| log.stranger("bad_frame"));
+        lines.extend(log.count(start + seconds(second)));
+    }
+    assert_eq!(lines.len(), 6);
+    assert!(lines[1].ends_with(": 60000 bad_frame"), "{}", lines[1]);
+}
+
 #[test]
 fn a_revoked_machine_stays_out_until_it_enrolls_with_another_key() {
     let (a, new) = (identity(A), identity(A));
@@ -251,7 +399,7 @@ fn a_revoked_machine_stays_out_until_it_enrolls_with_another_key() {
     let mut hub = hub.restart(&[A]);
     assert_eq!(hub.hello(1, 2, &a, "run"), Err(Refusal::Revoked));
     assert_eq!(hub.enroll("many", &a, "a"), Err(Refusal::IdentityRevoked));
-    assert!(matches!(hub.machines.view(A), Some(HubFrame::Tombstone(it)) if it.at == UNIX));
+    assert!(matches!(hub.machines.view(A, UNIX), Some(HubFrame::Tombstone(it)) if it.ago == 0));
     assert_eq!(hub.enroll("many", &new, "a"), Ok("a".to_owned()));
     assert_eq!(hub.hello(2, 3, &a, "run"), Err(Refusal::UnknownMachine));
     assert_eq!(hub.hello(2, 4, &new, "run"), Ok(()));
@@ -287,10 +435,10 @@ fn tombstones_and_expired_tokens_go_after_a_while() {
         hub.enroll("many", &identity(B), "b"),
         Err(Refusal::TokenUnknown)
     );
-    assert!(hub.machines.view(A).is_some());
+    assert!(hub.machines.view(A, UNIX).is_some());
     hub.tick(30 * DAY);
     let unsaved = hub.machines.take_outcome().unsaved;
-    assert!(unsaved.contains(&File::Machine(A.to_owned())) && hub.machines.view(A).is_none());
+    assert!(unsaved.contains(&File::Machine(A.to_owned())) && hub.machines.view(A, UNIX).is_none());
 }
 
 /// Both clocks, which go on together unless the machine sleeps.

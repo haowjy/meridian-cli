@@ -5,6 +5,7 @@ pub mod admin;
 pub mod dial;
 pub mod frame;
 pub mod keys;
+pub mod log;
 pub mod presence;
 mod registry;
 pub mod retry;

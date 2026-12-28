@@ -58,7 +58,7 @@ pub struct HubStatus {
     pub machine_id: String,
     /// What it joined as. Until then, what it would.
     pub kind: HubKind,
-    /// Absent until it has a key, which joining makes.
+    /// Absent until it has joined.
     pub fingerprint: Option<String>,
     pub admission: HubAdmission,
     pub retire_at: Option<u64>,
@@ -70,10 +70,28 @@ pub struct HubStatus {
     pub problems: Vec<HubProblem>,
 }
 
+/// What a machine leaves behind at a hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HubPlace {
+    /// Nothing: its key is refused from now on.
+    GivenUp,
+    /// Another home may be this machine too, by a copy, so its key stays good for that one.
+    Kept,
+    /// The same, and nobody with this key is let in before the hub's owner says so.
+    ShutOut,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HubLeft {
     /// False when there was nothing to leave.
     pub was_joined: bool,
+    /// There was a key from a join that didn't finish, and it is deleted.
+    pub was_unfinished: bool,
+    /// What this machine was at the hub. After leaving one of several homes that were it, this home gets another ID.
+    pub machine_id: String,
+    /// Absent when the hub couldn't be told.
+    pub place: Option<HubPlace>,
     /// Why the hub couldn't be told, if it couldn't.
     pub hub_not_told: Option<String>,
     /// Machines that this one goes on trusting. Absent when the file that says so can't be read.

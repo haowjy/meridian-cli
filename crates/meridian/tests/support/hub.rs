@@ -2,6 +2,7 @@
 
 use meridian::hub::keys::{HubId, Token};
 use serde_json::Value;
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -80,6 +81,12 @@ impl Hub {
         Token::parse(self.admin(&args)["token"].as_str().unwrap()).unwrap()
     }
 
+    /// What it has said so far.
+    #[allow(dead_code, reason = "not every test reads it")]
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.data.path().join("log")).unwrap()
+    }
+
     pub fn data_dir(&self) -> PathBuf {
         self.data.path().join("hub")
     }
@@ -93,7 +100,12 @@ impl Hub {
 
 fn serve(data: &tempfile::TempDir, listen: &str) -> (Process, String, HubId) {
     let mut command = command(data, &["hub", "serve", "--listen", listen]);
-    let mut process = Process(command.stdout(Stdio::piped()).spawn().unwrap());
+    let log = File::options()
+        .create(true)
+        .append(true)
+        .open(data.path().join("log"));
+    command.stdout(Stdio::piped()).stderr(log.unwrap());
+    let mut process = Process(command.spawn().unwrap());
     let mut line = String::new();
     let stdout = process.0.stdout.take().unwrap();
     BufReader::new(stdout).read_line(&mut line).unwrap();

@@ -27,7 +27,7 @@ use crate::service;
 use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
-use crate::wire::{ClientResponse, Opening};
+use crate::wire::{ClientResponse, Opening, Refusal};
 use index::{Found, Index};
 use link::Link;
 use state::{Fact, ProcessState, State};
@@ -584,7 +584,9 @@ fn names_in(directory: &Path) -> io::Result<Vec<String>> {
 }
 
 fn refusal(error: &io::Error) -> ClientResponse {
+    let said = error.get_ref().and_then(|it| it.downcast_ref::<Refusal>());
     let code = match error.kind() {
+        _ if said.is_some() => said.map_or("failed", |it| &it.code),
         io::ErrorKind::PermissionDenied => "refused",
         io::ErrorKind::NotFound => "not_found",
         io::ErrorKind::InvalidInput => "invalid_request",

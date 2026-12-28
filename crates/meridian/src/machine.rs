@@ -1,5 +1,5 @@
-//! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID never
-//! changes. The name is worked out once and kept, since a host's name can change by itself.
+//! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID
+//! changes only when a hub was left that goes on holding it. The name is worked out once and kept, since a host's name can change by itself.
 
 use crate::platform;
 use crate::transport::{Home, error, write_beside};
@@ -66,6 +66,15 @@ impl Machine {
         }
         create(&path)?;
         parse(&path, &fs::read(&path)?)
+    }
+
+    /// Be nobody again: the next to need an identity makes another. For a home whose ID a hub
+    /// holds for a key that this one hasn't.
+    pub fn forget(home: &Home) -> io::Result<()> {
+        match fs::remove_file(home.root.join("machine.json")) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => platform::sync_directory(&home.root),
+        }
     }
 
     /// `None` until something has needed an identity.

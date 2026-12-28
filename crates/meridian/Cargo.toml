@@ -32,6 +32,8 @@ getrandom = { version = "0.4", features = ["std"] }
 hmac = "0.13"
 mars-schema = "0.55.9"
 meridian-engine = { path = "../meridian-engine" }
+# Reads the enrollment token at a terminal without showing it.
+rpassword = "7"
 rusqlite = { version = "0.32", features = ["bundled"] }
 # For the hub's certificates, as the system trusts them.
 rustls-native-certs = "0.8"

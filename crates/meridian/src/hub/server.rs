@@ -3,19 +3,21 @@
 
 use super::admin::{AdminRequest, AdminResponse, DataDir};
 use super::frame::{
-    HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Refusal, is_instance_id,
+    HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Place, Refusal, is_instance_id,
 };
-use super::keys::{Hash, HubId, Identity, Nonce, Session, Signature, SigningKey, Token};
+use super::keys::{HubId, Identity, Nonce, Proof, Session, Signature, SigningKey, Token, TokenId};
+use super::log::Log;
 use super::presence::{Conn, File, Machines, TokenRecord};
 use super::registry::{self, Registry};
+use super::retry::Now;
 use super::socket::{self, Ended, Outbox, Socket};
 use crate::ShimLock;
 use crate::platform::{self, Listener, ServerStream};
 use crate::transport::{Connection, error};
-use crate::wire::{BUILD, unix};
+use crate::wire::{BUILD, now_ms, unix, utc};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::io;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -52,12 +54,18 @@ pub struct Ready {
     pub hub_id: HubId,
 }
 
+/// A line of the hub's log, which goes on when nobody reads it any more.
+fn say(line: &str) {
+    let _ = writeln!(io::stderr(), "{} {line}", utc(now_ms()));
+}
+
 struct Hub {
     key: Arc<SigningKey>,
     hub_id: HubId,
     registry: Arc<Registry>,
     tls: RefCell<Option<TlsAcceptor>>,
     machines: RefCell<Machines>,
+    log: RefCell<Log>,
     members: RefCell<HashMap<Conn, Rc<Member>>>,
     /// The oldest first.
     strangers: RefCell<VecDeque<(Conn, AbortHandle)>>,
@@ -99,7 +107,7 @@ pub fn run(options: Options, ready: impl FnOnce(&Ready)) -> io::Result<()> {
         return Err(error(io::ErrorKind::AlreadyExists, problem));
     };
     if let Err(error) = platform::raise_file_limit() {
-        eprintln!("can't raise the limit on open files: {error}");
+        say(&format!("can't raise the limit on open files: {error}"));
     }
     let acceptor = tls
         .as_ref()
@@ -115,6 +123,7 @@ pub fn run(options: Options, ready: impl FnOnce(&Ready)) -> io::Result<()> {
         registry: Arc::new(registry),
         tls: RefCell::new(acceptor),
         machines: RefCell::new(machines),
+        log: RefCell::default(),
         members: RefCell::default(),
         strangers: RefCell::default(),
         last_conn: Cell::new(0),
@@ -151,7 +160,7 @@ impl Hub {
                     Ok((tcp, _)) => self.take(tcp),
                     // Out of open files, or the other side was gone at once.
                     Err(error) => {
-                        eprintln!("can't take a connection: {error}");
+                        self.log.borrow_mut().stranger(&format!("{:?}", error.kind()));
                         sleep(Duration::from_millis(100)).await;
                     }
                 },
@@ -163,6 +172,8 @@ impl Hub {
                 _ = tick.tick() => {
                     self.machines.borrow_mut().tick(Instant::now(), unix());
                     self.settle();
+                    let count = self.log.borrow_mut().count(Instant::now());
+                    count.iter().for_each(|it| say(it));
                 }
             }
         }
@@ -201,17 +212,38 @@ impl Hub {
                 Ok(refusal) => refusal,
                 Err(_) => return,
             },
-            // Enrolled, which was all.
+            // Enrolled, or has left, which was all.
             Ok(Ok(None)) => {
                 let _ = timeout(GREETING_LIMIT, socket.receiver.receive::<MachineFrame>()).await;
                 return;
             }
-            Ok(Err(Over::Refused(refusal))) => refusal,
-            Ok(Err(Over::Ended(Ended::BadFrame))) => Refusal::BadFrame,
+            Ok(Err(Over::Known(refusal))) => refusal,
+            Ok(Err(Over::Refused(refusal))) => self.stranger(refusal),
+            Ok(Err(Over::Ended(Ended::BadFrame))) => self.stranger(Refusal::BadFrame),
             Ok(Err(Over::Ended(_))) => return,
-            Err(_) => Refusal::TooSlow,
+            Err(_) => self.stranger(Refusal::TooSlow),
         };
         socket.close(refusal.closed()).await;
+    }
+
+    fn stranger(&self, refusal: Refusal) -> Refusal {
+        let closed = refusal.closed();
+        self.log.borrow_mut().stranger(closed.parts().0);
+        refusal
+    }
+
+    /// Someone who has proved who they are.
+    fn refuse(&self, key: &str, who: &str, refusal: Refusal) -> Over {
+        let line = self.log.borrow_mut().refused(key, who, refusal);
+        line.iter().for_each(|it| say(it));
+        Over::Known(refusal)
+    }
+
+    /// A machine's name and ID.
+    fn who(&self, id: &str) -> String {
+        let machines = self.machines.borrow();
+        let name = machines.record(id).map_or("", |it| it.name.as_str());
+        format!("{name} ({id})")
     }
 
     async fn greet(
@@ -248,12 +280,14 @@ impl Hub {
         socket.sender.send(&challenge).await?;
         match socket.receiver.receive().await? {
             MachineFrame::Enroll {
-                token,
+                token_id,
+                proof,
                 identity,
                 names,
                 sig,
             } => {
-                let named = self.enroll(session, token, identity, names, sig).await?;
+                let shown = (token_id, proof, sig);
+                let named = self.enroll(session, shown, identity, names).await?;
                 socket.sender.send(&HubFrame::Enrolled(named)).await?;
                 Ok(None)
             }
@@ -274,14 +308,31 @@ impl Hub {
                 if !is_it.await? {
                     return Err(Refusal::UnknownMachine.into());
                 }
-                let now = Instant::now();
+                let now = Now::get();
                 let mut machines = self.machines.borrow_mut();
                 let named = machines.hello(now, conn, &known, &instance_id, names, status);
                 let others = machines.others(&machine_id);
                 drop(machines);
+                if named.is_ok() {
+                    self.log.borrow_mut().let_in(&machine_id);
+                }
+                let id = machine_id.clone();
                 let member = named.map(|named| self.add_member(conn, machine_id, named, others));
                 self.settle();
-                Ok(Some(member?))
+                let member = member.map_err(|it| self.refuse(&id, &self.who(&id), it))?;
+                Ok(Some(member))
+            }
+            MachineFrame::Leave {
+                machine_id,
+                instance_id,
+                sig,
+            } => {
+                if !is_instance_id(&instance_id) {
+                    return Err(Refusal::BadFrame.into());
+                }
+                let place = self.let_go(session, &machine_id, &instance_id, sig).await?;
+                socket.sender.send(&HubFrame::Left { place }).await?;
+                Ok(None)
             }
             _ => Err(Refusal::BadFrame.into()),
         }
@@ -321,11 +372,10 @@ impl Hub {
                 match receiver.receive().await {
                     Ok(MachineFrame::Status(status)) if status.is_valid() => {
                         let mut machines = self.machines.borrow_mut();
-                        machines.status(&member.machine_id, conn, status);
+                        machines.status(&member.machine_id, conn, unix(), status);
                         drop(machines);
                         self.settle();
                     }
-                    Ok(MachineFrame::Leave) => self.let_go(conn, member).await,
                     Ok(MachineFrame::Unknown) => {}
                     Ok(_) | Err(Ended::BadFrame) => return Ok(Refusal::BadFrame),
                     Err(ended) => return Err(ended),
@@ -344,23 +394,40 @@ impl Hub {
         ended
     }
 
-    /// The machine closes the connection once it is told. Without that it doesn't count as told.
-    async fn let_go(&self, conn: Conn, member: &Member) {
-        let id = &member.machine_id;
-        if !self.machines.borrow_mut().leave(id, conn, unix()) {
-            return;
+    /// Returns once it is on disk.
+    async fn let_go(
+        &self,
+        session: Session,
+        id: &str,
+        instance_id: &str,
+        sig: Signature,
+    ) -> Result<Place, Over> {
+        let known = self.machines.borrow().record(id).cloned();
+        let known = known.ok_or(Refusal::UnknownMachine)?.identity;
+        let (identity, instance) = (known.clone(), instance_id.to_owned());
+        let is_it = self.aside(move || session.is_leave(&identity, &instance, &sig));
+        if !is_it.await? {
+            return Err(Refusal::UnknownMachine.into());
         }
+        let place = {
+            let mut machines = self.machines.borrow_mut();
+            machines.leave(Now::get(), &known, instance_id)
+        };
         self.settle();
-        match self.save(&File::Machine(id.clone())).await {
-            Ok(()) => member.outbox.say(&HubFrame::Left),
-            Err(error) => eprintln!("can't save that {id} has left, and will try again: {error}"),
+        let place = place.map_err(|it| self.refuse(id, &self.who(id), it))?;
+        if let Err(error) = self.save(&File::Machine(id.to_owned())).await {
+            say(&format!(
+                "can't save that {id} has left, and will try again: {error}"
+            ));
+            return Err(Over::Known(Refusal::Busy));
         }
+        Ok(place)
     }
 
     fn news_for(&self, member: &Member) -> Option<socket::Data> {
         let mut news = member.news.borrow_mut();
         while let Some(id) = news.pop_first() {
-            if let Some(frame) = self.machines.borrow().view(&id) {
+            if let Some(frame) = self.machines.borrow().view(&id, unix()) {
                 return Some(socket::data(&frame));
             }
         }
@@ -371,6 +438,10 @@ impl Hub {
     /// Do what follows from the last change.
     fn settle(&self) {
         let outcome = self.machines.borrow_mut().take_outcome();
+        for (id, event) in outcome.events {
+            let line = self.log.borrow_mut().happened(&id, &self.who(&id), event);
+            say(&line);
+        }
         let members = self.members.borrow();
         for (conn, refusal) in outcome.closing {
             if let Some(member) = members.get(&conn) {
@@ -419,7 +490,7 @@ impl Hub {
         let machines = self.machines.borrow();
         match file {
             File::Machine(id) => machines.record(id).map(registry::contents),
-            File::Token(hash) => machines.token(hash).map(registry::contents),
+            File::Token(id) => machines.token(id).map(registry::contents),
         }
     }
 
@@ -431,7 +502,7 @@ impl Hub {
                 continue;
             };
             if let Err(error) = self.save(&file).await {
-                eprintln!("can't save {file:?}, and will try again: {error}");
+                say(&format!("can't save {file:?}, and will try again: {error}"));
                 self.unsaved.borrow_mut().insert(file);
                 sleep(Duration::from_secs(5)).await;
             }
@@ -441,29 +512,36 @@ impl Hub {
     async fn enroll(
         self: &Rc<Self>,
         session: Session,
-        token: Token,
+        (token_id, proof, sig): (TokenId, Proof, Signature),
         identity: Identity,
         names: Names,
-        sig: Signature,
     ) -> Result<Named, Over> {
         if !names.is_valid() {
             return Err(Refusal::BadFrame.into());
         }
-        let hash = token.hash();
+        let token = self.machines.borrow().token(&token_id).cloned();
+        let has_token = token.is_some();
+        // One that is gone may still have enrolled this machine, whose last reply was lost.
+        let is_proved =
+            token.is_none_or(|it| session.is_proof((&it.id, &it.key), &identity, &proof));
+        if !is_proved {
+            return Err(Refusal::TokenUnknown.into());
+        }
         let signed = identity.clone();
         let is_signed =
-            self.aside(move || signed.is_valid() && session.is_enroll(&token, &signed, &sig));
+            self.aside(move || signed.is_valid() && session.is_enroll(&token_id, &signed, &sig));
         if !is_signed.await? {
             return Err(Refusal::BadSignature.into());
         }
         let hub = self.clone();
+        let who = format!("{} ({})", names.name, identity.machine_id);
         // On its own, so that it is finished even when the machine leaves or is too slow.
         let enrolled = spawn_local(async move {
             let id = identity.machine_id.clone();
-            let named = hub.take_in(&hash, identity, names)?;
+            let named = hub.take_in(&token_id, identity, names)?;
             let saved = hub.save(&File::Machine(id.clone())).await;
             if let Err(error) = &saved {
-                eprintln!("can't enroll {id}: {error}");
+                say(&format!("can't enroll {id}: {error}"));
                 hub.machines.borrow_mut().withdraw(&id);
             }
             let is_enrolled = saved.is_ok() && hub.machines.borrow_mut().confirm(&id);
@@ -471,10 +549,16 @@ impl Hub {
             is_enrolled.then_some(named).ok_or(Refusal::Busy)
         });
         let enrolled = enrolled.await.map_err(io::Error::other);
-        Ok(enrolled.map_err(Ended::from)??)
+        enrolled.map_err(Ended::from)?.map_err(|refusal| {
+            if !has_token {
+                return Over::Refused(refusal);
+            }
+            let key = format!("token {token_id}");
+            self.refuse(&key, &format!("{who}, with a token,"), refusal)
+        })
     }
 
-    fn take_in(&self, token: &Hash, identity: Identity, names: Names) -> Result<Named, Refusal> {
+    fn take_in(&self, token: &TokenId, identity: Identity, names: Names) -> Result<Named, Refusal> {
         let mut machines = self.machines.borrow_mut();
         machines.enroll(unix(), token, identity, names)
     }
@@ -503,16 +587,17 @@ impl Hub {
                 uses,
             } => {
                 let token = Token::generate(self.hub_id);
-                let hash = token.hash();
+                let id = token.id();
                 let expires_at = unix().saturating_add(ttl_seconds);
                 self.machines.borrow_mut().add_token(TokenRecord {
-                    hash,
+                    id,
+                    key: token.key(),
                     kind,
                     uses,
                     expires_at,
                 });
-                if let Err(error) = self.save(&File::Token(hash)).await {
-                    self.machines.borrow_mut().remove_token(&hash);
+                if let Err(error) = self.save(&File::Token(id)).await {
+                    self.machines.borrow_mut().remove_token(&id);
                     return Err(error);
                 }
                 return Ok(AdminResponse::Token {
@@ -569,7 +654,7 @@ impl Hub {
                 }
                 Ok(None) => {}
                 // It may be half replaced. The one there is goes on.
-                Err(error) => eprintln!("can't read the certificate again: {error}"),
+                Err(error) => say(&format!("can't read the certificate again: {error}")),
             }
             sleep(CERTIFICATE_LOOK).await;
         }
@@ -579,6 +664,8 @@ impl Hub {
 /// Why nobody was let in.
 enum Over {
     Refused(Refusal),
+    /// Someone who has a key or a token of this hub. The log has it.
+    Known(Refusal),
     Ended(Ended),
 }
 

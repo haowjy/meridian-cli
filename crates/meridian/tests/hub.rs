@@ -5,7 +5,7 @@ mod serving;
 
 use meridian::hub::dial::{self, Welcomed};
 use meridian::hub::frame::{
-    HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
+    HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Place, Refusal, Status,
 };
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket::{self, Address, Ended, Socket};
@@ -95,13 +95,20 @@ impl Mine {
             protocol_version: PROTOCOL_VERSION,
         };
         let enroll = MachineFrame::Enroll {
-            token: token.clone(),
+            token_id: token.id(),
+            proof: session.prove(token, &self.identity),
             identity: self.identity.clone(),
             names: self.names.clone(),
-            sig: session.sign_enroll(&self.key, token, &self.identity),
+            sig: session.sign_enroll(&self.key, &token.id(), &self.identity),
         };
         socket.sender.send(&enroll).await.unwrap();
         socket
+    }
+
+    async fn leave(&self, hub: &Hub) -> Result<Place, Ended> {
+        let greeted = dial::greet(&address(hub), None, hub.id).await?;
+        let (id, run) = (self.id().to_owned(), self.instance.clone());
+        greeted.leave(self.key.clone(), id, run).await
     }
 
     async fn connect(&self, hub: &Hub) -> Result<Connected, Ended> {
@@ -295,7 +302,75 @@ fn two_copies_of_a_machine_are_shut_out_until_the_owner_says_otherwise() {
         hub.restart();
         refused(copies[1].connect(&hub).await, Refusal::Duplicate);
         assert_eq!(hub.admin(&["unquarantine", "laptop"])["changed"], true);
-        copies[1].connect(&hub).await.unwrap();
+        let mut original = copies[0].connect(&hub).await.unwrap();
+        assert_eq!(copies[1].leave(&hub).await.unwrap(), Place::Kept);
+        hub.restart();
+        assert!(matches!(original.end().await, Ended::Broken(_)));
+        assert_eq!(copies[1].leave(&hub).await.unwrap(), Place::Kept);
+        copies[0].connect(&hub).await.unwrap();
+        let log = hub.log();
+        for line in [
+            "has joined",
+            "is shut out",
+            "may connect again",
+            "one of the homes",
+        ] {
+            let line = format!("laptop ({}) {line}", machine.id()).replace(") one", "): one");
+            assert_eq!(
+                log.matches(&line).count(),
+                1 + usize::from(line.contains("one of")),
+                "{log}"
+            );
+        }
+    });
+}
+
+/// Whoever reads the connection, as a proxy does that ends TLS, sees all that the hub is sent.
+#[test]
+fn what_enrolls_one_machine_enrolls_no_other() {
+    in_runtime(async {
+        let hub = Hub::start();
+        let token = hub.token(&["--uses", "2"]);
+        let (machine, thief) = (Mine::new("laptop"), Mine::new("thief"));
+        let mut socket = socket::connect(&address(&hub), None).await.unwrap();
+        let machine_nonce = Nonce::random();
+        let open = MachineFrame::Open {
+            protocol_version: PROTOCOL_VERSION,
+            build: "test".to_owned(),
+            nonce: machine_nonce.clone(),
+        };
+        socket.sender.send(&open).await.unwrap();
+        let Ok(HubFrame::Challenge { nonce, .. }) = socket.receiver.receive().await else {
+            panic!("no challenge");
+        };
+        let session = Session {
+            hub_id: hub.id,
+            machine_nonce,
+            hub_nonce: nonce,
+            protocol_version: PROTOCOL_VERSION,
+        };
+        let sent = MachineFrame::Enroll {
+            token_id: token.id(),
+            proof: session.prove(&token, &machine.identity),
+            sig: session.sign_enroll(&thief.key, &token.id(), &thief.identity),
+            identity: thief.identity.clone(),
+            names: thief.names.clone(),
+        };
+        let text = serde_json::to_string(&sent).unwrap();
+        assert!(!text.contains(&token.text()[5..]), "{text}");
+        socket.sender.send(&sent).await.unwrap();
+        let answer = socket.receiver.receive::<HubFrame>().await;
+        refused(answer, Refusal::TokenUnknown);
+        assert!(!hub.file(thief.id()).exists());
+        for file in std::fs::read_dir(hub.data_dir().join("tokens")).unwrap() {
+            let kept = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(!kept.contains(&token.text()[5..]) && kept.contains(&token.id().to_string()));
+        }
+        let log = hub.log();
+        assert!(
+            !log.contains(token.text().as_str()) && !log.contains("thief"),
+            "{log}"
+        );
     });
 }
 
@@ -347,7 +422,7 @@ fn a_revoked_machine_is_cut_off_though_it_reads_nothing() {
         // Each is told to the other in some 10 KB, which is more than the system keeps for it.
         for turn in 0..500 {
             let status = Status {
-                retire_at: Some(10_000 + turn * 60),
+                retires_in: Some(10_000 + turn * 60),
                 ..Status::default()
             };
             let status = MachineFrame::Status(status);

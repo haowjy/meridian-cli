@@ -785,7 +785,7 @@ pub enum Status {
 #[derive(Debug)]
 pub struct Refusal {
     pub code: String,
-    message: String,
+    pub message: String,
 }
 
 impl std::fmt::Display for Refusal {
@@ -795,6 +795,13 @@ impl std::fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+/// Like [`crate::limits::refused`], with a word for a program instead of `refused`.
+pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
+    let (code, message) = (code.to_owned(), message.into());
+    let kind = std::io::ErrorKind::PermissionDenied;
+    std::io::Error::new(kind, Refusal { code, message })
+}
 
 /// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
 pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
