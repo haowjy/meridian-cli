@@ -23,6 +23,8 @@ class AgentProfile(BaseModel):
     name: str
     description: str
     mode: AgentMode | None = None
+    # The agents this one is offered, as Mars computed them: the file's list with
+    # every config layer's `[agents.<name>]` applied. Never read it from the file.
     subagents: tuple[str, ...] = ()
     meridian_capabilities: MeridianCapabilities | None = None
     model_invocable: bool = True
@@ -31,18 +33,6 @@ class AgentProfile(BaseModel):
     body: str
     path: Path
     raw_content: str
-
-
-def _normalize_string_list(value: object) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if isinstance(value, str):
-        normalized = value.strip()
-        return (normalized,) if normalized else ()
-    if isinstance(value, list):
-        values = [str(item).strip() for item in cast("list[object]", value) if str(item).strip()]
-        return tuple(values)
-    return ()
 
 
 def _split_markdown_frontmatter(markdown: str) -> tuple[dict[str, object], str]:
@@ -83,7 +73,8 @@ def _parse_meridian_capabilities(value: object) -> MeridianCapabilities | None:
     return MeridianCapabilities(spawn=spawn_value)
 
 
-def parse_agent_profile(path: Path) -> AgentProfile:
+def parse_agent_profile(path: Path, *, subagents: tuple[str, ...]) -> AgentProfile:
+    """The profile file Mars chose, with the *subagents* Mars reported beside it."""
 
     markdown = path.read_text(encoding="utf-8")
     frontmatter, body = _split_markdown_frontmatter(markdown)
@@ -104,7 +95,7 @@ def parse_agent_profile(path: Path) -> AgentProfile:
         name=path.stem,
         description=str(description_value).strip() if description_value is not None else "",
         mode=mode if mode == "primary" or mode == "subagent" else None,
-        subagents=_normalize_string_list(frontmatter.get("subagents")),
+        subagents=subagents,
         meridian_capabilities=_parse_meridian_capabilities(meridian_overrides.get("capabilities")),
         model_invocable=model_invocable,
         standing_context=standing_context_value is not False,

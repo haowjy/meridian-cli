@@ -68,7 +68,7 @@ if TYPE_CHECKING:
     from meridian.lib.launch.resolve import ResolvedSkills
 
 
-_SUPPORTED_BUNDLE_SCHEMA_VERSIONS = (4,)
+_SUPPORTED_BUNDLE_SCHEMA_VERSIONS = (5,)
 # First Mars release whose bundle carries ``tools.rules`` (typed tool rules).
 _MARS_RULES_MIN_VERSION = "0.17.0"
 
@@ -134,6 +134,8 @@ class BundleResult:
     skills_loaded: tuple[LoadedSkillEntry, ...]
     skills_available: tuple[AvailableSkillEntry, ...]
     skills_missing: tuple[str, ...]
+    subagents: tuple[str, ...]
+    """The agents this one is offered: its profile's list with the config layers' applied."""
     append_instructions: tuple[AppendInstructionPiece, ...] = ()
 
 
@@ -230,7 +232,7 @@ def _parse_append_instructions(raw: object) -> tuple[AppendInstructionPiece, ...
 def _bundle_schema_error(message: str) -> RuntimeError:
     return RuntimeError(
         f"Mars launch-bundle returned invalid schema: {message}. "
-        "Expected bundle schema 4 with routing report schema 3."
+        "Expected bundle schema 5 with routing report schema 3."
     )
 
 
@@ -722,7 +724,7 @@ def _parse_bundle_payload(
         raise RuntimeError(
             "Mars launch-bundle schema version "
             f"{version} is unsupported. Expected one of {_SUPPORTED_BUNDLE_SCHEMA_VERSIONS}. "
-            "Install a Mars release supporting bundle schema 4."
+            "Install a Mars release supporting bundle schema 5."
         )
 
     routing = _required_object_field(payload, "routing")
@@ -772,6 +774,10 @@ def _parse_bundle_payload(
         }
     )
 
+    subagents = payload.get("subagents")
+    if not isinstance(subagents, list):
+        raise _bundle_schema_error("'subagents' must be a list")
+
     tools = _optional_object_field(payload, "tools")
 
     skills_obj = _optional_object_field(payload, "skills")
@@ -796,6 +802,7 @@ def _parse_bundle_payload(
         skills_loaded=skills_loaded,
         skills_available=skills_available,
         skills_missing=_as_str_tuple(skills_obj.get("missing")),
+        subagents=_as_str_tuple(cast("object", subagents)),
         append_instructions=_parse_append_instructions(payload.get("append_instructions")),
     )
 

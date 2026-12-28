@@ -381,7 +381,8 @@ def build_continue_replay_contract(
         passthrough_args = snapshot.extra_args
     else:
         snapshot_model = present(source.source_model)
-        agent = None
+        # The launch then asks Mars for this agent's current profile and rules.
+        agent = present(source.source_agent)
         replay_agent_opt_out = False
         passthrough_args = ()
 

@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 
 from meridian.lib.catalog.agent import AgentProfile
-from meridian.lib.catalog.mars_cli import MarsRoot
 from meridian.lib.catalog.model_aliases import AliasEntry
 from meridian.lib.core.domain import (
     AppendInstructionPiece,
@@ -108,6 +106,7 @@ def overlay_continue_selection(
     selection_report: dict[str, object] | None,
     field_provenance: dict[str, str],
     append_instructions: tuple[AppendInstructionPiece, ...],
+    profile: AgentProfile | None,
 ) -> LaunchPolicySnapshot:
     """Write a continue's routing and policy onto a snapshot copy; persist the same flat fields."""
 
@@ -126,6 +125,9 @@ def overlay_continue_selection(
             "selection_report": selection_report,
             "field_provenance": field_provenance,
             "append_instructions": append_instructions,
+            "agent_profile": (
+                persisted_agent_profile(profile) if profile is not None else snapshot.agent_profile
+            ),
         }
     )
 
@@ -156,7 +158,7 @@ def build_launch_policy_snapshot(
         harness=harness,
         agent=(request.agent or "").strip() or None,
         agent_opt_out=request.agent_opt_out,
-        agent_profile=_persisted_agent_profile(profile=profile, request=request),
+        agent_profile=persisted_agent_profile(profile) if profile is not None else None,
         skills=request.skills,
         loaded_skills=loaded_skills,
         available_skills=available_skills,
@@ -191,10 +193,8 @@ def build_launch_policy_snapshot(
 def replay_launch_policy_snapshot(
     *,
     snapshot: LaunchPolicySnapshot,
-    project_root: Path,
     harness_registry: HarnessRegistry,
     alias_catalog: dict[str, AliasEntry],
-    mars_root: MarsRoot | None,
 ) -> ReplayedLaunchPolicySnapshot:
 
     snapshot_harness = snapshot.harness.strip()
@@ -206,11 +206,6 @@ def replay_launch_policy_snapshot(
     snapshot_model = snapshot.model.strip()
     adapter = harness_registry.get_subprocess_harness(harness_id)
     snapshot_agent = (snapshot.agent or "").strip() or None
-    profile = _snapshot_profile(
-        snapshot=snapshot,
-        project_root=project_root,
-        mars_root=mars_root,
-    )
     resolved_skills = ResolvedSkills(
         skill_names=tuple(skill.name for skill in snapshot.loaded_skills),
         loaded_skills=snapshot.loaded_skills,
@@ -219,7 +214,7 @@ def replay_launch_policy_snapshot(
     model_selection = _snapshot_model_selection(snapshot=snapshot, snapshot_model=snapshot_model)
     terminal_surface_mode = adapter.contract.capabilities.terminal_surface_mode
     return ReplayedLaunchPolicySnapshot(
-        profile=profile,
+        profile=recorded_agent_profile(snapshot),
         model=managed_model,
         harness=harness_id,
         adapter=adapter,
@@ -262,58 +257,20 @@ def _snapshot_model_selection(
     )
 
 
-def _persisted_agent_profile(
-    *,
-    profile: AgentProfile | None,
-    request: SpawnRequest,
-) -> dict[str, object] | None:
-    if profile is None:
-        agent = (request.agent or "").strip()
-        if not agent:
-            return None
-
-        metadata = request.agent_metadata
-        description = (metadata.get("session_agent_description") or "").strip()
-        body = metadata.get("session_agent_profile_body") or ""
-        path_str = (metadata.get("session_agent_path") or "").strip()
-        profile_path = (
-            Path(path_str).expanduser().resolve()
-            if path_str
-            else Path(".mars") / "agents" / f"{agent}.md"
-        )
-        profile = AgentProfile(
-            name=agent,
-            description=description,
-            body=body,
-            path=profile_path,
-            raw_content=body,
-        )
+def persisted_agent_profile(profile: AgentProfile) -> dict[str, object]:
     # v0.32.1 accepts an absent mode (defaulting to subagent), but rejects null.
     return profile.model_dump(mode="json", exclude={"mode"} if profile.mode is None else None)
 
 
-def _snapshot_profile(
-    *,
-    snapshot: LaunchPolicySnapshot,
-    project_root: Path,
-    mars_root: MarsRoot | None,
-) -> AgentProfile | None:
-    if snapshot.agent_profile is None:
-        return None
+def recorded_agent_profile(snapshot: LaunchPolicySnapshot | None) -> AgentProfile | None:
+    """The profile the session started with, or ``None`` when its launch recorded none."""
 
+    if snapshot is None or snapshot.agent_profile is None:
+        return None
     profile = AgentProfile.model_validate(snapshot.agent_profile)
-    # The only relative path ever persisted is the direct-launch fallback's
-    # `.mars/agents/<name>.md` (no root at build time); resolve it in the store of the root
-    # Mars uses now so downstream consumers (e.g. session_agent_path) get an absolute path.
-    # Without Mars, a resume replays its stored contract against the project root.
-    if profile.path.is_absolute():
-        return profile
-    path = (
-        mars_root.store.joinpath(*profile.path.parts[1:])
-        if mars_root is not None
-        else project_root / profile.path
-    )
-    return profile.model_copy(update={"path": path.resolve()})
+    # Older builds stored a stand-in for an agent they had no profile for, under a relative
+    # path. It holds none of the agent's limits, so it is no record of them.
+    return profile if profile.path.is_absolute() else None
 
 
 __all__ = [
@@ -323,5 +280,7 @@ __all__ = [
     "build_launch_policy_snapshot",
     "managed_model_override_from_persisted_model",
     "overlay_continue_selection",
+    "persisted_agent_profile",
+    "recorded_agent_profile",
     "replay_launch_policy_snapshot",
 ]
