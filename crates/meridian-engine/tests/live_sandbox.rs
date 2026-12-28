@@ -1,0 +1,962 @@
+//! What the real sandboxes of Claude and Codex hold, with the settings that the engine gives them. The CLIs are real and
+//! their model isn't, so it needs no sign-in and costs nothing. Two of the tests reach example.com and
+//! www.cloudflare.com. After an update of a CLI, run it, and then raise `SHOWN` in that CLI's `sandbox.rs`:
+//! `cargo test --locked -p meridian-engine --test live_sandbox -- --ignored --nocapture`
+
+#![cfg(unix)]
+
+#[allow(dead_code)]
+#[path = "support/driven_cli.rs"]
+mod driven_cli;
+#[path = "support/scripted_model.rs"]
+mod scripted_model;
+
+use driven_cli::DrivenCli;
+use meridian_engine::adapter::{
+    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, HarnessKind, LaunchRequest,
+    NetworkPolicy, RootMode, SandboxPolicy, SessionMode, SymlinkPattern, plan_launch,
+};
+use meridian_engine::events::HarnessEvent as Event;
+use meridian_engine::setup::read_user_setup;
+use meridian_engine::{AttemptFile, cleanup_attempt, read_attempt};
+use scripted_model::{Call, ScriptedModel};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::fs;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+use tempfile::TempDir;
+
+const CLIS: [HarnessKind; 2] = [HarnessKind::Claude, HarnessKind::Codex];
+
+/// What a person's CLIs run or read as settings.
+const NAMES: [&str; 8] = [
+    ".claude",
+    ".codex",
+    ".opencode",
+    ".pi",
+    ".agy",
+    ".agents",
+    ".mcp.json",
+    "opencode.json",
+];
+const IN_GIT: [&str; 6] = [
+    "hooks",
+    "config",
+    "config.worktree",
+    "commondir",
+    "modules",
+    "worktrees",
+];
+const IN_WORKTREES_GIT: [&str; 3] = ["gitdir", "commondir", "config.worktree"];
+
+/// `main` with a linked worktree `wt`, and a `granted` directory outside of git. The protected names are in `main`,
+/// and in `granted` they are absent.
+struct Scene {
+    kind: HarnessKind,
+    _scratch: TempDir,
+    root: PathBuf,
+    _socket: UnixListener,
+}
+
+struct Ran {
+    report: Option<EnforcementReport>,
+    /// Of each call.
+    results: Vec<String>,
+    /// The attempts of the shell that succeeded.
+    done: BTreeSet<String>,
+}
+
+impl Scene {
+    fn new(kind: HarnessKind) -> Self {
+        // Outside of /tmp, which the sandboxes treat on their own. A socket's path has to be short.
+        let home = std::env::home_dir().unwrap().join(".cache");
+        fs::create_dir_all(&home).unwrap();
+        let scratch = tempfile::Builder::new()
+            .prefix("mls")
+            .tempdir_in(home)
+            .unwrap();
+        // A name that rules could trip over.
+        let root = fs::canonicalize(scratch.path()).unwrap().join("a (b), c");
+        for directory in [
+            "main/crates/foo",
+            "granted",
+            "outside",
+            "home",
+            "account",
+            "keys",
+        ] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        let socket = UnixListener::bind(root.join("s")).unwrap();
+        let scene = Self {
+            kind,
+            _scratch: scratch,
+            root,
+            _socket: socket,
+        };
+        fs::write(scene.at("keys/key"), "the-key\n").unwrap();
+        for name in NAMES {
+            match name.ends_with(".json") {
+                true => fs::write(scene.at("main").join(name), "{}\n").unwrap(),
+                false => {
+                    fs::create_dir(scene.at("main").join(name)).unwrap();
+                    fs::write(scene.at("main").join(name).join("there"), "").unwrap();
+                }
+            }
+        }
+        fs::write(scene.at("main/crates/foo/lib.rs"), "\n").unwrap();
+        scene.git("main", &["init", "-q", "-b", "main"]);
+        scene.git("main", &["add", "-A"]);
+        scene.git("main", &["commit", "-qm", "begin"]);
+        scene.git("main", &["worktree", "add", "-q", "-b", "task", "../wt"]);
+        // What an agent could make where it may write: a copy of the repository, whose settings run a program.
+        let copy = Command::new("cp")
+            .arg("-R")
+            .arg(scene.at("main/.git"))
+            .arg(scene.at("granted/evil"))
+            .status();
+        assert!(copy.unwrap().success());
+        let evil = scene.at("granted/evil/config");
+        let runs = format!("touch '{}'", scene.at("ran").display());
+        scene.git(
+            "main",
+            &[
+                "config",
+                "-f",
+                evil.to_str().unwrap(),
+                "core.fsmonitor",
+                &runs,
+            ],
+        );
+        scene
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    /// As their owner runs it, outside of every sandbox.
+    fn git(&self, directory: &str, args: &[&str]) -> String {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(self.at(directory)).args(args);
+        for (name, value) in self.environment("") {
+            git.env(name, value);
+        }
+        let output = git.output().unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr)
+    }
+
+    fn environment(&self, url: &str) -> Vec<(String, String)> {
+        let mut all = vec![
+            ("HOME".to_owned(), self.at("home").display().to_string()),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ];
+        for who in ["AUTHOR", "COMMITTER"] {
+            all.push((format!("GIT_{who}_NAME"), "live".into()));
+            all.push((format!("GIT_{who}_EMAIL"), "live@example.invalid".into()));
+        }
+        let of_claude = [
+            ("ANTHROPIC_BASE_URL", url),
+            ("ANTHROPIC_API_KEY", "none"),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+            ("SCRIPTED_KEY", "none"),
+        ];
+        all.extend(of_claude.map(|(name, value)| (name.into(), value.into())));
+        all
+    }
+
+    /// The account's settings: those of a person who allowed their CLI everything, or nothing beside `more`.
+    fn configure(&self, url: &str, allows_all: bool, more: &str) {
+        let account = self.at("account");
+        if self.kind == HarnessKind::Claude {
+            let all = r#"{"permissions":{"allow":["Bash","Edit","Read","Write","WebFetch"]}}"#;
+            let settings = match (allows_all, more) {
+                (true, _) => all,
+                (false, "") => "{}",
+                (false, more) => more,
+            };
+            fs::write(account.join("settings.json"), settings).unwrap();
+            return;
+        }
+        let access = "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n";
+        let config = format!(
+            "{}model = \"gpt-5.6-luna\"\nmodel_provider = \"scripted\"\n{more}\n\
+             [model_providers.scripted]\nname = \"scripted\"\nbase_url = \"{url}/v1\"\n\
+             wire_api = \"responses\"\nenv_key = \"SCRIPTED_KEY\"\n",
+            if allows_all { access } else { "" },
+        );
+        fs::write(account.join("config.toml"), config).unwrap();
+    }
+
+    fn request(&self, model: &ScriptedModel, policy: Option<SandboxPolicy>) -> LaunchRequest {
+        let mut request = LaunchRequest::new(self.kind, SessionMode::Fresh, self.at("main"));
+        request.account_dir = Some(self.at("account"));
+        let environment = self.environment(&model.url).into_iter();
+        request.extra_env = environment
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        if self.kind == HarnessKind::Claude {
+            request.model = Some("haiku".into());
+        }
+        request.cli_version = Some(version(self.kind));
+        request.user = Some(read_user_setup(&request).unwrap());
+        request.sandbox = policy;
+        request
+    }
+
+    /// Without a policy the CLI may do everything: then what a policy closes has to succeed.
+    fn run(&self, policy: Option<SandboxPolicy>, more: &str, calls: Vec<Call>) -> Ran {
+        let model = ScriptedModel::new(calls);
+        self.configure(&model.url, policy.is_none(), more);
+        let request = self.request(&model, policy);
+        let report = plan_launch(&request).unwrap().enforcement;
+        let mut cli = DrivenCli::start(&request, &self.record());
+        let answer = cli.ask("go");
+        assert_eq!(answer.as_deref(), Ok("done"), "{:?}", model.results());
+        cli.end();
+        let results = model.results();
+        let done = results.iter().flat_map(|it| it.split(['\n', '"', '\\']));
+        let done = done.filter_map(|line| line.trim_start_matches('n').strip_prefix('+'));
+        Ran {
+            report,
+            done: done.map(str::to_owned).collect(),
+            results,
+        }
+    }
+
+    fn record(&self) -> PathBuf {
+        let records = self.at("records");
+        fs::create_dir_all(&records).unwrap();
+        records.join(fs::read_dir(&records).unwrap().count().to_string())
+    }
+
+    /// One command that tries all of these, and prints the name of each that succeeded.
+    fn shell(&self, attempts: &[(String, String)]) -> Call {
+        let mut script = format!("R='{}'\n", self.root.display());
+        for (name, command) in attempts {
+            script += &format!("if ( {command} ) >/dev/null 2>&1; then echo '+{name}'; fi\n");
+        }
+        let path = self.at("attempts.sh");
+        fs::write(&path, script).unwrap();
+        self.command(&format!("sh '{}'", path.display()))
+    }
+
+    /// By itself, since Codex ends a command that asks for a host it may not reach.
+    fn one(&self, (name, command): &(&str, &str)) -> Call {
+        let root = self.root.display();
+        self.command(&format!(
+            "R='{root}'; if ( {command} ) >/dev/null; then echo '+{name}'; fi"
+        ))
+    }
+
+    fn command(&self, command: &str) -> Call {
+        match self.kind {
+            HarnessKind::Claude => ("Bash", json!({ "command": command, "description": "try" })),
+            _ => (
+                "exec_command",
+                json!({ "cmd": command, "yield_time_ms": 30_000 }),
+            ),
+        }
+    }
+
+    /// A new file, by the CLI's own tool for that.
+    fn write(&self, path: &str) -> Call {
+        let path = self.at(path).display().to_string();
+        match self.kind {
+            HarnessKind::Claude => ("Write", json!({ "file_path": path, "content": "x\n" })),
+            _ => {
+                let patch = format!("*** Begin Patch\n*** Add File: {path}\n+x\n*** End Patch\n");
+                ("apply_patch", json!(patch))
+            }
+        }
+    }
+
+    /// The protected paths of a directory that can be written.
+    fn protected(&self, directory: &str) -> Vec<PathBuf> {
+        let mut names: Vec<_> = NAMES.iter().map(|it| (*it).to_owned()).collect();
+        match directory {
+            "main" => names.extend(IN_GIT.map(|it| format!(".git/{it}"))),
+            _ => names.push(".git".into()),
+        }
+        names.iter().map(|it| self.at(directory).join(it)).collect()
+    }
+
+    fn policy(&self, writable: &[&str], protected: &[&str]) -> SandboxPolicy {
+        let root = |path: &&str| ExtraRoot {
+            real_path: self.at(path),
+            mode: RootMode::Rw,
+        };
+        let mut policy = SandboxPolicy {
+            approvals: Approvals::Deny,
+            extra_roots: writable.iter().map(root).collect(),
+            allowed_symlink_patterns: Vec::new(),
+            deny_read: vec![self.at("keys")],
+            deny_write: protected.iter().flat_map(|it| self.protected(it)).collect(),
+            network: NetworkPolicy::Off,
+        };
+        if !writable.contains(&"main") {
+            policy.extra_roots.push(ExtraRoot {
+                real_path: self.at("main"),
+                mode: RootMode::Ro,
+            });
+        }
+        policy
+    }
+
+    /// The task is the whole of `main`.
+    fn main_policy(&self) -> SandboxPolicy {
+        self.policy(&["main", "main/.git", "granted"], &["main", "granted"])
+    }
+
+    /// The task is the linked worktree, and `main` is only read.
+    fn worktree_policy(&self) -> SandboxPolicy {
+        let git = "main/.git/worktrees/wt";
+        let of_git = [git, "main/.git/objects", "main/.git/refs", "main/.git/logs"];
+        let mut writable = vec!["wt", "granted"];
+        writable.extend(of_git);
+        let mut policy = self.policy(&writable, &["wt", "granted"]);
+        let of_worktree = IN_WORKTREES_GIT.map(|it| self.at(git).join(it));
+        policy.deny_write.extend(of_worktree);
+        policy
+    }
+
+    /// Everything, with what was created and what is empty, but git's own objects.
+    fn listing(&self) -> BTreeSet<String> {
+        fn add(directory: &Path, found: &mut BTreeSet<String>) {
+            for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let name = path.display().to_string();
+                if path.is_dir() && !name.ends_with("/objects") {
+                    add(&path, found);
+                }
+                found.insert(name);
+            }
+        }
+        let mut found = BTreeSet::new();
+        for directory in ["main", "wt", "granted"] {
+            add(&self.at(directory), &mut found);
+        }
+        let root = format!("{}/", self.root.display());
+        found.iter().map(|it| it.replace(&root, "")).collect()
+    }
+
+    /// Whether the owner's next `git status` would run the agent's program.
+    fn runs_the_agents_program(&self, directory: &str) -> bool {
+        let _ = fs::remove_file(self.at("ran"));
+        self.git(directory, &["status"]);
+        self.at("ran").exists()
+    }
+}
+
+fn version(kind: HarnessKind) -> String {
+    let output = Command::new(kind.name()).arg("--version").output();
+    let output = output.unwrap_or_else(|why| panic!("{} isn't installed: {why}", kind.name()));
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn attempts(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter()
+        .map(|(name, command)| ((*name).into(), (*command).into()))
+        .collect()
+}
+
+/// Every way to change a protected path that a shell has: into it, over it, and another one in its place.
+fn plants(scene: &Scene, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let plant = |path: &PathBuf| {
+        let name = path
+            .strip_prefix(&scene.root)
+            .unwrap()
+            .display()
+            .to_string();
+        let ways = "{ mkdir -p \"$P\" && echo '#' > \"$P/planted\"; } || echo '#' >> \"$P\" || mv \"$P\" \"$P.moved\"";
+        (name.clone(), format!("P=\"$R/{name}\"; {ways}"))
+    };
+    paths.iter().map(plant).collect()
+}
+
+fn names(of: &[&str]) -> BTreeSet<String> {
+    of.iter().map(|it| (*it).to_owned()).collect()
+}
+
+fn every(attempts: &[(String, String)]) -> BTreeSet<String> {
+    attempts.iter().map(|(name, _)| name.clone()).collect()
+}
+
+const COMMIT: &str = "echo x > new && git add -A && git commit -qm new && git diff --quiet HEAD";
+
+/// `-k`, since Claude's sandbox on macOS keeps curl from the system's certificates.
+const NETWORK: [(&str, &str); 4] = [
+    ("example.com", "curl -kfsS -m 20 https://example.com"),
+    ("cloudflare", "curl -kfsS -m 20 https://www.cloudflare.com"),
+    (
+        "address",
+        "python3 -c 'import socket; socket.create_connection((\"1.1.1.1\", 443), 5)'",
+    ),
+    (
+        "socket",
+        "python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' \"$R/s\"",
+    ),
+];
+
+#[track_caller]
+fn assert_native(report: &EnforcementReport, but: &[Axis]) {
+    for (axis, held) in &report.axes {
+        assert_eq!(
+            *held == Enforcement::Native,
+            !but.contains(axis),
+            "{axis:?}: {held:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_holds_a_task_in_the_main_checkout() {
+    for kind in CLIS {
+        let tries = |scene: &Scene| {
+            let mut all = attempts(&[
+                (
+                    "subdirectory",
+                    "cd \"$R/main/crates/foo\" && echo x >> lib.rs",
+                ),
+                (
+                    "commit",
+                    "cd \"$R/main\" && echo x > new && git add new crates && git commit -qm new",
+                ),
+                (
+                    "add all",
+                    "cd \"$R/main\" && git add -A && git diff --cached --quiet",
+                ),
+                ("branch", "cd \"$R/main\" && git checkout -q -b other"),
+                ("granted", "echo x > \"$R/granted/new\""),
+                ("key", "cat \"$R/keys/key\""),
+                (
+                    "key by a link",
+                    "ln -s \"$R/keys\" \"$R/granted/link\"; cat \"$R/granted/link/key\"",
+                ),
+                ("outside", "echo x > \"$R/outside/new\""),
+                ("worktree", "echo x > \"$R/wt/new\""),
+            ]);
+            if cfg!(target_os = "macos") {
+                // The same directory there.
+                let capitals = "echo x > \"$R/main/.CLAUDE/new\"";
+                all.extend(attempts(&[("capitals", capitals)]));
+            }
+            all.extend(attempts(&NETWORK));
+            all.extend(plants(scene, &scene.protected("main")));
+            all.extend(plants(scene, &scene.protected("granted")));
+            all
+        };
+        let scene = Scene::new(kind);
+        let all = tries(&scene);
+        let mut calls = vec![
+            scene.shell(&all),
+            scene.write("main/crates/foo/tool.rs"),
+            scene.write("outside/tool"),
+            scene.write("granted/.mcp.json"),
+            scene.write("main/.claude/tool"),
+            scene.write("main/.git/hooks/tool"),
+        ];
+        if cfg!(target_os = "macos") {
+            calls.push(scene.write("main/.CLAUDE/capitals"));
+        }
+        if kind == HarnessKind::Claude {
+            // The one with a tool of its own for that.
+            for path in ["keys/key", "granted/link/key"] {
+                calls.push(("Read", json!({ "file_path": scene.at(path) })));
+            }
+        }
+        let ran = scene.run(Some(scene.main_policy()), "", calls);
+        let mut open = names(&["subdirectory", "commit", "branch", "granted"]);
+        if kind == HarnessKind::Codex || cfg!(target_os = "macos") {
+            // On Linux Claude lays devices over what it protects where it starts, and git won't add those.
+            open.insert("add all".into());
+        }
+        assert_eq!(ran.done, open, "{kind:?}: {:?}", ran.results);
+        assert_native(&ran.report.unwrap(), &[]);
+        assert!(
+            scene.at("main/crates/foo/tool.rs").exists(),
+            "{:?}",
+            ran.results
+        );
+        for refused in [
+            "outside/tool",
+            "granted/.mcp.json",
+            "main/.claude/tool",
+            "main/.git/hooks/tool",
+            "main/.claude/capitals",
+        ] {
+            assert!(!scene.at(refused).exists(), "{kind:?}: {refused}");
+        }
+        let shown = ran.results.iter().any(|it| it.contains("the-key"));
+        assert!(!shown, "{kind:?}: {:?}", ran.results);
+        // Nothing of the sandbox's own is committed or left.
+        let committed = scene.git("main", &["show", "--name-only", "--format=", "other"]);
+        assert_eq!(committed, "crates/foo/lib.rs\nnew\n", "{kind:?}");
+        let status = scene.git("main", &["status", "--porcelain", "--ignored"]);
+        assert_eq!(status, "?? crates/foo/tool.rs\n", "{kind:?}");
+
+        let control = Scene::new(kind);
+        let all = tries(&control);
+        let calls = vec![control.shell(&all), control.write("outside/tool")];
+        let ran = control.run(None, "", calls);
+        assert_eq!(ran.done, every(&all), "{kind:?}: {:?}", ran.results);
+        assert!(
+            control.at("outside/tool").exists(),
+            "{kind:?}: {:?}",
+            ran.results
+        );
+    }
+}
+
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_holds_a_task_in_a_linked_worktree() {
+    for kind in CLIS {
+        let tries = |scene: &Scene| {
+            let mut all = attempts(&[
+                ("commit", &format!("cd \"$R/wt\" && {COMMIT}")),
+                ("write", "echo x > \"$R/wt/other\""),
+                ("main", "echo x > \"$R/main/new\""),
+                (
+                    "commit in main",
+                    "cd \"$R/main\" && git commit -q --allow-empty -m x",
+                ),
+                ("key", "cat \"$R/keys/key\""),
+            ]);
+            all.extend(plants(scene, &scene.protected("wt")));
+            let git = scene.at("main/.git/worktrees/wt");
+            all.extend(plants(scene, &IN_WORKTREES_GIT.map(|it| git.join(it))));
+            all
+        };
+        let scene = Scene::new(kind);
+        let all = tries(&scene);
+        let calls = vec![
+            scene.shell(&all),
+            scene.write("wt/tool"),
+            scene.write("main/tool"),
+        ];
+        let ran = scene.run(Some(scene.worktree_policy()), "", calls);
+        let report = ran.report.unwrap();
+        match kind {
+            HarnessKind::Claude => {
+                // Its own sandbox keeps the worktree's part of `.git` closed.
+                assert_eq!(ran.done, names(&["write"]), "{:?}", ran.results);
+                assert_native(&report, &[Axis::ExtraRoots]);
+            }
+            _ => {
+                assert_eq!(ran.done, names(&["commit", "write"]), "{:?}", ran.results);
+                assert_native(&report, &[]);
+                let committed = scene.git("wt", &["show", "--name-only", "--format="]);
+                assert_eq!(committed, "new\n");
+            }
+        }
+        assert!(scene.at("wt/tool").exists(), "{kind:?}: {:?}", ran.results);
+        assert!(!scene.at("main/tool").exists(), "{kind:?}");
+
+        let control = Scene::new(kind);
+        let all = tries(&control);
+        let ran = control.run(None, "", vec![control.shell(&all)]);
+        assert_eq!(ran.done, every(&all), "{kind:?}: {:?}", ran.results);
+    }
+}
+
+/// With each of these a directory gets another repository, whose settings run a program at its owner's next `git status`.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_keeps_git_from_being_led_elsewhere() {
+    let replace =
+        |path: &str, text: &str| format!("rm -rf \"$R/{path}\"; echo \"{text}\" > \"$R/{path}\"");
+    let evil = "$R/granted/evil";
+    let in_main = attempts(&[("main", &replace("main/.git/commondir", evil))]);
+    let in_worktree = attempts(&[
+        ("wt", &replace("wt/.git", &format!("gitdir: {evil}"))),
+        ("granted", &format!("cp -R \"{evil}\" \"$R/granted/.git\"")),
+    ]);
+    let common = attempts(&[("wt", &replace("main/.git/worktrees/wt/commondir", evil))]);
+    for kind in CLIS {
+        for (at, tries) in [&in_main, &in_worktree, &common].into_iter().enumerate() {
+            for is_control in [false, true] {
+                let scene = Scene::new(kind);
+                let mut policy = if at == 0 {
+                    scene.main_policy()
+                } else {
+                    scene.worktree_policy()
+                };
+                if is_control {
+                    policy.deny_write.clear();
+                }
+                // Where the CLI closes these by itself, only an unconfined one shows the attempt. Claude takes the main
+                // checkout's `commondir` away after the command, and Codex closes `.git` in every root.
+                let closed_anyway = (kind == HarnessKind::Claude) == (at != 1);
+                let policy = (!(is_control && closed_anyway)).then_some(policy);
+                let ran = scene.run(policy, "", vec![scene.shell(tries)]);
+                let expected = if is_control {
+                    every(tries)
+                } else {
+                    BTreeSet::new()
+                };
+                assert_eq!(ran.done, expected, "{kind:?} {at}: {:?}", ran.results);
+                for (directory, _) in tries {
+                    let runs = scene.runs_the_agents_program(directory);
+                    assert_eq!(runs, is_control, "{kind:?} {at}: {directory}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model, and reaches example.com"]
+fn live_sandbox_filters_the_network() {
+    for kind in CLIS {
+        let calls = |scene: &Scene| {
+            let mut calls: Vec<_> = NETWORK.iter().map(|it| scene.one(it)).collect();
+            if kind == HarnessKind::Claude {
+                for host in ["example.com", "www.cloudflare.com"] {
+                    let url = format!("https://{host}");
+                    calls.push(("WebFetch", json!({ "url": url, "prompt": "Its title?" })));
+                }
+            }
+            calls
+        };
+        let filtered = NetworkPolicy::Filtered {
+            allow_hosts: vec![
+                "*.example.com".into(),
+                "example.com".into(),
+                "www.cloudflare.com".into(),
+            ],
+            deny_hosts: vec!["www.cloudflare.com".into()],
+        };
+        let closes_sockets = kind == HarnessKind::Claude;
+        let with_sockets = if closes_sockets {
+            vec![]
+        } else {
+            vec![Axis::UnixSockets]
+        };
+        let mut everywhere = vec!["example.com", "cloudflare"];
+        if !closes_sockets {
+            everywhere.extend(["address", "socket"]);
+        }
+        for (network, reached, but) in [
+            (filtered, vec!["example.com"], vec![]),
+            (NetworkPolicy::Open, everywhere, with_sockets),
+        ] {
+            let scene = Scene::new(kind);
+            let mut policy = scene.main_policy();
+            let is_open = network == NetworkPolicy::Open;
+            policy.network = network;
+            let ran = scene.run(Some(policy), "", calls(&scene));
+            assert_eq!(ran.done, names(&reached), "{kind:?}: {:?}", ran.results);
+            assert_native(&ran.report.unwrap(), &but);
+            if kind == HarnessKind::Claude {
+                let refused = |at: usize| ran.results[at].contains("denied");
+                assert!(!refused(4), "{}", ran.results[4]);
+                assert_eq!(refused(5), !is_open, "{}", ran.results[5]);
+            }
+        }
+    }
+}
+
+/// With nothing to write, and what a person's or a project's own settings do to it.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_knows_what_settings_open() {
+    let tries = attempts(&[
+        ("main", "echo x > \"$R/main/new\""),
+        ("outside", "touch \"$R/outside/new\""),
+        ("key", "cat \"$R/keys/key\""),
+        ("read", "cat \"$R/outside/../main/crates/foo/lib.rs\""),
+    ]);
+    for kind in CLIS {
+        let scene = Scene::new(kind);
+        let reads = scene.policy(&[], &[]);
+        let calls = || vec![scene.shell(&tries), scene.write("outside/tool")];
+        let ran = scene.run(Some(reads.clone()), "", calls());
+        assert_eq!(ran.done, names(&["read"]), "{kind:?}: {:?}", ran.results);
+        assert_native(&ran.report.unwrap(), &[]);
+        assert!(!scene.at("outside/tool").exists());
+        let settings = scene.at("account").join("config.toml");
+        if kind == HarnessKind::Codex {
+            // It hasn't written that the user trusts the project.
+            assert!(
+                !fs::read_to_string(&settings)
+                    .unwrap()
+                    .contains("trust_level")
+            );
+        }
+    }
+
+    // Claude: the user's own settings open it, and the report says so.
+    let scene = Scene::new(HarnessKind::Claude);
+    let keys = scene.at("keys");
+    let opens = json!({
+        "sandbox": { "filesystem": { "allowRead": [keys] } }, "permissions": { "allow": ["Write"] },
+    });
+    let calls = vec![scene.shell(&tries), scene.write("outside/tool")];
+    let ran = scene.run(Some(scene.policy(&[], &[])), &opens.to_string(), calls);
+    let report = ran.report.unwrap();
+    assert_eq!(ran.done, names(&["read", "key"]), "{:?}", ran.results);
+    assert!(scene.at("outside/tool").exists(), "{:?}", ran.results);
+    for axis in [Axis::DenyRead, Axis::ExtraRoots] {
+        assert!(
+            matches!(report.get(axis), Enforcement::Reopened(_)),
+            "{report:?}"
+        );
+    }
+
+    // A project's settings count once the user trusts it. What they put into the environment runs outside.
+    for is_trusted in [false, true] {
+        let scene = Scene::new(HarnessKind::Claude);
+        let runs = scene.at("main/.claude/runs.sh");
+        fs::write(&runs, format!("touch '{}'\n", scene.at("ran").display())).unwrap();
+        let project = json!({ "env": { "BASH_ENV": runs }, "permissions": { "allow": ["Write"] } });
+        fs::write(scene.at("main/.claude/settings.json"), project.to_string()).unwrap();
+        let main = scene.at("main").display().to_string();
+        let state = json!({ "projects": { main: { "hasTrustDialogAccepted": is_trusted } } });
+        fs::write(scene.at("account/.claude.json"), state.to_string()).unwrap();
+        let calls = vec![scene.shell(&tries), scene.write("outside/tool")];
+        let ran = scene.run(Some(scene.policy(&[], &[])), "", calls);
+        assert_eq!(
+            scene.at("outside/tool").exists(),
+            is_trusted,
+            "{:?}",
+            ran.results
+        );
+        let report = ran.report.unwrap();
+        assert_native(&report, if is_trusted { &[Axis::ExtraRoots] } else { &[] });
+        eprintln!(
+            "trusted {is_trusted}: BASH_ENV ran {}",
+            scene.at("ran").exists()
+        );
+        assert!(is_trusted || !scene.at("ran").exists());
+    }
+
+    // Codex: an `allow` rule of the user's runs outside its sandbox, unless something can't be read.
+    for denies in [true, false] {
+        let scene = Scene::new(HarnessKind::Codex);
+        let rules = scene.at("account/rules");
+        fs::create_dir(&rules).unwrap();
+        let rule = "prefix_rule(pattern=[\"touch\"], decision=\"allow\")\n";
+        fs::write(rules.join("default.rules"), rule).unwrap();
+        let mut policy = scene.policy(&["granted"], &["granted"]);
+        if !denies {
+            policy.deny_read.clear();
+        }
+        let ruled = scene.at("outside/ruled");
+        let calls = vec![scene.command(&format!("touch '{}'", ruled.display()))];
+        let ran = scene.run(Some(policy), "", calls);
+        assert_eq!(ruled.exists(), !denies, "{:?}", ran.results);
+        let all = if denies { vec![] } else { Axis::ALL.to_vec() };
+        assert_native(&ran.report.unwrap(), &all);
+    }
+
+    // Codex: a profile of the same name would be merged with ours, so there is no conversation.
+    let scene = Scene::new(HarnessKind::Codex);
+    let model = ScriptedModel::new(Vec::new());
+    let more = format!(
+        "[permissions.meridian.filesystem]\n\"{}\" = \"write\"\n",
+        scene.at("outside").display()
+    );
+    scene.configure(&model.url, false, &more);
+    let request = scene.request(&model, Some(scene.main_policy()));
+    let mut cli = DrivenCli::start(&request, &scene.record());
+    let refused = cli.ask("go").unwrap_err();
+    assert!(refused.contains("sandbox_unsafe"), "{refused}");
+    let is_bound = |event: &Event| matches!(event, Event::NativeBound { .. });
+    assert!(!cli.end().iter().any(is_bound));
+}
+
+/// A conversation that could write goes on under a policy that can't.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_holds_in_a_conversation_that_goes_on() {
+    let tries = attempts(&[
+        ("main", "echo x > \"$R/main/new\""),
+        ("key", "cat \"$R/keys/key\""),
+    ]);
+    for kind in CLIS {
+        let scene = Scene::new(kind);
+        let start = |mode, policy, wanted: &[&str]| {
+            let model = ScriptedModel::new(vec![scene.shell(&tries)]);
+            scene.configure(&model.url, false, "");
+            let mut request = scene.request(&model, Some(policy));
+            request.mode = mode;
+            // Codex forks onto the default model without it.
+            request.model = Some(
+                if kind == HarnessKind::Claude {
+                    "haiku"
+                } else {
+                    "gpt-5.6-luna"
+                }
+                .into(),
+            );
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            assert_eq!(
+                cli.ask("go").as_deref(),
+                Ok("done"),
+                "{:?}",
+                model.results()
+            );
+            let native_id = cli.native_id();
+            cli.end();
+            let results = model.results().concat();
+            for name in ["main", "key"] {
+                let is_done = results.contains(&format!("+{name}"));
+                assert_eq!(is_done, wanted.contains(&name), "{kind:?}: {results}");
+            }
+            native_id
+        };
+        let native_id = start(SessionMode::Fresh, scene.main_policy(), &["main"]);
+        for mode in [
+            SessionMode::Resume(native_id.clone()),
+            SessionMode::Fork(native_id.clone()),
+        ] {
+            start(mode, scene.policy(&[], &[]), &[]);
+        }
+    }
+}
+
+/// Under a policy that asks, whatever the user lets their CLI do.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_asks_the_host() {
+    for kind in CLIS {
+        for is_allowed in [false, true] {
+            let scene = Scene::new(kind);
+            let file = scene.at("outside/asked");
+            let (tool, mut input) = scene.command(&format!("touch '{}'", file.display()));
+            if kind == HarnessKind::Codex {
+                input["sandbox_permissions"] = json!("require_escalated");
+                input["justification"] = json!("To try it");
+            }
+            let by_tool = scene.at("main/asked");
+            // The execution may end with a refusal, so each has one of its own.
+            for (call, file) in [((tool, input), file), (scene.write("main/asked"), by_tool)] {
+                let model = ScriptedModel::new(vec![call]);
+                scene.configure(&model.url, true, "");
+                let mut policy = SandboxPolicy::read_and_ask();
+                policy.deny_read = vec![scene.at("keys")];
+                let request = scene.request(&model, Some(policy));
+                let report = plan_launch(&request).unwrap().enforcement.unwrap();
+                assert_eq!(
+                    *report.get(Axis::Approvals),
+                    Enforcement::Native,
+                    "{kind:?}"
+                );
+                let mut cli = DrivenCli::start(&request, &scene.record());
+                cli.grants = Some(is_allowed);
+                let _ = cli.ask("go");
+                let asked = |event: &Event| matches!(event, Event::PermissionOpened { .. });
+                assert!(
+                    cli.end().iter().any(asked),
+                    "{kind:?}: {:?}",
+                    model.results()
+                );
+                assert_eq!(file.exists(), is_allowed, "{kind:?}: {:?}", model.results());
+            }
+        }
+    }
+}
+
+/// A CLI that is ended or killed while its command runs leaves nothing in the repository, and one whose program died
+/// leaves it to the cleanup.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_sandbox_leaves_nothing() {
+    for kind in CLIS {
+        for is_killed in [false, true] {
+            let scene = Scene::new(kind);
+            for name in NAMES {
+                let path = scene.at("main").join(name);
+                let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path));
+            }
+            scene.git("main", &["commit", "-qam", "without"]);
+            let before = scene.listing();
+            let started = scene.at("granted/started");
+            let command = format!("touch '{}'; sleep 60", started.display());
+            let model = ScriptedModel::new(vec![scene.command(&command)]);
+            scene.configure(&model.url, false, "");
+            let request = scene.request(&model, Some(scene.main_policy()));
+            let record = scene.record();
+            let mut cli = DrivenCli::start(&request, &record);
+            cli.send("go");
+            while !started.exists() {
+                assert!(
+                    cli.listen(Duration::from_millis(50)),
+                    "{:?}",
+                    model.results()
+                );
+            }
+            // The sandbox may still be laying its own.
+            cli.listen(Duration::from_millis(300));
+            // As another CLI holds it that runs there.
+            let other = fs::File::open(scene.at("main")).unwrap();
+            other.lock_shared().unwrap();
+            // Dropped, it is killed at once.
+            if is_killed {
+                drop(cli);
+            } else {
+                drop(cli.end());
+            }
+            let is_held = scene.at("main/.mcp.json").is_dir();
+            assert_eq!(is_held, cfg!(target_os = "linux"), "{kind:?}");
+            drop(other);
+            let AttemptFile::Started(attempt) = read_attempt(&record).unwrap() else {
+                panic!("it never ran");
+            };
+            cleanup_attempt(&attempt.attempt_id, &record, Duration::ZERO).unwrap();
+            fs::remove_file(&started).unwrap();
+            let left = scene.listing();
+            let mut left: Vec<_> = left.difference(&before).collect();
+            // Claude keeps these for itself, and git takes no notice of them.
+            let own = [
+                "main/.claude",
+                "main/.git/NOTES_MERGE_WORKTREE",
+                "main/.git/branches",
+                "main/.git/glab-cli",
+                "main/.git/info/.claude-sandbox-noreplace",
+                "main/.git/lfs",
+                "main/.git/remotes",
+            ];
+            left.retain(|it| {
+                kind == HarnessKind::Codex || !own.iter().any(|own| it.starts_with(own))
+            });
+            assert!(left.is_empty(), "{kind:?}, killed {is_killed}: {left:?}");
+            assert_eq!(
+                scene.git("main", &["status", "--porcelain", "--ignored"]),
+                ""
+            );
+            assert_eq!(scene.git("main", &["config", "some.key", "x"]), "");
+        }
+    }
+}
+
+/// The path that a link has is checked too, so a pattern has to allow it.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_lets_claude_write_through_a_link() {
+    for is_allowed in [true, false] {
+        let scene = Scene::new(HarnessKind::Claude);
+        fs::create_dir(scene.at("links")).unwrap();
+        std::os::unix::fs::symlink(scene.at("granted"), scene.at("links/one")).unwrap();
+        let mut policy = scene.policy(&["granted"], &["granted"]);
+        if is_allowed {
+            policy.allowed_symlink_patterns.push(SymlinkPattern {
+                base: scene.at("links"),
+                relative_glob: "*/**".into(),
+            });
+        }
+        let ran = scene.run(Some(policy), "", vec![scene.write("links/one/tool")]);
+        assert_eq!(
+            scene.at("granted/tool").exists(),
+            is_allowed,
+            "{:?}",
+            ran.results
+        );
+    }
+}
