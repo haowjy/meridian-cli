@@ -476,7 +476,10 @@ impl DaemonKey {
     /// shims and tokens go by the old one, and a new one would lock them all out.
     pub fn load(home: &Home, open_threads: &[String]) -> io::Result<Self> {
         const LENGTH: usize = 32;
-        let path = home.run("key");
+        let secrets = home.root.join("secrets");
+        platform::private_directory(&secrets, &home.root)?;
+        let path = secrets.join("daemon.key");
+        move_key(&home.run("key"), &path)?;
         if !path.try_exists()? {
             if !open_threads.is_empty() {
                 let problem = format!(
@@ -531,6 +534,29 @@ impl DaemonKey {
         mac.update(what.as_bytes());
         hex(mac.finalize().into_bytes())
     }
+}
+
+/// Earlier builds kept the key in `run/`, which an agent has to be able to read. The rename is the whole move, so a kill
+/// leaves the key in one place or the other. By then no earlier build starts here (`STATE_VERSION`), which would miss
+/// the key and make another. So two that differ are somebody's doing, and not for Meridian to choose from.
+fn move_key(from: &Path, to: &Path) -> io::Result<()> {
+    let key = match fs::read(from) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        found => found?,
+    };
+    if to.try_exists()? && fs::read(to)? != key {
+        let problem = format!(
+            "{} isn't the key in {}, which this home goes by. Delete it, or put it in that one's place",
+            from.display(),
+            to.display()
+        );
+        return Err(error(io::ErrorKind::InvalidData, problem));
+    }
+    platform::rename(from, to)?;
+    for changed in [to, from] {
+        platform::sync_directory(changed.parent().expect("a file is in a directory"))?;
+    }
+    Ok(())
 }
 
 /// How long it takes doesn't say where they differ.
