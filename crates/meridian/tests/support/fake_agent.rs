@@ -24,8 +24,11 @@
 //! first half, before Claude asks its person, and `bare-tool {...}` the second, which alone is as if the hook had
 //! failed. `mcp {...}` sends the server this whole request.
 //!
-//! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`).
+//! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`). Given `-p` or
+//! `acp`, it is `agy` (`fake_agy.rs`).
 
+#[path = "fake_agy.rs"]
+mod fake_agy;
 #[path = "fake_codex.rs"]
 mod fake_codex;
 
@@ -190,8 +193,13 @@ impl Agent {
         let args: Vec<String> = serde_json::from_str(args).expect("an array of arguments");
         let set = self.options.values("--set-env");
         let set = set.map(|it| it.split_once('=').expect("NAME=VALUE"));
+        let call = || ("run-meridian".to_owned(), "Bash".to_owned());
+        let (id, name) = call();
+        emit(&HarnessEvent::ToolStart { id, name });
         let output = Command::new("meridian").args(args).envs(set).output();
         let output = output.expect("meridian is on its PATH");
+        let ((id, name), is_error) = (call(), !output.status.success());
+        emit(&HarnessEvent::ToolEnd { id, name, is_error });
         let text = [output.stdout, output.stderr].concat();
         String::from_utf8_lossy(&text).trim().to_owned()
     }
@@ -436,6 +444,11 @@ fn main() {
         let value = |name| options.value(name).expect("Codex's server is told this");
         let (url, secret) = (value("--listen"), value("--ws-token-sha256"));
         return fake_codex::server(url, secret, value("-c"));
+    }
+    match options.0.get(1).map(String::as_str) {
+        Some("acp") => return fake_agy::server(),
+        Some("-p") => return fake_agy::headless(options.value("--conversation")),
+        _ => {}
     }
     if let Some(url) = options.value("--remote") {
         let secret = options.value("--remote-auth-token-env").expect("one");

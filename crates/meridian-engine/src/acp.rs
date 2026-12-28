@@ -54,8 +54,7 @@ impl Harness for Acp {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            // `session/fork` isn't stable yet, and most agents' forks miss the parent's cache.
-            can_fork: false,
+            forks_apart: false,
             // One agent answers the first prompt as finished once it gets a second, and works on.
             can_join_mid_execution: false,
             supports_permissions: true,
@@ -249,8 +248,13 @@ impl AcpAdapter {
                     return self.give_up("resume_failed", "it can't resume a session", out);
                 }
             }
-            SessionMode::Fork(_) => {
-                return self.give_up("fork_failed", "a fork isn't supported", out);
+            // Not stable yet, so some agents don't have it.
+            SessionMode::Fork(id) => {
+                if !can["sessionCapabilities"]["fork"].is_object() {
+                    return self.give_up("fork_failed", "it can't fork a session", out);
+                }
+                params["sessionId"] = json!(id);
+                "session/fork"
             }
         };
         call(SESSION, method, params, out);
@@ -261,7 +265,7 @@ impl AcpAdapter {
         if let Some(error) = error {
             return self.give_up(failure, &error, out);
         }
-        // The protocol has an ID only in the reply to `session/new`.
+        // A resumed session's reply has none.
         let named = text_if_any(result, "sessionId").ok();
         let id = match (named.filter(|_| result.is_object()), &self.request.mode) {
             (Some(Some(id)), _) => id.to_owned(),

@@ -9,7 +9,8 @@ use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
 use meridian::transport::{self, ClientStream, Connection};
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, Status, ThreadState,
+    Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, NewSpawn, SpawnFrom, SpawnRequest,
+    Status, Task, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
@@ -586,20 +587,19 @@ fn a_repeated_request_does_nothing_more() {
     let home = Home::new();
     home.start("one", &[]);
     let request = |prompt: &str| {
-        ClientRequest::Spawn(meridian::wire::SpawnRequest {
-            prompt: prompt.to_owned(),
-            resume: None,
-            harness: Some(HarnessKind::Fake),
-            program: Some(AGENT.into()),
-            args: Vec::new(),
-            model: None,
-            system_prompt: Some("Be brief.".to_owned()),
-            cwd: home.work.path().into(),
+        ClientRequest::Spawn(SpawnRequest {
+            task: Task {
+                prompt: prompt.to_owned(),
+                ..Task::default()
+            },
+            from: SpawnFrom::New(NewSpawn {
+                harness: Some(HarnessKind::Fake),
+                program: Some(AGENT.into()),
+                system_prompt: Some("Be brief.".to_owned()),
+                cwd: home.work.path().into(),
+                ..NewSpawn::default()
+            }),
             env: vec![("PATH".to_owned(), String::new())],
-            agent: None,
-            work: None,
-            description: None,
-            cwd_there: None,
         })
     };
     let handle = |response| match response {
