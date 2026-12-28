@@ -6,6 +6,16 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.12] - 2026-12-28
+
+### Added
+- `meridian spawn --dry-run --json` for Codex lists the requests Meridian sends after starting it, in `harness_requests`. See [Preview with `--dry-run`](https://github.com/haowjy/meridian-cli/blob/main/docs/spawning.md#preview-with---dry-run).
+
+### Fixed
+- Pi sessions and spawns started by Meridian use your `APPEND_SYSTEM.md`, from `~/.pi/agent/` or a trusted project's `.pi/`, as plain `pi` does. It was silently ignored. See [Your own system prompt files](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#your-own-system-prompt-files).
+- `meridian spawn --dry-run` for Codex shows the `codex app-server` command a spawn really runs, and where the agent profile goes. It printed a `codex exec` command that no launch used.
+- The dry run of a Codex fork shows it resuming the forked copy, as the launch does.
+
 ## [0.44.11] - 2026-12-28
 
 ### Fixed
