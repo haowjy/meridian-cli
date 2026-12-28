@@ -40,10 +40,11 @@ copies stay diverged from later Mars updates until a package update, `--force` o
    harness-native agent copies that compete with Meridian's routing.
 4. **Preview.** `meridian spawn -a NAME --dry-run -p "TASK"` prints the harness command
    and a `Permissions:` report for the harness the model routes to;
-   `meridian -a NAME --dry-run` previews a primary launch. Only Codex puts the whole
-   composed system prompt in the printed command; Claude, OpenCode, and Pi read it from
-   a file the dry run doesn't write (`resources/agents.md` § Per-Harness Differences).
-   To read the composed prompt directly, preview with a Codex model (`-m`). Read the
+   `meridian -a NAME --dry-run` previews a primary launch. Only Codex's preview prints the
+   whole composed system prompt, in the requests under the command; Claude, OpenCode, and
+   Pi read it from a file or config the dry run doesn't show (`resources/agents.md` §
+   Per-Harness Differences). To read the composed prompt directly, preview with a Codex
+   model (`-m`): `baseInstructions` is the profile, `developerInstructions` the rest. Read the
    prompt as the agent will: the body, the loaded skills, what Meridian added, and every
    rule reported `partial` or `unsupported`. Try a skill on an existing agent with
    `--skills NAME`.

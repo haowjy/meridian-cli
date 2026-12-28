@@ -50,7 +50,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "load_all_pi_extensions",
         "opencode_version",
         "reference_items",
-        "report_output_path",
         "skills",
         "task_cwd",
     }

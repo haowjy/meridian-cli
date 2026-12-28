@@ -1,6 +1,6 @@
 # State machine: the completion hold
 
-When is a child spawn finished? A one-shot harness run (`codex exec`, `opencode run`) is
+When is a child spawn finished? A one-shot harness run (one that exits after its answer) is
 finished when its process exits. A *resident* child keeps its harness open between turns,
 because it can start background work, wait on its own children or be messaged, so a turn end
 doesn't prove it is done. The hold decides. Its state is one value, `HoldState` in

@@ -25,7 +25,11 @@ from meridian.lib.harness.idle_types import (
     IdleSensorContext,
     NativeIdleHook,
 )
-from meridian.lib.harness.launch_types import ManagedPrimaryPreview
+from meridian.lib.harness.launch_types import (
+    PORT_PLACEHOLDER,
+    ManagedPrimaryPreview,
+    OutgoingRequest,
+)
 from meridian.lib.harness.plugin_hosted import is_plugin_hosted
 from meridian.lib.harness.semantics import HarnessSemantics
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec, SpecT
@@ -55,13 +59,21 @@ class EffectivePolicyProjector(Protocol):
 class ManagedPrimaryBackendProjector(Protocol[ProjectorSpecT]):
     """Project one managed-primary observer backend command."""
 
-    def __call__(self, spec: ProjectorSpecT, *, host: str, port: int) -> list[str]: ...
+    def __call__(self, spec: ProjectorSpecT, *, host: str, port: int | str) -> list[str]: ...
 
 
 class ManagedPrimaryBootstrapProjector(Protocol[ProjectorSpecT, BootstrapPayloadT]):
     """Project one managed-primary bootstrap payload."""
 
     def __call__(self, spec: ProjectorSpecT, *, project_root: Path) -> BootstrapPayloadT: ...
+
+
+class SpawnRequestsProjector(Protocol[ProjectorSpecT]):
+    """The requests a spawn sends its backend, in order, up to its first turn."""
+
+    def __call__(
+        self, spec: ProjectorSpecT, *, project_root: Path
+    ) -> tuple[OutgoingRequest, ...]: ...
 
 
 class ManagedPrimaryPreviewProjector(Protocol[ProjectorSpecT]):
@@ -86,7 +98,8 @@ class ManagedPrimaryProjectionPorts(Generic[SpecT, BootstrapPayloadT]):
 class HarnessProjectionPorts(Generic[SpecT]):
     """Projection helpers registered for one harness bundle."""
 
-    subprocess_cli_args: SubprocessProjector[SpecT]
+    # None for a harness that every launch drives through its ``managed_primary`` backend.
+    subprocess_cli_args: SubprocessProjector[SpecT] | None
     # What the harness enforces from the spec's permission policy: its compile's report.
     # ``--dry-run`` and the projection manifest read it; the live projectors call the typed
     # compile (``permissions_<harness>.py``) directly for its native projection.
@@ -102,6 +115,8 @@ class HarnessProjectionPorts(Generic[SpecT]):
         Callable[[SpecT, Mapping[str, str], LaunchPolicySnapshot | None], SpecT] | None
     ) = None
     managed_primary: ManagedPrimaryProjectionPorts[SpecT, object] | None = None
+    # ``spawn --dry-run``: what follows the launch command when the prompt isn't in it.
+    spawn_requests: SpawnRequestsProjector[SpecT] | None = None
 
 
 EventSinks = Callable[[LaunchPaths], tuple[Callable[[RawHarnessEvent], None], ...]]
@@ -406,10 +421,38 @@ def project_subprocess_spec(
 ) -> list[str]:
 
     bundle = _require_launch_spec(harness_id, spec)
+    if bundle.projections.subprocess_cli_args is None:
+        raise ValueError(f"harness {harness_id} has no subprocess launch")
     return bundle.projections.subprocess_cli_args(
         cast("Any", spec),
         base_command=base_command,
     )
+
+
+def project_launch_argv(
+    harness_id: HarnessId,
+    spec: object,
+    *,
+    base_command: tuple[str, ...],
+) -> list[str]:
+    """The command a launch starts: the harness itself, or the server it is driven through."""
+
+    if _require_launch_spec(harness_id, spec).projections.subprocess_cli_args is None:
+        return project_managed_primary_backend_command(
+            harness_id, spec, host="127.0.0.1", port=PORT_PLACEHOLDER
+        )
+    return project_subprocess_spec(harness_id, spec, base_command=base_command)
+
+
+def project_spawn_requests(
+    harness_id: HarnessId,
+    spec: object,
+    *,
+    project_root: Path,
+) -> tuple[OutgoingRequest, ...]:
+
+    project = _require_launch_spec(harness_id, spec).projections.spawn_requests
+    return project(cast("Any", spec), project_root=project_root) if project else ()
 
 
 def project_managed_primary_backend_command(
@@ -417,7 +460,7 @@ def project_managed_primary_backend_command(
     spec: object,
     *,
     host: str,
-    port: int,
+    port: int | str,
 ) -> list[str]:
 
     bundle = _require_launch_spec(harness_id, spec)
@@ -471,8 +514,10 @@ __all__ = [
     "get_launch_registry",
     "get_process_ports",
     "project_effective_policy",
+    "project_launch_argv",
     "project_managed_primary_backend_command",
     "project_managed_primary_bootstrap",
+    "project_spawn_requests",
     "project_subprocess_spec",
     "register_harness",
     "registered_launch_ports",

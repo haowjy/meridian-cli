@@ -134,6 +134,20 @@ for which launches may delegate.
 `--dry-run` resolves everything and runs nothing: model, harness, why it was routed there,
 the project and write roots, the exact harness command, and a `Permissions:` block that
 lists what the harness will enforce. Run it before the first spawn of a new agent.
+
+Codex takes its prompt over a connection, not on its command line. Its preview shows the
+`codex app-server` command, then the requests Meridian sends it: `baseInstructions` is the
+agent profile, `developerInstructions` is what Meridian adds, and `turn/start` carries your
+task. Each is in the JSON under `harness_requests`. To read the profile and skills as the
+agent will get them:
+
+```bash
+meridian --json spawn -a NAME -p "x" --dry-run | jq -r '.harness_requests[0].params.baseInstructions'
+```
+
+Values known only at launch show as placeholders, such as `<port>`, `<thread>` and the spawn
+ID `dry-run`.
+
 A setup failure (an unknown agent, a model no installed harness can run) prints the same
 way and exits 1. A dry run exits 0.
 

@@ -36,7 +36,6 @@ _APP_SERVER_ARG_FIELDS: frozenset[str] = frozenset(
         "codex_runtime",
         "extra_args",
         "projected_roots",
-        "report_output_path",
     }
 )
 
@@ -100,25 +99,16 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
 )
 
 
-def _select_thread_method(spec: ResolvedLaunchSpec) -> str:
-    resume_thread_id = (spec.continue_session_id or "").strip()
-    if not resume_thread_id:
-        return "thread/start"
-    if spec.continue_fork:
-        return "thread/fork"
-    return "thread/resume"
-
-
 def _consume_streaming_lifecycle_fields(spec: ResolvedLaunchSpec) -> None:
     # Prompt is sent in codex_ws after thread bootstrap, but we still account
     # for the field in this projection module to keep drift checks complete.
     _ = spec.prompt
 
 
-# Flags accepted by `codex app-server` (from `codex app-server --help`). Unlike
-# `codex exec`, app-server takes almost nothing as a bare flag — model/sandbox/etc.
+# Flags accepted by `codex app-server` (from `codex app-server --help`). Unlike the
+# interactive `codex`, app-server takes almost nothing as a bare flag — model/sandbox/etc.
 # must be `-c key=value` config overrides (or per-WS-request). Any other bare flag
-# (e.g. the exec-only `--search`) crashes the transport with "unexpected argument".
+# (e.g. `--search`) crashes the transport with "unexpected argument".
 # `APPSERVER_ACCEPTED_FLAGS` is the contract; the guard test asserts the builder
 # only ever emits flags from this set. Keep in sync with the codex CLI.
 APPSERVER_ACCEPTED_FLAGS: frozenset[str] = frozenset(
@@ -148,7 +138,7 @@ def project_codex_spec_to_appserver_command(
     spec: ResolvedLaunchSpec,
     *,
     host: str,
-    port: int,
+    port: int | str,
 ) -> list[str]:
 
     _consume_streaming_lifecycle_fields(spec)
@@ -171,11 +161,6 @@ def project_codex_spec_to_appserver_command(
     command.extend(project_codex_meridian_mcp_args(spec.codex_runtime))
 
     command.extend(project_codex_tool_switch_flags(permissions))
-
-    if spec.report_output_path is not None:
-        logger.debug(
-            "Codex streaming ignores report_output_path; reports extracted from stream events"
-        )
 
     if sandbox.writable_roots:
         logger.debug(
@@ -237,20 +222,38 @@ def project_codex_spec_to_thread_request(
     if thread_config:
         payload["config"] = thread_config
 
-    method = _select_thread_method(spec)
+    # A fork is a resume too: ``create_session_before_exec`` has already written its thread.
     resume_thread_id = (spec.continue_session_id or "").strip()
-    if resume_thread_id:
-        payload["threadId"] = resume_thread_id
-        # The reply otherwise repeats the whole conversation, images included, and only the
-        # thread ID is read from it.
-        payload["excludeTurns"] = True
+    if not resume_thread_id:
+        return "thread/start", payload
+    payload["threadId"] = resume_thread_id
+    # The reply otherwise repeats the whole conversation, images included, and only the
+    # thread ID is read from it.
+    payload["excludeTurns"] = True
+    return "thread/resume", payload
 
-    if method == "thread/fork":
-        # Explicitly pin fork behavior to non-ephemeral sessions for parity
-        # with subprocess continuation semantics.
-        payload.setdefault("ephemeral", False)
 
-    return method, payload
+def project_codex_inject_request(thread_id: str, text: str) -> tuple[str, dict[str, object]]:
+    """Append one developer message to a thread."""
+
+    return "thread/inject_items", {
+        "threadId": thread_id,
+        "items": [
+            {
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": text}],
+            }
+        ],
+    }
+
+
+def project_codex_turn_request(thread_id: str, text: str) -> tuple[str, dict[str, object]]:
+    return "turn/start", {"threadId": thread_id, "input": codex_text_input(text)}
+
+
+def codex_text_input(text: str) -> list[dict[str, str]]:
+    return [{"type": "text", "text": text}]
 
 
 _check_projection_drift(
@@ -270,6 +273,9 @@ __all__ = [
     "_METHOD_SELECTION_FIELDS",
     "_PROJECTED_FIELDS",
     "_check_projection_drift",
+    "codex_text_input",
+    "project_codex_inject_request",
     "project_codex_spec_to_appserver_command",
     "project_codex_spec_to_thread_request",
+    "project_codex_turn_request",
 ]

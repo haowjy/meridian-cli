@@ -19,6 +19,19 @@ class SessionSeed(BaseModel):
     session_args: tuple[str, ...] = ()
 
 
+# The port a dry run shows for a server that gets a free one at launch.
+PORT_PLACEHOLDER = "<port>"
+
+
+class OutgoingRequest(BaseModel):
+    """One request a launch sends the harness server it started."""
+
+    model_config = ConfigDict(frozen=True)
+
+    method: str
+    params: dict[str, object]
+
+
 class ManagedPrimaryPreview(BaseModel):
     """Non-executing description of the actual managed launch stages."""
 

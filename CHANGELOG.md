@@ -6,6 +6,41 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.13] - 2026-12-28
+
+### Upgrade notes
+- A Pi session you started with an agent before this release switches prompt once, on its next resume or fork. On some models that turn re-reads the whole conversation uncached. Start a new session for a clean prompt. See [Your agent replaces Pi's prompt](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#your-agent-replaces-pis-prompt).
+- On Pi, your own `SYSTEM.md` now applies only when you launch without an agent. Put instructions every agent should follow in `APPEND_SYSTEM.md`.
+
+### Changed
+- On Pi, an agent's prompt now replaces Pi's own system prompt, so your agent is no longer also told it is a coding assistant. This covers spawns and interactive sessions, new, resumed and forked. Pi still adds your `APPEND_SYSTEM.md`, `AGENTS.md`, skills and tools. Without an agent, nothing changes. See [Your agent replaces Pi's prompt](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#your-agent-replaces-pis-prompt).
+
+## [0.44.12] - 2026-12-28
+
+### Added
+- `meridian spawn --dry-run --json` for Codex lists the requests Meridian sends after starting it, in `harness_requests`. See [Preview with `--dry-run`](https://github.com/haowjy/meridian-cli/blob/main/docs/spawning.md#preview-with---dry-run).
+
+### Fixed
+- Pi sessions and spawns started by Meridian use your `APPEND_SYSTEM.md`, from `~/.pi/agent/` or a trusted project's `.pi/`, as plain `pi` does. It was silently ignored. See [Your own system prompt files](https://github.com/haowjy/meridian-cli/blob/main/docs/harnesses.md#your-own-system-prompt-files).
+- `meridian spawn --dry-run` for Codex shows the `codex app-server` command a spawn really runs, and where the agent profile goes. It printed a `codex exec` command that no launch used.
+- The dry run of a Codex fork shows it resuming the forked copy, as the launch does.
+
+## [0.44.11] - 2026-12-28
+
+### Fixed
+- An OpenCode primary started with `-p` or `--prompt-file` answers that prompt as your agent, on your model, with Meridian's system prompt, and stays on that agent for later turns. On OpenCode 2.x it ran as OpenCode's Build agent.
+- An OpenCode 1.x primary started without a prompt no longer sends a blank message and spends a model turn on it.
+- `meridian opencode --dry-run` shows when the first prompt is sent, and no longer says there is no fallback when the managed attach fails.
+
+## [0.44.10] - 2026-12-28
+
+### Changed
+- An idle `agy` session no longer spends model calls restarting Meridian's watcher after each wake. The watcher stays running and wakes the session through agy's own `agentapi send-message`, so a message or finished spawn that took 4 model calls takes 2. With agy's terminal sandbox on, the watcher still has to be restarted, but in the same response that handles the wake.
+- Agents no longer answer a message just to say they received it. `meridian message` tells the sender to expect no reply unless it asked for one, and the messaging skill says to batch small updates.
+
+### Fixed
+- A model that mistyped the conversation ID when starting the `agy` watcher left the session without one. The command no longer includes the ID.
+
 ## [0.44.9] - 2026-12-28
 
 ### Added

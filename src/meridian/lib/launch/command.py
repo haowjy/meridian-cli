@@ -5,7 +5,7 @@ from typing import cast
 from meridian.lib.core.execution_policy import NativeConfig
 from meridian.lib.core.permission_policy import PermissionPolicy
 from meridian.lib.harness.adapter import SpawnParams, SubprocessHarness
-from meridian.lib.harness.bundle import project_subprocess_spec
+from meridian.lib.harness.bundle import project_launch_argv
 from meridian.lib.launch.launch_types import ResolvedLaunchSpec
 
 
@@ -80,7 +80,7 @@ def build_launch_argv(
 ) -> tuple[str, ...]:
 
     return tuple(
-        project_subprocess_spec(
+        project_launch_argv(
             adapter.id,
             projected_spec,
             base_command=_base_command(adapter, interactive=projected_spec.interactive),
@@ -91,6 +91,5 @@ def build_launch_argv(
 __all__ = [
     "build_launch_argv",
     "normalize_system_prompt_passthrough_args",
-    "project_subprocess_spec",
     "resolve_launch_spec_stage",
 ]

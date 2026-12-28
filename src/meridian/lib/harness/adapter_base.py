@@ -409,9 +409,9 @@ class BaseHarnessAdapter(BaseNativeStoreReader, Generic[SpecT], ABC):
         return False
 
     def bind_launch_paths(
-        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths, dry_run: bool
+        self, spec: ResolvedLaunchSpec, *, launch: LaunchPaths
     ) -> ResolvedLaunchSpec:
-        _ = launch, dry_run
+        _ = launch
         return spec
 
     def mcp_registration_hint(self, env: Mapping[str, str]) -> str | None:

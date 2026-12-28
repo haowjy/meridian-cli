@@ -1863,7 +1863,7 @@ def bind_launch_context(
     run_params = materialized.run_params
     spec = materialized.spec
     composition_warnings = (*composition_warnings, *materialized.warnings)
-    spec = harness.bind_launch_paths(spec, launch=bindings.launch, dry_run=bindings.dry_run)
+    spec = harness.bind_launch_paths(spec, launch=bindings.launch)
     # Informational: tells the child its own harness for yield timing.
     # Not a policy override — from_env() does not read it back.
     child_context_env["_MERIDIAN_HARNESS"] = harness.id.value
