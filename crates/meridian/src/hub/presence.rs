@@ -2,7 +2,7 @@
 //! `server.rs` tells it what happened and carries out the [`Outcome`].
 
 use super::frame::{
-    HubFrame, LEASE, Named, Names, Peer, Place, Refusal, Status, Tombstone, from_now, until,
+    HubFrame, LEASE, Named, Names, Peer, Refusal, Status, Tombstone, from_now, until,
 };
 use super::keys::{Identity, Kind, TokenId, TokenKey};
 use super::retry::Now;
@@ -29,7 +29,7 @@ pub type Conn = u64;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub identity: Identity,
-    /// What the hub calls it: no two machines that aren't revoked have the same.
+    /// What the hub calls it: no two machines that are here have the same.
     pub name: String,
     #[serde(default)]
     pub was: Vec<String>,
@@ -46,13 +46,10 @@ pub struct Record {
     pub last_seen: Option<u64>,
     #[serde(default)]
     pub quarantined: bool,
-    /// The hub's owner has let it in again after that. It stays known that there was a copy, which may
-    /// be cleaned up at any later time.
-    #[serde(default)]
-    pub let_in: bool,
     #[serde(default)]
     pub revoked_at: Option<u64>,
-    /// It was the machine itself that said so.
+    /// A home that is this machine has left. Its key is good all the same: whoever comes with it is another home that
+    /// still has it, and then this is over.
     #[serde(default)]
     pub left: bool,
 }
@@ -78,8 +75,6 @@ pub enum File {
 pub enum Event {
     Enrolled,
     Left,
-    /// One of the homes that are this machine.
-    CopyLeft,
     Quarantined,
     LetIn,
     Revoked,
@@ -132,8 +127,13 @@ impl Machine {
         }
     }
 
+    /// Its key is good.
     fn is_active(&self) -> bool {
         self.record.revoked_at.is_none()
+    }
+
+    fn is_here(&self) -> bool {
+        self.is_active() && !self.record.left
     }
 
     /// Another instance is there. Whether this shows that both run.
@@ -150,23 +150,6 @@ impl Machine {
             self.driven_out.remove(0);
         }
         self.returns.len() >= CLONE_RETURNS
-    }
-
-    /// Whether another home may be this machine too, besides the one that leaves now. Also before that is certain:
-    /// taking the place from the wrong one costs its owner far more than a row that is left over.
-    fn is_shared(&self, instance: &str, now: Instant) -> bool {
-        let is_other = |it: &String| it != instance;
-        let is_there = matches!(&self.link, Link::Connected { instance, .. } if is_other(instance));
-        let mut driven_out = self.driven_out.iter();
-        self.record.let_in
-            || is_there
-            || driven_out.any(|(it, at)| is_other(it) && now.duration_since(*at) < CLONE_WINDOW)
-    }
-
-    fn end_quarantine(&mut self) {
-        self.record.quarantined = false;
-        self.driven_out.clear();
-        self.returns.clear();
     }
 }
 
@@ -212,6 +195,13 @@ impl Machines {
         self.machines.get(id).map(|machine| &machine.record)
     }
 
+    pub fn has(&self, file: &File) -> bool {
+        match file {
+            File::Machine(id) => self.machines.contains_key(id),
+            File::Token(id) => self.tokens.contains_key(id),
+        }
+    }
+
     pub fn token(&self, id: &TokenId) -> Option<&TokenRecord> {
         self.tokens.get(id)
     }
@@ -233,12 +223,13 @@ impl Machines {
         if pending.is_some() {
             return None;
         }
-        if let Some(at) = record.revoked_at {
+        let left = record.last_seen.filter(|_| record.left);
+        if let Some(at) = record.revoked_at.or(left) {
             return Some(HubFrame::Tombstone(Tombstone {
                 machine_id: id.to_owned(),
                 kind: record.identity.kind,
                 ago: unix.saturating_sub(at),
-                left: record.left,
+                left: record.revoked_at.is_none(),
             }));
         }
         let online = *link != Link::Offline;
@@ -262,7 +253,7 @@ impl Machines {
 
     fn is_free(&self, id: &str, name: &str) -> bool {
         let mut others = self.machines.iter().filter(|(it, _)| *it != id);
-        !others.any(|(_, other)| other.is_active() && other.record.name == name)
+        !others.any(|(_, other)| other.is_here() && other.record.name == name)
     }
 
     /// The name, or with a number after it when another machine has it.
@@ -343,7 +334,6 @@ impl Machines {
             retire_at: None,
             last_seen: None,
             quarantined: false,
-            let_in: false,
             revoked_at: None,
             left: false,
         });
@@ -392,7 +382,13 @@ impl Machines {
         mut status: Status,
     ) -> Result<Named, Refusal> {
         let id = &identity.machine_id;
+        let known = self.record(id).ok_or(Refusal::UnknownMachine)?;
         let is_free = self.is_free(id, &names.name);
+        let name = match is_free {
+            true => names.name.clone(),
+            // Its own may be another's too, since it left.
+            false => self.free_name(id, &known.name),
+        };
         let machine = self.machines.get_mut(id).ok_or(Refusal::UnknownMachine)?;
         if !machine.record.identity.is_same(identity) || machine.pending.is_some() {
             return Err(Refusal::UnknownMachine);
@@ -422,12 +418,9 @@ impl Machines {
         let instance = instance.to_owned();
         machine.link = Link::Connected { conn, instance };
         let record = &mut machine.record;
-        let name = match is_free {
-            true => names.name.clone(),
-            false => record.name.clone(),
-        };
         let retire_at = take_retirement(&mut status, now.unix());
-        let is_same = record.name == name
+        let is_same = !std::mem::take(&mut record.left)
+            && record.name == name
             && record.was == names.was
             && record.status == status
             && record.retire_at == retire_at;
@@ -498,75 +491,47 @@ impl Machines {
         }
     }
 
-    /// By its ID, or else by its name. A revoked machine's name may be another's by now, and what looks like an ID is
-    /// never taken for a name.
+    /// By its ID, or else by its name. The name of one that isn't here any more may be another's by now, and what looks
+    /// like an ID is never taken for a name.
     pub fn find(&self, who: &str) -> Option<String> {
-        let named = |active: bool| {
-            let mut all = self.machines.iter();
-            all.find(|(_, it)| it.is_active() == active && it.record.name == who)
-                .filter(|_| !is_machine_id(who))
+        let named = || {
+            let all = self.machines.iter();
+            all.filter(|(_, it)| it.record.name == who && !is_machine_id(who))
+                .min_by_key(|(_, it)| (!it.is_active(), it.record.left))
         };
-        let found = self.machines.get_key_value(who);
-        let found = found.or_else(|| named(true)).or_else(|| named(false));
+        let found = self.machines.get_key_value(who).or_else(named);
         found.map(|(id, _)| id.clone())
     }
 
-    /// The machine has proved that it wants to be here no longer. Its key is refused from now on, as a revoked one
-    /// is, unless another home may have that key too. Asked again, it says the same.
-    pub fn leave(
-        &mut self,
-        now: Now,
-        identity: &Identity,
-        instance: &str,
-    ) -> Result<Place, Refusal> {
+    /// A home has proved that it has this machine's key, and gives it up. It is said that the machine has left until
+    /// someone comes with that key, and nobody has to know whether there is a copy. Whoever is connected now is one, or
+    /// is what a crash left, and only the first comes back.
+    pub fn leave(&mut self, unix: u64, identity: &Identity) -> Result<(), Refusal> {
         let id = &identity.machine_id;
         let machine = self.machines.get_mut(id).ok_or(Refusal::UnknownMachine)?;
         if !machine.record.identity.is_same(identity) || machine.pending.is_some() {
             return Err(Refusal::UnknownMachine);
         }
-        if machine.record.revoked_at.is_some() {
+        if !machine.is_active() {
             return Err(Refusal::Revoked);
         }
-        let place = match machine.record.quarantined {
-            true if !machine.record.let_in => Place::ShutOut,
-            // Its owner has let it in before the copy was gone. Now it is.
-            true => {
-                machine.end_quarantine();
-                self.change(id);
-                Place::Kept
-            }
-            false if machine.is_shared(instance, now.instant) => Place::Kept,
-            false => {
-                self.end(id, now.unix(), true);
-                Place::GivenUp
-            }
-        };
-        // Whoever has left stays with no connection either, also where the other home keeps the place.
-        if let Some(machine) = self.machines.get(id)
-            && let Link::Connected { conn, instance: it } = &machine.link
-            && it == instance
-        {
-            self.outcome.closing.push((*conn, Refusal::Revoked));
+        machine.record.left = true;
+        machine.record.last_seen = Some(unix);
+        let link = std::mem::replace(&mut machine.link, Link::Offline);
+        if let Link::Connected { conn, .. } = link {
+            self.outcome.closing.push((conn, Refusal::Superseded));
         }
-        let is_over = place == Place::GivenUp;
-        self.happened(
-            id,
-            if is_over {
-                Event::Left
-            } else {
-                Event::CopyLeft
-            },
-        );
-        Ok(place)
+        self.change(id);
+        self.happened(id, Event::Left);
+        Ok(())
     }
 
     /// Its key is worth nothing here any more.
-    fn end(&mut self, id: &str, unix: u64, left: bool) {
+    fn end(&mut self, id: &str, unix: u64) {
         let Some(machine) = self.machines.get_mut(id) else {
             return;
         };
         machine.record.revoked_at = Some(unix);
-        machine.record.left = left;
         machine.pending = None;
         let link = std::mem::replace(&mut machine.link, Link::Offline);
         if let Link::Connected { conn, .. } = link {
@@ -580,7 +545,7 @@ impl Machines {
         if !self.machines.get(id).is_some_and(Machine::is_active) {
             return false;
         }
-        self.end(id, unix, false);
+        self.end(id, unix);
         self.happened(id, Event::Revoked);
         true
     }
@@ -590,8 +555,9 @@ impl Machines {
         let Some(machine) = self.machines.get_mut(id).filter(|it| it.record.quarantined) else {
             return false;
         };
-        machine.end_quarantine();
-        machine.record.let_in = true;
+        machine.record.quarantined = false;
+        machine.driven_out.clear();
+        machine.returns.clear();
         self.change(id);
         self.happened(id, Event::LetIn);
         true

@@ -1,8 +1,8 @@
 //! This machine's identity: `machine.json` in the home, in the form Python Meridian writes it. The ID
-//! changes only when a hub was left that goes on holding it. The name is worked out once and kept, since a host's name can change by itself.
+//! changes only when a hub is left. The name is worked out once and kept, since a host's name can change by itself.
 
 use crate::platform;
-use crate::transport::{Home, error, write_beside};
+use crate::transport::{Home, error, replace, write_beside};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -68,13 +68,23 @@ impl Machine {
         parse(&path, &fs::read(&path)?)
     }
 
-    /// Be nobody again: the next to need an identity makes another. For a home whose ID a hub
-    /// holds for a key that this one hasn't.
+    /// Be another machine from now on, of the same name. A file that can't be read goes: its ID was to be forgotten.
     pub fn forget(home: &Home) -> io::Result<()> {
-        match fs::remove_file(home.root.join("machine.json")) {
+        let path = home.root.join("machine.json");
+        if let Ok(Some(machine)) = Self::read(home) {
+            let id = new_id()?;
+            return replace(&path, &Self { id, ..machine }.contents()?, None);
+        }
+        match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => platform::sync_directory(&home.root),
         }
+    }
+
+    fn contents(&self) -> io::Result<Vec<u8>> {
+        let mut json = serde_json::to_vec(self)?;
+        json.push(b'\n');
+        Ok(json)
     }
 
     /// `None` until something has needed an identity.
@@ -128,20 +138,24 @@ fn first_name() -> String {
     default_name(&platform::login_name(), &platform::host_name())
 }
 
-/// Whole, and only if it still isn't there: of two programs that do this at once, both read the first one's.
-fn create(path: &Path) -> io::Result<()> {
+fn new_id() -> io::Result<String> {
     let mut id = [0; 6];
     getrandom::fill(&mut id)?;
+    Ok(id.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Whole, and only if it still isn't there: of two programs that do this at once, both read the first one's.
+fn create(path: &Path) -> io::Result<()> {
     let machine = Machine {
         v: VERSION,
-        id: id.iter().map(|byte| format!("{byte:02x}")).collect(),
+        id: new_id()?,
         name: first_name(),
         was: Vec::new(),
     };
-    let mut json = serde_json::to_vec(&machine)?;
-    json.push(b'\n');
-    write_beside(path, &json, None, |it| match fs::hard_link(it, path) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-        linked => linked,
+    write_beside(path, &machine.contents()?, None, |it| {
+        match fs::hard_link(it, path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            linked => linked,
+        }
     })
 }

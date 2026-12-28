@@ -143,22 +143,22 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
 - **A connection that ends without a word is tried again soon; a refusal is not** (`Ended::is_lasting`). Taking the
   first for the second keeps a machine away for five minutes whenever the hub restarts.
   A clone's refusal is tried again like that too: once its copy is gone nobody has to tell it.
-- **`machine.json` is never made again when it is damaged.** The machine would get another ID. Only `leave` deletes it
-  (`Machine::forget`), when the hub goes on holding its ID for a key that this home hasn't: it takes no other key for it.
+- **`machine.json` is never made again when it is damaged.** The machine would get another ID. Only `leave` gives it one
+  (`Machine::forget`), always: the hub goes on holding the old one for its key, and takes no other key for it.
 - **A token stays on the machine that enrolls.** The hub gets its ID and an HMAC over what is signed, and keeps the ID
   and the HMAC's key (`hub/keys.rs`). Never send the token, print it but in `token create`, or suggest it as an argument.
 - **Leaving is a first frame of its own, signed**, not one said on a connection that is there. A proxy that ends TLS can't
-  put it in, and a copy that leaves drives out nobody.
-- **A copy that leaves takes nothing from the original** (`Machines::leave`). While two homes are one machine, by a
-  quarantine, by another instance that is there or was just driven out, or by an `unquarantine` since it enrolled
-  (`Record::let_in`), the place is kept, whoever leaves first. The price is a stale entry when such a machine leaves
-  for good, which `hub revoke` ends. No clock decides it: a person may clean up a copy whenever.
+  put it in, and a copy that leaves needn't come in for it, which would count as driving out the original.
+- **Leaving marks a machine and ends no key** (`Machines::leave`). A copy of its home may still have that key, and the hub
+  can't know: whoever says a valid `hello` later is one, and it is as if nothing had been. So never refuse a key because it
+  left, never remove such an entry after a while, and don't look for signs of a copy: each guess has locked an original
+  out. Only `hub revoke` ends a key, and only the hub's owner a quarantine, whoever leaves.
 - **Times cross the wire as how long until or since**, never as a time of day (`frame::until`, `frame::from_now`): two
   machines' clocks may differ by hours. Each side keeps them by its own clock.
 - **Why to close a connection counts in the middle of a frame too** (`Sender::work`), and one frame may take a minute.
   Whoever has stopped reading would otherwise stay after it was revoked.
-- **The hub's log is made in `hub/log.rs`**, a line for each event, and the same refusal of the same proven key or token
-  once. Whoever has proved nothing is only counted, and nothing they sent is printed: they could fill the disk or
+- **The hub's log is made in `hub/log.rs`**, a line for each event, and each refusal of the same proven key or token,
+  and its leaving, once. Whoever has proved nothing is only counted, and nothing they sent is printed: they could fill the disk or
   write lines of their own.
 - **A home without a `hub.url` has no link**: no task, timer or socket. `Daemon::follow_hub` starts and ends it
   from the last valid configuration, whenever `[hub]` in that has changed (`subscribe_hub`). A request that depends
@@ -170,10 +170,10 @@ put first on a CLI's `PATH` is a launcher (`Home::launchers`), not a shim.
   fixed name, so that a killed program leaves one at most. Beside a file of the person's that name could be theirs too:
   `replace` and `write_beside` use one that is only that call's.
 - **`join` greets the hub, then writes the device key, then enrolls, then installs the service, then writes `[hub]`.
-  `leave` tells the hub, then forgets the ID if the hub goes on holding it, then clears `[hub]`, then deletes the key,
-  then removes the service.** Run again, either goes on from wherever it was killed. In another order the hub could know
-  a key that nobody has. A key that the hub has clearly refused is deleted at once, and one without `[hub]` is no
-  membership.
+  `leave` tells the hub, then forgets the ID, then clears `[hub]`, then deletes the key, then removes the service.** Run
+  again, either goes on from wherever it was killed. In another order the hub could know a key that nobody has. What the
+  machine was is in the key's file, so after that kill only this says it right. A new key is deleted at once when the
+  hub's own answer is no, never after one that can't be read; and one without `[hub]` is no membership.
 - **Joining is two requests, `Enroll` and `Join`, with the service between them**, so that only the daemon that stays
   dials. From `Enroll` on, neither the service nor a slow hub makes the command fail: the answer says what is missing.
 - **`run/hub.lock` is held by the command line for the whole of `join` or `leave`** (`turn` in

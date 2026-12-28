@@ -1,6 +1,6 @@
 //! What a hub decides about its machines, and when a machine dials: from lists of events, with no I/O.
 
-use meridian::hub::frame::{HubFrame, LEASE, Names, Place, Refusal, Status};
+use meridian::hub::frame::{HubFrame, LEASE, Names, Refusal, Status};
 use meridian::hub::keys::{Hash, Identity, Kind, Nonce, SigningKey};
 use meridian::hub::log::Log;
 use meridian::hub::presence::{Event, File, Machines, Record, TokenRecord};
@@ -83,8 +83,12 @@ impl Hub {
         }
     }
 
-    fn leave(&mut self, at: u64, who: &Identity, run: &str) -> Result<Place, Refusal> {
-        self.machines.leave(self.now(at), who, run)
+    fn leave(&mut self, at: u64, who: &Identity) -> Result<(), Refusal> {
+        self.machines.leave(UNIX + at, who)
+    }
+
+    fn has_left(&self, id: &str) -> bool {
+        matches!(self.machines.view(id, UNIX), Some(HubFrame::Tombstone(it)) if it.left)
     }
 
     /// Two copies drive each other out, until the hub has seen enough.
@@ -266,69 +270,87 @@ fn only_two_copies_that_drive_each_other_out_are_a_clone() {
     assert_eq!(hub.hello(1, 2, &a, "z"), Ok(()));
 }
 
-/// In whatever order the copy leaves and the owner lets the machine in again, and whatever the copy did in between.
+/// Whether the original was there, had only lost its connection or was off for longer than anything is kept.
 #[test]
 fn a_copy_that_leaves_takes_nothing_from_the_original() {
     let a = identity(A);
-    let shut_out = || {
+    for away in [None, Some(1), Some(40 * DAY)] {
         let mut hub = Hub::new();
         hub.enroll("many", &a, "a").unwrap();
-        hub.fight(0, &a);
-        hub.restart(&[A])
-    };
-    let mut hub = shut_out();
-    assert_eq!(hub.leave(100, &a, "copy"), Ok(Place::ShutOut));
-    assert_eq!(hub.hello(101, 1, &a, "original"), Err(Refusal::Duplicate));
-    assert!(hub.machines.unquarantine(A));
-    assert_eq!(hub.hello(102, 2, &a, "original"), Ok(()));
-
-    let mut hub = shut_out();
-    assert!(hub.machines.unquarantine(A));
-    hub.hello(100, 1, &a, "original").unwrap();
-    hub.closing();
-    // The answer was lost.
-    for _ in 0..2 {
-        assert_eq!(hub.leave(101, &a, "copy"), Ok(Place::Kept));
+        hub.hello(0, 1, &a, "original").unwrap();
+        if away.is_some() {
+            hub.machines.closed(A, 1, hub.start);
+            hub.tick(100);
+        }
+        hub.closing();
+        // The answer was lost, and it is asked again later.
+        for at in [101, 200] {
+            assert_eq!(hub.leave(at, &a), Ok(()));
+            assert!(hub.has_left(A) && !hub.online(A));
+        }
+        let closing = away.is_none().then_some((1, Refusal::Superseded));
+        assert_eq!(hub.closing(), Vec::from_iter(closing));
+        let back = 200 + away.unwrap_or(1);
+        hub.tick(back);
+        let mut hub = hub.restart(&[A]);
+        assert_eq!(hub.hello(back, 2, &a, "original"), Ok(()));
+        assert!(hub.online(A) && !hub.has_left(A));
+        assert!(!hub.restart(&[A]).has_left(A));
     }
-    assert_eq!(hub.closing(), [], "the original's connection goes on");
-    assert!(hub.online(A));
-
-    let mut hub = shut_out();
-    assert!(hub.machines.unquarantine(A));
-    hub.fight(200, &a);
-    let mut hub = hub.restart(&[A]);
-    assert_eq!(hub.leave(300, &a, "copy"), Ok(Place::Kept));
-    assert_eq!(hub.hello(301, 1, &a, "original"), Ok(()));
-    // The copy is cleaned up long after.
-    let mut hub = hub.restart(&[A]);
-    assert_eq!(hub.leave(30 * DAY, &a, "copy"), Ok(Place::Kept));
 }
 
+/// Nobody else has its key, though it looks as if a copy were there, or there was one.
 #[test]
-fn a_copy_that_leaves_before_it_is_known_takes_nothing_either() {
+fn the_only_home_that_leaves_has_left() {
     let a = identity(A);
     let mut hub = Hub::new();
     hub.enroll("many", &a, "a").unwrap();
-    hub.hello(0, 1, &a, "original").unwrap();
-    assert_eq!(hub.leave(1, &a, "copy"), Ok(Place::Kept));
-    // Its daemon had come in first.
-    hub.hello(2, 2, &a, "copy").unwrap();
-    assert_eq!(hub.leave(3, &a, "copy"), Ok(Place::Kept));
-    assert_eq!(hub.hello(4, 3, &a, "original"), Ok(()));
-    hub.closing();
-    // Nobody else was there for a while: it is the only one, also after its own restart.
-    hub.machines.closed(A, 3, hub.start + seconds(100));
-    hub.hello(101, 4, &a, "restarted").unwrap();
-    hub.machines.take_outcome();
-    assert_eq!(hub.leave(102, &a, "restarted"), Ok(Place::GivenUp));
-    let outcome = hub.machines.take_outcome();
-    assert_eq!(outcome.closing, [(4, Refusal::Revoked)]);
-    assert_eq!(outcome.events, [(A.to_owned(), Event::Left)]);
-    assert_eq!(hub.leave(103, &a, "restarted"), Err(Refusal::Revoked));
-    assert_eq!(
-        hub.leave(103, &identity(A), "x"),
-        Err(Refusal::UnknownMachine)
-    );
+    // It lost power, and the hub hasn't noticed.
+    hub.hello(0, 1, &a, "before").unwrap();
+    assert_eq!(hub.leave(1, &a), Ok(()));
+    assert!(hub.has_left(A));
+    assert_eq!(hub.closing(), [(1, Refusal::Superseded)]);
+
+    let mut hub = Hub::new();
+    hub.enroll("many", &a, "a").unwrap();
+    hub.fight(0, &a);
+    hub.machines.unquarantine(A);
+    hub.hello(100, 1, &a, "original").unwrap();
+    assert_eq!(hub.leave(101, &a), Ok(()));
+    assert!(hub.has_left(A));
+    assert_eq!(hub.leave(102, &identity(A)), Err(Refusal::UnknownMachine));
+    hub.machines.revoke(A, UNIX);
+    assert_eq!(hub.leave(103, &a), Err(Refusal::Revoked));
+    assert_eq!(hub.hello(104, 2, &a, "copy"), Err(Refusal::Revoked));
+}
+
+#[test]
+fn only_the_hubs_owner_ends_a_quarantine() {
+    let a = identity(A);
+    let mut hub = Hub::new();
+    hub.enroll("many", &a, "a").unwrap();
+    for at in [0, 1000] {
+        hub.fight(at, &a);
+        assert_eq!(hub.leave(at + 100, &a), Ok(()));
+        let refused = hub.hello(at + 101, 1, &a, "original");
+        assert_eq!(refused, Err(Refusal::Duplicate));
+        assert!(hub.machines.unquarantine(A));
+        assert_eq!(hub.hello(at + 102, 2, &a, "original"), Ok(()));
+    }
+}
+
+#[test]
+fn a_machine_that_left_keeps_no_name() {
+    let (a, b) = (identity(A), identity(B));
+    let mut hub = Hub::new();
+    hub.enroll("many", &a, "laptop").unwrap();
+    hub.leave(0, &a).unwrap();
+    assert_eq!(hub.machines.find("laptop").as_deref(), Some(A));
+    assert_eq!(hub.enroll("many", &b, "laptop"), Ok("laptop".to_owned()));
+    assert_eq!(hub.machines.find("laptop").as_deref(), Some(B));
+    // A home that still is the first one comes back.
+    hub.hello(1, 1, &a, "copy").unwrap();
+    assert_eq!(hub.machines.record(A).unwrap().name, "laptop-2");
 }
 
 /// What a machine says of a time counts from the moment it says it, and what is said of it from the moment that is.
@@ -369,14 +391,15 @@ fn times_are_told_by_nobodys_clock() {
 fn the_log_says_what_happened_once_and_only_counts_strangers() {
     let mut log = Log::default();
     let start = Instant::now();
-    let refused = |log: &mut Log| log.refused(A, "a", Refusal::Revoked);
+    let whose = File::Machine(A.to_owned());
+    let refused = |log: &mut Log| log.refused(&whose, "a", Refusal::Revoked);
     assert!(refused(&mut log).unwrap().contains("revoked"));
     assert_eq!(refused(&mut log), None);
-    log.let_in(A);
+    log.forget(&whose);
     assert!(refused(&mut log).is_some());
-    let line = log.happened(A, "a", Event::Quarantined);
+    let line = log.happened(A, "a", Event::Quarantined).unwrap();
     assert!(line.contains(&format!("unquarantine {A}")), "{line}");
-    assert_eq!(log.refused(A, "a", Refusal::Duplicate), None);
+    assert_eq!(log.refused(&whose, "a", Refusal::Duplicate), None);
     assert_eq!(log.count(start), None);
     let mut lines = Vec::new();
     for second in 0..3600 {

@@ -30,11 +30,13 @@ const SERVER_USAGE: &str = "\
       --ttl <time>                 a number and s, m, h or d
       --uses <number>              how many machines it lets in
   meridian-next hub revoke <machine>
-      Never connect this machine again, given by its name or ID. It can join again only with a new key and a
-      new token. The machines that trust it still have to remove it themselves.
+      Never connect this machine again, given by its name or ID. Use it for a machine that was stolen, and
+      for a home you gave away or can't reach: only this ends its key. `hub leave` doesn't, as a copy of the
+      home may still need it. It can join again only with a new key and a new token. The machines that trust
+      it still have to remove it themselves.
   meridian-next hub unquarantine <machine>
       Let a machine connect again that was shut out because two copies of it ran. Run `hub leave` on the
-      copy, before this or after it. The other comes back by itself.
+      copy first. The other comes back by itself.
   These four take --data-dir <path>, where the hub keeps its key, machines and tokens: by default
   hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
 ";
@@ -286,8 +288,9 @@ fn describe(request: &AdminRequest, response: &AdminResponse, json: bool) -> io:
                 ),
                 (true, false) => format!("{name} ({machine_id}) was revoked before.\n{still}."),
                 (false, true) => format!(
-                    "{name} ({machine_id}) may connect again, and does so by itself within half a minute.\nIf the copy is \
-                     still there, run `meridian-next hub leave` on that computer. That is all it needs."
+                    "{name} ({machine_id}) may connect again, and does so by itself within half a minute.\nIf the copy \
+                     hasn't left yet, the two are soon shut out again: run `meridian-next hub leave` on that computer, then \
+                     this again."
                 ),
                 (false, false) => format!("{name} ({machine_id}) was not in quarantine."),
             }

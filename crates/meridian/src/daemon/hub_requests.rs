@@ -17,7 +17,7 @@ use crate::limits::Caller;
 use crate::machine::Machine;
 use crate::platform;
 use crate::transport::error;
-use crate::wire::{ClientResponse, HubEnrolled, HubLeft, HubPlace, HubStatus, refused_as, unix};
+use crate::wire::{ClientResponse, HubEnrolled, HubLeft, HubStatus, refused_as, unix};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -219,21 +219,20 @@ impl Daemon {
         Ok(device)
     }
 
-    /// The hub is told first, while there is a key to say it with. Then the configuration forgets the hub, so
-    /// that nobody dials it, and last the key goes. An ID that the hub still holds for a key, another home's or this
-    /// lost one, is forgotten too, since it would take no other key for it. That comes before all this: cut off after
-    /// it, the same command still finds the key.
+    /// The hub is told first, while there is a key to say it with. Then this home forgets its ID, which the hub holds for
+    /// that key and would take no other for, then the hub, so that nobody dials it, and last the key: cut off anywhere,
+    /// the same command still finds it, and in it what this machine was.
     pub async fn leave(self: &Rc<Self>) -> io::Result<ClientResponse> {
         let _turn = self.link.changing.lock().await;
         let config = &self.reread_user_configuration()?.user_config.hub;
         let files = self.hub_files();
         let was_joined = is_configured(config);
         let has_key = files.has_device();
+        let device = files.device().ok().flatten();
         let mut left = HubLeft {
             was_joined,
             was_unfinished: has_key && !was_joined,
-            machine_id: self.own_id(),
-            place: None,
+            machine_id: device.map_or_else(|| self.own_id(), |it| it.identity.machine_id),
             hub_not_told: None,
             // Trust is in a machine's key and not in the hub. Whoever joins again, there or elsewhere, needn't
             // compare fingerprints anew, and no hub can use it: it hasn't the keys.
@@ -241,32 +240,20 @@ impl Daemon {
         };
         if was_joined {
             self.link.stop();
-            let told = match self.hub_address() {
+            left.hub_not_told = match self.hub_address() {
                 Some(Ok(hub)) => match timeout(TELL_LIMIT, self.tell_leaving(&hub)).await {
-                    Ok(Ok(place)) => Ok(place),
+                    Ok(Ok(())) => None,
                     // It has forgotten this key already.
-                    Ok(Err(it)) if ["revoked", "unknown_machine"].contains(&&*it.code) => {
-                        Ok(HubPlace::GivenUp)
-                    }
-                    Ok(Err(it)) => Err(it.message),
-                    Err(_) => Err(format!("{} doesn't answer", hub.url)),
+                    Ok(Err(it)) if ["revoked", "unknown_machine"].contains(&&*it.code) => None,
+                    Ok(Err(it)) => Some(it.message),
+                    Err(_) => Some(format!("{} doesn't answer", hub.url)),
                 },
-                Some(Err(why)) => Err(why),
-                None => Err("the configuration names none".to_owned()),
+                Some(Err(why)) => Some(why),
+                None => Some("the configuration names none".to_owned()),
             };
-            match told {
-                Ok(place) => left.place = Some(place),
-                Err(why) => left.hub_not_told = Some(why),
-            }
         }
         if was_joined || has_key {
-            let is_taken = left.hub_not_told.is_some()
-                || matches!(left.place, Some(HubPlace::Kept | HubPlace::ShutOut));
-            let forgotten = match is_taken {
-                true => Machine::forget(&self.home),
-                false => Ok(()),
-            };
-            let forgotten = forgotten.and_then(|()| self.forget_hub());
+            let forgotten = Machine::forget(&self.home).and_then(|()| self.forget_hub());
             self.follow_hub();
             forgotten?;
         }

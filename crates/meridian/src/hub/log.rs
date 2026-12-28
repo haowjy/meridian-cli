@@ -1,12 +1,12 @@
 //! What a hub says of its machines in its log, one line for each thing that happened. It decides and does no I/O.
 //!
 //! Whoever reaches the hub can have it refuse them, as often as they like. So only what someone did who has a key or a
-//! token that the hub knows gets a line of its own, and the same refusal gets one once. Of everybody else there is a
+//! token that the hub knows gets a line of its own, and the same refusal or leaving gets one once. Of everybody else there is a
 //! count, now and then. No text of theirs is ever in it.
 
 use super::frame::Refusal;
-use super::presence::Event;
-use std::collections::BTreeMap;
+use super::presence::{Event, File};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// Between two counts of strangers.
@@ -14,8 +14,10 @@ const PAUSE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Default)]
 pub struct Log {
-    /// By who it was: why they were refused last.
-    refused: BTreeMap<String, Refusal>,
+    /// By whose key or token it was: all it was refused for.
+    refused: BTreeMap<File, BTreeSet<Refusal>>,
+    /// A key that left can come back and leave again, as often as its holder likes.
+    left: BTreeSet<String>,
     /// By why, since the last count.
     strangers: BTreeMap<String, u64>,
     counted: Option<Instant>,
@@ -23,36 +25,45 @@ pub struct Log {
 
 impl Log {
     /// `who` is a machine's name and ID.
-    pub fn happened(&mut self, id: &str, who: &str, event: Event) -> String {
-        self.refused.remove(id);
+    pub fn happened(&mut self, id: &str, who: &str, event: Event) -> Option<String> {
+        match event {
+            Event::Left if !self.left.insert(id.to_owned()) => return None,
+            Event::Left => {}
+            Event::Enrolled | Event::LetIn | Event::Revoked | Event::Quarantined => {
+                self.left.remove(id);
+                self.forget(&File::Machine(id.to_owned()));
+            }
+        }
         if event == Event::Quarantined {
             // That it isn't let in follows from this.
-            self.refused.insert(id.to_owned(), Refusal::Duplicate);
+            let refused = self.refused.entry(File::Machine(id.to_owned()));
+            refused.or_default().insert(Refusal::Duplicate);
         }
-        match event {
+        Some(match event {
             Event::Enrolled => format!("{who} has joined"),
-            Event::Left => format!("{who} has left"),
-            Event::CopyLeft => format!(
-                "{who}: one of the homes that are this machine has left, and the place is kept for the other"
+            Event::Left => format!(
+                "{who} has left. If a copy of its home comes with the same key, it is let in: `meridian-next hub revoke \
+                 {id}` ends that key"
             ),
             Event::Quarantined => format!(
                 "{who} is shut out: two copies of it connect, over and over. Run `meridian-next hub leave` on the copy, \
-                 and `meridian-next hub unquarantine {id}` here"
+                 then `meridian-next hub unquarantine {id}` here"
             ),
             Event::LetIn => format!("{who} may connect again, by `hub unquarantine`"),
             Event::Revoked => format!("{who} is revoked, by `hub revoke`"),
-        }
+        })
     }
 
-    /// The machine, or whoever has the token, that `key` names. `None` when that was said before.
-    pub fn refused(&mut self, key: &str, who: &str, refusal: Refusal) -> Option<String> {
-        let before = self.refused.insert(key.to_owned(), refusal);
-        (before != Some(refusal)).then(|| format!("{who} is refused: {}", refusal.closed().reason))
+    /// Whoever has this machine's key, or this token. `None` when that was said before.
+    pub fn refused(&mut self, whose: &File, who: &str, refusal: Refusal) -> Option<String> {
+        let before = self.refused.entry(whose.clone()).or_default();
+        let is_new = before.insert(refusal);
+        is_new.then(|| format!("{who} is refused: {}", refusal.closed().reason))
     }
 
-    /// The next time it is refused is news again.
-    pub fn let_in(&mut self, id: &str) {
-        self.refused.remove(id);
+    /// It was let in, or is gone: the next time it is refused is news again.
+    pub fn forget(&mut self, whose: &File) {
+        self.refused.remove(whose);
     }
 
     /// Someone of whom nothing is known, or a connection that couldn't be taken.

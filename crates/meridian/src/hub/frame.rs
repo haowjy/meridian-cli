@@ -23,7 +23,7 @@
 
 use super::keys::{Identity, Kind, Nonce, Proof, Signature, TokenId, VerifyKey};
 use crate::machine::is_machine_name;
-pub use crate::wire::{HubAdmission as Admission, HubPlace as Place};
+pub use crate::wire::HubAdmission as Admission;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -71,12 +71,8 @@ pub enum MachineFrame {
     },
     /// All of it again, whatever has changed.
     Status(Status),
-    /// Never let this key in again, unless another home may be this machine too.
-    Leave {
-        machine_id: String,
-        instance_id: String,
-        sig: Signature,
-    },
+    /// This home gives the machine's key up. It says nothing of any other that has it.
+    Leave { machine_id: String, sig: Signature },
     #[serde(other, skip_serializing)]
     Unknown,
 }
@@ -98,10 +94,8 @@ pub enum HubFrame {
     Tombstone(Tombstone),
     /// Every machine has been named. One that wasn't is no longer there.
     PeersEnd,
-    /// The leaving is on disk, and what became of the machine's place.
-    Left {
-        place: Place,
-    },
+    /// It is on disk.
+    Left,
     #[serde(other, skip_serializing)]
     Unknown,
 }
@@ -162,8 +156,8 @@ pub struct Peer {
     pub status: Status,
 }
 
-/// A machine that was revoked on the hub, or has left it. It may enroll again, with another key, and is a peer
-/// then.
+/// A machine that was revoked on the hub, or has left it. It is a peer again once it has enrolled with another key, or
+/// after it left also when another home comes with the one it had.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tombstone {
     pub machine_id: String,
@@ -233,7 +227,7 @@ pub fn decode<T: DeserializeOwned>(text: &str) -> Option<T> {
 }
 
 /// Why a hub ends a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
     VersionMismatch,
     BadFrame,

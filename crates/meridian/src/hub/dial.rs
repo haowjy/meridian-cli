@@ -1,7 +1,7 @@
 //! A machine's side of the beginning of a connection: which hub this is, and then enrolling there, coming in or
 //! leaving.
 
-use super::frame::{HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Place, Status};
+use super::frame::{HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Status};
 use super::keys::{HubId, Identity, Nonce, Session, SigningKey, Token};
 use super::socket::{self, Address, Ended, Socket};
 use crate::transport::error;
@@ -107,24 +107,18 @@ impl Greeted {
         .await
     }
 
-    /// Returns once the hub has it on disk, with what became of the machine's place.
-    pub async fn leave(
-        mut self,
-        key: Arc<SigningKey>,
-        machine_id: String,
-        instance_id: String,
-    ) -> Result<Place, Ended> {
+    /// Returns once the hub has it on disk.
+    pub async fn leave(mut self, key: Arc<SigningKey>, machine_id: String) -> Result<(), Ended> {
         within(async {
             let session = self.session;
             let leave = aside(move || MachineFrame::Leave {
-                sig: session.sign_leave(&key, &machine_id, &instance_id),
+                sig: session.sign_leave(&key, &machine_id),
                 machine_id,
-                instance_id,
             })
             .await?;
             self.socket.sender.send(&leave).await?;
             match self.socket.receiver.receive().await? {
-                HubFrame::Left { place } => Ok(place),
+                HubFrame::Left => Ok(()),
                 _ => Err(Ended::BadFrame),
             }
         })

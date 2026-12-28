@@ -206,18 +206,55 @@ fn the_daemon_follows_its_configuration() {
     laptop.until(&["status"], |it| it["connection"] == "connected");
 }
 
-#[test]
-fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
-    let hub = Hub::start();
-    let (laptop, copy) = (machine("laptop"), Home::new());
-    laptop.join(&hub);
+/// A home with this one's files, whose daemon doesn't run yet.
+fn copied(home: &Home) -> Home {
+    let copy = Home::new();
     // Meridian makes the directory that is its user's alone, in each system's way.
     copy.hub(&["drain"]);
     copy.hub(&["drain", "--cancel"]);
     copy.kill_daemon();
     for name in ["machine.json", "config.toml", "hub/device.key"] {
-        std::fs::copy(laptop.file(name), copy.file(name)).unwrap();
+        std::fs::copy(home.file(name), copy.file(name)).unwrap();
     }
+    copy
+}
+
+/// The original is off, as it is while its home is copied.
+#[test]
+fn a_copy_that_leaves_first_locks_nobody_out() {
+    let hub = Hub::start();
+    let (laptop, desk) = (machine("laptop"), machine("desk"));
+    laptop.join(&hub);
+    desk.join(&hub);
+    desk.trust(&laptop);
+    let (id, fingerprint) = (laptop.id(), laptop.fingerprint());
+    laptop.kill_daemon();
+    let copy = copied(&laptop);
+    let left = copy.hub(&["leave"]);
+    assert_eq!(left["machine_id"], id, "{left}");
+    assert_eq!(left["hub_not_told"], Value::Null, "{left}");
+    desk.sees(&id, |it| it["presence"] == "left");
+    let status = laptop.until(&["status"], |it| it["connection"] == "connected");
+    assert_eq!(
+        (&status["machine_id"], &status["fingerprint"]),
+        (&json!(id), &json!(fingerprint))
+    );
+    let row = desk.sees(&id, |it| it["presence"] == "online");
+    assert_eq!(
+        (&row["trusted"], &row["problem"]),
+        (&json!(true), &Value::Null)
+    );
+    copy.join(&hub);
+    assert_ne!(copy.id(), id);
+    assert_eq!(laptop.status()["connection"], "connected");
+}
+
+#[test]
+fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
+    let hub = Hub::start();
+    let laptop = machine("laptop");
+    laptop.join(&hub);
+    let copy = copied(&laptop);
     // Each drives the other out, until the hub has seen enough.
     let begun = Instant::now();
     loop {
@@ -233,10 +270,8 @@ fn a_copied_home_is_shut_out_until_it_is_a_machine_of_its_own() {
     let next = &laptop.status()["problems"][0]["next_step"];
     let unquarantine = format!("hub unquarantine {}`", laptop.id());
     assert!(next.as_str().unwrap().contains(&unquarantine), "{next}");
-    // The other way round would show the same: `a_copy_that_leaves_takes_nothing_from_the_original`.
+    copy.hub(&["leave"]);
     hub.admin(&["unquarantine", "laptop"]);
-    let left = copy.hub(&["leave"]);
-    assert_eq!(left["place"], "kept", "{left}");
     // Nobody asks it to.
     let begun = Instant::now();
     laptop.until(&["status"], |it| it["connection"] == "connected");
@@ -366,7 +401,8 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
     let refused = desk.hub_refusal(&["join", &url, "--token", &token.text()]);
     assert!(refused.contains("hub leave"), "{refused}");
     assert_eq!(desk.fingerprint(), old, "no key is replaced silently");
-    desk.hub(&["leave"]);
+    // The key alone was lost.
+    std::fs::remove_file(desk.file("hub/device.key")).unwrap();
     desk.join_with(&url, &token);
     let new = desk.fingerprint();
     assert_ne!(new, old);
@@ -391,16 +427,25 @@ fn a_revoked_machine_comes_back_with_a_key_that_nobody_trusts_yet() {
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &new]);
     assert_eq!(laptop.sees(&id, |_| true)["problem"], Value::Null);
 
-    // It leaves by itself, and is forgotten without a hub.
+    // It leaves by itself, and is another machine when it is back.
     desk.hub(&["leave"]);
     laptop.sees(&id, |it| it["presence"] == "left");
+    desk.join(&hub);
+    let row = laptop.sees(&desk.id(), |it| it["problem"]["code"] == "name_taken");
+    let next = row["problem"]["next_step"].as_str().unwrap();
+    assert!(next.contains(&format!("trust --remove {id}`")), "{next}");
     drop(hub);
     laptop.hub(&["trust", "--replace", "desk", "--fingerprint", &old]);
-    assert_eq!(laptop.hub(&["leave"])["was_joined"], true);
+    let own = json!(laptop.id());
+    assert_eq!(laptop.hub(&["leave"])["machine_id"], own);
     assert!(!laptop.file("hub/device.key").exists());
     // The hub goes on holding this ID for the key that is gone, and would take no other for it.
-    assert!(!laptop.file("machine.json").exists());
-    assert_eq!(laptop.status()["trusted"], 1);
+    let status = laptop.status();
+    assert_ne!(status["machine_id"], own);
+    assert_eq!(
+        (&status["name"], &status["trusted"]),
+        (&json!("laptop"), &json!(1))
+    );
     laptop.hub(&["trust", "--remove", "desk"]);
     assert_eq!(laptop.status()["trusted"], 0);
 }

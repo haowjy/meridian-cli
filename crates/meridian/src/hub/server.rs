@@ -3,7 +3,7 @@
 
 use super::admin::{AdminRequest, AdminResponse, DataDir};
 use super::frame::{
-    HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Place, Refusal, is_instance_id,
+    HubFrame, LEASE, MachineFrame, Named, Names, PROTOCOL_VERSION, Refusal, is_instance_id,
 };
 use super::keys::{HubId, Identity, Nonce, Proof, Session, Signature, SigningKey, Token, TokenId};
 use super::log::Log;
@@ -233,8 +233,8 @@ impl Hub {
     }
 
     /// Someone who has proved who they are.
-    fn refuse(&self, key: &str, who: &str, refusal: Refusal) -> Over {
-        let line = self.log.borrow_mut().refused(key, who, refusal);
+    fn refuse(&self, whose: &File, who: &str, refusal: Refusal) -> Over {
+        let line = self.log.borrow_mut().refused(whose, who, refusal);
         line.iter().for_each(|it| say(it));
         Over::Known(refusal)
     }
@@ -313,25 +313,18 @@ impl Hub {
                 let named = machines.hello(now, conn, &known, &instance_id, names, status);
                 let others = machines.others(&machine_id);
                 drop(machines);
+                let (id, whose) = (machine_id.clone(), File::Machine(machine_id.clone()));
                 if named.is_ok() {
-                    self.log.borrow_mut().let_in(&machine_id);
+                    self.log.borrow_mut().forget(&whose);
                 }
-                let id = machine_id.clone();
                 let member = named.map(|named| self.add_member(conn, machine_id, named, others));
                 self.settle();
-                let member = member.map_err(|it| self.refuse(&id, &self.who(&id), it))?;
+                let member = member.map_err(|it| self.refuse(&whose, &self.who(&id), it))?;
                 Ok(Some(member))
             }
-            MachineFrame::Leave {
-                machine_id,
-                instance_id,
-                sig,
-            } => {
-                if !is_instance_id(&instance_id) {
-                    return Err(Refusal::BadFrame.into());
-                }
-                let place = self.let_go(session, &machine_id, &instance_id, sig).await?;
-                socket.sender.send(&HubFrame::Left { place }).await?;
+            MachineFrame::Leave { machine_id, sig } => {
+                self.let_go(session, &machine_id, sig).await?;
+                socket.sender.send(&HubFrame::Left).await?;
                 Ok(None)
             }
             _ => Err(Refusal::BadFrame.into()),
@@ -395,33 +388,25 @@ impl Hub {
     }
 
     /// Returns once it is on disk.
-    async fn let_go(
-        &self,
-        session: Session,
-        id: &str,
-        instance_id: &str,
-        sig: Signature,
-    ) -> Result<Place, Over> {
+    async fn let_go(&self, session: Session, id: &str, sig: Signature) -> Result<(), Over> {
         let known = self.machines.borrow().record(id).cloned();
         let known = known.ok_or(Refusal::UnknownMachine)?.identity;
-        let (identity, instance) = (known.clone(), instance_id.to_owned());
-        let is_it = self.aside(move || session.is_leave(&identity, &instance, &sig));
+        let identity = known.clone();
+        let is_it = self.aside(move || session.is_leave(&identity, &sig));
         if !is_it.await? {
             return Err(Refusal::UnknownMachine.into());
         }
-        let place = {
-            let mut machines = self.machines.borrow_mut();
-            machines.leave(Now::get(), &known, instance_id)
-        };
+        let left = self.machines.borrow_mut().leave(unix(), &known);
         self.settle();
-        let place = place.map_err(|it| self.refuse(id, &self.who(id), it))?;
-        if let Err(error) = self.save(&File::Machine(id.to_owned())).await {
+        let whose = File::Machine(id.to_owned());
+        left.map_err(|it| self.refuse(&whose, &self.who(id), it))?;
+        if let Err(error) = self.save(&whose).await {
             say(&format!(
                 "can't save that {id} has left, and will try again: {error}"
             ));
             return Err(Over::Known(Refusal::Busy));
         }
-        Ok(place)
+        Ok(())
     }
 
     fn news_for(&self, member: &Member) -> Option<socket::Data> {
@@ -440,7 +425,7 @@ impl Hub {
         let outcome = self.machines.borrow_mut().take_outcome();
         for (id, event) in outcome.events {
             let line = self.log.borrow_mut().happened(&id, &self.who(&id), event);
-            say(&line);
+            line.iter().for_each(|it| say(it));
         }
         let members = self.members.borrow();
         for (conn, refusal) in outcome.closing {
@@ -459,6 +444,9 @@ impl Hub {
             }
         }
         if !outcome.unsaved.is_empty() {
+            let machines = self.machines.borrow();
+            let gone = outcome.unsaved.iter().filter(|it| !machines.has(it));
+            gone.for_each(|it| self.log.borrow_mut().forget(it));
             self.unsaved.borrow_mut().extend(outcome.unsaved);
             self.to_save.notify_one();
         }
@@ -553,8 +541,11 @@ impl Hub {
             if !has_token {
                 return Over::Refused(refusal);
             }
-            let key = format!("token {token_id}");
-            self.refuse(&key, &format!("{who}, with a token,"), refusal)
+            self.refuse(
+                &File::Token(token_id),
+                &format!("{who}, with a token,"),
+                refusal,
+            )
         })
     }
 
