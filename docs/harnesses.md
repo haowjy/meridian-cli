@@ -53,7 +53,7 @@ To read the exact text, preview an agent on a Codex model. The rules are in
 `developerInstructions`:
 
 ```bash
-meridian spawn -a reviewer -m gpt --dry-run -p "task"
+meridian spawn -a reviewer -m MODEL --harness codex --dry-run -p "task"
 ```
 
 So a profile doesn't need to repeat them. If your agent should work differently, say so in its
