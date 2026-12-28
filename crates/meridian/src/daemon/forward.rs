@@ -15,8 +15,8 @@ use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadSummary,
-    refused_as, unix,
+    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadState,
+    ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -224,9 +224,15 @@ impl Daemon {
             Ok(sent) => sent,
             Err(error) => return connection.send(&refusal(&error)).await,
         };
+        // That machine says that it is over on this connection, and brings the report on another, perhaps later. Until
+        // then it runs on here.
+        let mut awaits_report = false;
         loop {
             let answer = tokio::select! {
                 answer = asking.receive::<ClientResponse>() => answer,
+                state = self.once_over(spawn.as_ref()), if awaits_report => {
+                    Ok(Some(ClientResponse::Thread(state?)))
+                }
                 // Dropped, the connection tells the other side that nobody waits.
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             };
@@ -243,7 +249,13 @@ impl Daemon {
                         {
                             spawn.borrow_mut().close_permission(id);
                         }
+                        let is_over = |it: &ClientResponse| match it {
+                            ClientResponse::Thread(it) => it.ended,
+                            _ => false,
+                        };
+                        awaits_report |= is_over(&response);
                         self.say_of(&machine.name, spawn, &mut response)?;
+                        awaits_report &= !is_over(&response);
                     }
                     let from = spawn.is_none().then_some(machine);
                     self.name_threads(&mut response, from);
@@ -359,6 +371,21 @@ impl Daemon {
             Some(remote) if is_own && !caller.is_owner() => remote.asked.who.clone(),
             _ => caller.who.clone(),
         })
+    }
+
+    /// How a spawn there stands once it is over here.
+    async fn once_over(&self, spawn: Option<&Shared>) -> io::Result<Box<ThreadState>> {
+        let Some(spawn) = spawn else {
+            return std::future::pending().await;
+        };
+        let changed = spawn.borrow().changed.clone();
+        loop {
+            let change = changed.notified();
+            if spawn.borrow().state.process.ended.is_some() {
+                return self.describe(spawn, None);
+            }
+            change.await;
+        }
     }
 
     /// An answer about a spawn there, as one about its thread here.

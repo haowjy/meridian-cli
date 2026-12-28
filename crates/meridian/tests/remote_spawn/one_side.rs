@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
-use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc};
 use tokio::task::{LocalSet, spawn_local};
 
 /// Longer than it takes to ask again the first times.
@@ -43,11 +43,16 @@ pub enum Command {
 pub struct Heard {
     key: Option<String>,
     pub request: ClientRequest,
-    reply: oneshot::Sender<ClientResponse>,
+    reply: mpsc::UnboundedSender<ClientResponse>,
 }
 
 impl Heard {
     pub fn answer(self, answer: ClientResponse) {
+        self.says(answer);
+    }
+
+    /// And more is to come, as for whoever is attached.
+    pub fn says(&self, answer: ClientResponse) {
         // It may not listen any more, which is what some of these are about.
         let _ = self.reply.send(answer);
     }
@@ -308,10 +313,14 @@ async fn work(
                         let _ = connection.finish().await;
                         return;
                     }
-                    let (reply, answer) = oneshot::channel();
+                    let (reply, mut answers) = mpsc::unbounded_channel();
                     let _ = hears.send(Heard { key, request, reply });
-                    if let Ok(answer) = answer.await {
+                    let mut is_answered = false;
+                    while let Some(answer) = answers.recv().await {
+                        is_answered = true;
                         let _ = connection.send(&answer).await;
+                    }
+                    if is_answered {
                         let _ = connection.finish().await;
                     }
                 });
