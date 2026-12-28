@@ -10,7 +10,7 @@ mod serving;
 
 use meridian::hub::dial::{self, Welcomed};
 use meridian::hub::frame::{
-    HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Place, Refusal, Status,
+    HubFrame, MachineFrame, Named, Names, PROTOCOL_VERSION, Peer, Refusal, Status,
 };
 use meridian::hub::keys::{Identity, Kind, Nonce, Session, SigningKey, Token};
 use meridian::hub::socket::{self, Address, Ended, Socket};
@@ -108,12 +108,6 @@ impl Mine {
         };
         socket.sender.send(&enroll).await.unwrap();
         socket
-    }
-
-    async fn leave(&self, hub: &Hub) -> Result<Place, Ended> {
-        let greeted = dial::greet(&address(hub), None, hub.id).await?;
-        let (id, run) = (self.id().to_owned(), self.instance.clone());
-        greeted.leave(self.key.clone(), id, run).await
     }
 
     async fn connect(&self, hub: &Hub) -> Result<Connected, Ended> {
@@ -307,25 +301,11 @@ fn two_copies_of_a_machine_are_shut_out_until_the_owner_says_otherwise() {
         hub.restart();
         refused(copies[1].connect(&hub).await, Refusal::Duplicate);
         assert_eq!(hub.admin(&["unquarantine", "laptop"])["changed"], true);
-        let mut original = copies[0].connect(&hub).await.unwrap();
-        assert_eq!(copies[1].leave(&hub).await.unwrap(), Place::Kept);
-        hub.restart();
-        assert!(matches!(original.end().await, Ended::Broken(_)));
-        assert_eq!(copies[1].leave(&hub).await.unwrap(), Place::Kept);
         copies[0].connect(&hub).await.unwrap();
         let log = hub.log();
-        for line in [
-            "has joined",
-            "is shut out",
-            "may connect again",
-            "one of the homes",
-        ] {
-            let line = format!("laptop ({}) {line}", machine.id()).replace(") one", "): one");
-            assert_eq!(
-                log.matches(&line).count(),
-                1 + usize::from(line.contains("one of")),
-                "{log}"
-            );
+        for line in ["has joined", "is shut out", "may connect again"] {
+            let line = format!("laptop ({}) {line}", machine.id());
+            assert_eq!(log.matches(&line).count(), 1, "{log}");
         }
     });
 }

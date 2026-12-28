@@ -9,7 +9,7 @@ use super::peers::{Known, KnownMachine};
 use crate::config::schema::HubConfig;
 use crate::hub::dial::{self, Welcomed};
 use crate::hub::frame::{
-    Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Place, Status, from_now, until,
+    Admission, Capabilities, HubFrame, MachineFrame, Named, Names, Status, from_now, until,
 };
 use crate::hub::keys::{Device, HubId};
 use crate::hub::retry::{Now, Retry, Step};
@@ -450,14 +450,12 @@ impl Daemon {
             })
     }
 
-    /// Have the hub forget this machine's key, unless another home may have it too. That one's connection goes on.
-    pub async fn tell_leaving(&self, hub: &HubAddress) -> Result<Place, HubProblem> {
+    pub async fn tell_leaving(&self, hub: &HubAddress) -> Result<(), HubProblem> {
         let Device { key, identity } = self.device()?;
         let id = identity.machine_id;
         let told = async {
             let greeted = dial::greet(&hub.address, hub.ca_cert.as_deref(), hub.hub_id).await?;
-            let instance = self.link.instance_id.clone();
-            greeted.leave(key, id.clone(), instance).await
+            greeted.leave(key, id.clone()).await
         };
         told.await.map_err(|ended| explain(&hub.url, &id, &ended))
     }

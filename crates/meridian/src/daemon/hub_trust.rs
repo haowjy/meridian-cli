@@ -92,7 +92,13 @@ pub fn problem_of(judged: &Judged) -> Option<HubProblem> {
                 "the hub calls {id} {name}, but that name is {}",
                 is_whose(holder)
             ),
-            format!("Here {name} doesn't mean {id}. Name it by its ID."),
+            match holder {
+                Holder::Trusted(old) => format!(
+                    "If that one has left the hub and joined again, it is this one now: run `meridian-next hub trust \
+                     --remove {old}`, then trust {id} after comparing fingerprints. Until then {name} means {old} here."
+                ),
+                _ => format!("Here {name} doesn't mean {id}. Name it by its ID."),
+            },
         ),
     })
 }
@@ -239,9 +245,10 @@ impl Daemon {
             Some(Known::Forged) => Err(refused(format!(
                 "what the hub passes on as {who} isn't signed by the key in it, so it may not be trusted"
             ))),
-            Some(Known::Gone { left: true, .. }) => {
-                Err(invalid(format!("{who} has left the hub. {give}")))
-            }
+            Some(Known::Gone { left: true, .. }) => Err(invalid(format!(
+                "{who} has left the hub. If it joined again, it has another ID, which `meridian-next hub list` shows: \
+                     trust that one"
+            ))),
             Some(Known::Gone { left: false, .. }) => {
                 Err(invalid(format!("{who} was revoked on the hub. {give}")))
             }
@@ -265,8 +272,8 @@ impl Daemon {
         };
         let next_step = match holder {
             Holder::Trusted(other) => format!(
-                ". If that one has another name by now, run `meridian-next hub trust --remove {other}` and trust both \
-                 again"
+                ". If that one has left the hub and joined again as this one, run `meridian-next hub trust --remove \
+                 {other}` first. If it only has another name by now, do so too, and trust both again"
             ),
             _ => String::new(),
         };

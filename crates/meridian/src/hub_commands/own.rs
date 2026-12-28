@@ -9,8 +9,8 @@ use meridian::service::{self, Description};
 use meridian::transport::{Home, error};
 use meridian::wire::{
     ClientRequest, ClientResponse, HubAdmission, HubCandidate, HubChange, HubConnection,
-    HubEnrolled, HubLeft, HubMachine, HubMachines, HubPlace, HubPresence, HubProblem, HubStatus,
-    HubTrust, unix,
+    HubEnrolled, HubLeft, HubMachine, HubMachines, HubPresence, HubProblem, HubStatus, HubTrust,
+    unix,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -32,8 +32,11 @@ pub const USAGE: &str = "\
       --ca-cert <path>             trust this certificate too, in PEM, for a hub with one of its own
       --no-service                 don't: the daemon then runs from the next `meridian-next` command on
   meridian-next hub leave
-      Leave the hub, delete this machine's key and remove the service. It works without the hub too. The
-      machines trusted here stay trusted. On a copy of another machine's home, this ends only the copy.
+      Leave the hub, delete this machine's key and ID here, and remove the service. It works without the hub
+      too. The machines trusted here stay trusted. When it joins again it is a new machine, which the others
+      have to trust anew. A copy of this home stays in the hub, as it has the key too. When nobody is to use
+      that key again, because this machine was stolen or you give this home away, run `hub revoke` on the
+      hub's computer.
   meridian-next hub status
       How the connection stands, what is wrong and what to do about it, and this machine's fingerprint.
   meridian-next hub list
@@ -674,39 +677,23 @@ fn describe_left(departure: &Departure) -> String {
         let mut lines = vec!["This machine is in no hub.".to_owned()];
         if left.was_unfinished {
             lines.push(format!(
-                "A join was cut off here, and its key is deleted. If the hub took this machine in all the same, it still \
+                "A join was cut off here, and its key and ID are deleted. If the hub took this machine in all the same, it still \
                  lists it: `meridian-next hub revoke {id}` on the hub's computer ends that."
             ));
         }
         lines.extend(service);
         return lines.join("\n");
     }
-    if matches!(left.place, Some(HubPlace::Kept | HubPlace::ShutOut)) {
-        let mut lines = vec![
-            "Another home is this machine too, by a copy. So only this one has left: the key and the ID that both had are \
-             deleted here, and when this one joins it gets its own."
-                .to_owned(),
-        ];
-        lines.push(match left.place {
-            Some(HubPlace::ShutOut) => format!(
-                "The other keeps its key and its place, but is still shut out. On the hub's computer, run \
-                 `meridian-next hub unquarantine {id}`: it then connects by itself within half a minute."
-            ),
-            _ => "The other keeps its key and its place, and connects by itself within half a minute."
-                .to_owned(),
-        });
-        lines.extend(service);
-        return lines.join("\n");
-    }
-    let mut lines = vec!["Left the hub, and deleted this machine's key.".to_owned()];
+    let mut lines = vec!["Left the hub, and deleted this machine's key and ID.".to_owned()];
     if let Some(why) = &left.hub_not_told {
-        lines.push(format!("The hub couldn't be told: {why}."));
         lines.push(format!(
-            "It goes on listing this machine as {id}, but this home no longer has that ID. To take it off the list, run \
-             `meridian-next hub revoke {id}` on the hub's computer, unless this home was copied: the other one still \
-             needs that place."
+            "The hub couldn't be told, so it goes on listing this machine: {why}."
         ));
     }
+    lines.push(format!(
+        "A copy of this home stays in the hub, as it has the key too. If nobody is to use that key again, run \
+         `meridian-next hub revoke {id}` on the hub's computer."
+    ));
     if left.trusted.is_none_or(|it| it > 0) {
         lines.push(
             "The machines trusted here stay trusted, for when it joins again. `meridian-next hub trust --remove` ends \
@@ -714,17 +701,10 @@ fn describe_left(departure: &Departure) -> String {
                 .to_owned(),
         );
     }
-    let again = match left.hub_not_told {
-        Some(_) => {
-            "When it joins again it is a new machine to the others, and those that trusted it need `meridian-next hub trust` \
-             anew."
-        }
-        None => {
-            "Machines that trust this one keep the key it had. When it joins again it has another, and each needs \
-             `meridian-next hub trust --replace`."
-        }
-    };
-    lines.push(again.to_owned());
+    lines.push(
+        "When this home joins again it is a new machine, which the others have to trust anew."
+            .to_owned(),
+    );
     lines.extend(service);
     lines.join("\n")
 }

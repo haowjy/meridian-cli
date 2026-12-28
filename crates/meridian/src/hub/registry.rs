@@ -1,5 +1,6 @@
 //! A hub's files: its key, one for each machine and one for each token, each written whole.
 
+use super::admin::KEY;
 use super::keys::SigningKey;
 use super::presence::{File, Record, TokenRecord};
 use crate::platform;
@@ -40,7 +41,7 @@ impl Registry {
 
     /// Made once. Another key is another hub, which no machine that joined this one would talk to.
     pub fn key(&self, has_machines: bool) -> io::Result<SigningKey> {
-        let path = self.root.join("hub.key");
+        let path = self.root.join(KEY);
         let problem = |what: &str| {
             error(
                 io::ErrorKind::InvalidData,

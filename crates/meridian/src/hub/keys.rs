@@ -10,7 +10,7 @@
 //! | `meridian hub v1: challenge` | hub ID, machine's nonce, hub's nonce, protocol version |
 //! | `meridian hub v1: enroll` | those four, token ID, fingerprint |
 //! | `meridian hub v1: hello` | those four, machine ID, instance ID |
-//! | `meridian hub v1: leave` | those four, machine ID, instance ID |
+//! | `meridian hub v1: leave` | those four, machine ID |
 //!
 //! A machine ID (12 characters), an instance ID (32) and a kind (`machine` or `sandbox`) are in ASCII, a key is
 //! its 2592 raw bytes, a hub ID, a nonce, a hash and a fingerprint 32 raw bytes, and the version four bytes,
@@ -386,9 +386,8 @@ impl Session {
         self.signed("meridian hub v1: hello", &more)
     }
 
-    fn leave(&self, machine_id: &str, instance_id: &str) -> Vec<u8> {
-        let more = [machine_id.as_bytes(), instance_id.as_bytes()];
-        self.signed("meridian hub v1: leave", &more)
+    fn leave(&self, machine_id: &str) -> Vec<u8> {
+        self.signed("meridian hub v1: leave", &[machine_id.as_bytes()])
     }
 
     pub fn sign_challenge(&self, key: &SigningKey) -> Signature {
@@ -435,14 +434,13 @@ impl Session {
         is_signed(&identity.verify_key, &hello, sig)
     }
 
-    pub fn sign_leave(&self, key: &SigningKey, machine_id: &str, instance_id: &str) -> Signature {
-        key.sign(&self.leave(machine_id, instance_id))
+    pub fn sign_leave(&self, key: &SigningKey, machine_id: &str) -> Signature {
+        key.sign(&self.leave(machine_id))
     }
 
     /// Whether the machine enrolled with this identity says that it leaves.
-    pub fn is_leave(&self, identity: &Identity, instance_id: &str, sig: &Signature) -> bool {
-        let leave = self.leave(&identity.machine_id, instance_id);
-        is_signed(&identity.verify_key, &leave, sig)
+    pub fn is_leave(&self, identity: &Identity, sig: &Signature) -> bool {
+        is_signed(&identity.verify_key, &self.leave(&identity.machine_id), sig)
     }
 }
 
@@ -497,7 +495,7 @@ impl fmt::Debug for Token {
 #[cfg(test)]
 mod tests {
     use super::super::frame::{
-        self, CircuitEnd, HubFrame, MachineFrame, Names, Peer, Place, Status, Tombstone,
+        self, CircuitEnd, HubFrame, MachineFrame, Names, Peer, Status, Tombstone,
     };
     use super::super::peer::meant;
     use super::*;
@@ -566,8 +564,8 @@ mod tests {
         assert_eq!(bytes, session.hello(machine_id, instance));
         assert!(session.is_hello(&identity, instance, &sig));
         let (bytes, sig) = signed("leave");
-        assert_eq!(bytes, session.leave(machine_id, instance));
-        assert!(session.is_leave(&identity, instance, &sig));
+        assert_eq!(bytes, session.leave(machine_id));
+        assert!(session.is_leave(&identity, &sig));
 
         let between = &vectors["between_machines"];
         let spki = BASE64URL_NOPAD.encode(&machine_key.verify_key().to_spki());
@@ -643,7 +641,7 @@ mod tests {
         let hello = session.sign_hello(&key, &identity.machine_id, instance);
         assert!(session.is_hello(&identity, instance, &hello));
         assert!(!session.is_hello(&identity, other_instance, &hello));
-        assert!(!session.is_leave(&identity, instance, &hello));
+        assert!(!session.is_leave(&identity, &hello));
         let challenge = session.sign_challenge(&hub_key);
         assert!(session.is_challenge(hub_key.verify_key(), &challenge));
         assert!(!session.is_challenge(key.verify_key(), &session.sign_challenge(&key)));
@@ -719,7 +717,7 @@ mod tests {
         let identity = Identity::sign(&key, "0123456789ab", Kind::Machine);
         let hello_sig = session.sign_hello(&key, &identity.machine_id, instance_id);
         let enroll_sig = session.sign_enroll(&key, &token.id(), &identity);
-        let leave_sig = session.sign_leave(&key, &identity.machine_id, instance_id);
+        let leave_sig = session.sign_leave(&key, &identity.machine_id);
         let proof = session.prove(&token, &identity);
         let challenge_sig = session.sign_challenge(&hub_key);
         let entry =
@@ -776,7 +774,6 @@ mod tests {
             },
             MachineFrame::Leave {
                 machine_id: identity.machine_id.clone(),
-                instance_id: instance_id.to_owned(),
                 sig: leave_sig.clone(),
             },
         ];
@@ -816,13 +813,7 @@ mod tests {
                 circuit: 2,
                 reason: CircuitEnd::MachineGone,
             },
-            HubFrame::Left {
-                place: Place::GivenUp,
-            },
-            HubFrame::Left { place: Place::Kept },
-            HubFrame::Left {
-                place: Place::ShutOut,
-            },
+            HubFrame::Left,
         ];
         let other_fingerprint = Hash::of(b"the other machine");
         let meant = meant(&identity.fingerprint(), &other_fingerprint);
@@ -855,7 +846,7 @@ mod tests {
                 "challenge": entry(session.challenge(), &challenge_sig),
                 "enroll": entry(session.enroll(&token.id(), &identity), &enroll_sig),
                 "hello": entry(session.hello(&identity.machine_id, instance_id), &hello_sig),
-                "leave": entry(session.leave(&identity.machine_id, instance_id), &leave_sig),
+                "leave": entry(session.leave(&identity.machine_id), &leave_sig),
             },
             "identity": identity,
             "machine_frames": machine_frames,

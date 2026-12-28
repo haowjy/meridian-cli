@@ -131,8 +131,8 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
             "The hub has lost its data, or had another. Join again with a new token."
         }
         Some(Revoked | IdentityRevoked) => {
-            "Run `meridian-next hub leave`, then join again with a new token. This machine then has a new key, so the \
-             machines that trust it need `meridian-next hub trust --replace`."
+            "Run `meridian-next hub leave`, then join again with a new token. This is a new machine then, and those that \
+             trusted it have to trust it anew."
         }
         Some(AlreadyEnrolled) => {
             return format!(
@@ -143,7 +143,7 @@ fn after(refusal: Option<frame::Refusal>, machine_id: &str) -> String {
         }
         Some(Duplicate) => {
             return format!(
-                "This home was copied, and both copies run. Two steps, in any order:\n  \
+                "This home was copied, and both copies run. Two steps, in this order:\n  \
                  On the computer with the copy, run `meridian-next hub leave`. The copy is a machine of its own then, and can \
                  join.\n  \
                  On the hub's computer, run `meridian-next hub unquarantine {machine_id}`.\n  \
