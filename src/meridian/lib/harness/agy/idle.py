@@ -217,10 +217,17 @@ class TurnState:
         row, cancelled, ended_at, last_step = latest
         if row == self._released or not (cancelled or ended_at > touched):
             return True
+        if busy_since(self._proc_dir, self._conversation) != touched:
+            return True
+        created_stopped = False
         if cancelled:
+            stopped = stopped_path(self._proc_dir, self._conversation)
+            created_stopped = not stopped.exists()
             # Before the mark goes: a waiting message can start the next turn at once.
             mark_stopped(self._proc_dir, self._conversation, last_step)
         if not release_busy(self._proc_dir, self._conversation, touched):
+            if created_stopped:
+                stopped_path(self._proc_dir, self._conversation).unlink(missing_ok=True)
             return True
         self._released = row
         if self._on_release is not None:

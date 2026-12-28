@@ -246,6 +246,8 @@ def release_busy(proc_dir: Path, conversation_id: str, touched: int) -> bool:
     path = busy_path(proc_dir, conversation_id)
     aside = path.with_name(f".{path.name}")
     try:
+        if path.stat().st_mtime_ns != touched:
+            return False
         path.replace(aside)
         if aside.stat().st_mtime_ns != touched:
             aside.replace(path)
