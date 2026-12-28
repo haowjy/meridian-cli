@@ -6,6 +6,15 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.10] - 2026-12-28
+
+### Changed
+- An idle `agy` session no longer spends model calls restarting Meridian's watcher after each wake. The watcher stays running and wakes the session through agy's own `agentapi send-message`, so a message or finished spawn that took 4 model calls takes 2. With agy's terminal sandbox on, the watcher still has to be restarted, but in the same response that handles the wake.
+- Agents no longer answer a message just to say they received it. `meridian message` tells the sender to expect no reply unless it asked for one, and the messaging skill says to batch small updates.
+
+### Fixed
+- A model that mistyped the conversation ID when starting the `agy` watcher left the session without one. The command no longer includes the ID.
+
 ## [0.44.9] - 2026-12-28
 
 ### Added
