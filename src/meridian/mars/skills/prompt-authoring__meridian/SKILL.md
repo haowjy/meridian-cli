@@ -32,9 +32,9 @@ copies stay diverged from later Mars updates until a package update, `--force` o
    `description` (body-only skills with no frontmatter read with a warning), or
    unparseable YAML. `meridian mars check` also flags stale `[plugin]` output (rebuild
    with `meridian mars build plugin`; see `publishing.md` in the docs folder
-   `meridian mars -h` prints). Inside a Meridian session, pass `--root <dir>` to
-   `validate`, `check`, and `build plugin` when targeting another package rather than
-   the outer project. A description containing `: ` must be quoted.
+   `meridian mars -h` prints). `meridian mars` acts on the nearest `mars.toml` from your
+   shell's directory up, so `cd` into another package to work on it, or pass
+   `--root <dir>`. A description containing `: ` must be quoted.
 3. **Sync.** `meridian mars sync` installs into `.mars/` and copies skills into linked
    harness directories. Use it rather than bare `mars sync`, which also writes
    harness-native agent copies that compete with Meridian's routing.

@@ -57,6 +57,7 @@ from meridian.lib.launch.launch_types import (
     TerminalSurfaceMode,
 )
 from meridian.lib.launch.request import InheritedOverrides, NetworkOverrides
+from meridian.lib.machines.caller import command_for_reader
 from meridian.lib.mars_launch import mars_env, resolve_mars_executable
 from meridian.lib.utils.json_shapes import json_object
 
@@ -533,7 +534,7 @@ def _resolved_label(token: str, canonical: str) -> str:
     return token
 
 
-def _unknown_name_message(report: RouteDecisionReport) -> str | None:
+def _unknown_name_message(report: RouteDecisionReport, *, project: Path) -> str | None:
     """Every harness Mars assessed was installed and has no model by the name, and no alias
     renamed it: per-harness lines would only repeat that the name is unknown."""
     attempts = report.model_attempts
@@ -549,15 +550,16 @@ def _unknown_name_message(report: RouteDecisionReport) -> str | None:
     checked = (
         harnesses[0] if len(harnesses) == 1 else f"{', '.join(harnesses[:-1])} or {harnesses[-1]}"
     )
+    models_list = command_for_reader("meridian mars models list", project=project)
     return (
         f"{names} is not an alias here or a model of {checked}.\n"
         "Aliases come from the [models] table of the project's mars.toml and of your Mars "
-        "user level; `meridian mars models list` shows the models and aliases known here."
+        f"user level; `{models_list}` shows the models and aliases known here."
     )
 
 
-def _exhausted_message(report: RouteDecisionReport) -> str | None:
-    unknown = _unknown_name_message(report)
+def _exhausted_message(report: RouteDecisionReport, *, project: Path) -> str | None:
+    unknown = _unknown_name_message(report, project=project)
     if unknown is not None:
         return unknown
     attempts = [
@@ -591,11 +593,13 @@ def _exhausted_message(report: RouteDecisionReport) -> str | None:
     return f"{header}\n{body}"
 
 
-def _selection_error_message(message: str, report: RouteDecisionReport | None) -> str:
+def _selection_error_message(
+    message: str, report: RouteDecisionReport | None, *, project: Path
+) -> str:
     if report is None:
         return message
     if report.outcome == "exhausted":
-        formatted = _exhausted_message(report)
+        formatted = _exhausted_message(report, project=project)
         if formatted is not None:
             return formatted
     details = _selection_details(report)
@@ -612,10 +616,14 @@ class MarsSelectionError(RuntimeError):
         code: str,
         message: str,
         report: RouteDecisionReport | None,
+        *,
+        project: Path,
     ) -> None:
         self.code = code
         self.selection_report = report.model_dump(mode="json") if report is not None else None
-        super().__init__(_selection_error_message(message, report) + _path_record_hint(report))
+        super().__init__(
+            _selection_error_message(message, report, project=project) + _path_record_hint(report)
+        )
 
 
 def _path_record_hint(report: RouteDecisionReport | None) -> str:
@@ -684,6 +692,7 @@ def _raise_bundle_error(
                 str(envelope.error.message), enabled=models_readonly
             ),
             envelope.route_trace,
+            project=project,
         )
     message = _describe_read_only_model_resolution(
         _extract_error_message(stdout=stdout, stderr=stderr),

@@ -438,9 +438,9 @@ def command_for_reader(
             from meridian.lib.machines.resolve import this_machine
 
             if machine == this_machine().name:
-                return _with_options(command, _project_option_here(project))
+                return _with_options(command, _project_option_here(command, project))
     elif caller is None:
-        return _with_options(command, _project_option_here(project))
+        return _with_options(command, _project_option_here(command, project))
     if machine is None:
         from meridian.lib.state.machine_identity import machine_identity_or_none
 
@@ -452,17 +452,25 @@ def command_for_reader(
     return _with_options(command, options)
 
 
-def _project_option_here(project: Path | None) -> str:
-    """``-C`` for a reader on this machine unless the reader's shell is in *project*: it is
-    where this command runs and the user did not name it (``-C``, ``--project``, a claim's
-    re-run), which would mean the shell may be elsewhere."""
+def _project_option_here(command: str, project: Path | None) -> str:
+    """``-C`` for a reader on this machine unless *command* acts on *project* from the reader's
+    shell: *project* is where this command runs and the user did not name it (``-C``,
+    ``--project``, a claim's re-run), which would mean the shell may be elsewhere.
+    ``meridian mars`` acts on the project the shell stands in, so its hint also needs the
+    working directory to be inside *project*; ``mars --user`` acts on none."""
 
     if project is None:
         return ""
     if not project_is_named():
         from meridian.lib.config.project_root import resolve_project_root_resolution
 
-        if project.expanduser().resolve() == resolve_project_root_resolution().project_root:
+        current = resolve_project_root_resolution()
+        follows_shell = command.startswith("meridian mars ") and not command.startswith(
+            "meridian mars --user "
+        )
+        if project.expanduser().resolve() == current.project_root and (
+            not follows_shell or current.execution_cwd.is_relative_to(current.project_root)
+        ):
             return ""
     return f"-C {shlex.quote(project.as_posix())}"
 

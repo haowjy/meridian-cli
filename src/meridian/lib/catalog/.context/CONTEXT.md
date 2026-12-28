@@ -31,6 +31,12 @@ the store `root` names (`BootstrapRegistry`), since Mars reports no path for the
 init` reports content from `mars list --json` and runs `mars init`, a no-op on an existing
 project, instead of checking for `mars.toml` itself.
 
+A `meridian mars` command someone types is the exception to the session's project winning: it
+passes `--root` only when Mars finds no project from the working directory
+([CLI context](../../../cli/.context/CONTEXT.md)). Launches and lookups must not follow it: a
+spawn started from another repository still takes its agents, models and config from the
+session's project.
+
 ## Models
 
 Meridian defines no builtin model aliases. Mars resolution fails loudly when
@@ -65,7 +71,7 @@ The bundle path never depends on config: a sync records it in `.mars/machine.loc
 `mars sync` replays that path and the exclusions, so the path must outlive any cache.
 Each caller passes the setting from the config it already holds: a launch from its config
 snapshot, a lookup from the project's config, `meridian mars` from the level it acts on
-(`--user`, `--root`, or the project). A missing agent is `MarsAgentNotFoundError` on every path (spawn,
+(the user's, or the project Mars finds). A missing agent is `MarsAgentNotFoundError` on every path (spawn,
 `--fork`, configured default) and carries Mars's message; Meridian adds only a hint that
 holds for every layer. Meridian never words its own guess at which layer was searched.
 
