@@ -43,11 +43,11 @@ pub struct Wanted {
     pub takes: bool,
 }
 
-/// In place of the whole answer in the journal of the caller: the reports are its spawns' own, and stay as they are.
+/// In place of the whole answer in the journal of the caller. Its receipts say which reports it took, and what else was
+/// in it may be otherwise by the time that it is asked for again.
 #[derive(Serialize, Deserialize)]
 struct Given {
     reason: WaitEnd,
-    of: Vec<Awaited>,
 }
 
 struct Open {
@@ -204,16 +204,23 @@ impl Daemon {
         if let Some(claim) = claim
             && let Some(kept) = self.kept_answer(asked)?
         {
-            let Given { reason, of } = serde_json::from_str(&kept)?;
-            let left = wanted.of.iter().filter(|it| !of.contains(it));
+            let Given { reason } = serde_json::from_str(&kept)?;
+            let taken: Vec<_> = {
+                let caller = self.thread(&claim.caller)?;
+                let receipts = &caller.borrow().state.receipts;
+                receipts
+                    .debts_of(&claim.intent)
+                    .iter()
+                    .map(Awaited::from)
+                    .collect()
+            };
+            let left = wanted.of.iter().filter(|it| !taken.contains(it));
             let left = left.cloned().collect();
-            let states = of.iter().map(|it| self.awaited(asked, it));
-            let states = states.collect::<io::Result<Vec<_>>>()?;
-            let asks = self.asks_in(&claim.caller, &states)?;
+            let states = taken.iter().map(|it| self.awaited(asked, it));
             return Ok(Answer {
-                response: answer_with(reason, states, left)?,
+                response: answer_with(reason, states.collect::<io::Result<_>>()?, left)?,
                 gives: true,
-                asks,
+                asks: Vec::new(),
             });
         }
         self.permit(asked)?;
@@ -246,13 +253,7 @@ impl Daemon {
             gives = !debts.is_empty();
             if gives {
                 let id = claim.intent.clone();
-                let of = states.iter().map(|it| Awaited {
-                    handle: it.handle.clone(),
-                    assignment: it.assignment.clone(),
-                });
-                let of = of.collect();
-                let given = Given { reason, of };
-                let record = asked.record_as(serde_json::to_value(given)?);
+                let record = asked.record_as(serde_json::to_value(Given { reason })?);
                 caller.record_request(vec![Fact::ReportsGiven { id, debts }], record)?;
             }
         }

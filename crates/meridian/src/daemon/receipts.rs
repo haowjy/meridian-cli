@@ -85,6 +85,10 @@ impl Receipts {
         }
     }
 
+    pub fn debts_of(&self, intent: &str) -> &[Debt] {
+        self.intents.get(intent).map_or(&[], |it| &it.debts)
+    }
+
     pub fn open_intents(&self) -> impl Iterator<Item = &str> {
         self.open.iter().map(String::as_str)
     }
