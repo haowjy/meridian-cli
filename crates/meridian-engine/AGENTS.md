@@ -58,7 +58,10 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
   that is there and can't be read is a change of the protocol. What a transcript tells is checked like an event.
 - **Only a result known to mean success completes an execution.** Claude sets `is_error` on some good reports;
   `outcome` in `claude.rs` says which.
-- **An event's preview is scrubbed** of what names the account. Never report a line another way.
+- **No diagnostic names the account or opens it.** Each event passes `HarnessEvent::scrubbed`, which leaves e-mail
+  addresses, account IDs, tokens and keys out of every reason, detail and exit error. `HarnessEvent::unknown` does the
+  same to a preview before it cuts it. What the model or the person wrote stays as it is, and so does what a permission
+  asks to run: only the request's own fields are checked there.
 
 - **A fork during a tool call holds that call with a made-up result**: Claude's says that the session ended, Codex's
   that the user interrupted it. Neither is true, so the fork's first message has to say that its parent still runs

@@ -383,7 +383,7 @@ impl PiAdapter {
         };
         if let Some(refusal) = refusal {
             self.sending = None;
-            let (id, reason) = (id.into(), without_names(refusal));
+            let (id, reason) = (id.into(), refusal.into());
             out.events.push(HarnessEvent::MessageFailed { id, reason });
         }
     }
@@ -528,13 +528,13 @@ impl PiAdapter {
 
     /// End the execution as failed and take nothing more from this process.
     fn give_up(&mut self, reason: &str, detail: &str, out: &mut AdapterStep) {
-        let broken = format!("{reason}: {}", without_names(detail));
+        let broken = format!("{reason}: {detail}");
         if let Some(Sending { id, .. }) = self.sending.take() {
             out.events.push(HarnessEvent::MessageUnknown { id });
         }
         self.withdraw(|_| true, out);
         if self.execution.take().is_some() {
-            let detail = format!("Pi: {}", without_names(detail));
+            let detail = format!("Pi: {detail}");
             out.events.push(failed(reason, Some(detail)));
         }
         self.link = Link::Broken(broken);
@@ -763,32 +763,10 @@ fn outcome(settled: &Value, last: &Value) -> HarnessEvent {
             // 402 is "Payment Required".
             let spent = said.starts_with("402") || QUOTA.iter().any(|words| said.contains(words));
             let reason = if spent { "out_of_quota" } else { "api_error" };
-            failed(reason, Some(without_names(error)))
+            failed(reason, Some(error.into()))
         }
         (Some(reason @ ("length" | "toolUse" | "aborted")), _) => failed(reason, None),
         (Some(reason), _) => changed(&format!("the unknown stopReason {reason}")),
         (None, _) => changed("an execution without an answer that says how it ended"),
     }
-}
-
-/// A provider's error may name the account or a part of its key.
-fn without_names(error: &str) -> String {
-    let in_word = |it: char| it.is_ascii_alphanumeric() || "-_@.*+".contains(it);
-    let mut shown = String::new();
-    let mut rest = error;
-    while let Some(first) = rest.chars().next() {
-        let same = in_word(first);
-        let end = rest.find(|it| in_word(it) != same).unwrap_or(rest.len());
-        let (word, after) = rest.split_at(end);
-        let names = ["org-", "org_", "user-", "proj_", "sk-"]
-            .iter()
-            .any(|it| word.starts_with(it));
-        shown.push_str(if same && (names || word.contains('@')) {
-            "[left out]"
-        } else {
-            word
-        });
-        rest = after;
-    }
-    shown
 }

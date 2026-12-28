@@ -229,3 +229,69 @@ fn a_launch_that_cannot_be_as_asked_says_which_cli_and_what() {
         "a fork in codex needs a model: it doesn't take its parent's"
     );
 }
+
+/// What a diagnostic may not hold, wherever it stands, and what it may.
+const PRIVATE: [(&str, &str); 6] = [
+    (
+        "429: limit for org-Ab12 (me@example.org), key sk-proj-1*2. Later",
+        "429: limit for [left out] ([left out]), key [left out] Later",
+    ),
+    (
+        "no: Authorization: Bearer abc/def+g=, api_key=\"x y\"; user-agent",
+        "no: Authorization: Bearer [left out], api_key=\"[left out]\"; user-agent",
+    ),
+    (
+        r#"HTTP 401 {"account":{"name":"Jo"},"code":7,"message":"to me@example.org"} then"#,
+        r#"HTTP 401 {"code":7,"message":"to [left out]"} then"#,
+    ),
+    ("unexpected token: ghp_a1B2", "unexpected token: [left out]"),
+    (
+        "GET /a?token=abc&b=1 of {a",
+        "GET /a?token=[left out]&b=1 of {a",
+    ),
+    (
+        "{ it } can't read @scope/name",
+        "{ it } can't read @scope/name",
+    ),
+];
+
+#[test]
+fn no_diagnostic_names_the_account() {
+    let said = |event: &Event| serde_json::to_value(event).unwrap();
+    for (from, shown) in PRIVATE {
+        // The fake CLI prints events, so these pass what every adapter's pass.
+        let mut run = Run::new(HarnessKind::Fake, SessionMode::Fresh, false, "");
+        run.input(message("a", true));
+        run.events.clear();
+        let mut through = |event: Value| {
+            run.feed(event);
+            said(&run.events.pop().unwrap())
+        };
+        let started = json!({ "type": "execution.started", "message_ids": ["a"] });
+        assert_eq!(through(started.clone()), started);
+        // A person must see what they are asked to allow.
+        let input = json!({ "account": from, "command": from });
+        let asks = |detail: Value| json!({ "type": "permission.opened", "id": "p", "tool": from, "detail": detail });
+        let asked = asks(json!({ "input": input, "accountEmail": from }));
+        assert_eq!(through(asked), asks(json!({ "input": input })));
+        let stream = json!({ "type": "stream", "text": from });
+        assert_eq!(through(stream.clone()), stream);
+        let error = |reason: &str, detail: &str| json!({ "type": "execution.error", "reason": reason, "detail": detail, "text": from });
+        let told = through(error(from, from));
+        assert_eq!(
+            (&told["reason"], &told["detail"]),
+            (&json!(shown), &json!(shown))
+        );
+
+        let failed =
+            |reason: &str| json!({ "type": "message.failed", "id": "b", "reason": reason });
+        run.input(message("b", true));
+        run.feed(failed(from));
+        assert_eq!(said(run.events.last().unwrap()), failed(shown));
+        let step = run.engine.exited(None, None, 0, Some(from.into()));
+        assert_eq!(said(step.events.last().unwrap())["error"], shown);
+        let unknown = Event::unknown("it", &json!({ "said": [from], "org_id": from }));
+        let preview = json!({ "said": [shown] }).to_string();
+        assert_eq!(said(&unknown)["raw_preview"], preview);
+    }
+}

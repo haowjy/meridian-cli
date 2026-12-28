@@ -477,7 +477,8 @@ impl Engine {
         let mut next = Some(input);
         while let Some(input) = next.take() {
             let decided = self.core.step(input, &self.adapter.readiness());
-            out.events.extend(decided.events);
+            let events = decided.events.into_iter();
+            out.events.extend(events.map(HarnessEvent::scrubbed));
             let mut events = Vec::new();
             for action in decided.actions {
                 let done = match action {
