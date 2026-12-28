@@ -594,7 +594,8 @@ impl ClientRequest {
         }
     }
 
-    /// The thread it is about. One of another machine is `NAME/p42`.
+    /// The thread it is about. One of another machine is `NAME/p42`. Another machine names a spawn that it asked for by
+    /// the key of its start.
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Spawn(SpawnRequest {

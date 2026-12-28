@@ -24,10 +24,11 @@ use super::views::Listing;
 use super::{Daemon, Shared, refusal};
 use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, refused, with_configured};
 use crate::registry::{OperationSpec, lookup};
-use crate::transport::{Connection, error, hash, random_uuid};
+use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
-    CommandKind, Cursor, ForkOf, OperationSchemas, SpawnRequest, Status, ThreadState, WaitEnd,
+    CommandKind, Cursor, ForkOf, OperationSchemas, RemoteScope, SpawnRequest, Status, ThreadState,
+    WaitEnd,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -59,6 +60,9 @@ pub struct Asked {
     /// What is asked for, and of which thread.
     pub operation: &'static OperationSpec,
     pub target: Option<String>,
+    /// The assignment that another machine's start began, when that machine named its key. Whatever the thread does
+    /// since isn't that machine's to act upon ([`Daemon::permit`]).
+    pub begun: Option<String>,
     /// The ID of the other machine that is to run the new spawn.
     pub runs_on: Option<String>,
     forced: bool,
@@ -73,11 +77,19 @@ impl Asked {
             return Ok(None);
         };
         Ok(Some(RequestRecord {
-            caller: self.caller.key(),
+            caller: self.requester(),
             key: key.clone(),
             input_hash: self.input_hash.clone(),
             answer: serde_json::to_value(response)?,
         }))
+    }
+
+    /// Whose request key it is. That of a start is its machine's, whoever there asked for it and whoever asks after it.
+    fn requester(&self) -> String {
+        match &self.caller.machine {
+            Some(it) if self.operation.remote_scope == RemoteScope::Spawn => it.machine_id.clone(),
+            _ => self.caller.key(),
+        }
     }
 
     /// What names a start for good, on both machines: the ID of the one that asks, and its key.
@@ -158,6 +170,7 @@ impl Daemon {
             })?;
             *fork = ForkOf::Thread(own.to_owned());
         }
+        let begun = self.find_start(&caller, &mut hello.request)?;
         let target = hello.request.target_mut().map(|target| {
             if let Some(handle) = self.index.resolve_handle(target)? {
                 *target = handle;
@@ -170,11 +183,34 @@ impl Daemon {
             caller,
             operation,
             target: target.transpose()?,
+            begun,
             runs_on,
             forced: hello.request.is_forced(),
             key: hello.key.clone(),
             input_hash,
         })
+    }
+
+    /// **Another machine names what it had started here by the key of that start, whatever it asks about it.** A handle
+    /// and an assignment's ID are counted, so after a restore they come again and mean something else. Here the
+    /// request comes to name the thread. Returns the assignment, unless the request itself says which one it is about.
+    fn find_start(
+        &self,
+        caller: &Caller,
+        request: &mut ClientRequest,
+    ) -> io::Result<Option<String>> {
+        let target = request.target_mut();
+        let Some(target) = target.filter(|it| caller.machine.is_some() && is_random_id(it)) else {
+            return Ok(None);
+        };
+        let accepted = self.begun(caller, target)?;
+        *target = accepted.handle;
+        match request {
+            ClientRequest::Show { assignment, .. } => *assignment = Some(accepted.assignment),
+            ClientRequest::Wait { assignment, .. } => *assignment = accepted.assignment,
+            _ => return Ok(Some(accepted.assignment)),
+        }
+        Ok(None)
     }
 
     /// One request, from here or from another machine.
@@ -234,6 +270,7 @@ impl Daemon {
     /// Whether the caller may ask for this at all, by the registry. Nothing may `await` between this and what
     /// it allows.
     pub fn permit(&self, asked: &Asked) -> io::Result<()> {
+        self.must_be_current(asked)?;
         let is_own = |handle: &str| self.is_below(handle, &asked.caller.key());
         let policy = asked.operation.caller_policy;
         let target = asked.target.as_deref();
@@ -307,7 +344,7 @@ impl Daemon {
         let Some(key) = &asked.key else {
             return Ok(None);
         };
-        match self.index.request(&asked.caller.key(), key)? {
+        match self.index.request(&asked.requester(), key)? {
             Some((hash, _)) if hash != asked.input_hash => {
                 Err(invalid("this request key was used for something else"))
             }

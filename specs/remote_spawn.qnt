@@ -205,7 +205,9 @@ module remote_spawn {
     val a = t.asked.get(i)
     val u = { ...t, net: t.net.exclude(Set(c)),
       wronged: t.wronged or machine(t, caller(c.request)).trusts != c.calleeKey }
-    val heard = if (c.isOld) t.heard else t.heard.union(Set((i, if (kind(c.request) == StartKind) KnownKind else kind(c.request))))
+    // That a start is accepted doesn't say how the spawn stands, so `Known` may follow. The program leaves it out after
+    // the first time that it sends a start: then there is nothing to say yet.
+    val heard = if (c.isOld) t.heard else t.heard.union(Set((i, kind(c.request))))
     match c.answer {
       | HaveIt =>
           if (kind(c.request) == CancelKind) {

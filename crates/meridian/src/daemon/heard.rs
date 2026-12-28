@@ -1,8 +1,10 @@
 //! What other machines said that they run when they were last asked for a list, for `live`. It is kept in
 //! `hub/cache.json`, for a daemon that starts while such a machine is away.
 //!
-//! **A list says nothing of what a machine runs for this one**, so those rows are left out as it comes. How such a spawn
-//! stands belongs to its thread here (`run_there.rs`), and a list that was slower than its report would bring it back.
+//! **A list says nothing of a spawn that has a thread here**, over or not, so those rows are left out as it comes.
+//! How such a spawn stands belongs to that thread (`run_there.rs`), and a list that was slower than its report would
+//! bring it back. After this machine was set back to an older copy there may be none, and then only the list tells of
+//! it.
 
 use super::Daemon;
 use super::hub_files::HubFiles;
@@ -111,7 +113,12 @@ impl Daemon {
 
     pub fn hear_list(self: &Rc<Self>, other: &Other, mut rows: Vec<ThreadSummary>) {
         let own = self.own_id();
-        rows.retain(|it| it.started_for.as_ref() != Some(&own));
+        rows.retain(|it| {
+            let is_ours = it.started_for.as_ref() == Some(&own);
+            let start = it.start.as_deref().filter(|_| is_ours);
+            // Without the index nobody knows, and it is asked again.
+            !start.is_some_and(|it| self.index.has_start(it).unwrap_or(true))
+        });
         *other.heard.borrow_mut() = Some(Heard {
             fingerprint: other.fingerprint,
             at_ms: now_ms(),

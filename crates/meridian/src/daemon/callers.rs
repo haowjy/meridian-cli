@@ -17,6 +17,7 @@ use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, refused};
 use crate::registry::OperationSpec;
 use crate::transport::error;
+use crate::wire::refused_as;
 use crate::wire::{ClientResponse, now_ms};
 use meridian_engine::adapter::capabilities;
 use meridian_engine::events::HarnessEvent;
@@ -27,7 +28,25 @@ impl Daemon {
     /// What follows on a wait goes by this again.
     pub fn identify_again(&self, asked: &mut Asked) -> io::Result<()> {
         asked.caller = self.identify(&asked.via, &asked.origin, asked.operation)?;
-        Ok(())
+        self.must_be_current(asked)
+    }
+
+    /// What another machine asks of the spawn that it had started never reaches what the thread has gone on to since.
+    pub fn must_be_current(&self, asked: &Asked) -> io::Result<()> {
+        let (Some(begun), Some(handle)) = (&asked.begun, &asked.target) else {
+            return Ok(());
+        };
+        let thread = self.thread(handle)?;
+        let thread = thread.borrow();
+        if thread.assignment(begun)?.proc_num == thread.state.process.proc_num {
+            return Ok(());
+        }
+        Err(refused_as(
+            "superseded",
+            format!(
+                "what was started is over, and {handle} has gone on to something else since. The report comes by itself"
+            ),
+        ))
     }
 
     pub fn identify(

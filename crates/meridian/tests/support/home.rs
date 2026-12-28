@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-pub const LIMIT: Duration = Duration::from_secs(30);
+/// Only what hangs takes so long. On a loaded machine every process that writes a file can stand still for many seconds.
+pub const LIMIT: Duration = Duration::from_secs(120);
 
 /// A home of its own. At the end nothing of it still runs, even after a failure.
 pub struct Home {

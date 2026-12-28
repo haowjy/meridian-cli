@@ -1,0 +1,152 @@
+//! The random key of a start is the one name of a spawn between the two machines. What is counted, a handle or the ID of an
+//! assignment, comes again after a restore, and a thread goes on to other things.
+//!
+//! **Each goes over every operation that another machine may ask for of a thread**, by the registry, so that a later one
+//! can't go around it.
+
+use super::home::{Home, LIMIT};
+use super::one_side::{
+    Hand, K, accepted, answer_of, cancelled, error, handle_of, hub, real, started,
+};
+use super::{AGENT, LONG};
+use meridian::limits::{Claim, Who};
+use meridian::registry::OPERATIONS;
+use meridian::wire::{ClientRequest, ClientResponse, NEVER_STARTED, RemoteScope, Status};
+use serde_json::json;
+
+/// One of each. An operation that needs a field which isn't here has to be given it.
+fn all_about(target: &str) -> Vec<ClientRequest> {
+    let remote = OPERATIONS.iter().filter(|it| {
+        // The other two name the start in a way of their own.
+        use RemoteScope::{Agreed, None, Spawn};
+        !matches!(it.remote_scope, None | Agreed | Spawn)
+    });
+    let requests = remote.map(|it| {
+        let request = json!({
+            "op": it.wire_op, "handle": target, "assignment": "x", "timeout_ms": 1000, "text": "for the first",
+            "may_join": true, "env": [], "request_id": "ask-1", "allow": true, "limit": 1,
+        });
+        serde_json::from_value::<ClientRequest>(request).expect(it.name)
+    });
+    let mut requests: Vec<_> = requests
+        .filter_map(|mut it| it.target_mut().is_some().then_some(it))
+        .collect();
+    assert!(requests.len() >= 8, "{requests:?}");
+    // After it there is nothing left to ask.
+    requests.sort_by_key(|it| it.wire_op() == "cancel");
+    requests
+}
+
+/// The owner's own, which asks for a permission.
+fn asks(desk: &Home, args: &[&str]) {
+    let args = [
+        &["spawn", "--bg", "--prompt", "for its owner"],
+        args,
+        &["--arg", "--permission"],
+    ];
+    desk.run(&args.concat());
+}
+
+/// None of these reaches what the thread is on now, or tells of it.
+fn nothing_passes(desk: &Home, laptop: &Hand, there: &str, check: impl Fn(&str, ClientResponse)) {
+    desk.wait_until(there, |it| !it.permissions.is_empty());
+    let before = desk.said(there);
+    for request in all_about(K) {
+        let op = request.wire_op();
+        let answer = laptop.ask(None, request);
+        let told = json!(answer).to_string();
+        for words in ["its owner", "/etc/hosts", "\"proc_num\":2"] {
+            assert!(!told.contains(words), "{op}: {told}");
+        }
+        check(op, answer);
+        assert_eq!(desk.said(there), before, "{op}");
+    }
+    let stands = desk.show(there);
+    assert!(
+        !stands.ended && !stands.permissions.is_empty(),
+        "{stands:?}"
+    );
+}
+
+#[test]
+fn what_is_asked_of_a_spawn_never_reaches_what_its_thread_does_afterwards() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let there = handle_of(laptop.ask(Some(K), started(&LONG)));
+    desk.wait_until(&there, |it| it.native_id.is_some());
+    // One that is attached all the while.
+    let attach = json!({"op": "attach", "handle": K});
+    let attached = laptop.send(None, Who::Owner, serde_json::from_value(attach).unwrap());
+    let first = attached.recv_timeout(LIMIT).unwrap();
+    assert!(
+        matches!(first, Some(ClientResponse::Thread(_))),
+        "{first:?}"
+    );
+
+    laptop.ask(None, cancelled(K));
+    // The report isn't taken yet.
+    let _owed = laptop.next();
+    asks(&desk, &["--continue", &there]);
+    nothing_passes(&desk, &laptop, &there, |op, answer| match (op, answer) {
+        ("show", ClientResponse::Thread(it))
+        | ("wait", ClientResponse::Waited { thread: it, .. }) => {
+            assert_eq!((it.status, it.ended), (Status::Cancelled, true));
+        }
+        (_, ClientResponse::Error { code, .. }) if code.as_deref() == Some("superseded") => {}
+        other => panic!("{other:?}"),
+    });
+    let all: Vec<_> = attached.iter().flatten().collect();
+    let told = json!(all).to_string();
+    assert!(
+        !told.contains("its owner") && !told.contains("/etc/hosts"),
+        "{told}"
+    );
+    let last = json!(all.last().unwrap());
+    assert_eq!(last["error"]["code"], "superseded", "{last}");
+}
+
+#[test]
+fn a_machine_that_was_set_back_takes_no_other_spawn_for_the_one_that_is_meant() {
+    let hub = hub();
+    let desk = real(&hub, "desk");
+    let laptop = Hand::start(&hub, "laptop", &desk);
+    let before = desk.backed_up();
+    let there = handle_of(laptop.ask(Some(K), started(&LONG)));
+    desk.wait_until(&there, |it| it.native_id.is_some());
+    desk.set_back(&before);
+    asks(&desk, &["--harness", "fake", "--program", AGENT]);
+    // It has the same name, and so has its assignment.
+    nothing_passes(&desk, &laptop, &there, |op, answer| match answer {
+        ClientResponse::Error { code, .. } => assert_eq!(code.unwrap(), NEVER_STARTED, "{op}"),
+        other => panic!("{op}: {other:?}"),
+    });
+}
+
+/// The other side of it: whatever is asked here of such a spawn goes out with its key.
+#[test]
+fn whatever_is_asked_of_a_spawn_elsewhere_names_its_start() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let asked = laptop.asks_desk();
+    let first = desk.next();
+    let key = first.start();
+    first.answer(accepted());
+    answer_of(asked);
+    desk.hears_looks();
+    for request in all_about("p2") {
+        let op = request.wire_op();
+        std::thread::scope(|scope| {
+            let sent = scope.spawn(|| laptop.ask(Claim::Owner, None, request));
+            let mut heard = desk.next();
+            let named = match &heard.request {
+                ClientRequest::RemoteCancel { start } => start.clone(),
+                _ => heard.request.target_mut().unwrap().clone(),
+            };
+            assert_eq!(named, key, "{op}");
+            heard.answer(error(NEVER_STARTED));
+            sent.join().unwrap();
+        });
+    }
+}

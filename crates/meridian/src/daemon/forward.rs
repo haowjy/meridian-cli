@@ -211,7 +211,10 @@ impl Daemon {
     ) -> io::Result<()> {
         let Addressee { machine, spawn } = to;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
-        let is_answer = matches!(hello.request, ClientRequest::Answer { .. });
+        let answers = match &hello.request {
+            ClientRequest::Answer { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        };
         // As the client can name it.
         let target = hello.request.target_mut().map(|it| match spawn {
             Some(_) => it.clone(),
@@ -240,10 +243,8 @@ impl Daemon {
                         self.note_refusal(&asked, &refused(answered(&machine.name, message)));
                     }
                     if let Some(spawn) = spawn {
-                        // So that nobody here is shown the question any more who comes after this.
-                        if is_answer && matches!(response, ClientResponse::Done) {
-                            let handle = spawn.borrow().handle.clone();
-                            self.look_there(&handle).await?;
+                        if let (Some(id), ClientResponse::Done) = (&answers, &response) {
+                            spawn.borrow_mut().close_permission(id);
                         }
                         self.say_of(&machine.name, spawn, &mut response)?;
                     }
@@ -326,9 +327,8 @@ impl Daemon {
         if let Some(spawn) = spawn
             && let Some(target) = hello.request.target_mut()
             && let Some(remote) = spawn.borrow().state.process.remote()
-            && let Some(there) = &remote.handle
         {
-            target.clone_from(there);
+            target.clone_from(&remote.asked.key);
         }
         self.make_portable(&asked, &mut hello.request, name)?;
         let peer = self.reach(&machine.machine_id).await?;
@@ -373,13 +373,7 @@ impl Daemon {
     ) -> io::Result<()> {
         match response {
             ClientResponse::Thread(state) => {
-                {
-                    let mut spawn = spawn.borrow_mut();
-                    let remote = spawn.state.process.remote();
-                    if remote.is_some_and(|it| it.assignment == state.assignment) {
-                        spawn.hear(state.clone());
-                    }
-                }
+                spawn.borrow_mut().hear(state.clone());
                 *state = self.describe(spawn, None)?;
             }
             ClientResponse::Accepted(accepted) => {
@@ -463,9 +457,11 @@ impl Daemon {
         }
         match response {
             ClientResponse::Threads(list) => {
-                let threads = list.threads.iter_mut();
-                for id in threads.filter_map(|it| it.started_for.as_mut()) {
-                    *id = self.machine_name(id);
+                for thread in &mut list.threads {
+                    thread.start = None;
+                    if let Some(id) = &mut thread.started_for {
+                        *id = self.machine_name(id);
+                    }
                 }
             }
             ClientResponse::Thread(it) | ClientResponse::Waited { thread: it, .. } => {

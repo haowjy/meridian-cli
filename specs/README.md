@@ -87,7 +87,7 @@ side journals it or owes it, and the parent ends nothing by it, also when it say
 So the model leaves it out. A parent also asks `Known` again while the target refuses it, which to the model is a parent
 that was restarted: `heard` is empty then too.
 
-Both sides hold it by the start and not by the thread's name, which a target that was set back gives again. What a target
+Both sides call it by the start and not by the thread's name, which a target that was set back gives again. What a target
 says of a start, as news and as a report, ends with that start: what its owner has the thread do later is never in it.
 
 **Either machine can be set back to an older copy**, by a backup or a snapshot, and then neither would tell the other
