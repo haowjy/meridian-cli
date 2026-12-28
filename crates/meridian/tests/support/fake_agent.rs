@@ -11,7 +11,8 @@
 //! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
 //! that prints; several run one after the other. Not when it is given reports, or it would start spawns for ever.
 //! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
-//! them to the `meridian` tool instead, and adds what that answers. `--show-env` adds the
+//! them to the `meridian` tool instead, and adds what that answers. `--run-shell LINE` has the system's shell run
+//! this, which the test then writes for each system, and adds what that prints. `--show-env` adds the
 //! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
@@ -143,6 +144,11 @@ impl Agent {
             say(&part);
             text += &part;
         }
+        for line in commands("--run-shell") {
+            let part = format!("\n{}", run_shell(line));
+            say(&part);
+            text += &part;
+        }
         for args in commands("--meridian-tool") {
             let part = format!("\n{}", call_meridian_tool(args));
             say(&part);
@@ -243,6 +249,17 @@ impl Agent {
             }
         }
     }
+}
+
+fn run_shell(line: &str) -> String {
+    let (shell, option) = match cfg!(windows) {
+        true => ("cmd", "/C"),
+        false => ("sh", "-c"),
+    };
+    let output = Command::new(shell).args([option, line]).output();
+    let output = output.expect("the system has a shell");
+    let text = [output.stdout, output.stderr].concat();
+    String::from_utf8_lossy(&text).trim().to_owned()
 }
 
 /// One call at an MCP server of its own, which ends with its stdin.
