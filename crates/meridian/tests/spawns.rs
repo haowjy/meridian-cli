@@ -2,139 +2,25 @@
 
 #[path = "support/home.rs"]
 mod home;
+#[path = "support/spawning.rs"]
+mod spawning;
 
 use home::{Home, LIMIT, kill, kill_all, text};
-use meridian::ShimLock;
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::Claim;
-use meridian::transport::{self, ClientStream, Connection};
+
 use meridian::wire::{
     Accepted, ClientRequest, ClientResponse, LogEvent, LogLine, NewSpawn, SpawnFrom, SpawnRequest,
     Status, Task, ThreadState,
 };
 use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
-use meridian_engine::{AttemptFile, CleanupOutcome, cleanup_record, read_attempt};
+
+use spawning::{AGENT, ShimByHand, cli, is_free, json, nested, spawn, wait_for};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
-
-const AGENT: &str = env!("CARGO_BIN_EXE_fake_agent");
-
-impl Home {
-    fn start(&self, prompt: &str, agent: &[&str]) -> String {
-        self.run(&spawn(prompt, agent))
-    }
-
-    /// Start an agent whose execution takes `hold`, and wait until it runs.
-    fn start_execution(&self, prompt: &str, hold: &str, agent: &[&str]) -> (String, ThreadState) {
-        let handle = self.start(prompt, &[&["--hold-ms", hold], agent].concat());
-        let state = self.wait_until(&handle, |state| !state.unfinished_text.is_empty());
-        assert_eq!(state.status, Status::Running);
-        (handle, state)
-    }
-
-    fn message(&self, handle: &str, words: &str) -> Accepted {
-        serde_json::from_str(&self.run(&["message", handle, words, "--json"])).unwrap()
-    }
-
-    /// Once it has begun to work.
-    fn begun(&self, handle: &str) -> ThreadState {
-        wait_for(|| self.log(handle).exists());
-        self.wait_until(handle, |state| !state.unfinished_text.is_empty())
-    }
-
-    /// What such an agent has said by its end.
-    fn report(&self, prompt: &str, agent: &[&str]) -> String {
-        let mut args = spawn(prompt, agent);
-        args.retain(|arg| *arg != "--bg");
-        text(&self.output(&args).stdout)
-    }
-
-    /// How often this kind of fact is in its journal, whose every line has to be whole.
-    fn count(&self, handle: &str, fact: &str) -> usize {
-        let journal = std::fs::read_to_string(self.journal(handle)).unwrap();
-        let lines = journal.lines().map(serde_json::from_str);
-        let lines: Vec<serde_json::Value> = lines.map(Result::unwrap).collect();
-        let facts = lines.iter().flat_map(|it| it["facts"].as_array().unwrap());
-        facts.filter(|it| it["type"] == fact).count()
-    }
-
-    /// Its first one. Known by its start as well, since Windows soon gives a PID to another program.
-    fn has_running_cli(&self, handle: &str) -> bool {
-        let Ok(AttemptFile::Started(record)) =
-            read_attempt(&self.log(handle).with_extension("pid"))
-        else {
-            panic!("{handle} never started one");
-        };
-        match cleanup_record(&record, LIMIT) {
-            Ok(CleanupOutcome::Clean { cli_was_alive, .. }) => cli_was_alive,
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn cancel(&self, handle: &str) {
-        let handle = handle.to_owned();
-        let answer = self.ask(
-            Claim::Owner,
-            None,
-            ClientRequest::Cancel {
-                handle,
-                give_up: false,
-            },
-        );
-        assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
-    }
-
-    /// Only while no daemon runs. Returns where it was.
-    fn delete_index(&self) -> PathBuf {
-        let files = std::fs::read_dir(self.state()).unwrap();
-        let mut files = files.map(|it| it.unwrap().path());
-        let index = files.find(|it| it.extension().is_some_and(|it| it == "sqlite3"));
-        let index = index.expect("a daemon has run");
-        for suffix in ["-wal", "-shm"] {
-            let mut file = index.clone().into_os_string();
-            file.push(suffix);
-            let _ = std::fs::remove_file(file);
-        }
-        std::fs::remove_file(&index).unwrap();
-        index
-    }
-}
-
-fn spawn<'a>(prompt: &'a str, agent: &[&'a str]) -> Vec<&'a str> {
-    let mut args = vec!["spawn", "--bg", "--harness", "fake", "--program", AGENT];
-    args.extend(["--prompt", prompt]);
-    args.extend(agent.iter().flat_map(|arg| ["--arg", arg]));
-    args
-}
-
-/// The same as an agent's own command, for `--run-meridian`.
-fn nested(prompt: &str, agent: &[&str]) -> String {
-    json(&spawn(prompt, agent))
-}
-
-fn json(args: &[&str]) -> String {
-    serde_json::to_string(args).unwrap()
-}
-
-fn is_free(log: &Path) -> bool {
-    ShimLock::is_free(log).unwrap()
-}
-
-fn wait_for(mut check: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !check() {
-        assert!(start.elapsed() < LIMIT);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-fn cli(state: &ThreadState) -> u32 {
-    let native_id = state.native_id.as_ref().unwrap();
-    native_id.strip_prefix("fake-").unwrap().parse().unwrap()
-}
 
 /// Nothing can be written to it meanwhile, as on a full disk.
 struct Blocked {
@@ -153,95 +39,6 @@ impl Blocked {
 
     fn release(self) {
         std::fs::set_permissions(self.file, self.before).unwrap();
-    }
-}
-
-/// The test itself as the shim of a spawn's first process, which lets it stop between any two steps.
-/// It goes on with the log and conversation of a real one.
-struct ShimByHand {
-    place: transport::Home,
-    hello: serde_json::Value,
-    lock: ShimLock,
-    lines: usize,
-    runtime: tokio::runtime::Runtime,
-    daemon: Option<Connection<ClientStream>>,
-}
-
-impl ShimByHand {
-    /// Kills the daemon and the real shim. It isn't connected yet.
-    fn take_over(home: &Home, handle: &str, build: &str, commands: &[&str]) -> Self {
-        kill_all(&[home.daemon(), home.shim(handle)]);
-        let log = home.log(handle);
-        let start = Instant::now();
-        let lock = loop {
-            if let Some(lock) = ShimLock::try_acquire(&log).unwrap() {
-                break lock;
-            }
-            assert!(start.elapsed() < LIMIT);
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        let place = transport::Home::open(home.root.path()).unwrap();
-        let key = transport::DaemonKey::load(&place, &[]).unwrap();
-        let hello = serde_json::json!({"shim": {
-            "thread_handle": handle,
-            "proc_num": 1,
-            "shim_key": key.shim_key(handle, 1),
-            "build": build,
-            "commands": commands,
-        }});
-        let mut runtime = tokio::runtime::Builder::new_current_thread();
-        Self {
-            place,
-            hello,
-            lock,
-            lines: std::fs::read_to_string(log).unwrap().lines().count(),
-            runtime: runtime.enable_all().build().unwrap(),
-            daemon: None,
-        }
-    }
-
-    /// To the daemon that runs now.
-    fn connect(&mut self) {
-        let daemon = self.runtime.block_on(self.place.connect()).unwrap();
-        self.daemon = Some(daemon);
-        self.send(&self.hello.clone());
-        assert!(self.receive()["build"].is_string());
-    }
-
-    fn send(&mut self, message: &serde_json::Value) {
-        let daemon = self.daemon.as_mut().unwrap();
-        self.runtime.block_on(daemon.send(message)).unwrap();
-    }
-
-    fn receive(&mut self) -> serde_json::Value {
-        let daemon = self.daemon.as_mut().unwrap();
-        let received = async { tokio::time::timeout(LIMIT, daemon.receive()).await };
-        let received = self.runtime.block_on(received).expect("in time");
-        received.unwrap().unwrap()
-    }
-
-    fn write(&mut self, event: serde_json::Value) {
-        self.lines += 1;
-        let line = serde_json::json!({"line": self.lines, "ts_ms": 0, "event": event});
-        writeln!(self.lock.file(), "{line}").unwrap();
-    }
-
-    /// The daemon reads the log only when it is told to.
-    fn notify(&mut self) {
-        self.send(&serde_json::json!({"notify": "log"}));
-    }
-
-    fn write_taken(&mut self, command: &serde_json::Value) {
-        self.write(serde_json::json!({
-            "type": "command.taken", "id": command["id"], "seq": command["seq"],
-        }));
-    }
-
-    /// The next command, once the log says that it is taken.
-    fn take(&mut self) -> serde_json::Value {
-        let command = self.receive();
-        self.write_taken(&command);
-        command["kind"].clone()
     }
 }
 
@@ -1479,109 +1276,4 @@ fn the_users_own_contexts_may_be_anywhere() {
         let seen = look(&["standing"]);
         assert!(seen.contains("be kind"), "{path}: {seen}");
     }
-}
-
-impl Home {
-    /// One that waits for a spawn of its own, which takes `hold`, and whose prompt cache is gone meanwhile.
-    fn cold(&self, hold: &str) -> String {
-        let config = "[idle]\nttl_seconds = 1\n";
-        std::fs::write(self.work.path().join("meridian.toml"), config).unwrap();
-        let child = nested("below", &["--hold-ms", hold]);
-        let handle = self.start("one", &["--run-meridian", &child]);
-        self.wait_until(&handle, |it| it.status == Status::Waiting);
-        std::thread::sleep(Duration::from_millis(1100));
-        handle
-    }
-
-    fn hold(&self, handle: &str, words: &str) {
-        let held = self.run(&["message", handle, words, "--json"]);
-        assert!(held.contains("\"held\":\"h"), "{held}");
-    }
-}
-
-#[test]
-fn a_held_message_goes_along_once_though_the_daemon_is_killed_around_it() {
-    let home = Home::new();
-    let handle = home.cold("4000");
-    home.hold(&handle, "kept words");
-    home.kill_daemon();
-    let texts = |it: &ThreadState| it.held.iter().map(|it| it.text.clone()).collect::<Vec<_>>();
-    assert_eq!(texts(&home.show(&handle)), ["kept words"]);
-    let carried = || {
-        let log = std::fs::read_to_string(home.log(&handle)).unwrap();
-        let ends = log.lines().filter(|it| it.contains("execution.completed"));
-        ends.filter(|it| it.contains("kept words")).count()
-    };
-    // Its next execution is for the report.
-    wait_for(|| carried() == 1);
-    home.kill_daemon();
-    let ended = home.end(&handle);
-    assert_eq!((ended.status, carried()), (Status::Ok, 1), "{ended:?}");
-    assert!(
-        ended.held.is_empty() && ended.undelivered.is_empty(),
-        "{ended:?}"
-    );
-}
-
-#[test]
-fn no_unrelated_agent_sees_what_has_not_reached_another() {
-    let home = Home::new();
-    let holding = home.cold("60000");
-    home.hold(&holding, "for its eyes");
-    // Held, and then sent to one that can't be started any more.
-    let gone = tempfile::tempdir().unwrap();
-    let program = gone.path().join(Path::new(AGENT).file_name().unwrap());
-    std::fs::copy(AGENT, &program).unwrap();
-    let args = spawn("two", &[]).into_iter();
-    let args = args.map(|it| {
-        if it == AGENT {
-            program.to_str().unwrap()
-        } else {
-            it
-        }
-    });
-    let woken = home.run(&args.collect::<Vec<_>>());
-    home.end(&woken);
-    std::thread::sleep(Duration::from_millis(1100));
-    home.output(&["message", &woken, "for its eyes"]);
-    gone.close().unwrap();
-    home.output(&["message", &woken, "--wake", "--held", "h1"]);
-    // Sent, and lost.
-    let lost = home.start("for its eyes", &["--lose-messages"]);
-    wait_for(|| {
-        std::fs::read_to_string(home.log(&lost)).is_ok_and(|it| it.contains("message.sending"))
-    });
-    kill(home.shim(&lost));
-    home.end(&lost);
-
-    let mut looks = vec![json(&["message", &holding, "of my own"])];
-    for handle in [&holding, &woken, &lost] {
-        looks.extend([
-            json(&["spawn", "show", handle]),
-            json(&["spawn", "show", handle, "--json"]),
-            json(&["spawn", "wait", handle, "--timeout", "0"]),
-            json(&["spawn", "wait", handle, "--timeout", "0", "--json"]),
-        ]);
-    }
-    looks.extend([
-        json(&["spawn", "list", "--json"]),
-        json(&["live", "--json"]),
-    ]);
-    let looks = looks.iter().flat_map(|it| ["--run-meridian", it.as_str()]);
-    let seen = home.report("look", &looks.collect::<Vec<_>>());
-    // Of the two that are held it sees its own.
-    assert!(seen.contains("of my own"), "{seen}");
-    assert!(!seen.contains("for its eyes"), "{seen}");
-    let texts = |handle: &str| {
-        let ThreadState {
-            held, undelivered, ..
-        } = home.show(handle);
-        let held: Vec<_> = held.into_iter().map(|it| it.text).collect();
-        let sent: Vec<_> = undelivered.into_iter().map(|it| it.text).collect();
-        (held.join(", "), sent.join(", "))
-    };
-    let is = |held: &str, sent: &str| (held.to_owned(), sent.to_owned());
-    assert_eq!(texts(&holding), is("for its eyes, of my own", ""));
-    assert_eq!(texts(&woken), is("for its eyes", ""));
-    assert_eq!(texts(&lost), is("", "for its eyes"));
 }

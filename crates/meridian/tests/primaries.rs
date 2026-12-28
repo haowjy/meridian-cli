@@ -1,15 +1,18 @@
 //! Chats through the command line: a fake TUI that has a terminal to itself, with `meridian-next` and the
 //! daemon killed beside it.
 
+#[path = "support/chats.rs"]
+mod chats;
 #[path = "support/home.rs"]
 mod home;
 
+use chats::{CLAUDE, Chat};
 use home::{Home, kill, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Lines, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::io::{BufRead, BufReader, Write};
+use std::process::Stdio;
 
 const TUI: [&str; 7] = [
     "chat",
@@ -120,79 +123,6 @@ fn a_tui_that_cannot_start_ends_its_chat_at_once() {
     let state = home.end("c2");
     assert_eq!(state.status, Status::Failed);
     assert!(state.reason.unwrap().contains("no-such-program"));
-}
-
-/// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
-struct Chat {
-    next: Child,
-    stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
-}
-
-const CLAUDE: [&str; 6] = [
-    "--harness",
-    "claude",
-    "--program",
-    env!("CARGO_BIN_EXE_fake_agent"),
-    "--arg",
-    "--tui",
-];
-
-impl Chat {
-    fn start(home: &Home, args: &[&str]) -> Self {
-        let mut command = home.command(args);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut next = command.spawn().unwrap();
-        let mut lines = BufReader::new(next.stdout.take().unwrap()).lines();
-        let first = lines.next().unwrap().unwrap();
-        assert!(first.starts_with("READY"), "{first}");
-        let stdin = next.stdin.take().unwrap();
-        Self { next, stdin, lines }
-    }
-
-    fn enter(&mut self, line: &str) {
-        writeln!(self.stdin, "{line}").unwrap();
-    }
-
-    fn line(&mut self) -> String {
-        self.lines.next().unwrap().unwrap()
-    }
-
-    fn json(&mut self) -> Value {
-        serde_json::from_str(&self.line()).unwrap()
-    }
-
-    /// Returns what the hook answered.
-    fn go_to(&mut self, session: &str) -> Value {
-        self.enter(&format!("move {session}"));
-        self.json()["moved"].take()
-    }
-
-    /// Meridian's output, and whether it did what it was asked.
-    fn cli(&mut self, session: &str, args: &[&str]) -> (String, bool) {
-        self.enter(&format!("cli-as {session} {}", json!(args)));
-        let ran = self.json();
-        (ran["ran"].as_str().unwrap().to_owned(), ran["code"] == 0)
-    }
-
-    /// The same of its tool. `how` is `tool` or `bare-tool`.
-    fn tool(&mut self, how: &str, args: &[&str]) -> (String, bool) {
-        self.enter(&format!("{how} {}", json!({ "args": args })));
-        self.tool_answer()
-    }
-
-    fn tool_answer(&mut self) -> (String, bool) {
-        let answer = self.json();
-        let result = &answer["result"];
-        let text = result["content"][0]["text"].as_str();
-        let text = text.unwrap_or_else(|| panic!("{answer}"));
-        (text.to_owned(), result["isError"] == false)
-    }
-
-    fn exit(mut self) {
-        self.enter("exit 0");
-        assert!(self.next.wait().unwrap().success());
-    }
 }
 
 /// Without a `--program`, which the tool refuses.

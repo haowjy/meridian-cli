@@ -1,8 +1,9 @@
 //! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one
 //! execution, `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
 //!
-//! `--hold-ms N` keeps each execution open that long, using no CPU. `--alloc-mb N` holds that much
-//! memory. `--permission` asks in the middle of each execution. `--background-ms N` runs work of its own
+//! `--hold-ms N` keeps each execution open that long, using no CPU, and `--hold-until FILE` until this file is there,
+//! which it then deletes. `--alloc-mb N` holds that much
+//! memory. `--permission` asks in the middle of each execution, `--ask-after-ms N` that long after it began. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
 //! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
@@ -136,6 +137,7 @@ impl Agent {
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
+            std::thread::sleep(self.options.duration("--ask-after-ms"));
             emit(&HarnessEvent::PermissionOpened {
                 id,
                 tool: "Write".to_owned(),
@@ -183,10 +185,15 @@ impl Agent {
             say(&filling);
             text += &filling;
         }
-        let end = Instant::now() + self.options.duration("--hold-ms");
+        let mut end = Instant::now() + self.options.duration("--hold-ms");
+        let gate = self.options.value("--hold-until");
         loop {
             let until = asking.is_none().then_some(end);
             let part = match self.next(until)? {
+                None if gate.is_some_and(|it| std::fs::remove_file(it).is_err()) => {
+                    end = Instant::now() + Duration::from_millis(10);
+                    continue;
+                }
                 None => break,
                 Some(FakeLine::Answer { allow, .. }) => {
                     let id = asking.take().unwrap_or_default();

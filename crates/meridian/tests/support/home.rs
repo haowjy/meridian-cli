@@ -77,6 +77,7 @@ impl Home {
         answer
     }
 
+    #[allow(dead_code, reason = "not every test is refused something")]
     pub fn refusal(&self, args: &[&str]) -> String {
         let output = self.output(args);
         let answer = text(&output.stdout);
