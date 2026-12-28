@@ -231,7 +231,7 @@ pub struct HttpRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum HttpLine {
-    /// A body that isn't JSON is a string, and an empty one is null.
+    /// A body that isn't JSON is a string, one of events is their list, and an empty one is null.
     Reply {
         reply: String,
         status: u16,
@@ -399,6 +399,8 @@ pub struct AdapterStep {
     /// Without their newline.
     pub lines_to_write: Vec<String>,
     pub events: Vec<HarnessEvent>,
+    /// The requests that wait on, since the CLI wouldn't have their answer as it was given. They are to be denied.
+    pub refused_answers: Vec<String>,
     /// The CLI took no notice of its own protocol, or has none for this: signal it.
     pub request_signal_interrupt: bool,
 }
@@ -437,10 +439,12 @@ pub trait CliAdapter: Send {
     fn on_stdout_line(&mut self, line: &str) -> AdapterStep;
     /// `join_active` puts it into the execution that is running.
     fn on_send_message(&mut self, id: &str, text: &str, join_active: bool) -> AdapterStep;
-    /// Nothing, when the request is no longer open.
+    /// Nothing, when the request is no longer open, or has an answer on its way. Where the CLI says that it took an answer,
+    /// the request closes only then.
     fn on_answer_permission(&mut self, id: &str, allow: bool, message: Option<&str>)
     -> AdapterStep;
-    /// Interrupt the running execution. It comes again after the adapter was behind, which may have lost it.
+    /// Interrupt the running execution. It comes again after the adapter was behind, which may have lost it. One that knows
+    /// that the CLI took it does nothing then.
     fn on_interrupt(&mut self) -> AdapterStep;
     /// Called every second or so, with a clock that only goes forward.
     fn on_tick(&mut self, now_ms: u64) -> AdapterStep;

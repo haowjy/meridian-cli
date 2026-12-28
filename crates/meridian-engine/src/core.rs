@@ -3,7 +3,7 @@
 
 use crate::contract::{AdapterStep, CliAdapter, Readiness, withdrawn};
 use crate::events::HarnessEvent;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
@@ -219,7 +219,7 @@ impl EngineCore {
 
     /// Interrupt the execution, and answer its requests. While the adapter is behind, the execution may be over and
     /// another run in its place, so both wait, and what they were meant for may be gone by then. An interrupt sent before
-    /// may have been lost, and goes out again.
+    /// may have been lost, so the adapter is asked for it again.
     fn address_what_runs(&mut self, adapter: &Readiness, out: &mut CoreStep) {
         self.answers.retain(|id, _| self.permissions.contains(id));
         let is_behind = *adapter == Readiness::Behind;
@@ -492,17 +492,16 @@ impl Engine {
 
     pub fn input(&mut self, input: Input) -> EngineStep {
         let mut out = EngineStep::default();
-        self.decide(input, &mut out);
+        self.decide([input].into(), &mut out);
         out
     }
 
-    fn decide(&mut self, input: Input, out: &mut EngineStep) {
-        let mut next = Some(input);
-        while let Some(input) = next.take() {
+    fn decide(&mut self, mut inputs: VecDeque<Input>, out: &mut EngineStep) {
+        while let Some(input) = inputs.pop_front() {
             let decided = self.core.step(input, &self.adapter.readiness());
             let events = decided.events.into_iter();
             out.events.extend(events.map(HarnessEvent::scrubbed));
-            let mut events = Vec::new();
+            let mut follows = VecDeque::new();
             for action in decided.actions {
                 let done = match action {
                     Action::Prepare { id } => self.adapter.on_message_waiting(&id),
@@ -521,9 +520,12 @@ impl Engine {
                         continue;
                     }
                 };
-                events.extend(out.absorb(done));
+                // Each step of the adapter's is a moment of its own, and a silent one tells the core nothing.
+                let silent = Input::Events(Vec::new());
+                follows.extend(out.absorb(done).filter(|it| *it != silent));
             }
-            next = (!events.is_empty()).then_some(Input::Events(events));
+            follows.append(&mut inputs);
+            inputs = follows;
         }
     }
 
@@ -558,16 +560,22 @@ impl Engine {
     /// The core looks again even when nothing happened that it could tell of: the adapter may be ready now.
     fn adapted(&mut self, step: AdapterStep) -> EngineStep {
         let mut out = EngineStep::default();
-        let events = out.absorb(step);
-        self.decide(Input::Events(events), &mut out);
+        let inputs = out.absorb(step).collect();
+        self.decide(inputs, &mut out);
         out
     }
 }
 
 impl EngineStep {
-    fn absorb(&mut self, step: AdapterStep) -> Vec<HarnessEvent> {
+    /// What is left of it for the core. A refused answer is followed by a denial, as if the host had given it.
+    fn absorb(&mut self, step: AdapterStep) -> impl Iterator<Item = Input> {
         self.lines_to_write.extend(step.lines_to_write);
         self.request_signal_interrupt |= step.request_signal_interrupt;
-        step.events
+        let denials = step.refused_answers.into_iter().map(|id| Input::Answer {
+            id,
+            allow: false,
+            message: None,
+        });
+        std::iter::once(Input::Events(step.events)).chain(denials)
     }
 }
