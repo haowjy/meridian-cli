@@ -1,0 +1,641 @@
+//! A spawn that another machine runs, seen from the one that asked for it. It is a thread here as every spawn is, with
+//! one process that this daemon follows by asking that machine, where a shim would be. The other side is `run_for.rs`,
+//! and `specs/remote_spawn.qnt` is the model of both.
+
+use super::courier::{Turns, until};
+use super::forward::{not_trusted, with_names};
+use super::place::place_of;
+use super::requests::{Asked, invalid};
+use super::state::{Created, Fact, Message, Outcome, ProcessEnd, ProcessState, There};
+use super::thread::Thread;
+use super::{Daemon, Shared};
+use crate::limits::{Limits, Who, is_handle, refused};
+use crate::machine::is_machine_id;
+use crate::transport::random_id;
+use crate::wire::{
+    Accepted, ClientRequest, ClientResponse, NEVER_STARTED, PortableLimits, RemoteStart, RunsOn,
+    SpawnRequest, Status, ThreadState, now_ms, refusal,
+};
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::path::Path;
+use std::rc::Rc;
+use std::time::Duration;
+use tokio::task::spawn_local;
+use tokio::time::{Instant, timeout, timeout_at};
+
+/// How long whoever starts one waits for that machine's first answer.
+const FIRST_ANSWER: Duration = Duration::from_secs(10);
+/// How long whoever looks at one waits for what that machine says of it now.
+const LOOK_LIMIT: Duration = Duration::from_secs(3);
+/// Of a start, as JSON. The rest of a line is for who asks.
+const LONGEST_START: usize = 7 << 19;
+
+/// What that machine is to be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Start,
+    Cancel,
+}
+
+fn due(process: &ProcessState, is_cancel_heard: bool) -> Option<Due> {
+    let remote = process.remote()?;
+    let runs = process.ended.is_none();
+    if remote.owes_cancel || (runs && process.cancelling && !is_cancel_heard) {
+        return Some(Due::Cancel);
+    }
+    let is_open = runs && !process.cancelling && remote.handle.is_none();
+    is_open.then_some(Due::Start)
+}
+
+/// It never got as far as running there.
+fn end_unstarted(thread: &mut Thread, why: String, code: Option<String>) -> io::Result<()> {
+    let end = ProcessEnd {
+        error: Some(why.clone()),
+        code,
+        ..ProcessEnd::default()
+    };
+    thread.end_remote(Vec::new(), end, Outcome::Failed, Some(why), None)
+}
+
+/// That machine doesn't run it and never will, so its cancel is done.
+fn end_cancelled(thread: &mut Thread) -> io::Result<()> {
+    if thread.state.process.ended.is_some() {
+        return thread.record(vec![Fact::CancelTakenThere]);
+    }
+    let end = ProcessEnd {
+        cancelled: true,
+        ..ProcessEnd::default()
+    };
+    let why = Some("cancelled".to_owned());
+    thread.end_remote(Vec::new(), end, Outcome::Cancelled, why, None)
+}
+
+/// What came of asking.
+enum Told {
+    Heard,
+    Unheard,
+    /// Something else is due by now.
+    Dropped,
+}
+
+/// What an agent may give a spawn of its, for a machine where the project's root is somewhere else.
+fn portable_limits(limits: &Limits, root: &Path) -> io::Result<PortableLimits> {
+    Ok(PortableLimits {
+        may_spawn: limits.may_spawn,
+        remaining_depth: limits.remaining_depth,
+        sandbox: limits.sandbox,
+        workspace: place_of(&limits.workspace, root)?,
+    })
+}
+
+impl Daemon {
+    /// What a trusted machine is called here, or its ID once it isn't trusted.
+    pub fn machine_name(&self, machine_id: &str) -> String {
+        let trusted = self.hub_files().trusted().unwrap_or_default();
+        let peer = trusted.into_iter().find(|it| it.machine_id == machine_id);
+        peer.map_or(machine_id.to_owned(), |it| it.name)
+    }
+
+    /// Have the spawn on disk here, before that machine hears of it.
+    pub fn begin_there(
+        self: &Rc<Self>,
+        asked: &Asked,
+        mut request: SpawnRequest,
+    ) -> io::Result<Accepted> {
+        self.takes_new_work()?;
+        let machine = request.machine.take();
+        let machine = machine.ok_or_else(|| invalid("name a machine"))?;
+        if self.trusts(&machine).is_none() {
+            return Err(not_trusted(&machine));
+        }
+        let caller = &asked.caller;
+        let is_owner = caller.is_owner();
+        if !is_owner && (request.program.is_some() || request.cwd_there.is_some()) {
+            return Err(refused(
+                "only a person names a program or a directory on another machine",
+            ));
+        }
+        if request.agent.is_none() && request.harness.is_none() {
+            return Err(invalid("name an --agent or a --harness"));
+        }
+        if let Some(text) = &request.description {
+            super::launch::check_description(text)?;
+        }
+        request.work = self.work_of(asked, request.work.take())?;
+        let project = self.project_at(&request.cwd)?;
+        let project = project.with_variables(caller, &request.env)?;
+        let max_depth = project.config.effective_config.spawn.max_depth;
+        let (cwd, limits) = caller.child_limits(&request.cwd, max_depth)?;
+        let (project_id, root) = match (&request.cwd_there, &project.root) {
+            (Some(_), _) => (None, None),
+            (None, Some(root)) if project.shared => (Some(project.id.clone()), Some(root)),
+            (None, _) => {
+                let name = self.machine_name(&machine);
+                return Err(invalid(format!(
+                    "{name} can't tell which project this is. Give it a `project.id` in its meridian.toml, the same on \
+                     both machines, or name a directory on {name} with --cwd and an absolute path"
+                )));
+            }
+        };
+        let thread = self.next_thread(&project.id, 'p')?;
+        let handle = thread.handle.clone();
+        let prompt = std::mem::take(&mut request.prompt);
+        request.env.clear();
+        request.cwd = match (request.cwd_there.take(), root) {
+            (Some(directory), _) => directory.into(),
+            (None, Some(root)) => place_of(&cwd, root)?.into(),
+            (None, None) => unreachable!("one of the two says where"),
+        };
+        let portable = root.filter(|_| !is_owner);
+        let portable = portable
+            .map(|root| portable_limits(&limits, root))
+            .transpose()?;
+        let start = RemoteStart {
+            handle: handle.clone(),
+            spawn: request,
+            project: project_id,
+            limits: portable,
+        };
+        if serde_json::to_vec(&start)?.len() + serde_json::to_vec(&prompt)?.len() > LONGEST_START {
+            return Err(invalid(
+                "the prompt and the instructions are too long together for another machine",
+            ));
+        }
+        let created = Created {
+            parent: caller.parent_name(),
+            agent: start.spawn.agent.clone(),
+            work: start.spawn.work.clone(),
+            description: start.spawn.description.clone().filter(|it| !it.is_empty()),
+            asked_by: Some(self.caller_record(asked)),
+            ..project.created(handle.clone(), limits.clone())
+        };
+        let thread = Rc::new(RefCell::new(thread));
+        let (proc_num, attempt_id, message_id) = self.next_attempt(&thread);
+        let accepted = Accepted {
+            handle: handle.clone(),
+            message: message_id.clone(),
+            assignment: message_id.clone(),
+            joined: false,
+            note: false,
+            warnings: Vec::new(),
+        };
+        let there = There {
+            machine,
+            key: random_id()?,
+            who: caller.who.clone(),
+            limits,
+            start,
+        };
+        let facts = vec![
+            Fact::ThreadCreated(Box::new(created)),
+            Fact::ProcessAsked {
+                proc_num,
+                attempt_id,
+                there: Box::new(there),
+            },
+            Fact::Message(Message::new(
+                message_id,
+                caller.key(),
+                !is_owner,
+                prompt,
+                None,
+                true,
+            )),
+        ];
+        let record = asked.record(&ClientResponse::Accepted(accepted.clone()))?;
+        thread.borrow_mut().record_request(facts, record)?;
+        self.threads.borrow_mut().insert(handle, thread.clone());
+        spawn_local(self.clone().supervise_there(thread, true));
+        Ok(accepted)
+    }
+
+    /// Whoever asked is told what that machine said, or after a while that it hasn't said anything yet.
+    pub async fn first_answer(&self, mut accepted: Accepted) -> io::Result<ClientResponse> {
+        let handle = &accepted.handle;
+        let thread = self.thread(handle)?;
+        let changed = thread.borrow().changed.clone();
+        let limit = Instant::now() + FIRST_ANSWER;
+        loop {
+            let change = changed.notified();
+            {
+                let thread = thread.borrow();
+                let process = &thread.state.process;
+                let Some(remote) = process.remote() else {
+                    return Err(invalid(format!("{handle} runs on this machine")));
+                };
+                if let Some(end) = &process.ended
+                    && let Some(why) = &end.error
+                {
+                    let why = format!("{handle} never started: {why}");
+                    return Err(refusal(why, end.code.clone()));
+                }
+                if remote.handle.is_some() || process.ended.is_some() {
+                    accepted.warnings.clone_from(&remote.warnings);
+                    break;
+                }
+            }
+            if timeout_at(limit, change).await.is_err() {
+                let machine = thread
+                    .borrow()
+                    .state
+                    .process
+                    .remote()
+                    .map(|it| it.asked.machine.clone());
+                let name = self.machine_name(&machine.unwrap_or_default());
+                let warning = format!(
+                    "{handle} is asked for on {name}, which hasn't answered yet. It starts once {name} can be reached"
+                );
+                accepted.warnings.push(warning);
+                break;
+            }
+        }
+        Ok(ClientResponse::Accepted(accepted))
+    }
+
+    /// Follows it from the line that asked for it, or from this daemon's start, until nothing is owed any more. It has
+    /// one connection at a time, so that only the last is listened to, and none once that machine has it. `is_new` when
+    /// nothing can have been sent yet.
+    pub async fn supervise_there(self: Rc<Self>, thread: Shared, is_new: bool) {
+        let Some(machine) = ({
+            let thread = thread.borrow();
+            thread
+                .state
+                .process
+                .remote()
+                .map(|it| it.asked.machine.clone())
+        }) else {
+            return;
+        };
+        let sent = Cell::new(!is_new);
+        let mut is_cancel_heard = false;
+        let mut turns = Turns::default();
+        // Since when nothing was heard of that machine.
+        let mut away = None;
+        let changed = thread.borrow().changed.clone();
+        loop {
+            let change = changed.notified();
+            let news = self.link.news.notified();
+            let (due, runs) = {
+                let thread = thread.borrow();
+                let process = &thread.state.process;
+                (due(process, is_cancel_heard), process.ended.is_none())
+            };
+            if due.is_none() && !runs {
+                break;
+            }
+            let turn = self.next_turn(&mut turns, &machine);
+            if turn.is_none() {
+                away.get_or_insert_with(Instant::now);
+            } else if due.is_none() {
+                away = None;
+            }
+            // While nothing was sent, no connection is an answer too.
+            let turn = match (due, sent.get()) {
+                (None, _) => None,
+                (Some(_), false) => Some(turns.again()),
+                (Some(_), true) => turn,
+            };
+            let tell = self.tell_at(&thread, away.filter(|_| runs));
+            if tell.is_some_and(|it| it <= Instant::now()) {
+                let told = thread.borrow_mut().record(vec![Fact::ToldThere]);
+                if told.is_err() {
+                    away = Some(Instant::now());
+                }
+                continue;
+            }
+            let Some(due) = due.filter(|_| turn.is_some_and(|it| it <= Instant::now())) else {
+                tokio::select! {
+                    () = change => {}
+                    () = news => {}
+                    () = until(turn) => {}
+                    () = until(tell) => {}
+                }
+                continue;
+            };
+            let told = match due {
+                Due::Cancel if !sent.get() => {
+                    let ended = end_cancelled(&mut thread.borrow_mut());
+                    ended.map(|()| Told::Heard)
+                }
+                _ => self.tell_there(&thread, &machine, due, &sent).await,
+            };
+            match told {
+                Ok(Told::Heard) => {
+                    is_cancel_heard |= due == Due::Cancel;
+                    (turns, away) = (Turns::default(), None);
+                    self.follow_up();
+                }
+                Ok(Told::Dropped) => {}
+                Ok(Told::Unheard) => {
+                    turns.failed();
+                    away.get_or_insert_with(Instant::now);
+                }
+                Err(why) => {
+                    super::daemon_log!("can't write {}'s journal: {why}", thread.borrow().handle);
+                    turns.failed();
+                }
+            }
+        }
+        drop(thread);
+        self.forget_closed();
+    }
+
+    /// Ask that machine once, and journal what it answers. An error means that this couldn't be written.
+    async fn tell_there(
+        &self,
+        thread: &Shared,
+        machine: &str,
+        due: Due,
+        sent: &Cell<bool>,
+    ) -> io::Result<Told> {
+        let (who, key, request) = {
+            let thread = thread.borrow();
+            let state = &thread.state;
+            let Some(remote) = state.process.remote() else {
+                return Ok(Told::Dropped);
+            };
+            let there = &remote.asked;
+            let start = there.key.clone();
+            let (key, request) = match due {
+                Due::Cancel => (None, ClientRequest::RemoteCancel { start }),
+                Due::Start => {
+                    let mut asked = there.start.clone();
+                    let first = state.assignments.last().and_then(|it| it.messages.first());
+                    asked.spawn.prompt = first.map_or(String::new(), |it| it.text.clone());
+                    (Some(start), ClientRequest::RemoteStart(Box::new(asked)))
+                }
+            };
+            (there.who.clone(), key, request)
+        };
+        let changed = thread.borrow().changed.clone();
+        let asking = self.ask_machine(machine, &who, key, request, sent);
+        tokio::pin!(asking);
+        let answer = loop {
+            let change = changed.notified();
+            if self::due(&thread.borrow().state.process, false) != Some(due) {
+                return Ok(Told::Dropped);
+            }
+            tokio::select! {
+                // First, so that no start goes out after its cancel is on disk.
+                biased;
+                () = change => {}
+                answer = &mut asking => break answer,
+            }
+        };
+        let answer = match answer {
+            Ok(Some(answer)) => answer,
+            // It can't have heard of it, so it may be over here at once.
+            Err(why) if !sent.get() => super::refusal(&why),
+            _ => return Ok(Told::Unheard),
+        };
+        let name = self.machine_name(machine);
+        let mut thread = thread.borrow_mut();
+        match (due, answer) {
+            // It may trust this machine again, or for the first time.
+            (_, ClientResponse::Error { code, .. })
+                if sent.get() && code.as_deref() == Some("not_trusted") =>
+            {
+                return Ok(Told::Unheard);
+            }
+            (Due::Start, ClientResponse::Accepted(accepted)) if is_handle(&accepted.handle) => {
+                let warnings = accepted.warnings.iter().map(|it| with_names(it, &name));
+                thread.record(vec![Fact::AcceptedThere {
+                    handle: accepted.handle,
+                    warnings: warnings.collect(),
+                }])?;
+            }
+            (Due::Start, ClientResponse::Error { message, code }) => {
+                let why = match sent.get() {
+                    true => format!("{name} answers: {}", with_names(&message, &name)),
+                    false => message,
+                };
+                end_unstarted(&mut thread, why, code)?;
+            }
+            (Due::Cancel, ClientResponse::Done) => {
+                if thread.state.process.ended.is_some() {
+                    thread.record(vec![Fact::CancelTakenThere])?;
+                }
+            }
+            (Due::Cancel, ClientResponse::Error { code, .. })
+                if code.as_deref() == Some(NEVER_STARTED) =>
+            {
+                end_cancelled(&mut thread)?;
+            }
+            // An older Meridian can't have it, or can't say.
+            _ => return Ok(Told::Unheard),
+        }
+        Ok(Told::Heard)
+    }
+
+    /// When whoever waits is to be told that the machine can't be reached. Once for each spawn.
+    fn tell_at(&self, thread: &Shared, away: Option<Instant>) -> Option<Instant> {
+        let away = away?;
+        let is_told = |it: &Thread| it.state.process.remote().is_none_or(|it| it.is_told);
+        if is_told(&thread.borrow()) {
+            return None;
+        }
+        let project = self.project_of(thread).ok()?;
+        let limit = project
+            .config
+            .effective_config
+            .timeouts
+            .remote_unreachable_seconds;
+        away.checked_add(Duration::from_secs(limit))
+    }
+
+    /// That machine says how it went. It has nothing left to do for this machine once it hears that this is on disk, or
+    /// that nobody here waits for it.
+    pub fn take_report(
+        &self,
+        asked: &Asked,
+        handle: &str,
+        start: &str,
+        state: &ThreadState,
+    ) -> io::Result<ClientResponse> {
+        let from = asked
+            .caller
+            .machine
+            .as_ref()
+            .map(|it| it.machine_id.as_str());
+        if self.index.find(handle)?.is_none() {
+            return Ok(ClientResponse::Done);
+        }
+        let thread = self.thread(handle)?;
+        {
+            let mut thread = thread.borrow_mut();
+            let process = &thread.state.process;
+            // This machine may have been set back to an older copy since, and have given the name again.
+            let is_it = |it: &There| Some(it.machine.as_str()) == from && it.key == start;
+            let remote = process.remote().filter(|it| is_it(&it.asked));
+            match (remote, &process.ended) {
+                (Some(_), None) => {
+                    let is_over = matches!(
+                        state.status,
+                        Status::Ok | Status::Failed | Status::Cancelled
+                    );
+                    if !is_over || !is_handle(&state.handle) {
+                        return Err(invalid("this isn't how a spawn went"));
+                    }
+                    thread.end_reported(state)?;
+                }
+                (Some(remote), Some(_)) if remote.owes_cancel => {
+                    thread.record(vec![Fact::CancelTakenThere])?;
+                }
+                _ => {}
+            }
+        }
+        self.follow_up();
+        Ok(ClientResponse::Done)
+    }
+
+    /// End it here now. The cancel is still owed, and is sent when that machine is back.
+    pub fn give_up(&self, asked: &Asked, handle: &str) -> io::Result<ClientResponse> {
+        let thread = self.thread(handle)?;
+        let done = ClientResponse::Done;
+        {
+            let mut thread = thread.borrow_mut();
+            let process = &thread.state.process;
+            let Some(remote) = process.remote() else {
+                return Err(invalid(format!(
+                    "{handle} runs on this machine, so there is nothing to give up: `spawn cancel {handle}` ends it"
+                )));
+            };
+            if process.ended.is_some() {
+                return Ok(done);
+            }
+            let name = self.machine_name(&remote.asked.machine);
+            let there = remote.handle.as_ref();
+            let there = there.map_or(String::new(), |it| format!(" as {name}/{it}"));
+            let why = format!(
+                "given up. It may still run on {name}{there}, and is cancelled there once {name} can be reached"
+            );
+            let end = ProcessEnd {
+                cancelled: true,
+                ..ProcessEnd::default()
+            };
+            let facts = vec![Fact::GivenUpThere];
+            thread.end_remote(
+                facts,
+                end,
+                Outcome::Cancelled,
+                Some(why),
+                asked.record(&done)?,
+            )?;
+        }
+        self.follow_up();
+        Ok(done)
+    }
+
+    /// The machine that runs it now, and what it is called there.
+    pub fn runs_there(&self, handle: &str) -> Option<(String, Option<String>)> {
+        let thread = self.threads.borrow().get(handle).cloned()?;
+        let thread = thread.borrow();
+        let process = &thread.state.process;
+        let remote = process.remote().filter(|_| process.ended.is_none())?;
+        Some((remote.asked.machine.clone(), remote.handle.clone()))
+    }
+
+    /// Ask that machine how it stands, if it can be reached. Without an answer there is what it said last.
+    pub async fn look_there(&self, asked: &mut Asked, handle: &str) -> io::Result<()> {
+        let Some((machine, Some(there))) = self.runs_there(handle) else {
+            return Ok(());
+        };
+        if !self.link.is_there(&machine) {
+            return Ok(());
+        }
+        let thread = self.thread(handle)?;
+        let who = thread
+            .borrow()
+            .state
+            .process
+            .remote()
+            .map(|it| it.asked.who.clone());
+        let who = who.unwrap_or(Who::Owner);
+        let request = ClientRequest::Show {
+            handle: there,
+            assignment: None,
+        };
+        let sent = Cell::new(false);
+        let answer = timeout(
+            LOOK_LIMIT,
+            self.ask_machine(&machine, &who, None, request, &sent),
+        );
+        if let Ok(Ok(Some(ClientResponse::Thread(state)))) = answer.await {
+            thread.borrow_mut().said = Some((now_ms(), state));
+        }
+        self.identify_again(asked)
+    }
+
+    /// What that machine said of it, as a state of this thread. Threads of that machine have its ID before their names.
+    pub fn describe_there(&self, thread: &Thread, state: &mut ThreadState) -> io::Result<()> {
+        let process = &thread.state.process;
+        let Some(remote) = process.remote() else {
+            return Ok(());
+        };
+        let id = &remote.asked.machine;
+        let name = self.machine_name(id);
+        let is_over = process.ended.is_some();
+        let said = match thread.reported()? {
+            Some(report) => Some((None, report)),
+            None => thread.said.clone().map(|(at, it)| (Some(at), it)),
+        };
+        let mut said_ms = None;
+        if let Some((at, there)) = said {
+            said_ms = at;
+            let mut there = ClientResponse::Thread(there);
+            for it in there.names_mut() {
+                let is_whole = it.split_once('/').is_some_and(|(id, _)| is_machine_id(id));
+                if !is_whole {
+                    *it = format!("{id}/{it}");
+                }
+            }
+            let ClientResponse::Thread(there) = there else {
+                unreachable!("it was made one just now");
+            };
+            let own = std::mem::replace(state, *there);
+            let is_settled_here = is_over || own.status == Status::Cancelling;
+            if is_settled_here {
+                (state.status, state.reason) = (own.status, own.reason);
+                state.ended = own.ended;
+            }
+            state.handle = own.handle;
+            state.parent = own.parent;
+            state.assignment = own.assignment;
+            state.forked_from = own.forked_from;
+            state.project = own.project;
+            state.project_shared = own.project_shared;
+            state.project_root = own.project_root;
+            state.work = own.work;
+            state.description = own.description;
+            state.agent = own.agent;
+        }
+        state.runs_on = Some(RunsOn {
+            machine: name.clone(),
+            handle: remote.handle.as_ref().map(|it| format!("{id}/{it}")),
+            unreachable: !is_over && !self.link.is_there(id),
+            said_seconds_ago: said_ms.map(|at| now_ms().saturating_sub(at) / 1000),
+        });
+        state.machine = Some(name);
+        Ok(())
+    }
+
+    /// Why nothing goes on with it from here.
+    pub fn stays_there(&self, thread: &Thread) -> io::Result<()> {
+        let handle = &thread.handle;
+        let Some(remote) = thread.state.process.remote() else {
+            return Ok(());
+        };
+        let name = self.machine_name(&remote.asked.machine);
+        Err(match (&remote.handle, &thread.state.process.ended) {
+            (_, None) => invalid(format!("{handle} is running on {name}")),
+            (None, _) => invalid(format!(
+                "{handle} never started on {name}, so there is nothing to continue"
+            )),
+            (Some(there), _) => invalid(format!(
+                "{handle} ran on {name}, and so far only a command there goes on with it. On {name}: meridian-next spawn \
+                 --continue {there} --prompt <text>"
+            )),
+        })
+    }
+}

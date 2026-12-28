@@ -831,6 +831,19 @@ fn describe_trust(is_all: bool, trust: &HubTrust) -> String {
             HubChange::Unchanged => format!("{name} ({id}) was trusted already, with this key."),
         });
     }
+    if !trust.runs_here.is_empty() {
+        lines.push(format!(
+            "Still running here for it: {}. To end one: meridian-next spawn cancel <handle>. Its report can't be sent",
+            trust.runs_here.join(", ")
+        ));
+    }
+    if !trust.runs_there.is_empty() {
+        lines.push(format!(
+            "Still running there for this machine: {}. Nothing is heard of them until it is trusted again. To end one \
+             here without waiting for that: meridian-next spawn cancel <handle> --give-up",
+            trust.runs_there.join(", ")
+        ));
+    }
     if is_all {
         lines.push(match trust.machines.is_empty() {
             true => "There was no other machine to trust.".to_owned(),

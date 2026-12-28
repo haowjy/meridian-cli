@@ -30,7 +30,8 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, GetAce, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    OWNER_SECURITY_INFORMATION, PSID, SECURITY_ATTRIBUTES, TOKEN_DUPLICATE, TOKEN_QUERY,
+    TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_BACKUP_SEMANTICS,
@@ -39,6 +40,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     LOCKFILE_FAIL_IMMEDIATELY, LockFileEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::IO::{OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0};
 use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
 use windows_sys::Win32::System::Registry::{
@@ -428,6 +430,55 @@ pub fn login_name() -> String {
     match unsafe { GetUserNameW(name.as_mut_ptr(), &mut length) } {
         0 => "user".to_owned(),
         _ => String::from_utf16_lossy(&name[..(length as usize).saturating_sub(1)]),
+    }
+}
+
+/// Where the environment comes from of something that nobody at this machine starts: the one that the system gives the
+/// user's programs, as the registry has it now. This program's own is of whoever started it.
+pub struct LoginShell;
+
+impl LoginShell {
+    pub fn of_user() -> io::Result<Self> {
+        Ok(Self)
+    }
+
+    /// It runs nothing, so it needs no limit.
+    pub fn environment(&self, _limit: Duration) -> io::Result<Vec<(String, String)>> {
+        let mut token = null_mut();
+        // SAFETY: the handle that this makes is owned from the next line on.
+        let opened = unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_QUERY | TOKEN_DUPLICATE,
+                &mut token,
+            )
+        };
+        if opened == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: it was just opened, and nobody else has it.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let mut block = null_mut();
+        // SAFETY: the token is open. Zero: nothing of this program's own environment.
+        if unsafe { CreateEnvironmentBlock(&mut block, token.as_raw_handle(), 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut env = Vec::new();
+        let mut at = block.cast::<u16>().cast_const();
+        // SAFETY: the block is texts that each end with a NUL, and after the last there is one more.
+        unsafe {
+            while *at != 0 {
+                let length = (0..).take_while(|it| *at.add(*it) != 0).count();
+                let text = String::from_utf16_lossy(std::slice::from_raw_parts(at, length));
+                // `=C:=C:\\` and the like say where a shell was on each drive.
+                if let Some((name, value)) = text.split_once('=').filter(|(it, _)| !it.is_empty()) {
+                    env.push((name.to_owned(), value.to_owned()));
+                }
+                at = at.add(length + 1);
+            }
+            DestroyEnvironmentBlock(block);
+        }
+        Ok(env)
     }
 }
 

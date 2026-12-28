@@ -43,7 +43,7 @@ const SERVER_USAGE: &str = "\
   hub-server in Meridian's home. Only your own user may have access to it. An agent can't use the last three.
 ";
 
-pub use own::{AGENT_USAGE, Command as OwnCommand};
+pub use own::{AGENT_USAGE, Command as OwnCommand, span};
 
 pub fn usage() -> String {
     format!(

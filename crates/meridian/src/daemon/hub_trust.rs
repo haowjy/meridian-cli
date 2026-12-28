@@ -309,6 +309,7 @@ impl Daemon {
             let peer = approve(&found.machine_id, machine);
             trusted.push(peer.clone());
             files.save_trusted(trusted)?;
+            self.link.news.notify_waiters();
             return Ok(changed(&peer, HubChange::Trusted));
         };
         if peer.fingerprint == fingerprint {
@@ -333,6 +334,7 @@ impl Daemon {
             .for_each(|it| *it = peer.clone());
         files.save_trusted(trusted)?;
         self.link.cut(&peer.machine_id);
+        self.link.news.notify_waiters();
         Ok(changed(&peer, HubChange::Replaced))
     }
 
@@ -356,9 +358,11 @@ impl Daemon {
                 .map(|it| change(it, HubChange::Trusted))
                 .collect(),
             skipped: judged.iter().filter_map(problem_of).collect(),
+            ..HubTrust::default()
         };
         if !approved.is_empty() {
             files.save_trusted([&trusted[..], &approved].concat())?;
+            self.link.news.notify_waiters();
         }
         Ok(ClientResponse::HubTrust(answer))
     }
@@ -378,7 +382,40 @@ impl Daemon {
         let peer = trusted.remove(at);
         files.save_trusted(trusted)?;
         self.link.cut(&peer.machine_id);
-        Ok(changed(&peer, HubChange::Removed))
+        self.link.news.notify_waiters();
+        let (runs_here, runs_there) = self.shared_with(&peer.machine_id);
+        Ok(ClientResponse::HubTrust(HubTrust {
+            runs_here,
+            runs_there,
+            ..only(&peer, HubChange::Removed)
+        }))
+    }
+}
+
+impl Daemon {
+    /// The spawns that run here for that machine, and those that it runs for this one. Nothing about trust ends them.
+    fn shared_with(&self, machine_id: &str) -> (Vec<String>, Vec<String>) {
+        let (mut here, mut there) = (Vec::new(), Vec::new());
+        for thread in self.in_memory() {
+            let thread = thread.borrow();
+            let process = &thread.state.process;
+            if process.ended.is_some() {
+                continue;
+            }
+            let started_for = thread.state.runs_for(process.proc_num);
+            if started_for.is_some_and(|it| it.machine == machine_id) {
+                here.push(thread.handle.clone());
+            }
+            if process
+                .remote()
+                .is_some_and(|it| it.asked.machine == machine_id)
+            {
+                there.push(thread.handle.clone());
+            }
+        }
+        here.sort();
+        there.sort();
+        (here, there)
     }
 }
 
@@ -401,10 +438,14 @@ fn change(peer: &TrustedPeer, change: HubChange) -> HubTrustChange {
 }
 
 fn changed(peer: &TrustedPeer, how: HubChange) -> ClientResponse {
-    ClientResponse::HubTrust(HubTrust {
+    ClientResponse::HubTrust(only(peer, how))
+}
+
+fn only(peer: &TrustedPeer, how: HubChange) -> HubTrust {
+    HubTrust {
         machines: vec![change(peer, how)],
-        skipped: Vec::new(),
-    })
+        ..HubTrust::default()
+    }
 }
 
 /// What the hub says of it, with its name there as `hub_name`.

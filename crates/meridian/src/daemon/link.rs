@@ -143,6 +143,8 @@ pub struct Link {
     online: RefCell<Option<(Circuits, Rc<Device>)>>,
     /// For the task: something it goes by has changed.
     wake: Notify,
+    /// For whoever waits for another machine: one has come or gone, this one has, or whom it trusts has changed.
+    pub news: Notify,
     /// For whoever waits for the task: a dial has gone one way or the other.
     tried: Notify,
     /// Counts the times that someone wanted a new connection, and which of those the last dial was for: it was
@@ -207,6 +209,7 @@ impl Link {
             view: RefCell::default(),
             online: RefCell::default(),
             wake: Notify::new(),
+            news: Notify::new(),
             tried: Notify::new(),
             wanted: Cell::new(0),
             served: Cell::new(0),
@@ -220,6 +223,14 @@ impl Link {
 
     pub fn is_connected(&self) -> bool {
         matches!(self.view().phase, Phase::Connected { .. })
+    }
+
+    /// Whether it can be reached, as far as the hub says.
+    pub fn is_there(&self, machine_id: &str) -> bool {
+        let view = self.view();
+        let known = view.known.get(machine_id);
+        matches!(view.phase, Phase::Connected { .. })
+            && matches!(known, Some(Known::Machine(it)) if it.online)
     }
 
     /// To reach other machines with.
@@ -283,6 +294,7 @@ impl Link {
         *self.view.borrow_mut() = View::default();
         *self.online.borrow_mut() = None;
         self.tried.notify_waiters();
+        self.news.notify_waiters();
     }
 
     fn failed(&self, failure: Failure, next_try: Duration) {
@@ -291,6 +303,7 @@ impl Link {
             next_try: unix() + next_try.as_secs_f64().ceil() as u64,
         };
         view.problem = Some(failure.problem);
+        self.news.notify_waiters();
     }
 }
 
@@ -374,9 +387,9 @@ impl Daemon {
             Ok(Some(drain)) => drain.retire_at,
             Err(_) => None,
         };
-        let admission = match self.running() {
-            0 => Admission::Drained,
-            _ => Admission::Draining,
+        let admission = match self.running() == 0 && !self.owes_reports() {
+            true => Admission::Drained,
+            false => Admission::Draining,
         };
         (admission, drain)
     }
@@ -386,6 +399,16 @@ impl Daemon {
         let threads = self.threads.borrow();
         let alive = threads.values().filter(|it| it.borrow().state.is_alive());
         alive.count()
+    }
+
+    /// Whether a machine that is trusted still waits for how something went. One that isn't can't be told.
+    fn owes_reports(&self) -> bool {
+        let threads = self.threads.borrow();
+        threads.values().any(|it| {
+            let thread = it.borrow();
+            let mut owed = thread.state.owed_reports();
+            owed.any(|it| self.trusts(it).is_some())
+        })
     }
 
     fn own_status(&self) -> Option<Said> {
@@ -606,6 +629,7 @@ impl Daemon {
                         known,
                     };
                     self.link.tried.notify_waiters();
+                    self.link.news.notify_waiters();
                 }
                 return Ok(());
             }
@@ -622,6 +646,7 @@ impl Daemon {
             return Err(error(io::ErrorKind::InvalidData, what).into());
         }
         all.insert(id, known);
+        self.link.news.notify_waiters();
         Ok(())
     }
 }

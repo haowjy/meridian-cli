@@ -6,7 +6,7 @@ use crate::listing;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::random_id;
 use meridian::wire::{
-    Accepted, ClientRequest, ClientResponse, LastMessage, SpawnRequest, SpawnView, Status,
+    Accepted, ClientRequest, ClientResponse, LastMessage, RunsOn, SpawnRequest, SpawnView, Status,
     ThreadState, WaitEnd, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
@@ -32,6 +32,11 @@ pub const USAGE: &str = "\
       --bg                         return at once; `spawn wait` gets the report
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
+      --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
+                                   this project, which needs the same `project.id` there, and with the environment
+                                   of that user's login shell. It is one of your spawns here, by its handle here.
+                                   Its files stay there. --cwd with an absolute path names a directory there; that
+                                   and --program are for a person only. An ended one goes on only there
   meridian-next spawn list [--view <recent|active|all>] [--limit <n>] [--global] [--work <name>]
                            [--status <status>]
       The latest spawns of this project, by default 20. --global lists every project's active ones.
@@ -46,14 +51,14 @@ pub const USAGE: &str = "\
   meridian-next message <handle> <text> [--may-join=false]
       Tell it something. A working spawn reads it in its running execution, or after that with
       --may-join=false. An ended one starts again.
-  meridian-next spawn cancel <handle>
-      End it and every spawn below it, and wait until they are gone.
+  meridian-next spawn cancel <handle> [--give-up]
+      End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
+      once that is back. --give-up ends it here now; it may run there until then.
   meridian-next spawn done <handle>
       Let it finish without waiting for its own spawns, which are cancelled, or background commands.
 
-  Another machine that is trusted here (`hub list`) can be asked too: `spawn list --machine <machine>`. Its
-  spawns are <machine>/<handle>, such as desk/p42, for spawn show, wait, cancel and done, message and attach.
-  A spawn of yours can't be started there yet, nor an ended one there again.
+  Another machine can be asked about its own spawns too: `spawn list --machine <machine>`. They are
+  <machine>/<handle>, such as desk/p42, for spawn show, wait, cancel and done, message and attach.
 
   meridian-next work list [--done]
       This project's work items, or with --done those that are finished.
@@ -232,7 +237,10 @@ pub enum Action {
         text: String,
         may_join: bool,
     },
-    Cancel(String),
+    Cancel {
+        handle: String,
+        give_up: bool,
+    },
     Done(String),
     /// Everything that is one question and one answer.
     Look {
@@ -283,7 +291,7 @@ impl Command {
         let json = args.flag("--json") || preferences.json;
         let machine = args.value("--machine")?;
         let action = match name.as_str() {
-            "spawn" => parse_spawn(args, may_read_stdin)?,
+            "spawn" => parse_spawn(args, may_read_stdin, machine.is_some())?,
             "wait" => {
                 let timeout = args.value("--timeout")?.map(|value| value.parse());
                 let timeout = timeout.transpose();
@@ -320,11 +328,15 @@ impl Command {
             }
             name @ ("list" | "live" | "standing" | "work list" | "config show" | "config get"
             | "config reload") => parse_look(name, args)?,
+            "cancel" => {
+                let give_up = args.flag("--give-up");
+                let [handle] = args.positional("one handle")?;
+                Action::Cancel { handle, give_up }
+            }
             other => {
                 let [handle] = args.positional("one handle")?;
                 match other {
                     "show" => Action::Show(handle),
-                    "cancel" => Action::Cancel(handle),
                     _ => Action::Done(handle),
                 }
             }
@@ -338,7 +350,7 @@ impl Command {
 
     pub async fn perform(self, mut client: Client) -> io::Result<Reply> {
         client.machine = self.machine;
-        let client = &client;
+        let client = &mut client;
         let json = self.json;
         let mut code = DONE;
         let text = match self.action {
@@ -376,10 +388,11 @@ impl Command {
                 let warnings = say_warnings(client, &accepted.warnings, json);
                 warnings + &accepted_text(&accepted, may_join, json)
             }
-            Action::Cancel(handle) => {
+            Action::Cancel { handle, give_up } => {
                 let assignment = client.show(&handle, None).await?.assignment;
                 let request = ClientRequest::Cancel {
                     handle: handle.clone(),
+                    give_up,
                 };
                 done(client, request).await?;
                 let waited = wait(client, &handle, &assignment, Some(CANCEL_WAIT), true).await?;
@@ -408,6 +421,15 @@ pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
     harness.transpose()
 }
 
+/// On whichever system the other machine has.
+fn is_absolute_anywhere(path: &str) -> bool {
+    let mut letters = path.chars();
+    let has_drive = letters.next().is_some_and(|it| it.is_ascii_alphabetic())
+        && letters.next() == Some(':')
+        && matches!(letters.next(), Some('\\' | '/'));
+    path.starts_with(['/', '\\']) || has_drive
+}
+
 /// The daemon has another working directory.
 pub fn absolute(path: impl Into<PathBuf>) -> Result<PathBuf, String> {
     std::path::absolute(path.into()).map_err(|error| error.to_string())
@@ -421,7 +443,8 @@ pub fn parse_program(args: &mut Args) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
+/// `is_elsewhere` when it is to run on another machine.
+fn parse_spawn(mut args: Args, may_read_stdin: bool, is_elsewhere: bool) -> Result<Action, String> {
     let passed = args.values("--arg")?;
     let read = |path: String| {
         let text = match path.as_str() {
@@ -448,7 +471,15 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
     if agent.is_some() && system_prompt.is_some() {
         return Err("an --agent brings its own instructions".to_owned());
     }
-    let program = parse_program(&mut args)?;
+    let program = match is_elsewhere {
+        true => args.value("--program")?.map(PathBuf::from),
+        false => parse_program(&mut args)?,
+    };
+    // One that is relative means this project's directory here, and that place in the project there.
+    let (cwd, cwd_there) = match cwd {
+        Some(cwd) if is_elsewhere && is_absolute_anywhere(&cwd) => (None, Some(cwd)),
+        cwd => (cwd, None),
+    };
     let model = args.value("--model")?;
     let prompt = match (args.value("--prompt")?, args.value("--prompt-file")?) {
         (Some(prompt), None) => prompt,
@@ -473,6 +504,8 @@ fn parse_spawn(mut args: Args, may_read_stdin: bool) -> Result<Action, String> {
         agent,
         work,
         description,
+        machine: None,
+        cwd_there,
     };
     Ok(Action::Spawn {
         request: Box::new(request),
@@ -666,12 +699,14 @@ async fn wait(
 }
 
 async fn spawn(
-    client: &Client,
+    client: &mut Client,
     request: SpawnRequest,
     background: bool,
     json: bool,
 ) -> io::Result<Reply> {
     let accepted = accepted(client, ClientRequest::Spawn(request)).await?;
+    // Wherever it runs, it is a spawn of this machine's.
+    client.machine = None;
     let handle = &accepted.handle;
     let warnings = say_warnings(client, &accepted.warnings, json);
     if background {
@@ -750,7 +785,11 @@ pub fn how_to_continue(handle: &str) -> String {
 
 /// Where a command about this thread has to be given that no other machine takes, and what it is called there.
 fn at_home(state: &ThreadState) -> (String, &str) {
-    match (&state.machine, state.handle.split_once('/')) {
+    let there = state.runs_on.as_ref().and_then(|it| it.handle.as_ref());
+    match (
+        &state.machine,
+        there.unwrap_or(&state.handle).split_once('/'),
+    ) {
         (Some(machine), Some((_, handle))) => (format!("On {machine}: "), handle),
         _ => (String::new(), &state.handle),
     }
@@ -764,6 +803,44 @@ pub fn describe(state: &ThreadState) -> String {
         text += &format!(": {reason}");
     }
     text
+}
+
+/// Of a spawn of this machine's on another one: how much of what is said of it is news.
+fn where_it_runs(state: &ThreadState, runs_on: &RunsOn, waited: Option<WaitEnd>) -> Vec<String> {
+    let ran = if state.ended { "Ran" } else { "Runs" };
+    let RunsOn {
+        machine, handle, ..
+    } = runs_on;
+    let mut lines = Vec::new();
+    lines.push(match handle {
+        Some(there) => {
+            format!("{ran} on {machine} as {there}, as are the files that it names on {machine}")
+        }
+        None if state.ended => format!("It was for {machine}"),
+        None => format!("Asked for on {machine}, which hasn't answered yet"),
+    });
+    if state.ended {
+        return lines;
+    }
+    let ago = runs_on.said_seconds_ago;
+    let ago = ago.filter(|it| *it >= 5).map(crate::hub_commands::span);
+    if runs_on.unreachable || waited == Some(WaitEnd::Unreachable) {
+        let heard = ago.map_or(String::new(), |it| format!(". This is as it said {it} ago"));
+        let own = &state.handle;
+        lines.push(format!(
+            "{machine} can't be reached now, so it isn't known how it stands{heard}"
+        ));
+        lines.push(match state.status {
+            Status::Cancelling => format!(
+                "It is cancelled once {machine} is back. To end it here without waiting: meridian-next spawn cancel \
+                 {own} --give-up"
+            ),
+            _ => format!("It isn't over. To wait on: meridian-next spawn wait {own}"),
+        });
+    } else if let Some(ago) = ago {
+        lines.push(format!("As {machine} said {ago} ago"));
+    }
+    lines
 }
 
 /// The report alone when the spawn did well; what is wrong or missing is said first.
@@ -785,8 +862,12 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
     {
         lines.push(format!("{} session {native}", harness.name()));
     }
-    if let Some(machine) = &state.machine {
-        lines.push(format!("On {machine}, as are the files that it names"));
+    match (&state.machine, &state.runs_on) {
+        (_, Some(runs_on)) => lines.extend(where_it_runs(state, runs_on, waited)),
+        (Some(machine), None) => {
+            lines.push(format!("On {machine}, as are the files that it names"));
+        }
+        (None, None) => {}
     }
     if waited.is_none() {
         let path = |it: &Option<PathBuf>| it.as_ref().map(|it| it.display().to_string());

@@ -26,20 +26,28 @@ const SETTLED: Duration = Duration::from_millis(200);
 /// The nearest directory above with a `meridian.toml` or a `.git`. For a linked git worktree it is the
 /// main checkout, so the worktree's own `meridian.toml` never counts.
 pub fn resolve_project_root(cwd: &Path) -> Option<PathBuf> {
+    place_in_project(cwd).map(|(root, _)| root)
+}
+
+/// That root, and where the directory is below it. One in a linked worktree is where it would be in the main checkout.
+pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = fs::canonicalize(cwd).ok()?;
     let checkout = cwd.ancestors().find(|at| at.join(".git").exists());
     let configured = cwd.ancestors().find(|at| at.join(PROJECT_FILE).is_file());
     // The longer of two ancestors is the nearer one.
     let nearest = checkout.max(configured)?;
     let Some((worktree, main)) = checkout.and_then(|at| Some((at, main_checkout(at)?))) else {
-        return Some(nearest.to_owned());
+        return Some((
+            nearest.to_owned(),
+            cwd.strip_prefix(nearest).ok()?.to_owned(),
+        ));
     };
     // A project in a subdirectory is that subdirectory of the main checkout, if it is one there.
     let below = nearest.strip_prefix(worktree).ok()?;
     if below.as_os_str().is_empty() || !main.join(below).join(PROJECT_FILE).is_file() {
-        return Some(main);
+        return Some((main, cwd.strip_prefix(worktree).ok()?.to_owned()));
     }
-    Some(main.join(below))
+    Some((main.join(below), cwd.strip_prefix(nearest).ok()?.to_owned()))
 }
 
 /// Whose linked worktree this is. `None` for any other checkout, a submodule, and the worktree of a

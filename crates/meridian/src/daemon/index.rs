@@ -45,7 +45,9 @@ CREATE TABLE threads (
     cache_deadline_ms INTEGER,
     native_id TEXT,
     waiting_permission INTEGER NOT NULL DEFAULT 0,
-    terminal_label TEXT
+    terminal_label TEXT,
+    -- The ID of the one that runs it, when that is another.
+    machine TEXT
 );
 CREATE INDEX open_threads ON threads (handle) WHERE open;
 CREATE INDEX threads_by_native ON threads (harness, native_id) WHERE native_id IS NOT NULL;
@@ -80,7 +82,8 @@ CREATE VIEW listed AS SELECT
         ELSE status
     END AS status,
     harness, agent, model, work, description, project_root, task_dir, cwd, alive, created_at,
-    updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label
+    updated_at, started_at, ended_at, idle_since_ms, cache_deadline_ms, waiting_permission, terminal_label,
+    machine
 -- Without a line in its journal there was never such a thread.
 FROM threads WHERE journal_offset > 0 OR status = 'unreadable';
 CREATE TABLE requests (
@@ -161,6 +164,8 @@ pub struct Summary<'a> {
     pub native_id: Option<&'a str>,
     pub waiting_permission: bool,
     pub terminal_label: Option<&'a str>,
+    /// The ID of the machine that runs it, and what it is called there once that is known.
+    pub runs_on: Option<(&'a str, Option<&'a str>)>,
     pub old_ids: &'a [String],
     /// The chats on the screens of its own TUIs. Absent for a spawn, which has none.
     pub shows: Option<Vec<&'a str>>,
@@ -195,6 +200,7 @@ pub struct ThreadRow {
     pub cache_deadline_ms: Option<u64>,
     pub waiting_permission: bool,
     pub terminal_label: Option<String>,
+    pub machine: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -465,8 +471,8 @@ impl Index {
             (handle, project, project_shared, parent, forked_from, status, harness, agent, model, work,
              description, project_root, task_dir, cwd, alive, open, journal_offset, created_at, updated_at,
              started_at, ended_at, idle_since_ms, cache_deadline_ms, native_id,
-             waiting_permission, terminal_label)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+             waiting_permission, terminal_label, machine)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         let mut statement = self.database.prepare_cached(statement).map_err(failed)?;
         let done = statement.execute(params![
             thread.handle,
@@ -495,11 +501,19 @@ impl Index {
             thread.native_id,
             thread.waiting_permission,
             thread.terminal_label,
+            thread.runs_on.map(|(machine, _)| machine),
         ]);
         done.map_err(failed)?;
         for old_id in thread.old_ids {
             let statement = "INSERT OR IGNORE INTO thread_aliases VALUES (?, ?)";
             let done = self.database.execute(statement, [old_id, thread.handle]);
+            done.map_err(failed)?;
+        }
+        if let Some((machine, Some(handle))) = thread.runs_on {
+            // It may have lost its last days and given the name again, so the latest counts.
+            let statement = "INSERT OR REPLACE INTO thread_aliases VALUES (?, ?)";
+            let alias = format!("{machine}/{handle}");
+            let done = self.database.execute(statement, [&alias, thread.handle]);
             done.map_err(failed)?;
         }
         if let Some(shows) = &thread.shows {
@@ -551,6 +565,7 @@ impl Index {
             cache_deadline_ms: row.get("cache_deadline_ms")?,
             waiting_permission: row.get("waiting_permission")?,
             terminal_label: row.get("terminal_label")?,
+            machine: row.get("machine")?,
         })
     }
 
@@ -647,7 +662,21 @@ impl Index {
         self.list(&conditions, vec![&now_ms, &warm_since], None)
     }
 
-    /// The thread that an ID means: its handle, or what Python Meridian called it.
+    /// Where the project's threads on this machine have worked, the latest first.
+    pub fn roots_of(&self, project: &str) -> io::Result<Vec<PathBuf>> {
+        let query = "SELECT project_root FROM threads
+            WHERE project = ? AND project_shared AND project_root IS NOT NULL
+            GROUP BY project_root ORDER BY max(updated_at) DESC";
+        let mut query = self.database.prepare_cached(query).map_err(failed)?;
+        let rows = query.query_map([project], |row| row.get::<_, String>(0));
+        let rows = rows.map_err(failed)?;
+        rows.map(|it| it.map(PathBuf::from))
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    /// The thread that an ID means: its handle, what Python Meridian called it, or what another machine calls it that
+    /// runs it, after that machine's ID.
     pub fn resolve_handle(&self, id: &str) -> io::Result<Option<String>> {
         let query = "SELECT handle FROM threads WHERE handle = ?1
             UNION ALL SELECT handle FROM thread_aliases WHERE old_id = ?1 LIMIT 1";
@@ -688,6 +717,7 @@ mod tests {
             native_id: None,
             waiting_permission: false,
             terminal_label: None,
+            runs_on: None,
             old_ids: &[],
             shows: None,
         }

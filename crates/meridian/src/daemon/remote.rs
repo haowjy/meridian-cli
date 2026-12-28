@@ -4,7 +4,7 @@
 
 use super::peers::TrustedPeer;
 use super::{Daemon, refusal};
-use crate::config::schema::RemoteAccess;
+use crate::config::schema::{HubConfig, RemoteAccess};
 use crate::hub::keys::{Device, Kind};
 use crate::hub::peer::{self, Trusted};
 use crate::hub::stream::{Circuits, Incoming};
@@ -72,7 +72,7 @@ impl Daemon {
     }
 
     /// As its owner has it now. Nobody is, when the file can't be read.
-    fn trusts(&self, machine_id: &str) -> Option<Trusted> {
+    pub fn trusts(&self, machine_id: &str) -> Option<Trusted> {
         let trusted = self.hub_files().trusted().ok()?;
         let peer = trusted.iter().find(|it| it.machine_id == machine_id);
         peer.map(Trusted::from)
@@ -125,7 +125,7 @@ impl Daemon {
         origin: &Origin,
         operation: &OperationSpec,
     ) -> io::Result<Caller> {
-        let trusted = self.hub_files().trusted()?;
+        let trusted = self.hub_files().trusted().unwrap_or_default();
         let peer = trusted.iter().find(|it| Trusted::from(*it) == *from);
         let peer = peer.ok_or_else(|| {
             refused_as("not_trusted", "this machine doesn't trust yours any more")
@@ -134,18 +134,16 @@ impl Daemon {
             Claim::Elsewhere(who) if who.is_plain() => who.clone(),
             _ => return Err(refused("the request doesn't say which of its callers asks")),
         };
-        // Not by what was read before: that could allow what the owner has just forbidden.
-        let config = self.configuration(None).map_err(|_| {
-            refused_as(
-                "remote_policy_unknown",
-                "this machine's configuration can't be read, so it doesn't know what others may do here",
-            )
-        })?;
-        let hub = &config.user_config.hub;
-        let access = hub.remote_access;
-        let ceiling = hub.remote_sandbox_ceiling;
         Ok(Caller {
-            authority: authority(operation, kind, &who, access, ceiling)?,
+            authority: match operation.remote_scope {
+                // Whatever this machine's settings say, or neither could ever be done with the other.
+                RemoteScope::Agreed => Authority::AgentElsewhere,
+                scope => {
+                    let hub = self.remote_policy()?;
+                    let ceiling = hub.remote_sandbox_ceiling;
+                    authority(scope, kind, &who, hub.remote_access, ceiling)?
+                }
+            },
             who,
             machine: Some(Elsewhere {
                 machine_id: peer.machine_id.clone(),
@@ -153,20 +151,33 @@ impl Daemon {
             }),
         })
     }
+
+    /// Not by what was read before: that could allow what the owner has just forbidden.
+    pub fn remote_policy(&self) -> io::Result<HubConfig> {
+        let config = self.configuration(None).map_err(|_| {
+            refused_as(
+                "remote_policy_unknown",
+                "this machine's configuration can't be read, so it doesn't know what others may do here",
+            )
+        })?;
+        Ok(config.user_config.hub.clone())
+    }
 }
 
-/// What a caller on another machine may do, if they may ask for this at all.
-fn authority(
-    operation: &OperationSpec,
+/// What a caller on another machine may do, if they may ask for something of this kind at all.
+pub fn authority(
+    scope: RemoteScope,
     kind: Kind,
     who: &Who,
     access: RemoteAccess,
     ceiling: Option<Sandbox>,
 ) -> io::Result<Authority> {
     let denied = |why: &str| Err(refused_as("remote_policy_denied", why));
-    match (operation.remote_scope, access) {
+    match (scope, access) {
         (_, RemoteAccess::Off) => denied("this machine lets no other one ask for anything"),
-        (RemoteScope::None, _) => denied("no other machine may ask for this here"),
+        (RemoteScope::None | RemoteScope::Agreed, _) => {
+            denied("no other machine may ask for this here")
+        }
         (RemoteScope::Read, _) | (_, RemoteAccess::Full) => match (who, kind) {
             // Whatever runs in it can say that it is the owner.
             (Who::Owner, Kind::Sandbox) => {
@@ -222,7 +233,13 @@ mod tests {
             (Kind::Sandbox, agent),
         ];
         callers.map(|(kind, who)| {
-            match authority(lookup(op).unwrap(), kind, &who, access, ceiling) {
+            match authority(
+                lookup(op).unwrap().remote_scope,
+                kind,
+                &who,
+                access,
+                ceiling,
+            ) {
                 Ok(Authority::Owner { ceiling: None }) => "owner".to_owned(),
                 Ok(Authority::Owner { ceiling: Some(it) }) => format!("owner to {it:?}"),
                 Ok(Authority::AgentElsewhere) => "agent".to_owned(),

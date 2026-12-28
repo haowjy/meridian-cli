@@ -5,16 +5,17 @@ use super::hub_problems::{failed, invalid, problem};
 use super::link::Phase;
 use super::peers::{Known, TrustedPeer};
 use super::remote::{Via, finish};
-use super::{Daemon, refusal};
+use super::requests::{Asked, check_control, goes_to_runner};
+use super::{Daemon, Shared, refusal};
 use crate::hub::frame::CircuitEnd;
 use crate::hub::peer::{self, Failed, Peer};
-use crate::limits::{Origin, is_handle};
+use crate::limits::{Origin, Who, is_handle};
 use crate::machine::is_machine_id;
 use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, refused_as, unix,
+    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, now_ms, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -30,7 +31,7 @@ const AGAIN: Duration = Duration::from_millis(200);
 
 /// A text of another machine's, with the threads in it named as they are here. They would mean others here, and an
 /// agent does what a text says.
-fn with_names(text: &str, machine: &str) -> String {
+pub fn with_names(text: &str, machine: &str) -> String {
     let is_part = |it: char| it.is_alphanumeric() || matches!(it, '/' | '-' | '_');
     let mut named = String::with_capacity(text.len());
     let mut rest = text;
@@ -48,9 +49,63 @@ fn with_names(text: &str, machine: &str) -> String {
     named
 }
 
+/// Who is to answer, when that isn't this daemon.
+pub struct Addressee {
+    machine: TrustedPeer,
+    /// The thread here of a spawn that this machine started there. The caller's rights over it are looked at here, and
+    /// what comes back is said of this one.
+    spawn: Option<Shared>,
+}
+
 impl Daemon {
     /// The other machine that a request is for, if it is for one. What names it is taken out of the request.
-    pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Option<TrustedPeer>> {
+    ///
+    /// **A spawn that was started from here has one name here.** What the machine that runs it calls it, `desk/p7`, means
+    /// the thread here from this point on. That machine is asked only for what it alone knows or can do.
+    pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Option<Addressee>> {
+        if let Some(machine) = self.named_machine(hello)? {
+            let id = &machine.machine_id;
+            if let ClientRequest::Spawn(request) = &mut hello.request
+                && request.resume.is_none()
+            {
+                request.machine = Some(id.clone());
+                return Ok(None);
+            }
+            let own = match hello.request.target_mut() {
+                Some(target) => self.index.resolve_handle(&format!("{id}/{target}"))?,
+                None => None,
+            };
+            let (Some(own), Some(target)) = (own, hello.request.target_mut()) else {
+                let spawn = None;
+                return Ok(Some(Addressee { machine, spawn }));
+            };
+            *target = own;
+        } else if let ClientRequest::Spawn(request) = &mut hello.request {
+            request.machine = None;
+            // `--machine` with the name of this one.
+            if let Some(directory) = request.cwd_there.take() {
+                request.cwd = directory.into();
+            }
+        }
+        if !goes_to_runner(&hello.request) {
+            return Ok(None);
+        }
+        let handle = hello.request.target_mut().cloned().unwrap_or_default();
+        let Some((id, there)) = self.runs_there(&handle) else {
+            return Ok(None);
+        };
+        let name = self.machine_name(&id);
+        let trusted = self.hub_files().trusted()?;
+        let machine = trusted.into_iter().find(|it| it.machine_id == id);
+        let machine = machine.ok_or_else(|| not_trusted(&name))?;
+        if there.is_none() {
+            return Err(invalid(format!("{handle} hasn't started on {name} yet")));
+        }
+        let spawn = Some(self.thread(&handle)?);
+        Ok(Some(Addressee { machine, spawn }))
+    }
+
+    fn named_machine(&self, hello: &mut ClientHello) -> io::Result<Option<TrustedPeer>> {
         let mut target = hello.request.target_mut();
         let named = target.as_ref().and_then(|it| it.split_once('/'));
         let named = named.map(|(machine, handle)| (machine.to_owned(), handle.to_owned()));
@@ -93,11 +148,13 @@ impl Daemon {
         self: &Rc<Self>,
         mut connection: Connection<ServerStream>,
         hello: ClientHello,
-        machine: &TrustedPeer,
+        to: &Addressee,
     ) -> io::Result<()> {
+        let Addressee { machine, spawn } = to;
+        let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         // Whoever leaves before anything is sent has asked for nothing.
         let sent = tokio::select! {
-            sent = self.pass_on(hello, machine) => sent,
+            sent = self.pass_on(hello, to) => sent,
             _ = connection.receive::<IgnoredAny>() => return Ok(()),
         };
         let mut asking = match sent {
@@ -112,7 +169,11 @@ impl Daemon {
             };
             let response = match answer {
                 Ok(Some(mut response)) => {
-                    self.name_threads(&mut response, Some(machine));
+                    if let Some(spawn) = spawn {
+                        self.say_of(spawn, &mut response)?;
+                    }
+                    let from = spawn.is_none().then_some(machine);
+                    self.name_threads(&mut response, from);
                     response
                 }
                 Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -124,6 +185,18 @@ impl Daemon {
                     refusal(&crate::wire::refusal(
                         message,
                         Some("unreadable_answer".to_owned()),
+                    ))
+                }
+                // The client doesn't know that it was sent on, and would ask again.
+                Ok(None) | Err(_) if spawn.is_some() && !operation.idempotent => {
+                    let name = &machine.name;
+                    let message = format!(
+                        "the connection with {name} was lost before it answered, so it isn't known whether this was \
+                         done. It isn't sent again"
+                    );
+                    refusal(&crate::wire::refusal(
+                        message,
+                        Some("outcome_unknown".to_owned()),
                     ))
                 }
                 // The end of the answers, or a cut.
@@ -149,7 +222,7 @@ impl Daemon {
     async fn pass_on(
         &self,
         mut hello: ClientHello,
-        machine: &TrustedPeer,
+        Addressee { machine, spawn }: &Addressee,
     ) -> io::Result<Connection<Peer>> {
         let name = &machine.name;
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
@@ -161,26 +234,81 @@ impl Daemon {
             ));
         }
         let mut asked = self.asked(&mut hello, Via::Local).await?;
-        if let Some(handle) = &asked.target {
-            asked.target = Some(format!("{name}/{handle}"));
+        if let Some(handle) = asked.target.as_mut().filter(|_| spawn.is_none()) {
+            *handle = format!("{name}/{handle}");
         }
-        self.permit(&asked)
-            .inspect_err(|error| self.note_refusal(&asked, error))?;
+        let permit = |asked: &Asked| match spawn {
+            Some(spawn) => self.permit_there(asked, spawn),
+            None => self.permit(asked).map(|()| asked.caller.who.clone()),
+        };
+        permit(&asked).inspect_err(|error| self.note_refusal(&asked, error))?;
+        if let Some(spawn) = spawn
+            && let Some(target) = hello.request.target_mut()
+            && let Some(remote) = spawn.borrow().state.process.remote()
+            && let Some(there) = &remote.handle
+        {
+            target.clone_from(there);
+        }
         self.make_portable(&mut hello.request, name)?;
         let peer = self.reach(&machine.machine_id).await?;
         self.identify_again(&mut asked)?;
-        self.permit(&asked)?;
-        let opening = Opening::client(
-            Origin::elsewhere(asked.caller.who),
-            hello.key,
-            hello.request,
-        );
+        let who = permit(&asked)?;
+        let opening = Opening::client(Origin::elsewhere(who), hello.key, hello.request);
         let mut asking = Connection::new(peer);
         match asking.send(&opening).await {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => Err(error),
             // What it got of that, reading its answer shows.
             _ => Ok(asking),
         }
+    }
+
+    /// Whether the caller may do this to a spawn there, and in whose name that machine is asked: it knows the spawn by
+    /// whoever started it, and takes what comes from a stranger for a note.
+    fn permit_there(&self, asked: &Asked, spawn: &Shared) -> io::Result<Who> {
+        self.permit(asked)?;
+        let caller = &asked.caller;
+        let spawn = spawn.borrow();
+        let process = &spawn.state.process;
+        let is_own = self.is_own(caller, &spawn.handle)?;
+        let name = asked.operation.name;
+        if process.cancelling && name != "attach" {
+            return Err(invalid(format!("{} is being cancelled", spawn.handle)));
+        }
+        if is_own && !caller.is_owner() {
+            check_control(caller, process)?;
+        }
+        Ok(match process.remote() {
+            Some(remote) if is_own && !caller.is_owner() => remote.asked.who.clone(),
+            _ => caller.who.clone(),
+        })
+    }
+
+    /// An answer about a spawn there, as one about its thread here.
+    fn say_of(&self, spawn: &Shared, response: &mut ClientResponse) -> io::Result<()> {
+        match response {
+            ClientResponse::Thread(state) => {
+                spawn.borrow_mut().said = Some((now_ms(), state.clone()));
+                *state = self.describe(spawn, None)?;
+            }
+            ClientResponse::Accepted(accepted) => {
+                let spawn = spawn.borrow();
+                accepted.handle.clone_from(&spawn.handle);
+                let open = spawn.state.assignments.last();
+                accepted.assignment = open.map_or(String::new(), |it| it.id.clone());
+            }
+            ClientResponse::Error { message, .. } => {
+                let machine = spawn
+                    .borrow()
+                    .state
+                    .process
+                    .remote()
+                    .map(|it| it.asked.machine.clone());
+                let name = self.machine_name(&machine.unwrap_or_default());
+                *message = format!("{name} answers: {}", with_names(message, &name));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Without what means something here alone: a directory, and an environment, which is also secret.
@@ -261,7 +389,7 @@ impl Daemon {
     /// A machine that has just come back can still look offline, and so can all of them just after this one has. So
     /// one that the hub shows as online, as it does for up to 45 seconds after it was lost, is waited for a moment. One
     /// that has been away for longer isn't.
-    async fn reach(&self, machine_id: &str) -> io::Result<Peer> {
+    pub async fn reach(&self, machine_id: &str) -> io::Result<Peer> {
         let until = Instant::now() + COMING_BACK;
         loop {
             // Each time, as it may have been removed.
@@ -322,7 +450,7 @@ impl Daemon {
     }
 }
 
-fn not_trusted(who: &str) -> io::Error {
+pub fn not_trusted(who: &str) -> io::Error {
     invalid(format!(
         "no machine {who} is trusted here. `meridian-next hub list` shows those that are"
     ))

@@ -1,0 +1,123 @@
+//! What one machine says to another of a directory: which project it is in, and where below that project's root. The
+//! root itself is somewhere else on each machine.
+
+use super::Daemon;
+use super::requests::invalid;
+use crate::config::load::place_in_project;
+use crate::limits::refused;
+use crate::wire::refused_as;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// `root` as the project has it, with `/` between the parts whatever the system. Empty for the root itself.
+fn to_text(below: &Path) -> io::Result<String> {
+    let parts = below.components().map(|it| match it {
+        Component::Normal(part) => part.to_str(),
+        _ => None,
+    });
+    let parts: Option<Vec<_>> = parts.collect();
+    let parts = parts.ok_or_else(|| {
+        invalid(format!(
+            "{} can't be named to another machine, as it isn't UTF-8",
+            below.display()
+        ))
+    })?;
+    Ok(parts.join("/"))
+}
+
+/// Never one that leads out of the root by its name alone.
+fn from_text(text: &str) -> io::Result<PathBuf> {
+    let parts = text.split('/').filter(|_| !text.is_empty());
+    let mut below = PathBuf::new();
+    for part in parts {
+        let mut components = Path::new(part).components();
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(it)), None) if it == part => below.push(it),
+            _ => {
+                return Err(refused(format!(
+                    "{text:?} isn't a place below a project's root"
+                )));
+            }
+        }
+    }
+    Ok(below)
+}
+
+/// Where a directory is in the project of this root.
+pub fn place_of(directory: &Path, root: &Path) -> io::Result<String> {
+    match place_in_project(directory) {
+        Some((found, below)) if found == root => to_text(&below),
+        _ => Err(invalid(format!(
+            "{} isn't in the project {}",
+            directory.display(),
+            root.display()
+        ))),
+    }
+}
+
+/// The real directory at a place in a project here.
+pub fn directory_at(root: &Path, place: &str) -> io::Result<PathBuf> {
+    let directory = root.join(from_text(place)?);
+    let real = directory.canonicalize().map_err(|_| {
+        invalid(format!(
+            "this project has no {place} there, or it can't be read: {}",
+            directory.display()
+        ))
+    })?;
+    match real.starts_with(root) {
+        true => Ok(real),
+        false => Err(refused(format!(
+            "{} leads out of the project",
+            directory.display()
+        ))),
+    }
+}
+
+impl Daemon {
+    /// The root of a project that has this ID on every machine. Only the threads that this one has had say where it is.
+    pub fn root_of(&self, project: &str) -> io::Result<PathBuf> {
+        let is_it = |root: &PathBuf| {
+            let found = self.project_at(root);
+            found.is_ok_and(|it| it.shared && it.id == project && it.root.as_ref() == Some(root))
+        };
+        let mut roots: Vec<_> = self.index.roots_of(project)?;
+        roots.retain(is_it);
+        match &roots[..] {
+            [root] => Ok(root.clone()),
+            [] => Err(refused_as(
+                "project_unknown",
+                "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. A \
+                 person can name the directory with --cwd and an absolute path. After that it is known",
+            )),
+            _ => {
+                let roots: Vec<_> = roots.iter().map(|it| it.display().to_string()).collect();
+                let message = format!(
+                    "this project is in several places on this machine: {}. A person can name one with --cwd",
+                    roots.join(", ")
+                );
+                Err(refused_as("project_ambiguous", message))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_text, to_text};
+    use std::path::Path;
+
+    #[test]
+    fn a_place_is_below_the_root_and_reads_the_same_everywhere() {
+        for text in ["", "crates", "crates/meridian/src"] {
+            assert_eq!(to_text(&from_text(text).unwrap()).unwrap(), text);
+        }
+        for text in ["/", "/etc", "..", "a/../..", "./a", "a//b", "a/", "."] {
+            assert!(from_text(text).is_err(), "{text}");
+        }
+        assert!(to_text(Path::new("../a")).is_err());
+        #[cfg(windows)]
+        for text in ["C:", "C:\\x", "a\\b", "\\\\host\\x"] {
+            assert!(from_text(text).is_err(), "{text}");
+        }
+    }
+}

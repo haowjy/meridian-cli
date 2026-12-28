@@ -84,9 +84,12 @@ pub struct ThreadSummary {
     pub duration_secs: Option<f64>,
     /// Of its last process, so far too.
     pub elapsed_secs: Option<f64>,
-    /// Absent for this one.
+    /// The one that runs it. Absent for this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// There is no connection with that machine now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
     /// How long ago another machine said this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_age_seconds: Option<u64>,

@@ -88,7 +88,14 @@ impl Home {
 
     fn cancel(&self, handle: &str) {
         let handle = handle.to_owned();
-        let answer = self.ask(Claim::Owner, None, ClientRequest::Cancel { handle });
+        let answer = self.ask(
+            Claim::Owner,
+            None,
+            ClientRequest::Cancel {
+                handle,
+                give_up: false,
+            },
+        );
         assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
     }
 
@@ -589,6 +596,8 @@ fn a_repeated_request_does_nothing_more() {
             agent: None,
             work: None,
             description: None,
+            machine: None,
+            cwd_there: None,
         })
     };
     let handle = |response| match response {

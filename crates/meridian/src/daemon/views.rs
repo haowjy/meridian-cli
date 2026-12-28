@@ -131,8 +131,18 @@ impl Daemon {
             let ttl_ms = cache_ttl_ms(config, row.harness.as_deref().unwrap_or_default());
             summarize(row, ttl_ms, now)
         });
+        let mut threads: Vec<_> = threads.collect();
+        let mut names = HashMap::new();
+        for thread in &mut threads {
+            if let Some(id) = &thread.machine {
+                thread.unreachable = thread.duration_secs.is_none() && !self.link.is_there(id);
+                let name = names.entry(id.clone());
+                let name = name.or_insert_with(|| self.machine_name(id));
+                thread.machine = Some(name.clone());
+            }
+        }
         ThreadList {
-            threads: threads.collect(),
+            threads,
             machine: machine::name(&self.home),
             project_name: name.filter(|_| scope.id.is_some()),
             project_id: scope.id,
@@ -188,7 +198,9 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         updated_at: utc(row.updated_at),
         handle: row.handle,
         status: row.status,
-        machine: None,
+        // Its ID, for whoever knows the names.
+        machine: row.machine,
+        unreachable: false,
         cache_age_seconds: None,
     }
 }

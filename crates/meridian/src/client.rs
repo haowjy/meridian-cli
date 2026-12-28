@@ -82,7 +82,9 @@ impl Client {
         let is_repeatable = lookup(request.wire_op()).is_some_and(|it| it.idempotent);
         let target = request.target_mut();
         let is_elsewhere = self.machine.is_some() || target.is_some_and(|it| it.contains('/'));
-        is_elsewhere && !is_repeatable
+        // A new spawn is this machine's, wherever it runs, and its key makes asking again safe.
+        let is_new = matches!(request, ClientRequest::Spawn(it) if it.resume.is_none());
+        is_elsewhere && !is_repeatable && !is_new
     }
 
     /// The answer to one request. When the daemon or the other machine goes away the next one is asked the same again,

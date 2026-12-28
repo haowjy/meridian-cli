@@ -3,6 +3,7 @@
 
 mod callers;
 mod context;
+mod courier;
 mod forward;
 mod hub_files;
 mod hub_problems;
@@ -12,10 +13,13 @@ mod index;
 mod launch;
 mod link;
 mod peers;
+mod place;
 mod process;
 mod remote;
 mod requests;
 mod room;
+mod run_for;
+mod run_there;
 mod settings;
 pub mod state;
 mod thread;
@@ -77,6 +81,9 @@ struct Daemon {
     unwritten: Cell<bool>,
     stop: Notify,
     link: Link,
+    /// What became of the starts that other machines asked for and that never came to run here, by the machine's ID and
+    /// the start's key.
+    settled_starts: RefCell<HashMap<(String, String), ClientResponse>>,
 }
 
 /// How often to look whether an install has replaced this program, and to try again what couldn't be
@@ -178,6 +185,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         unwritten: Cell::new(false),
         stop: Notify::new(),
         link: Link::new()?,
+        settled_starts: RefCell::default(),
         home,
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -277,7 +285,7 @@ impl Daemon {
                     let mut hello = *hello;
                     match self.addressee(&mut hello) {
                         Ok(None) => self.serve_client(&mut connection, hello, Via::Local).await,
-                        Ok(Some(machine)) => self.forward(connection, hello, &machine).await,
+                        Ok(Some(other)) => self.forward(connection, hello, &other).await,
                         Err(error) => connection.send(&refusal(&error)).await,
                     }
                 }
@@ -366,8 +374,26 @@ impl Daemon {
             let running: Vec<_> = {
                 let state = &thread.borrow().state;
                 let about = |it: &ProcessState| (it.proc_num, it.is_tui(), it.has_server());
-                state.running().map(about).collect()
+                let here = state.running().filter(|it| it.remote().is_none());
+                here.map(about).collect()
             };
+            let (is_asked, unreported) = {
+                let state = &thread.borrow().state;
+                let runs = state.process.ended.is_none();
+                let is_asked = state
+                    .process
+                    .remote()
+                    .is_some_and(|it| runs || it.owes_cancel);
+                let unreported = state.assignments.iter().filter(|it| it.untaken().is_some());
+                let unreported: Vec<_> = unreported.map(|it| it.id.clone()).collect();
+                (is_asked, unreported)
+            };
+            if is_asked {
+                spawn_local(self.clone().supervise_there(thread.clone(), false));
+            }
+            for assignment in unreported {
+                spawn_local(self.clone().deliver_report(thread.clone(), assignment));
+            }
             for (proc_num, is_tui, has_server) in running {
                 if is_tui {
                     thread.borrow_mut().behind |= has_server;
@@ -446,17 +472,17 @@ impl Daemon {
         }
         for thread in self.in_memory() {
             let covers = thread.borrow().state.cancel.clone();
-            if covers.is_some_and(|covers| !covers.iter().any(|it| self.runs(it))) {
+            if covers.is_some_and(|covers| !covers.iter().any(|it| self.is_running(&it.0, it.1))) {
                 record(&mut thread.borrow_mut(), Fact::CancelCompleted);
             }
         }
         self.unwritten.set(failed.get());
     }
 
-    fn runs(&self, (handle, proc_num): &(String, u32)) -> bool {
+    fn is_running(&self, handle: &str, proc_num: u32) -> bool {
         self.threads.borrow().get(handle).is_some_and(|thread| {
             let process = &thread.borrow().state.process;
-            process.proc_num == *proc_num && process.ended.is_none()
+            process.proc_num == proc_num && process.ended.is_none()
         })
     }
 
@@ -488,7 +514,7 @@ impl Daemon {
                 thread.state.process.cancelling = true;
                 // One whose CLI was never let start is simply given up.
                 if !thread.state.process.authorized {
-                    thread.given_up.insert(*proc_num);
+                    thread.given_up.insert(*proc_num, None);
                 }
                 thread.wake();
             }

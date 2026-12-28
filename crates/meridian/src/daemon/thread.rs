@@ -4,15 +4,16 @@ use super::index::{Found, Index, Summary};
 use super::room::Room;
 use super::state::{
     Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, ProcessState,
-    RequestRecord, State,
+    RequestRecord, Runs, State,
 };
 use crate::platform::create_private;
 use crate::transport::{error, hash, replace_private};
 use crate::wire::{
     Cursor, LastMessage, LogEvent, LogLine, Status, TerminalInfo, ThreadState, now_ms, utc,
 };
+use meridian_engine::adapter::HarnessKind;
 use meridian_engine::events::HarnessEvent;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -46,7 +47,10 @@ pub struct Thread {
     rereading: Option<u64>,
 
     /// The processes whose shims aren't let in any more.
-    pub given_up: BTreeSet<u32>,
+    /// With why, when that isn't in the journal.
+    pub given_up: BTreeMap<u32, Option<String>>,
+    /// What the machine that runs it said of it last, and when. Not on disk: it is asked again.
+    pub said: Option<(u64, Box<ThreadState>)>,
     /// By process: wakes the task that serves its shim's connection. A new connection replaces it.
     pub connections: BTreeMap<u32, Rc<Notify>>,
     pub changed: Rc<Notify>,
@@ -67,7 +71,8 @@ impl Thread {
             behind: false,
             stuck: false,
             rereading: None,
-            given_up: BTreeSet::new(),
+            given_up: BTreeMap::new(),
+            said: None,
             connections: BTreeMap::new(),
             changed: Rc::default(),
         }
@@ -242,6 +247,7 @@ impl Thread {
         let status = self.status(assignment);
         let status = serde_json::json!(status);
         let recipe = state.process.recipe();
+        let remote = state.process.remote();
         let open = self.is_open();
         let terminal = recipe.and_then(|it| it.terminal.as_ref());
         let shows = state.is_chat().then(|| {
@@ -257,7 +263,10 @@ impl Thread {
                 parent: state.parent.as_deref(),
                 forked_from: state.forked_from.as_deref(),
                 status: status.as_str().unwrap_or_default(),
-                harness: recipe.map(|it| it.harness.name()),
+                harness: recipe
+                    .map(|it| it.harness)
+                    .or(remote.and_then(|it| it.harness))
+                    .map(HarnessKind::name),
                 agent: state.agent.as_deref(),
                 model: state.model.as_deref(),
                 work: state.work.as_deref(),
@@ -277,6 +286,7 @@ impl Thread {
                 native_id: state.native_id.as_deref(),
                 waiting_permission: !state.process.permissions.is_empty(),
                 terminal_label: terminal.and_then(terminal_label),
+                runs_on: remote.map(|it| (it.asked.machine.as_str(), it.handle.as_deref())),
                 old_ids: &state.old_ids,
                 shows,
             },
@@ -440,6 +450,71 @@ impl Thread {
         self.record_of(proc_num, facts)
     }
 
+    /// How it went on the machine that ran it, whole on disk before the line that names it. That line is all of its
+    /// end.
+    pub fn end_reported(&mut self, state: &ThreadState) -> io::Result<()> {
+        let file = format!("{}-there.json", self.state.process.proc_num);
+        let answers = self.directory.join("answers");
+        fs::create_dir_all(&answers)?;
+        replace_private(&answers.join(&file), &serde_json::to_vec(state)?)?;
+        let outcome = match state.status {
+            Status::Ok => Outcome::Ok,
+            Status::Cancelled => Outcome::Cancelled,
+            _ => Outcome::Failed,
+        };
+        let reported = Fact::ReportedThere {
+            file,
+            harness: state.harness,
+            model: state.model.clone(),
+        };
+        let end = ProcessEnd {
+            cancelled: outcome == Outcome::Cancelled,
+            ..ProcessEnd::default()
+        };
+        let mut facts = Vec::new();
+        let remote = self.state.process.remote();
+        if remote.is_some_and(|it| it.handle.is_none()) {
+            // The answer to its start was lost.
+            facts.push(Fact::AcceptedThere {
+                handle: state.handle.clone(),
+                warnings: Vec::new(),
+            });
+        }
+        facts.push(reported);
+        self.end_remote(facts, end, outcome, state.reason.clone(), None)
+    }
+
+    /// The process and its assignment, which end together: the machine that ran it reports only once.
+    pub fn end_remote(
+        &mut self,
+        mut facts: Vec<Fact>,
+        end: ProcessEnd,
+        outcome: Outcome,
+        reason: Option<String>,
+        request: Option<RequestRecord>,
+    ) -> io::Result<()> {
+        facts.push(Fact::ProcessEnded(end));
+        facts.push(Fact::AssignmentEnded {
+            outcome,
+            reason,
+            running: Vec::new(),
+        });
+        self.record_request(facts, request)
+    }
+
+    /// What the machine that ran it said of it at the end.
+    pub fn reported(&self) -> io::Result<Option<Box<ThreadState>>> {
+        let remote = self.state.process.remote();
+        let Some(file) = remote.and_then(|it| it.report.as_ref()) else {
+            return Ok(None);
+        };
+        let path = self.directory.join("answers").join(file);
+        let read = || Ok(serde_json::from_slice(&fs::read(&path)?)?);
+        let read: io::Result<_> = read();
+        read.map(Some)
+            .map_err(|it| error(it.kind(), format!("{}: {it}", path.display())))
+    }
+
     fn answer_path(&self, answer: &Answer) -> PathBuf {
         self.directory.join("answers").join(&answer.file)
     }
@@ -600,7 +675,11 @@ impl Thread {
         for permission in &mut permissions {
             room.fit_value(&mut permission.detail, &self.log_path());
         }
-        let mut undelivered = found.map_or(Vec::new(), State::undelivered);
+        // Of what another machine was given, only that one can say this.
+        let mut undelivered = match state.process.remote() {
+            Some(_) => Vec::new(),
+            None => found.map_or(Vec::new(), State::undelivered),
+        };
         for message in &mut undelivered {
             message.text = room.fit(&message.text, &self.journal_path());
         }
@@ -608,7 +687,11 @@ impl Thread {
             handle: self.handle.clone(),
             machine: None,
             parent: state.parent.clone(),
-            harness: state.process.recipe().map(|it| it.harness),
+            harness: match &state.process.runs {
+                Some(Runs::Here(recipe)) => Some(recipe.harness),
+                Some(Runs::There(remote)) => remote.harness,
+                None => None,
+            },
             model: state.model.clone(),
             native_id: state.native_id.clone(),
             assignment: found.map_or(String::new(), |it| it.id.clone()),
@@ -642,6 +725,7 @@ impl Thread {
             project_root: state.project_root.clone(),
             task_dir: state.task_dir.clone(),
             cwd: state.cwd.clone(),
+            runs_on: None,
         })
     }
 }

@@ -174,20 +174,10 @@ fn a_person_asks_another_machine_what_they_ask_here() {
     laptop.run(&["spawn", "show", "desk/p1", "--machine", &desk.id()]);
 
     // What makes no sense there yet.
-    let spawn = [
-        "spawn",
-        "--harness",
-        "fake",
-        "--prompt",
-        "x",
-        "--machine",
-        "desk",
-    ];
     let again = ["spawn", "--continue", "desk/p1", "--prompt", "x"];
     let machine = ["--machine", "desk"];
     for args in [
-        &spawn[..],
-        &again,
+        &again[..],
         &[&["live"][..], &machine].concat(),
         &[&["work", "list"][..], &machine].concat(),
         &[&["standing"][..], &machine].concat(),

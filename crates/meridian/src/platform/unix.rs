@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod linux;
+#[path = "login.rs"]
+mod login;
 #[path = "no_directory.rs"]
 mod no_directory;
 #[cfg(target_os = "linux")]
@@ -10,6 +12,7 @@ pub mod service;
 #[path = "launchd.rs"]
 pub mod service;
 
+pub use login::LoginShell;
 use no_directory::no_directory;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
