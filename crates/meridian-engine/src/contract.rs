@@ -386,6 +386,7 @@ impl LaunchPlan {
         }
         let account = account_variable.zip(request.account_dir.as_ref());
         let mut env = request.extra_env.clone();
+        env.retain(|(name, _)| !env_remove.contains(name));
         env.extend(account.map(|(variable, dir)| (variable.into(), dir.into())));
         Ok(Self {
             program,

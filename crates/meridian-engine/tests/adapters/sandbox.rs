@@ -283,6 +283,25 @@ fn codex_gets_a_policy_as_a_profile_of_the_thread() {
     );
 }
 
+/// A shell that the CLI starts around its sandbox would run the file.
+#[test]
+fn a_shells_own_file_reaches_no_cli_with_a_policy() {
+    for kind in HarnessKind::ALL {
+        let mut asked = request(kind, System::Linux, worktree());
+        asked.extra_env = ["BASH_ENV", "ENV", "ZDOTDIR", "KEPT"]
+            .map(|it| (it.into(), "/work/runs".into()))
+            .into();
+        let has = |asked: &LaunchRequest, name: &str| {
+            let plan = plan_launch(asked).unwrap();
+            plan.env.iter().any(|(it, _)| it == name)
+        };
+        assert!(has(&asked, "KEPT") && !has(&asked, "BASH_ENV"), "{kind:?}");
+        assert!(!has(&asked, "ENV") && !has(&asked, "ZDOTDIR"), "{kind:?}");
+        asked.sandbox = None;
+        assert!(has(&asked, "BASH_ENV"), "{kind:?}");
+    }
+}
+
 #[test]
 fn a_policy_that_rules_would_misread_is_refused() {
     let refusals: [fn(&mut SandboxPolicy); 8] = [
@@ -327,10 +346,12 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let account = scratch.path().join("account");
     std::fs::create_dir(&account).unwrap();
     let project = scratch.path().join("project");
+    let home_variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let environment = [(home_variable.into(), account.clone().into_os_string())];
     let read = |kind, project: &PathBuf| {
         let mut asked = LaunchRequest::new(kind, SessionMode::Fresh, project.clone());
         asked.account_dir = Some(account.clone());
-        read_user_setup(&asked)
+        read_user_setup(&asked, &environment)
     };
     for kind in [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Pi] {
         let mut setup = read(kind, &project).unwrap();
@@ -354,6 +375,21 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let named = &opened[0];
     assert_eq!((opened.len(), named.axis), (1, Axis::ExtraRoots));
     assert!(named.by.contains("Edit(//etc/**)"), "{named:?}");
+
+    // Where the CLI looks by itself, in the environment that it will have, and not in this process's.
+    let home = [(
+        home_variable.into(),
+        scratch.path().join("home").into_os_string(),
+    )];
+    let of_home = scratch.path().join("home/.claude");
+    std::fs::create_dir_all(&of_home).unwrap();
+    std::fs::write(of_home.join("settings.json"), settings.to_string()).unwrap();
+    let mut asked = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, project.clone());
+    assert_eq!(read_user_setup(&asked, &home).unwrap().opened, opened);
+    let elsewhere = scratch.path().join("elsewhere").into_os_string();
+    asked.extra_env = vec![("CLAUDE_CONFIG_DIR".into(), elsewhere)];
+    assert_eq!(read_user_setup(&asked, &home).unwrap().opened, []);
+    assert!(read_user_setup(&asked, &[]).is_err());
 
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
     let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();

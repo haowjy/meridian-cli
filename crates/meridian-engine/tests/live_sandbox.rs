@@ -207,7 +207,7 @@ impl Scene {
             request.model = Some("haiku".into());
         }
         request.cli_version = Some(version(self.kind));
-        request.user = Some(read_user_setup(&request).unwrap());
+        request.user = Some(read_user_setup(&request, &[]).unwrap());
         request.sandbox = policy;
         request.ledger = self.at("ledger");
         request
