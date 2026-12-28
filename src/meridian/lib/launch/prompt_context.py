@@ -34,6 +34,7 @@ def compose_skill_prompt_documents(
                     else render_skill_block(skill)
                 ),
                 skill_type=skill.skill_type,
+                body=skill.content,
             )
         )
     return tuple(documents)

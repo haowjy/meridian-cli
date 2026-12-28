@@ -63,6 +63,22 @@ link is refused (`disabled_target`) even when it is installed. Adding `grok` cop
 package's skills into `.grok/skills/` (Meridian cannot launch Grok). You can link another
 target later with `meridian mars link codex`.
 
+A package can name the agent its author wants you to start in. `meridian init --add` then makes
+it the project's default, so the next plain `meridian` starts that agent and you don't have to
+find out which one to pick:
+
+```text
+$ meridian init --add ../writing --link claude
+...
+  Primary:    muse (set in meridian.toml)
+$ meridian                        # starts muse
+```
+
+With several `--add` packages, the first one that names an agent wins. A default you already have
+in `meridian.toml` stays, and `init` prints the command that switches to the package's agent. To
+choose another yourself, see
+[Make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
+
 `meridian bootstrap --add PACKAGE --link claude codex` does the same setup and also launches
 a guided first session.
 `meridian mars sync` re-installs from `mars.toml`. Files you add to an installed skill in a
@@ -81,6 +97,8 @@ A local package works the same way, by path. It fails if its `mars.toml` has no
 name = "mypkg"
 version = "0.1.0"
 schema = 1
+primary-agent = "muse"            # optional: the agent people should start in (agents/muse.md)
+requires-mars = ">=0.55.13"       # older Mars ignores primary-agent
 ```
 
 ```bash
