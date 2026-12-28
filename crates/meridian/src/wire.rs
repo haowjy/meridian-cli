@@ -99,6 +99,10 @@ pub struct ShimLaunch {
     pub cwd: PathBuf,
     /// The native session to continue. One that can't be is an error, never a fresh start.
     pub resume: Option<String>,
+    /// Without one to continue: the native session to begin as a copy of. A shim that doesn't know it starts a fresh
+    /// one, and never writes to this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
     pub system_prompt_file: Option<PathBuf>,
     /// The CLI's environment.
     pub env: Vec<(String, String)>,
@@ -593,6 +597,10 @@ impl ClientRequest {
     /// The thread it is about. One of another machine is `NAME/p42`.
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
+            Self::Spawn(SpawnRequest {
+                fork: Some(ForkOf::Thread(parent)),
+                ..
+            }) => Some(parent),
             Self::Spawn(SpawnRequest { resume, .. })
             | Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_mut(),
             Self::ChatStarted { handle, .. }
@@ -615,6 +623,10 @@ pub struct SpawnRequest {
     pub prompt: String,
     /// Continue this thread, which then becomes the caller's. What else is absent stays as it was.
     pub resume: Option<String>,
+    /// Begin as a copy of this conversation, by the recipe of the thread that it is. What a recipe says is absent then,
+    /// so a daemon that doesn't know this field refuses the request: it names neither an agent nor a harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<ForkOf>,
     /// Absent when the agent's own is to be used.
     #[schemars(with = "Option<String>")]
     pub harness: Option<HarnessKind>,
@@ -635,6 +647,15 @@ pub struct SpawnRequest {
     /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project there what `cwd` is to it here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd_there: Option<String>,
+}
+
+/// Whose conversation a fork is a copy of.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkOf {
+    /// That of the thread that asks.
+    Caller,
+    Thread(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

@@ -73,6 +73,9 @@ pub struct Recipe {
     #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
     pub system_prompt_hash: Option<String>,
     pub resume: Option<String>,
+    /// Without one to resume: the native session that the thread begins as a copy of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
     #[serde(default)]
     pub mode: LaunchMode,
     /// Of a chat.
@@ -97,6 +100,14 @@ impl Recipe {
         self.harness_model.as_deref().or(self.model.as_deref())
     }
 
+    /// The model as last heard of. What its harness calls another one, nobody has said.
+    pub fn follow_model(&mut self, model: Option<String>) {
+        if self.model != model {
+            self.model = model;
+            self.harness_model = None;
+        }
+    }
+
     /// Everything else is left to the harness.
     pub fn new(harness: HarnessKind, mode: LaunchMode, cwd: PathBuf, limits: Limits) -> Self {
         Self {
@@ -110,6 +121,7 @@ impl Recipe {
             limits,
             system_prompt_hash: None,
             resume: None,
+            fork: None,
             mode,
             terminal: None,
             policy_hash: None,
@@ -541,6 +553,8 @@ pub struct Execution {
     /// moves the journal's position past text that isn't saved yet.
     pub started: Position,
     pub said: ExecutionText,
+    /// The tool calls that run, by the harness's IDs.
+    pub tools: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -996,6 +1010,7 @@ impl State {
                 self.process.execution = Some(Execution {
                     started: self.process.read,
                     said: ExecutionText::default(),
+                    tools: BTreeSet::new(),
                 });
                 self.set(&message_ids, &MessageState::InExecution);
             }
@@ -1016,7 +1031,17 @@ impl State {
                     };
                 }
             }
-            HarnessEvent::ToolStart { .. } => self.process.worked = true,
+            HarnessEvent::ToolStart { id, .. } => {
+                self.process.worked = true;
+                if let Some(execution) = &mut self.process.execution {
+                    execution.tools.insert(id);
+                }
+            }
+            HarnessEvent::ToolEnd { id, .. } => {
+                if let Some(execution) = &mut self.process.execution {
+                    execution.tools.remove(&id);
+                }
+            }
             HarnessEvent::BackgroundChanged { running } => self.process.background = running,
             HarnessEvent::PermissionOpened { id, tool, detail } => {
                 self.process.permissions.push(Permission {
@@ -1066,7 +1091,6 @@ impl State {
             | HarnessEvent::ConversationShown { .. }
             | HarnessEvent::Phase { .. }
             | HarnessEvent::Stream { .. }
-            | HarnessEvent::ToolEnd { .. }
             | HarnessEvent::ResponseCompleted { .. }
             | HarnessEvent::UnknownMessage { .. } => {}
         }

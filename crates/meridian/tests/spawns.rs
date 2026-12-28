@@ -586,6 +586,7 @@ fn a_repeated_request_does_nothing_more() {
         ClientRequest::Spawn(meridian::wire::SpawnRequest {
             prompt: prompt.to_owned(),
             resume: None,
+            fork: None,
             harness: Some(HarnessKind::Fake),
             program: Some(AGENT.into()),
             args: Vec::new(),

@@ -128,6 +128,12 @@ impl Daemon {
     pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Route> {
         if let Some(machine) = self.named_machine(hello)? {
             let id = &machine.machine_id;
+            if let ClientRequest::Spawn(SpawnRequest { fork: Some(_), .. }) = &hello.request {
+                return Err(invalid(
+                    "a fork runs where the conversation is, so far without another machine. `spawn --machine` starts a \
+                     new one there",
+                ));
+            }
             if let ClientRequest::Spawn(request) = &hello.request
                 && request.resume.is_none()
             {

@@ -6,6 +6,7 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
+use super::fork::Copied;
 use super::launch::{
     Profile, Wanted, check_description, check_headless, is_model_of, tui_instructions,
 };
@@ -26,7 +27,7 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, random_uuid};
 use crate::wire::{
     Accepted, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest, ClientResponse,
-    CommandKind, Cursor, OperationSchemas, SpawnRequest, Status, ThreadState, WaitEnd,
+    CommandKind, Cursor, ForkOf, OperationSchemas, SpawnRequest, Status, ThreadState, WaitEnd,
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
@@ -109,6 +110,8 @@ struct Takeover {
 pub struct Prepared {
     pub project: Project,
     pub profile: Option<Profile>,
+    /// What it begins as a copy of. Its recipe then says all that a request or a profile otherwise would.
+    pub copied: Option<Copied>,
     pub warnings: Vec<String>,
 }
 
@@ -142,6 +145,19 @@ impl Daemon {
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         let caller = self.identify(&via, &hello.origin, operation)?;
         let input_hash = input_hash(&hello.request, runs_on.as_deref())?;
+        if let ClientRequest::Spawn(SpawnRequest {
+            fork: Some(fork @ ForkOf::Caller),
+            ..
+        }) = &mut hello.request
+        {
+            let own = caller.handle().ok_or_else(|| {
+                invalid(
+                    "say which conversation to fork, such as `spawn --fork c12`: only one that Meridian started can \
+                     leave that out, for its own",
+                )
+            })?;
+            *fork = ForkOf::Thread(own.to_owned());
+        }
         let target = hello.request.target_mut().map(|target| {
             if let Some(handle) = self.index.resolve_handle(target)? {
                 *target = handle;
@@ -661,12 +677,24 @@ impl Daemon {
         asked: &mut Asked,
         mut request: SpawnRequest,
     ) -> io::Result<ClientResponse> {
-        let project = self.project_for(asked, &request.cwd)?;
+        let parent = match &request.fork {
+            Some(ForkOf::Thread(parent)) => Some(self.to_copy(asked, parent, &mut request.cwd)?),
+            _ => None,
+        };
+        let project = match &parent {
+            Some(parent) => self.project_of(parent)?,
+            None => self.project_for(asked, &request.cwd)?,
+        };
         let prepared = self.prepare(&asked.caller, project, &mut request);
-        let prepared = prepared.await?;
+        let mut prepared = prepared.await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
+        }
+        if let Some(parent) = parent {
+            let copied = self.copied(asked, &parent)?;
+            prepared.warnings.extend(copied.warning());
+            prepared.copied = Some(copied);
         }
         self.begin(asked, request, prepared, None)
     }
@@ -686,6 +714,7 @@ impl Daemon {
             return Ok(Prepared {
                 project,
                 profile: None,
+                copied: None,
                 warnings: Vec::new(),
             });
         };
@@ -703,6 +732,7 @@ impl Daemon {
             warnings: profile.warnings(),
             project,
             profile: Some(profile),
+            copied: None,
         })
     }
 
@@ -715,13 +745,16 @@ impl Daemon {
         Prepared {
             project,
             profile,
+            copied,
             warnings,
         }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
         self.takes_new_work()?;
         let config = &project.config.effective_config;
-        let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
+        let named = copied.as_ref().map(|it| it.recipe.harness);
+        let named = named.or(profile.as_ref().map(|it| it.harness));
+        let harness = named.or(request.harness);
         let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
         check_headless(config, harness)?;
         must_be_takeable(harness, &request.prompt)?;
@@ -732,11 +765,14 @@ impl Daemon {
         let (cwd, limits) = asked
             .caller
             .child_limits(&request.cwd, config.spawn.max_depth)?;
-        let mut recipe = Recipe {
-            program: request.program,
-            args: request.args,
-            model: request.model,
-            ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+        let mut recipe = match &copied {
+            Some(copied) => copied.recipe_in(cwd, limits)?,
+            None => Recipe {
+                program: request.program,
+                args: request.args,
+                model: request.model,
+                ..Recipe::new(harness, LaunchMode::Contained, cwd, limits)
+            },
         };
         if let Some(profile) = &profile {
             recipe.limits = profile.narrow(recipe.limits)?;
@@ -767,6 +803,7 @@ impl Daemon {
             agent: recipe.agent.clone(),
             work,
             description: request.description.filter(|it| !it.is_empty()),
+            forked_from: copied.as_ref().map(|it| it.parent.clone()),
             asked_by: Some(self.caller_record(asked)),
             ..project.created(handle.clone(), recipe.limits.clone())
         };
@@ -775,7 +812,7 @@ impl Daemon {
             asked.caller.key(),
             !asked.caller.is_owner(),
             request.prompt,
-            None,
+            copied.map(|it| it.introduction(&handle, &asked.caller)),
             true,
         );
         message.report_to = report_to;
@@ -1049,7 +1086,7 @@ impl Daemon {
                 .caller
                 .waking_limits(granted, &recipe.cwd, false, max_depth)?;
         recipe.resume = native_id.clone().filter(|_| !begin_again);
-        follow_model(&mut recipe, state.model.clone());
+        recipe.follow_model(state.model.clone());
         Ok((native_id, recipe))
     }
 
@@ -1247,7 +1284,7 @@ impl Daemon {
             (recipe.cwd, recipe.limits) =
                 caller.waking_limits(granted, &recipe.cwd, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
-            follow_model(&mut recipe, state.model.clone());
+            recipe.follow_model(state.model.clone());
             recipe
         };
         let parent = caller.parent_name();
@@ -1533,14 +1570,6 @@ impl Daemon {
                 _ = connection.receive::<IgnoredAny>() => return Ok(()),
             }
         }
-    }
-}
-
-/// The model as last heard of. What its harness calls another one, nobody has said.
-fn follow_model(recipe: &mut Recipe, model: Option<String>) {
-    if recipe.model != model {
-        recipe.model = model;
-        recipe.harness_model = None;
     }
 }
 
