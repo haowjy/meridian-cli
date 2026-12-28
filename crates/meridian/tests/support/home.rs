@@ -66,9 +66,9 @@ impl Home {
 
     pub fn run(&self, args: &[&str]) -> String {
         let output = self.output(args);
-        let problem = text(&output.stderr);
-        assert!(output.status.success(), "{args:?}: {problem}");
-        text(&output.stdout)
+        let (answer, problem) = (text(&output.stdout), text(&output.stderr));
+        assert!(output.status.success(), "{args:?}: {problem}{answer}");
+        answer
     }
 
     pub fn refusal(&self, args: &[&str]) -> String {
@@ -112,6 +112,7 @@ impl Home {
         self.project().join("threads")
     }
 
+    #[allow(dead_code, reason = "not every test reads one")]
     pub fn journal(&self, handle: &str) -> PathBuf {
         self.threads().join(handle).join("journal.jsonl")
     }
@@ -182,7 +183,7 @@ pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 
-fn in_runtime<T>(what: impl Future<Output = T>) -> T {
+pub fn in_runtime<T>(what: impl Future<Output = T>) -> T {
     let mut runtime = tokio::runtime::Builder::new_current_thread();
     runtime.enable_all().build().unwrap().block_on(what)
 }

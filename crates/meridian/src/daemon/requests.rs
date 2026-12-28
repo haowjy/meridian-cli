@@ -645,6 +645,7 @@ impl Daemon {
             ClientRequest::Ping => Ok(ClientResponse::Pong {
                 build: BUILD.to_owned(),
                 pid: std::process::id(),
+                supervised: self.supervised,
             }),
             ClientRequest::Live {
                 project,
@@ -708,6 +709,30 @@ impl Daemon {
             ClientRequest::Schema { op_name } => {
                 Ok(ClientResponse::Schemas(schemas(op_name.as_deref())?))
             }
+            ClientRequest::HubEnroll {
+                url,
+                token,
+                ca_cert,
+            } => self.enroll(&url, &token, ca_cert).await,
+            ClientRequest::HubJoin {
+                url,
+                hub_id,
+                ca_cert,
+            } => self.join(&url, &hub_id, ca_cert).await,
+            ClientRequest::HubLeave => self.leave().await,
+            ClientRequest::HubStatus => self.show_status(&asked.caller),
+            ClientRequest::HubList => self.list_machines(),
+            ClientRequest::HubReconnect => self.reconnect().await,
+            ClientRequest::HubCandidate { machine } => self.candidate(&machine),
+            ClientRequest::HubTrust {
+                machine,
+                fingerprint,
+                replace,
+            } => self.trust(&machine, &fingerprint, replace),
+            ClientRequest::HubTrustAll => self.trust_all(),
+            ClientRequest::HubDistrust { machine } => self.distrust(&machine),
+            ClientRequest::HubDrain { retire_at } => self.drain(retire_at),
+            ClientRequest::HubCancelDrain => self.cancel_drain(),
             ClientRequest::Attach { .. }
             | ClientRequest::DaemonStop
             | ClientRequest::ReportConversation { .. } => {
@@ -828,6 +853,7 @@ impl Daemon {
         project: &Project,
         profile: Option<Profile>,
     ) -> io::Result<ClientResponse> {
+        self.takes_new_work()?;
         let config = &project.config.effective_config;
         let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
         let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
@@ -955,6 +981,7 @@ impl Daemon {
         project: &Project,
         profile: Option<Profile>,
     ) -> io::Result<ChatLaunch> {
+        self.takes_new_work()?;
         let max_depth = project.config.effective_config.spawn.max_depth;
         let (native_id, mut recipe) = match &request.resume {
             Some(handle) => self.continued_chat(asked, handle, request.begin_again, max_depth)?,
@@ -1303,6 +1330,7 @@ impl Daemon {
         profile: Option<Profile>,
         leftovers: &ProcessEnd,
     ) -> io::Result<ClientResponse> {
+        self.takes_new_work()?;
         let takeover = delivery.takeover.is_some();
         let caller = &asked.caller;
         let handle = &thread.borrow().handle.clone();

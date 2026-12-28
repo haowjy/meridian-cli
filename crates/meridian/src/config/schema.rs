@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use mars_schema::agent::EffortRequest;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
@@ -751,10 +752,11 @@ pub struct HubConfig {
     pub remote_sandbox_ceiling: Option<Sandbox>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum HubKind {
     Machine,
+    /// Lives as long as its container and never speaks for the owner.
     Sandbox,
 }
 

@@ -1,9 +1,10 @@
 //! `attach`: a spawn's text as it comes, and lines typed at it.
 
-use crate::client::{Client, refusal, unexpected};
+use crate::client::{Client, unexpected};
 use crate::command::describe;
 use meridian::wire::{
     ClientRequest, ClientResponse, Cursor, LogEvent, LogLine, Permission, Status, ThreadState,
+    refusal,
 };
 use meridian_engine::events::HarnessEvent;
 use std::io::{self, Write};

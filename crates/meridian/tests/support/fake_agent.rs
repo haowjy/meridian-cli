@@ -9,7 +9,8 @@
 //!
 //! What it does in each execution needs no shell, so that it is the same on every system.
 //! `--run-meridian [...]` runs the `meridian` on its `PATH` with these arguments, a JSON array, and adds what
-//! that prints; several run one after the other. `--set-env NAME=VALUE` is for those. `--show-env` adds the
+//! that prints; several run one after the other. `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
+//! them to the `meridian` tool instead, and adds what that answers. `--show-env` adds the
 //! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
@@ -125,6 +126,11 @@ impl Agent {
             say(&part);
             text += &part;
         }
+        for args in self.options.values("--meridian-tool") {
+            let part = format!("\n{}", call_meridian_tool(args));
+            say(&part);
+            text += &part;
+        }
         if self.options.has("--show-env") {
             let names = std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned());
             let mut names: Vec<_> = names.filter(|name| name.contains("MERIDIAN")).collect();
@@ -221,6 +227,28 @@ impl Agent {
             }
         }
     }
+}
+
+/// One call at an MCP server of its own, which ends with its stdin.
+fn call_meridian_tool(args: &str) -> String {
+    let args: Value = serde_json::from_str(args).expect("JSON");
+    let params = json!({ "name": "meridian", "arguments": { "args": args } });
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+    let mut command = Command::new("meridian");
+    command
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut server = command.spawn().expect("meridian is on its PATH");
+    let mut stdin = server.stdin.take().expect("it is piped");
+    writeln!(stdin, "{call}").expect("the MCP server reads this");
+    let stdout = server.stdout.take().expect("it is piped");
+    let mut answer = String::new();
+    let read = BufReader::new(stdout).read_line(&mut answer);
+    read.expect("the MCP server answers");
+    drop(stdin);
+    let _ = server.wait();
+    answer.trim().to_owned()
 }
 
 /// Not `println!`, which panics once the terminal is gone.

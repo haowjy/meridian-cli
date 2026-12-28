@@ -2,7 +2,8 @@
 //! on stdin and stdout.
 
 use crate::client::{Client, Preferences, code_of};
-use crate::command::{Command, USAGE, asks_for_help, asks_for_json, error_json};
+use crate::command::{Command, JSON_USAGE, USAGE, asks_for_help, asks_for_json, error_json};
+use crate::hub_commands;
 use meridian::limits::Origin;
 use meridian_engine::adapter::caller_of_tool;
 use serde_json::{Value, json};
@@ -128,26 +129,32 @@ async fn answer_call(id: &Value, params: Value) -> io::Result<()> {
     succeed(id, json!({ "content": content, "isError": is_error }))
 }
 
-async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool) {
+async fn perform(mut args: Vec<String>, origin: io::Result<Origin>) -> (String, bool) {
     if asks_for_help(&args) {
-        return (USAGE.to_owned(), false);
+        return (usage(), false);
     }
     let mut json = asks_for_json(&args);
     let preferences = Preferences::here().inspect(|it| json |= it.json);
-    let command = preferences.and_then(|it| Command::parse(args, false, &it));
+    let is_hub = args.first().is_some_and(|it| it == "hub");
+    let command = preferences.and_then(|preferences| match is_hub {
+        true => hub_commands::parse_for_agent(args.split_off(1), &preferences)
+            .map(|it| Program::Hub(Box::new(it))),
+        false => Command::parse(args, false, &preferences).map(Program::Command),
+    });
     let command = match command {
         Ok(command) => command,
         Err(problem) if json => return (error_json("usage", &problem), true),
         Err(problem) => {
             return (
-                format!("{problem}. This tool takes these commands:\n{USAGE}"),
+                format!("{problem}. This tool takes these commands:\n{}", usage()),
                 true,
             );
         }
     };
-    let reply = match origin {
-        Ok(origin) => command.perform(&Client { origin }).await,
-        Err(error) => Err(error),
+    let reply = match (origin, command) {
+        (Ok(origin), Program::Command(command)) => command.perform(&Client { origin }).await,
+        (Ok(origin), Program::Hub(command)) => command.perform(&Client { origin }).await,
+        (Err(error), _) => Err(error),
     };
     match reply {
         // One that hasn't finished yet is no error: the text says how it stands.
@@ -155,4 +162,13 @@ async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool
         Err(error) if json => (error_json(code_of(&error), &error.to_string()), true),
         Err(error) => (error.to_string(), true),
     }
+}
+
+enum Program {
+    Command(Command),
+    Hub(Box<hub_commands::OwnCommand>),
+}
+
+fn usage() -> String {
+    format!("{USAGE}\n{}\n\n{JSON_USAGE}", hub_commands::AGENT_USAGE)
 }

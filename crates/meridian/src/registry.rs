@@ -116,6 +116,11 @@ const fn internal(
 
 const PERSON_STARTS_CHATS: CallerPolicy = CallerPolicy::Owner("only a person may start a chat");
 
+const OWNER_DECIDES_ON_HUBS: CallerPolicy = CallerPolicy::Owner(
+    "only this machine's owner, at a shell, says which hub it is in, whom it trusts and whether it takes new work. An \
+     agent may run `meridian hub status` and `meridian hub list`",
+);
+
 pub static OPERATIONS: &[OperationSpec] = &[
     internal("daemon.ping", "ping", &["pong"]).repeatable(),
     asked_for_by("daemon stop", "daemon.stop", "daemon_stop", &["stopping"])
@@ -211,6 +216,59 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .repeatable(),
     asked_for_by("schema", "schema.show", "schema.show", &["schemas"]).repeatable(),
+    // Never from another machine, not even to look: whom this one trusts is its owner's to know, here.
+    asked_for_by("hub join", "hub.enroll", "hub.enroll", &["hub_enrolled"])
+        .by(OWNER_DECIDES_ON_HUBS)
+        .repeatable(),
+    asked_for_by("hub join", "hub.join", "hub.join", &["hub_status"])
+        .by(OWNER_DECIDES_ON_HUBS)
+        .repeatable(),
+    asked_for_by("hub leave", "hub.leave", "hub.leave", &["hub_left"])
+        .by(OWNER_DECIDES_ON_HUBS)
+        .repeatable(),
+    asked_for_by("hub status", "hub.status", "hub.status", &["hub_status"]).repeatable(),
+    asked_for_by("hub list", "hub.list", "hub.list", &["hub_machines"]).repeatable(),
+    asked_for_by(
+        "hub reconnect",
+        "hub.reconnect",
+        "hub.reconnect",
+        &["hub_status"],
+    )
+    .by(OWNER_DECIDES_ON_HUBS)
+    .repeatable(),
+    asked_for_by(
+        "hub trust",
+        "hub.candidate",
+        "hub.candidate",
+        &["hub_candidate"],
+    )
+    .by(OWNER_DECIDES_ON_HUBS)
+    .repeatable(),
+    asked_for_by("hub trust", "hub.trust", "hub.trust", &["hub_trust"])
+        .by(OWNER_DECIDES_ON_HUBS)
+        .repeatable(),
+    asked_for_by(
+        "hub trust",
+        "hub.trust_all",
+        "hub.trust_all",
+        &["hub_trust"],
+    )
+    .by(OWNER_DECIDES_ON_HUBS)
+    .repeatable(),
+    asked_for_by("hub trust", "hub.distrust", "hub.distrust", &["hub_trust"])
+        .by(OWNER_DECIDES_ON_HUBS)
+        .repeatable(),
+    asked_for_by("hub drain", "hub.drain", "hub.drain", &["hub_status"])
+        .by(OWNER_DECIDES_ON_HUBS)
+        .repeatable(),
+    asked_for_by(
+        "hub drain",
+        "hub.cancel_drain",
+        "hub.cancel_drain",
+        &["hub_status"],
+    )
+    .by(OWNER_DECIDES_ON_HUBS)
+    .repeatable(),
 ];
 
 /// By any of its names.
@@ -348,6 +406,14 @@ fn references(schema: &Value) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Another machine may never decide, or even see, whom this one trusts.
+    #[test]
+    fn no_other_machine_asks_about_hubs() {
+        let mut rows = OPERATIONS.iter().filter(|it| it.name.starts_with("hub."));
+        assert!(rows.clone().count() > 0);
+        assert!(rows.all(|it| it.remote_scope == RemoteScope::None));
+    }
+
     /// Every variant of the request has its row and every row its variant, and each is read by both names
     /// and says the same again.
     #[test]
@@ -386,6 +452,18 @@ mod tests {
             {"op": "config.show", "all": true},
             {"op": "config.get", "key": "x"},
             {"op": "schema.show", "op_name": "x"},
+            {"op": "hub.enroll", "url": "x", "token": "x", "ca_cert": "/x"},
+            {"op": "hub.join", "url": "x", "hub_id": "x"},
+            {"op": "hub.leave"},
+            {"op": "hub.status"},
+            {"op": "hub.list"},
+            {"op": "hub.reconnect"},
+            {"op": "hub.candidate", "machine": "x"},
+            {"op": "hub.trust", "machine": "x", "fingerprint": "x", "replace": true},
+            {"op": "hub.trust_all"},
+            {"op": "hub.distrust", "machine": "x"},
+            {"op": "hub.drain", "retire_at": 1},
+            {"op": "hub.cancel_drain"},
         ]);
         let samples = samples.as_array().unwrap();
         assert_eq!(samples.len(), OPERATIONS.len());
