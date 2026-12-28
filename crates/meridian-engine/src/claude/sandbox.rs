@@ -221,6 +221,12 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
     if let Some(why) = denied.conflict(request, policy) {
         report.limit(Axis::ExtraRoots, Enforcement::Partial(why));
     }
+    if let NetworkPolicy::Filtered { allow_hosts, .. } = &policy.network
+        && let Some(host) = allow_hosts.iter().find(|it| it.starts_with("*."))
+    {
+        let why = format!("Claude's own tool for web pages can't be given {host}, only its shell");
+        report.limit(Axis::Network, Enforcement::Partial(why));
+    }
     let Some(user) = &request.user else {
         let why = "the user's Claude settings weren't read";
         report.limit_all(&Enforcement::Partial(why.into()));
