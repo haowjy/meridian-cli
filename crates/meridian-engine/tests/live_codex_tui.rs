@@ -484,11 +484,7 @@ fn live_codex_is_driven_beside_a_person() {
         interrupt_id: "stop".into(),
         target_message_id: Some(joins),
     });
-    let refused = |it: &Event| match it {
-        Event::UnknownMessage { kind, .. } => Some(kind.clone()),
-        _ => None,
-    };
-    assert_eq!(ours.until(from, refused), "interrupt refused");
+    // It does nothing: the execution is the person's.
     let answer = ours.until(from, ending).unwrap();
     assert!(answer.contains("GIRAFFE"), "{answer}");
     let from = ours

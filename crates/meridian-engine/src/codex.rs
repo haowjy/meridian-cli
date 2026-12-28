@@ -168,11 +168,6 @@ impl Session {
         }
     }
 
-    /// Never what a person began: it would stop their work, and drop what they typed since.
-    fn may_interrupt(&self, execution: &Execution) -> bool {
-        matches!(self, Self::Own(_)) || !execution.began_alone
-    }
-
     fn why_silent(&self) -> String {
         match self {
             Self::Shared(Shared {
@@ -251,8 +246,6 @@ struct Execution {
     turn_id: String,
     /// The core knows of it. Not before it is clear whether it began with the message being sent.
     announced: bool,
-    /// Without a message of ours.
-    began_alone: bool,
     interrupting: bool,
     /// The last whole message.
     answer: String,
@@ -538,7 +531,6 @@ impl CodexAdapter {
             HarnessEvent::ExecutionJoined { message_ids }
         } else {
             execution.announced = true;
-            execution.began_alone = message_ids.is_empty();
             HarnessEvent::ExecutionStarted { message_ids }
         });
     }
@@ -812,6 +804,10 @@ impl CliAdapter for CodexAdapter {
         Codex.capabilities()
     }
 
+    fn is_shared(&self) -> bool {
+        matches!(self.session, Session::Shared(_))
+    }
+
     fn readiness(&self) -> Readiness {
         match &self.link {
             Link::Ready(_) | Link::Unsaved(_) => Readiness::Ready,
@@ -929,13 +925,8 @@ impl CliAdapter for CodexAdapter {
     fn on_interrupt(&mut self) -> AdapterStep {
         let mut out = AdapterStep::default();
         if let Some(execution) = &mut self.execution {
-            if self.session.may_interrupt(execution) {
-                execution.interrupting = true;
-                self.interrupt(&mut out);
-            } else {
-                let refused = json!({ "turnId": execution.turn_id });
-                out.report("interrupt refused", &refused);
-            }
+            execution.interrupting = true;
+            self.interrupt(&mut out);
         }
         out
     }

@@ -139,9 +139,8 @@ pub fn plan_tui_server(
 /// the server's messages, and gives those as lines. `harness.exited` then says that the adapter gave up, or, from
 /// `Engine::exited`, that the host did: the host closes its connection, and the TUI goes on.
 ///
-/// An execution that began without a message of the engine's is the person's (`Execution::began_alone`), and an
-/// interrupt of it is refused. The core still takes it for asked: it sends nothing more until that execution
-/// ends, so a host does better not to ask.
+/// An execution that began without a message of the engine's is the person's (`Execution::began_alone`). An
+/// interrupt of it does nothing, also where it names a message that joined.
 ///
 /// [`StreamState::line`]: crate::contract::StreamState::line
 pub fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {

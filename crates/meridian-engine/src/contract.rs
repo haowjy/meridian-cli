@@ -391,9 +391,13 @@ pub enum Readiness {
     Never(String),
 }
 
-/// After each of these but `capabilities`, the core asks for the `readiness` again.
+/// After each of these but `capabilities` and `is_shared`, the core asks for the `readiness` again.
 pub trait CliAdapter: Send {
     fn capabilities(&self) -> HarnessCapabilities;
+    /// Whether a person has this conversation open too, so that an execution without a message of ours is theirs.
+    fn is_shared(&self) -> bool {
+        false
+    }
     /// `on_send_message` comes only when it is ready, so an adapter never holds a message back.
     fn readiness(&self) -> Readiness {
         Readiness::Ready

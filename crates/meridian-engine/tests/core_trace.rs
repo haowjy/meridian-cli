@@ -78,6 +78,8 @@ struct Mail {
 /// `Engine` in `shim_engine.qnt`, with the text and the IDs that it leaves out.
 struct Model {
     can_join: bool,
+    /// With a person. The Quint model doesn't know it yet.
+    is_shared: bool,
     adapter: Readiness,
     process: ProcessState,
     mail: Vec<Mail>,
@@ -92,9 +94,10 @@ struct Model {
 }
 
 impl Model {
-    fn new(can_join: bool) -> Self {
+    fn new(can_join: bool, is_shared: bool) -> Self {
         Self {
             can_join,
+            is_shared,
             adapter: Readiness::NotYet,
             process: ProcessState::Starting,
             mail: Vec::new(),
@@ -205,7 +208,7 @@ impl Model {
     }
 
     fn interrupt_execution(&mut self, interrupt_id: &str, out: &mut CoreStep) {
-        if self.interrupting.is_none() {
+        if self.interrupting.is_none() && !(self.is_shared && self.began_alone) {
             self.interrupting = Some(interrupt_id.to_owned());
             out.actions.push(Action::Interrupt);
         }
@@ -373,10 +376,12 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn new(can_join: bool, questions_end_with_execution: bool) -> Self {
+    fn new(can_join: bool, is_shared: bool, questions_end_with_execution: bool) -> Self {
+        let mut core = EngineCore::new(can_join, None);
+        core.is_shared = is_shared;
         Self {
-            core: EngineCore::new(can_join, None),
-            model: Model::new(can_join),
+            core,
+            model: Model::new(can_join, is_shared),
             reader: EngineCore::new(can_join, None),
             cli: Cli::new(questions_end_with_execution),
             inputs: 0,
@@ -554,10 +559,11 @@ proptest! {
     #[test]
     fn the_core_does_what_the_model_says(
         can_join in any::<bool>(),
+        is_shared in any::<bool>(),
         questions_end_with_execution in any::<bool>(),
         ops in conversation(),
     ) {
-        let mut conversation = Conversation::new(can_join, questions_end_with_execution);
+        let mut conversation = Conversation::new(can_join, is_shared, questions_end_with_execution);
         for op in ops {
             conversation.run(op)?;
             // A shim leaves then.

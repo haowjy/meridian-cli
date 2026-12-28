@@ -72,7 +72,8 @@ impl ExecutionText {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Execution {
     pub message_ids: Vec<String>,
-    /// The CLI started it itself, though a message may have joined it since.
+    /// The CLI started it itself, or a person did where the conversation is shared. A message may have joined it
+    /// since.
     pub began_alone: bool,
     pub said: ExecutionText,
     pub interrupting: bool,
@@ -141,6 +142,8 @@ pub struct EngineCore {
     pub permissions: BTreeSet<String>,
     pub cache_lifetime_secs: Option<u64>,
     can_join_mid_execution: bool,
+    /// A person works in this conversation too. Set by `Engine`, and unknown to the Quint model so far.
+    pub is_shared: bool,
 }
 
 impl EngineCore {
@@ -153,6 +156,7 @@ impl EngineCore {
             permissions: BTreeSet::new(),
             cache_lifetime_secs,
             can_join_mid_execution,
+            is_shared: false,
         }
     }
 
@@ -227,11 +231,13 @@ impl EngineCore {
         }
     }
 
+    /// Never one that a person began, even if a message joined it: it would stop their work, and drop what they
+    /// typed since.
     fn interrupt_execution(&mut self, interrupt_id: String, out: &mut CoreStep) {
         if let Some(execution) = self
             .execution
             .as_mut()
-            .filter(|execution| !execution.interrupting)
+            .filter(|it| !it.interrupting && !(self.is_shared && it.began_alone))
         {
             execution.interrupting = true;
             execution.interrupt_id = Some(interrupt_id);
@@ -443,10 +449,9 @@ pub struct Engine {
 impl Engine {
     pub fn new(adapter: Box<dyn CliAdapter>, cache_lifetime_secs: Option<u64>) -> Self {
         let can_join = adapter.capabilities().can_join_mid_execution;
-        Self {
-            core: EngineCore::new(can_join, cache_lifetime_secs),
-            adapter,
-        }
+        let mut core = EngineCore::new(can_join, cache_lifetime_secs);
+        core.is_shared = adapter.is_shared();
+        Self { core, adapter }
     }
 
     pub fn input(&mut self, input: Input) -> EngineStep {

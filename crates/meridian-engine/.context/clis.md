@@ -42,7 +42,8 @@ crate's `AGENTS.md`.
   turns as they stand, and the approvals follow it. The reply to a `thread/read` sent after it comes later than all
   of them: an approval that wasn't repeated by then was answered.
 - **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
-- **An interrupt stops the turn whoever began it**, and drops what the person typed meanwhile.
+- **An interrupt stops the turn whoever began it**, and drops what the person typed meanwhile. So the core never
+  interrupts one that began without a message of ours.
 
 ## Pi
 

@@ -223,13 +223,21 @@ fn attached_never_interrupts_what_a_person_began() {
     run.feed(item("theirs", user("a")));
     run.written();
     run.input(interrupt(Some("a")));
-    run.expect(&[
-        "started ",
-        "sending a",
-        "joined a",
-        "reported interrupt refused",
-    ]);
+    run.input(interrupt(None));
+    run.expect(&["started ", "sending a", "joined a"]);
     assert_eq!(methods(&mut run), [""; 0]);
+    // What may join is still sent, and what waits can still be withdrawn.
+    run.input(message("waits", false));
+    run.input(interrupt(Some("waits")));
+    run.input(message("b", true));
+    run.expect(&["withdrawn waits", "sending b"]);
+    assert_eq!(methods(&mut run), ["turn/steer"]);
+    // Also where it was being sent when the interrupt came.
+    run.input(interrupt(Some("b")));
+    run.feed(item("theirs", user("b")));
+    run.input(message("c", true));
+    run.expect(&["joined b", "sending c"]);
+    assert_eq!(methods(&mut run), ["turn/steer"]);
 
     // Theirs too once one of theirs joins, but ours by its beginning. A lost connection may have taken the
     // request along.
