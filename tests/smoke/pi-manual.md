@@ -68,9 +68,9 @@ Expect:
 
 - Spawned/RPC `cli_command` starts with `pi --mode rpc`; native primary starts
   with `pi` and does **not** contain `--mode rpc`.
-- Both commands include `managed-bash`, `meridian-spawn-watch`, and
-  `session-boundary` with default config. Managed-bash and spawn-watch respect
-  `[harness.pi]` toggles; session-boundary stays loaded.
+- Both commands include `managed-bash`, `meridian-spawn-watch`, `session-boundary` and
+  `user-append-prompt` with default config. Managed-bash and spawn-watch respect
+  `[harness.pi]` toggles; the other two stay loaded.
   The primary additionally includes `meridian-idle` and `meridian-message`
   (loaded first); the spawned/RPC command must not.
 - Spawned RPC includes `--no-extensions` unless `load_all_pi_extensions = true`;

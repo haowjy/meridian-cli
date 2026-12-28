@@ -21,3 +21,10 @@ so plain `pi -r` lists it. A resume keeps its recorded store, including the
 `_MERIDIAN_PI_SESSION_STORE`, not `PI_CODING_AGENT_SESSION_DIR`: a nested launch
 inherits the env, and would read an inherited Pi variable as the user's own
 setting and write its sessions flat into the parent's folder.
+
+Pi looks for `APPEND_SYSTEM.md` only when no `--append-system-prompt` is passed, and
+Meridian always passes one, so the `user-append-prompt` extension repeats Pi's lookup and
+puts the text ahead of Meridian's in the same prompt section. It is not a second flag
+resolved in Python: whether a project's file applies depends on project trust, which Pi
+settles after it starts (an extension or the user's answer can decide), and passing an
+untrusted project's file would bypass it.

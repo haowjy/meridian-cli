@@ -68,6 +68,11 @@ from meridian.lib.harness.connections.managed_backend import (
 )
 from meridian.lib.harness.connections.resident_backend import ResidentBackendControl
 from meridian.lib.harness.projections.permissions_codex import compile_codex_permissions
+from meridian.lib.harness.projections.project_codex_streaming import (
+    codex_text_input,
+    project_codex_inject_request,
+    project_codex_turn_request,
+)
 from meridian.lib.harness.semantics import (
     EventSemantics,
     PrimaryEventScope,
@@ -386,11 +391,9 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
 
             if not self._primary_observer_mode:
                 await self._request(
-                    "turn/start",
-                    {
-                        "threadId": self._require_thread_id("turn/start"),
-                        "input": _build_text_user_input(config.prompt),
-                    },
+                    *project_codex_turn_request(
+                        self._require_thread_id("turn/start"), config.prompt
+                    )
                 )
             elif self._is_fresh_session(spec):
                 # Fresh primary sessions need a bootstrap turn to materialize the
@@ -416,17 +419,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
 
         try:
             await self._request(
-                "thread/inject_items",
-                {
-                    "threadId": self._require_thread_id("thread/inject_items"),
-                    "items": [
-                        {
-                            "type": "message",
-                            "role": "developer",
-                            "content": [{"type": "input_text", "text": text}],
-                        }
-                    ],
-                },
+                *project_codex_inject_request(self._require_thread_id("thread/inject_items"), text),
                 timeout_seconds=self._connect_timeout(),
             )
         except Exception as exc:
@@ -557,7 +550,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                     "turn/steer",
                     {
                         "threadId": thread_id,
-                        "input": _build_text_user_input(text),
+                        "input": codex_text_input(text),
                         "expectedTurnId": self._current_turn_id,
                     },
                 )
@@ -567,10 +560,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
                 # An idle thread starts a turn; app-server 0.166.0 joins a busy thread's turn.
                 pass
         try:
-            await self._request(
-                "turn/start",
-                {"threadId": thread_id, "input": _build_text_user_input(text)},
-            )
+            await self._request(*project_codex_turn_request(thread_id, text))
         except _CodexRpcError as exc:
             raise DeliveryRefused(str(exc)) from exc
         return DeliveryKind.ACKNOWLEDGED
@@ -1364,13 +1354,7 @@ class CodexConnection(HarnessConnection[ResolvedLaunchSpec]):
         config = self._config
         chat_id = config.child_env.get("MERIDIAN_CHAT_ID") if config is not None else None
         prompt = bootstrap_turn_prompt(agent_name, chat_id)
-        await self._request(
-            "turn/start",
-            {
-                "threadId": thread_id,
-                "input": _build_text_user_input(prompt),
-            },
-        )
+        await self._request(*project_codex_turn_request(thread_id, prompt))
         await self._wait_for_rollout_materialization()
 
     async def _wait_for_rollout_materialization(self, timeout_seconds: float = 120.0) -> None:
@@ -1529,10 +1513,6 @@ def _coerce_text(raw_message: object) -> str:
     if isinstance(raw_message, bytes):
         return raw_message.decode("utf-8", errors="replace")
     return str(raw_message)
-
-
-def _build_text_user_input(text: str) -> list[dict[str, str]]:
-    return [{"type": "text", "text": text}]
 
 
 def _extract_thread_id(payload: dict[str, object]) -> str | None:

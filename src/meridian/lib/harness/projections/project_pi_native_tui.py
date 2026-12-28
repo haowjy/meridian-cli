@@ -53,7 +53,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "user_turn_content",
         "base_instructions",
         "developer_instructions",
-        "report_output_path",
         "skills",
         "reference_items",
         "projected_roots",

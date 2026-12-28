@@ -51,7 +51,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "prompt_file_path",
         "settings_file_path",
         "reference_items",
-        "report_output_path",
         "user_turn_content",
         "task_cwd",
     }

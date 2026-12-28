@@ -13,10 +13,11 @@ Meridian does not bundle or control Pi itself.
 | `session-boundary` | Bounded launch-correlated native entry/exit observations |
 | `meridian-idle` | Primary TUI idle sensing and push/warn notification timers |
 | `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn |
+| `user-append-prompt` | The user's or project's `APPEND_SYSTEM.md`, which Pi skips when Meridian passes `--append-system-prompt` |
 | `meridian-permissions` | Scoped tool rules, allowlist backstops, and interactive/headless `ask` |
 
 Both launch roles load managed-bash and spawn-watch when enabled in `[harness.pi]`.
-Session-boundary is always loaded. Meridian-idle and meridian-message load only for
+Session-boundary and user-append-prompt are always loaded. Meridian-idle and meridian-message load only for
 interactive primary launches. Meridian-permissions receives a typed launch-local policy in an internal
 environment variable and loads only when flags alone are insufficient. Both roles
 retain native skill, context-file, and prompt-template discovery.
@@ -52,7 +53,7 @@ pnpm run verify:extensions:loop     # repeat locally
 ```
 
 `pnpm run build:extensions` builds without running tests. It writes stable bundles
-under `dist/extensions/<name>/index.js` for all six extensions. Change source,
+under `dist/extensions/<name>/index.js` for all seven extensions. Change source,
 never generated output. Projection prefers the package's built bundles, then the
 stable install root `~/.meridian/pi/extensions/`; missing artifacts fail launch.
 

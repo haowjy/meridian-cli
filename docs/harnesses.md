@@ -193,6 +193,10 @@ in the project (`meridian mars link .codex`); an unlinked harness is refused wit
    hidden instruction channels, so they stay out of the visible prompt,
 4. attaches the real Codex TUI to that server (`codex resume <thread-id> --remote <ws-url>`).
 
+A Codex spawn uses `app-server` too, without the TUI: Meridian starts the thread, then sends
+your task as its first turn. `meridian spawn --dry-run` prints that command and those requests
+([Preview with `--dry-run`](spawning.md#preview-with---dry-run)).
+
 You get a real Codex thread ID, session tracking, idle detection, and `meridian message` into
 the running TUI. The reasons for each step are in the Codex notes beside the harness code
 (`.context/codex-managed-primary.md` in the source tree).
@@ -347,6 +351,8 @@ Meridian package, so a launch builds nothing.
   before you act.
 - **session-boundary**, always, no toggle: records Pi's own lifecycle so Meridian can verify
   which session exited. Only a clean `quit` counts; a session switch or reload does not.
+- **user-append-prompt**, always, no toggle: adds your own `APPEND_SYSTEM.md` to the system
+  prompt ([below](#your-own-system-prompt-files)).
 - **meridian-idle**, interactive primaries only: feeds idle notices and the cache warning
   ([notifications.md](notifications.md)).
 - **meridian-message**, interactive primaries only: serves the primary's control socket from
@@ -358,6 +364,22 @@ Meridian package, so a launch builds nothing.
 
 A primary does not stop when a child notification arrives. A spawn finishes when its parent is
 idle, its descendants are done, and every result it owes has been delivered.
+
+### Your own system prompt files
+
+To give every Pi session the same extra instructions, put them in Pi's `APPEND_SYSTEM.md`.
+Meridian launches, primaries and spawns alike, use it as plain `pi` does:
+
+```bash
+echo "Answer in British English." >> ~/.pi/agent/APPEND_SYSTEM.md   # every project
+echo "Never edit generated/." >> .pi/APPEND_SYSTEM.md               # this project only
+```
+
+A project file replaces your user file rather than adding to it, and Pi reads it only in a
+project you trust. A spawn cannot ask you, so trust the project first: run `pi` there and use
+`/trust`. The text goes where Pi puts it, right after Pi's own prompt; Meridian's instructions
+and the agent profile follow it. An edit applies to the next launch, or after `/reload`.
+`SYSTEM.md`, which replaces Pi's own prompt, works the same way.
 
 ### Long background commands in a spawn
 

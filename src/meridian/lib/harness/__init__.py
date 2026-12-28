@@ -105,9 +105,6 @@ def _run_bootstrap() -> None:
         project_codex_streaming as _project_codex_streaming,
     )
     from meridian.lib.harness.projections import (
-        project_codex_subprocess as _project_codex_subprocess,
-    )
-    from meridian.lib.harness.projections import (
         project_opencode_streaming as _project_opencode_streaming,
     )
     from meridian.lib.harness.projections import (
@@ -130,7 +127,6 @@ def _run_bootstrap() -> None:
         _opencode,
         _pi,
         _project_claude,
-        _project_codex_subprocess,
         _project_codex_streaming,
         _project_opencode_subprocess,
         _project_opencode_streaming,

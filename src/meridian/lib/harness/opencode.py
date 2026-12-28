@@ -42,7 +42,11 @@ from meridian.lib.harness.connections.base import (
 )
 from meridian.lib.harness.connections.opencode_connection import OpenCodeConnection
 from meridian.lib.harness.extractors.opencode import OPENCODE_EXTRACTOR
-from meridian.lib.harness.launch_types import ManagedPrimaryPreview, SessionSeed
+from meridian.lib.harness.launch_types import (
+    PORT_PLACEHOLDER,
+    ManagedPrimaryPreview,
+    SessionSeed,
+)
 from meridian.lib.harness.legacy_native_stores import opencode_session_evidence
 from meridian.lib.harness.native_witness import Witness
 from meridian.lib.harness.opencode_backend import (
@@ -239,8 +243,7 @@ def project_opencode_primary_preview(
     project_root: Path,
 ) -> ManagedPrimaryPreview:
     version = bound_opencode_version(spec.opencode_version)
-    backend = project_opencode_spec_to_serve_command(spec, host="127.0.0.1", port=0)
-    backend[backend.index("--port") + 1] = "<port>"
+    backend = project_opencode_spec_to_serve_command(spec, host="127.0.0.1", port=PORT_PLACEHOLDER)
     continuing = bool(spec.continue_session_id)
     if version == "v2":
         probe_step = ("Create the session with the requested model.",)

@@ -52,7 +52,6 @@ _DELEGATED_FIELDS: frozenset[str] = frozenset(
         "settings_file_path",
         "base_instructions",
         "developer_instructions",
-        "report_output_path",
         "user_turn_content",
         "skills",
         "reference_items",

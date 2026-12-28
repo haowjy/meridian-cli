@@ -96,6 +96,9 @@ def resolve_pi_extension_entrypoints(
         entrypoints.append(
             _resolve_bundle_entrypoint("session-boundary", "session-boundary/index.js")
         )
+    entrypoints.append(
+        _resolve_bundle_entrypoint("user-append-prompt", "user-append-prompt/index.js")
+    )
     if profile.interactive:
         entrypoints.extend(resolve_pi_idle_entrypoint())
     return tuple(entrypoints)
