@@ -292,23 +292,18 @@ same transcript reader as interactive sessions.
   PID of `agy`'s, so it works inside the sandbox's own process list.
   `guard.sh` creates the busy mark on every
   `PreInvocation`. At `Stop`, when no watcher holds the lock, the hook asks the model once
-  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn or an `agy`
+  per turn (`executionNum` 0) to start one; it never asks for a subagent, a cancelled turn, a `/compact` or an `agy`
   in print mode (`-p`, `--print`, `--prompt` on its command line, `state.runs_print_mode`),
   which exits instead of waiting for a wake. When it
   doesn't ask, it removes `busy`. After two asks in a row end with no watcher, it
   skips 2 turn ends before asking again, then 4, 8, up to 32 (`backoff/<conversation>`); a
   `Stop` that sees a watcher running deletes that back-off file.
-  agy 1.5.15 fires no `Stop` on Esc, so a cancelled turn leaves the `busy` file, and after any
-  Esc agy makes no model call for a finished background command until the person types: a
-  message after Esc waits, and the watcher waits on `busy` alone (it stays running). Only the
-  idle sensor reads the cancel, through `agy/idle.py` `TurnState`: a new `executor_metadata`
-  row with termination reason 2 (`USER_CANCELED`) in the conversation's SQLite database after
-  the baseline noted while idle, or at the poll that sees the mark touched again (Esc and a
-  retyped prompt can both land between polls); until that read succeeds the turn counts as
-  running. That schema is undocumented (seen on 1.5.15); anything unreadable leaves the turn
-  running. An Esc within a second of a later model invocation, or before the first poll of a
-  sensor started mid-turn, can still be missed; a build that renumbers the enum could read a
-  mid-turn execution end as an Esc. agy's terminal sandbox (Auto mode) has
+  Esc leaves `busy` behind, since agy fires no `Stop` for a cancelled turn. `turn_running`
+  (`agy/idle.py`) removes it, so everything that reads the mark sees an idle session. It judges by
+  the newest `executor_metadata` row and step in the conversation's SQLite database
+  (`agy/turn_end.py`, also how the hook knows a turn was woken after an Esc); the rule is in the
+  state machine. That schema is undocumented (seen on 1.6.4); anything unreadable leaves the turn
+  running. agy's terminal sandbox (Auto mode) has
   its own process list on Linux and hides `~/.meridian`, and the watcher runs inside it: the
   start command names the process directory, and asks for no bypass,
   which models refused (#1125). The sandbox sees only `state.watch_root()` (`agy_root()/watch`),
@@ -332,9 +327,7 @@ same transcript reader as interactive sessions.
   before every agy launch. The adapter and the hook name the same watcher rule and
   user-wide MCP entry in `agy/user_settings.py`. Launch warns when it cannot add an entry;
   the hook records the warning in its log. A watcher that cannot see `watch/` or
-  open its lock says so and exits. Until 0.31.0 the hook, `idle.py` and `watcher_running`
-  also read the busy mark and lock at their old places in the process directory, for a
-  project whose `guard.sh` predates `watch/` and a watcher started before the upgrade.
+  open its lock says so and exits.
   These files live in the `agy` process directory and its part of `watch/`, so the notice
   sweep's removal of both is their only cleanup. Messages and child results arrive through
   `PreInvocation`.
@@ -362,8 +355,7 @@ same transcript reader as interactive sessions.
   This read grants no sandbox access; if the state is hidden, the shell has no session.
   Each hold also runs the idle sidecar (`lib/launch/hold_idle.py`: closes the conversation's
   old stretch, then `sidecar.run`) with `AgyIdleSensor` (`lib/harness/agy/idle.py`). The
-  sensor asks `TurnState.running()` (same file) whether the turn is live: the `busy` file, plus
-  the cancel read above. Each poll that sees the turn start or stop (an Esc counts as a stop) reports
+  sensor asks `turn_running()` (same file) whether the turn is live, as above. Each poll that sees the turn start or stop (an Esc counts as a stop) reports
   it once through the hold's `record_turn_activity(launch, ...)`, which writes the row's
   `primary_meta.json` (`activity` only: an agy row has no runner and no other field); a failed
   write is logged to stderr and retried at the next poll. On each turn end the sensor reads the
@@ -388,8 +380,7 @@ same transcript reader as interactive sessions.
   the transcript tail to catch turns that finished while the MCP server was down.
   The sensor is also the sidecar's `PromptSink`: before claiming a prompt slot, the sidecar calls
   `AgyIdleSensor.prompt_facts("reminder" | "ping")`, which checks `_wake_blocker` (the watcher
-  runs, no `busy` mark exists, and no turn end is unreported; the watcher never wakes for a
-  running turn or an Esc's leftover mark), reads the latest response's context tokens and, for
+  runs, no turn runs or awaits reporting, and Esc did not stop the last one), reads the latest response's context tokens and, for
   reminders, verifies the recorded terminal. When `prompt_facts` returns a `Refusal`, no slot is
   claimed, the sidecar logs `idle.prompt_skipped` in `debug.jsonl`, keeps an owed reminder owed,
   and retries with bounded backoff before `cold_at` when the blocker is retryable (not after Esc).

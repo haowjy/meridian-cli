@@ -727,9 +727,12 @@ need a project sync or an agy restart.
   stay available through `spawn wait` if you cannot run the watcher.
 - On agy 1.5.19 and later, other non-daemon tasks or subagents can still wake an idle
   session after 30 minutes. A model turn from that wake restarts the cache-warning clock.
-- After you cancel a turn with Esc, nothing wakes the session until you type, so a message
-  sent after Esc waits too. The idle push and cache warning
-  still go out.
+- After you stop a turn with Esc, a message or a finished spawn still wakes the session, and the
+  screen shows a `[Meridian] The user pressed Esc…` line. It tells the model to leave the work you
+  stopped alone until you ask for it again; a draft in your input box stays there. With agy's
+  terminal sandbox on (its default), nothing can wake the session after Esc: the message waits and
+  arrives with the next prompt you type. The idle push and cache warning still go out, but the
+  state reminder and keepwarm pings are skipped until another turn has run.
 - `agy` often offers the tool only from a conversation's second prompt.
 - `spawn cancel` on an interactive `agy` primary is refused ("this session runs in agy; end it there"), and
   `--fork` refuses an `agy` chat. `meridian --continue <chat>` starts the resume.
