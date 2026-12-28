@@ -52,11 +52,13 @@ pub const USAGE: &str = "\
       The other machines: whether each is there, and whether it is trusted.
   meridian-next hub trust <machine> [--fingerprint <fingerprint>]
       Trust another machine, given by its name or ID, once you have compared its fingerprint with what
-      `hub status` shows there. Whoever sits at it can then do here what you can: start agents, which run
-      as you, and follow, message and end the ones that run here. You can do the same there once it trusts
-      this one. `hub.remote_access` in config.toml limits that: read-only lets others only look, and off
-      lets them do nothing. An agent on another machine can only look and send notes, and a machine that
-      joined as a sandbox never asks as you.
+      `hub status` shows there. Whoever controls it can then have agents run here as you. A person there can
+      do here what you can: start agents, and follow, message and end any that run here. An agent there can
+      start agents here in a project that both machines have, and end those. It can look at all others and
+      send them notes. From a machine that joined as a sandbox only its agents can ask, and they can do the
+      same. You can do all this there once it trusts this one.
+      `hub.remote_access` in config.toml limits it for every machine: read-only lets others only look, and
+      off lets them ask for nothing new.
       --fingerprint <fingerprint>  the one `hub status` shows there, instead of comparing here. Needed
                                    without a terminal
       --replace                    trust its new key in place of the old one, after it has joined again.
