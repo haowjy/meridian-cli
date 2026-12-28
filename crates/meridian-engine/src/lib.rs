@@ -159,6 +159,7 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
     let command = resolve_executable(&spec.program, path.as_deref())?;
     spec.program = command.program;
     spec.args.splice(0..0, command.args);
+    spec.cwd = spec.cwd.as_deref().map(resolve::plain_path);
     // A CLI started from inside another attempt would otherwise carry both markers.
     spec.env
         .retain(|(name, _)| !same_variable(name, ATTEMPT_VARIABLE));
