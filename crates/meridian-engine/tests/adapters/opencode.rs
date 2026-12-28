@@ -3,6 +3,7 @@ use meridian_engine::adapter::{Connection, HarnessKind, LaunchRequest, SessionMo
 use meridian_engine::core::Input;
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 fn request(mode: SessionMode) -> LaunchRequest {
     let mut request = LaunchRequest::new(HarnessKind::OpenCode, mode, "/work".into());
@@ -67,8 +68,11 @@ fn accept(run: &mut Run, id: &str) {
     );
 }
 
+/// Under an ID that comes after all before, as OpenCode's do.
 fn event(run: &mut Run, kind: &str, data: Value) {
-    event_as(run, "evt_1", kind, data);
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    let id = LAST.fetch_add(1, Ordering::Relaxed);
+    event_as(run, &format!("evt_5{id:07}"), kind, data);
 }
 
 fn event_as(run: &mut Run, id: &str, kind: &str, mut data: Value) {
@@ -397,18 +401,360 @@ fn opencode_never_tells_an_execution_twice_that_ended_during_a_look() {
     lose(&mut run);
     connect(&mut run);
     let (ended, started) = ("session.execution.succeeded", "session.execution.started");
-    event_as(&mut run, "evt_end", ended, json!({}));
-    event_as(&mut run, "evt_2", started, json!({}));
+    event_as(&mut run, "evt_61", ended, json!({}));
+    event_as(&mut run, "evt_62", started, json!({}));
     let transcript = json!([
         { "id": "n", "type": "assistant", "content": [{ "type": "text", "text": "more" }] },
-        { "id": "msg_end", "type": "idle", "outcome": "succeeded" },
+        { "id": "msg_61", "type": "idle", "outcome": "succeeded" },
         { "id": "m", "type": "assistant", "content": [{ "type": "text", "text": "yes" }] },
         { "id": "msg_meridian_a", "type": "user" },
     ]);
     look(&mut run, false, json!({ "transcript": transcript }));
     run.expect(&["completed yes", "started "]);
-    event_as(&mut run, "evt_end2", ended, json!({}));
+    event_as(&mut run, "evt_63", ended, json!({}));
     run.expect(&["completed more"]);
+}
+
+/// What OpenCode did in a session, one event after the other, and what it would have said at any moment.
+struct Session {
+    events: Vec<(&'static str, Value)>,
+}
+
+impl Session {
+    /// `a` with a text, a tool and `b` that joins, then an execution of OpenCode's own, then one that fails.
+    fn new() -> Self {
+        let step = |kind: &str, message: &str, data: Value| {
+            let mut data = data;
+            data["assistantMessageID"] = json!(message);
+            let kind: &'static str = format!("session.{kind}").leak();
+            (kind, data)
+        };
+        let began = || ("session.execution.started", json!({}));
+        let took = |id: &str| ("session.inbox.delivered", json!({ "inboxID": id }));
+        let says = |message: &str, words: [&str; 2]| {
+            let whole = json!({ "ordinal": 0, "text": words.concat() });
+            vec![
+                step("step.started", message, json!({})),
+                step("text.started", message, json!({ "ordinal": 0 })),
+                step(
+                    "text.delta",
+                    message,
+                    json!({ "ordinal": 0, "delta": words[0] }),
+                ),
+                step("text.ended", message, whole),
+            ]
+        };
+        let tokens = || json!({ "tokens": { "input": 1, "output": 2 } });
+        let events = [
+            vec![began(), took("msg_meridian_a")],
+            says("msg_a", ["one ", "two "]),
+            vec![
+                step(
+                    "tool.input.started",
+                    "msg_a",
+                    json!({ "id": "call", "name": "shell" }),
+                ),
+                step("tool.success", "msg_a", json!({ "id": "call" })),
+                step("step.ended", "msg_a", tokens()),
+                took("msg_meridian_b"),
+            ],
+            says("msg_b", ["three ", "four "]),
+            vec![
+                step("step.ended", "msg_b", tokens()),
+                ("session.execution.succeeded", json!({})),
+                began(),
+                took("msg_by_itself"),
+            ],
+            says("msg_c", ["five ", "six "]),
+            vec![
+                step("step.ended", "msg_c", tokens()),
+                ("session.execution.succeeded", json!({})),
+                began(),
+                took("msg_by_itself_2"),
+                step("step.started", "msg_d", json!({})),
+                step("step.failed", "msg_d", json!({})),
+                (
+                    "session.execution.failed",
+                    json!({ "error": { "type": "provider.auth", "message": "no" } }),
+                ),
+            ],
+        ];
+        Self {
+            events: events.concat(),
+        }
+    }
+
+    /// Whether it worked after this many events, and its transcript, newest first.
+    fn at(&self, events: usize) -> (bool, Vec<Value>) {
+        let (mut active, mut rows) = (false, Vec::<Value>::new());
+        for (at, (kind, data)) in self.events[..events].iter().enumerate() {
+            let message = data["assistantMessageID"].clone();
+            let row = rows.iter_mut().find(|row| row["id"] == message);
+            let content = row.map(|row| &mut row["content"]);
+            let mut idle = |outcome: &str| {
+                active = false;
+                json!({ "id": format!("msg_{at:02}"), "type": "idle", "outcome": outcome,
+                    "error": data["error"] })
+            };
+            match *kind {
+                "session.execution.started" => active = true,
+                "session.execution.succeeded" => rows.push(idle("succeeded")),
+                "session.execution.failed" => rows.push(idle("failed")),
+                "session.inbox.delivered" => {
+                    rows.push(json!({ "id": data["inboxID"], "type": "user" }));
+                }
+                "session.step.started" => {
+                    rows.push(json!({ "id": message, "type": "assistant", "content": [] }));
+                }
+                "session.text.started" => {
+                    let content = content.unwrap().as_array_mut().unwrap();
+                    content.push(json!({ "type": "text", "text": "" }));
+                }
+                "session.text.delta" => content.unwrap()[0]["text"] = data["delta"].clone(),
+                "session.text.ended" => content.unwrap()[0]["text"] = data["text"].clone(),
+                "session.tool.input.started" => {
+                    let content = content.unwrap().as_array_mut().unwrap();
+                    let state = json!({ "status": "running" });
+                    content.push(
+                        json!({ "type": "tool", "id": "call", "name": "shell", "state": state }),
+                    );
+                }
+                "session.tool.success" => {
+                    content.unwrap()[1]["state"]["status"] = json!("completed");
+                }
+                "session.step.ended" => {
+                    let row = rows.iter_mut().find(|row| row["id"] == message);
+                    row.unwrap()["tokens"] = data["tokens"].clone();
+                }
+                _ => {}
+            }
+        }
+        rows.reverse();
+        (active, rows)
+    }
+
+    fn say(&self, run: &mut Run, events: std::ops::Range<usize>) {
+        for at in events {
+            let (kind, data) = &self.events[at];
+            event_as(run, &format!("evt_{at:02}"), kind, data.clone());
+        }
+    }
+}
+
+/// The stream and a reply come over two connections, so any part of what a transcript holds may still come as an
+/// event, or have come before it.
+#[test]
+fn opencode_tells_the_same_wherever_its_events_are_cut() {
+    let session = Session::new();
+    let all = session.events.len();
+    let told = |run: &Run| {
+        let usage = run.usage().len();
+        (
+            briefs(&run.events),
+            streamed(&run.events),
+            tools(run),
+            usage,
+        )
+    };
+    let begun = || {
+        let mut run = ready();
+        accept(&mut run, "a");
+        session.say(&mut run, 0..2);
+        run.input(message("b", true));
+        accept(&mut run, "b");
+        run
+    };
+    let mut whole = begun();
+    session.say(&mut whole, 2..all);
+    let whole = told(&whole);
+    assert_eq!(whole.1, "one two three four five six ");
+    assert_eq!(whole.0.len(), 8, "{:?}", whole.0);
+
+    for lost in (2..=all).step_by(2) {
+        // Some are heard by nobody.
+        let connected = (lost + lost % 4).min(all);
+        for (read, replied) in
+            (connected..=all).flat_map(|it| (connected..=all).map(move |to| (it, to)))
+        {
+            let mut run = begun();
+            session.say(&mut run, 2..lost);
+            lose(&mut run);
+            connect(&mut run);
+            let asked = run.written().pop().unwrap();
+            session.say(&mut run, connected..replied);
+            run.written.push(asked);
+            // Both are asked before the transcript.
+            let (active, earlier) = session.at(connected);
+            let inbox = match earlier.iter().any(|it| it["id"] == "msg_meridian_b") {
+                true => json!([]),
+                false => json!([{ "id": "msg_meridian_b" }]),
+            };
+            let transcript = session.at(read).1;
+            look(
+                &mut run,
+                active,
+                json!({ "transcript": transcript, "inbox": inbox }),
+            );
+            session.say(&mut run, replied..all);
+            let cut = format!("lost {lost}, connected {connected}, read {read}, replied {replied}");
+            assert_eq!(told(&run), whole, "{cut}");
+        }
+    }
+}
+
+#[test]
+fn opencode_event_that_it_cannot_read_is_a_gap() {
+    let ending = json!([{ "id": "msg_9", "type": "idle", "outcome": "succeeded" }]);
+    let broken = json!({ "event": "10 bytes of broken JSON" });
+    for unread in [
+        broken.clone(),
+        json!({ "event": { "id": "evt_1", "data": {} } }),
+    ] {
+        let mut run = working();
+        run.feed(unread);
+        look(&mut run, false, json!({ "transcript": ending }));
+        run.expect(&["reported unreadable", "completed "]);
+    }
+
+    // A piece of text was missed.
+    let mut run = working();
+    let text = |run: &mut Run, kind: &str, more: Value| {
+        let mut data = json!({ "assistantMessageID": "m", "ordinal": 0 });
+        data.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        event(run, kind, data);
+    };
+    text(&mut run, "session.text.started", json!({}));
+    text(&mut run, "session.text.delta", json!({ "delta": "one " }));
+    run.feed(broken.clone());
+    let content = json!([{ "type": "text", "text": "" }]);
+    let row = json!({ "id": "m", "type": "assistant", "content": content });
+    look(&mut run, true, json!({ "transcript": [row] }));
+    text(&mut run, "session.text.delta", json!({ "delta": "three" }));
+    text(
+        &mut run,
+        "session.text.ended",
+        json!({ "text": "one two three" }),
+    );
+    assert_eq!(streamed(&run.events), "one two three");
+
+    // Again, and nothing between that could be read.
+    let mut run = working();
+    for again in [false, true] {
+        run.feed(broken.clone());
+        if !again {
+            look(&mut run, true, json!({}));
+        }
+    }
+    let unread = "reported unreadable";
+    run.expect(&[unread, unread, "error protocol_changed"]);
+    let mut run = working();
+    for _ in 0..3 {
+        run.feed(broken.clone());
+        look(&mut run, true, json!({}));
+        event(
+            &mut run,
+            "session.step.started",
+            json!({ "assistantMessageID": "m" }),
+        );
+    }
+    run.expect(&[unread, unread, unread]);
+}
+
+#[test]
+fn opencode_look_that_fails_is_asked_again_and_loses_nothing() {
+    let failed = |run: &mut Run, id: &str| {
+        run.feed(json!({ "reply": id, "failed": "unanswered", "detail": "cut" }));
+    };
+    let mut run = working();
+    lose(&mut run);
+    connect(&mut run);
+    failed(&mut run, "look:1:active");
+    event_as(&mut run, "evt_61", "session.execution.succeeded", json!({}));
+    run.input(message("b", true));
+    run.expect(&[]);
+    run.written();
+    run.tick(0);
+    let ending = json!([{ "id": "msg_61", "type": "idle", "outcome": "succeeded" }]);
+    look(&mut run, false, json!({ "transcript": ending }));
+    run.expect(&["completed ", "sending b"]);
+
+    // Nor does it go on for good.
+    let mut run = working();
+    lose(&mut run);
+    connect(&mut run);
+    for at in 0..=120 {
+        failed(&mut run, "look:1:active");
+        run.tick(at * 1000);
+    }
+    let why = failure(&run);
+    assert!(
+        why.starts_with("protocol_changed: ") && why.ends_with("cut"),
+        "{why}"
+    );
+}
+
+#[test]
+fn opencode_late_reply_to_an_old_look_moves_nothing() {
+    for reply_to_old in [
+        json!({ "reply": "look:1:active", "status": 200, "body": { "data": {} } }),
+        json!({ "reply": "look:1:active", "status": 500, "body": "broke" }),
+        json!({ "reply": "look:1:active", "failed": "unanswered", "detail": "cut" }),
+    ] {
+        let mut run = working();
+        for _ in 0..2 {
+            lose(&mut run);
+            connect(&mut run);
+        }
+        let asked = run.written();
+        assert_eq!(asked.last().unwrap()["id"], "look:2:active");
+        run.feed(reply_to_old);
+        assert_eq!(run.written(), [json!(null); 0]);
+        run.tick(0);
+        run.expect(&[]);
+        assert_eq!(run.written(), [json!(null); 0]);
+        run.written = asked;
+        look(&mut run, true, json!({}));
+        event(&mut run, "session.execution.succeeded", json!({}));
+        run.expect(&["completed "]);
+    }
+}
+
+/// A look found it withdrawn, and it was sent again under the same ID.
+#[test]
+fn opencode_late_word_of_a_withdrawal_is_not_of_the_message_sent_again() {
+    let mut run = working();
+    run.input(message("b", true));
+    accept(&mut run, "b");
+    event_as(
+        &mut run,
+        "evt_61",
+        "session.execution.interrupted",
+        json!({ "reason": "user" }),
+    );
+    lose(&mut run);
+    connect(&mut run);
+    look(
+        &mut run,
+        false,
+        json!({ "transcript": [{ "id": "msg_61", "type": "idle" }] }),
+    );
+    accept(&mut run, "b");
+    run.expect(&["sending b", "cancelled by itself", "refused b", "sending b"]);
+    run.written();
+    let waits = json!({ "inboxID": "msg_meridian_b" });
+    event_as(&mut run, "evt_62", "session.inbox.cancelled", waits.clone());
+    run.expect(&[]);
+    look(
+        &mut run,
+        false,
+        json!({ "inbox": [{ "id": "msg_meridian_b" }],
+        "transcript": [{ "id": "msg_61", "type": "idle" }] }),
+    );
+    event_as(&mut run, "evt_63", "session.execution.started", json!({}));
+    event_as(&mut run, "evt_64", "session.inbox.delivered", waits);
+    run.expect(&["started b"]);
 }
 
 /// What was wanted of the first execution, and is known only once the second runs.
@@ -625,8 +971,9 @@ fn opencode_message_that_failed_its_execution_is_taken_out_of_the_inbox() {
     let mut run = working();
     run.input(message("b", true));
     accept(&mut run, "b");
-    event(
+    event_as(
         &mut run,
+        "evt_61",
         "session.execution.interrupted",
         json!({ "reason": "user" }),
     );
@@ -636,7 +983,7 @@ fn opencode_message_that_failed_its_execution_is_taken_out_of_the_inbox() {
     look(
         &mut run,
         false,
-        json!({ "transcript": [{ "id": "msg_1", "type": "idle" }] }),
+        json!({ "transcript": [{ "id": "msg_61", "type": "idle" }] }),
     );
     run.expect(&["refused b", "sending b"]);
 }

@@ -2,10 +2,11 @@
 //!
 //! An execution goes on without the connection, and the server repeats no event after it. So each connection
 //! begins with `thread/resume`, whose reply holds the thread as it stands and from which on events come. Its turns
-//! go through the same functions as the events, which tell every item by its ID, and so nothing twice.
+//! go through the same functions as the events, which tell every item by its ID, and so nothing twice. They are read back
+//! to the last one told, page by page, and what happens meanwhile waits.
 
 use super::{CodexAdapter, Link, Sending, Session, Told, failed_with};
-use crate::contract::{AdapterStep, CliAdapter, StreamLine, StreamState, text};
+use crate::contract::{AdapterStep, CliAdapter, StreamLine, StreamState, text, text_if_any};
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
 
@@ -13,10 +14,11 @@ use serde_json::{Value, json};
 /// still brought the server.
 const SETTLED: &str = "engine:settled";
 
-/// How many turns a connection asks for: those since the last one told, and that one. The second is the most
-/// that Codex gives.
-const FEW_TURNS: u32 = 10;
-const MOST_TURNS: u32 = 100;
+/// Those since the last turn told are mostly few. Codex reads the whole thread again for each further page, so
+/// that one is as long as Codex gives.
+const FIRST_PAGE: u32 = 10;
+const FURTHER_PAGE: u32 = 100;
+pub(super) const HISTORY: &str = "engine:history";
 
 /// Codex's error for a thread without its first turn, which isn't saved yet.
 const NOT_SAVED: &str = "no rollout found";
@@ -31,7 +33,7 @@ pub(super) struct Shared {
     thread_id: String,
     /// It was subscribed to once.
     bound: bool,
-    turns: u32,
+    history: Option<History>,
     /// Something happened in the thread while it was being opened.
     stirred: bool,
     /// `SETTLED` was asked for, and its reply isn't here.
@@ -40,11 +42,18 @@ pub(super) struct Shared {
     pub lost: Option<String>,
 }
 
+/// The thread's turns while they are read, newest first.
+struct History {
+    turns: Vec<Value>,
+    /// What Codex said since the first page.
+    held: Vec<Value>,
+}
+
 pub(crate) fn attach(thread_id: &str) -> Box<dyn CliAdapter> {
     let shared = Shared {
         thread_id: thread_id.into(),
         bound: false,
-        turns: FEW_TURNS,
+        history: None,
         stirred: false,
         is_unsettled: false,
         lost: None,
@@ -90,7 +99,7 @@ impl CodexAdapter {
             return;
         };
         // Any setting beside these would stay on the person's thread where nobody is subscribed to it.
-        let page = json!({ "limit": shared.turns, "sortDirection": "desc", "itemsView": "full" });
+        let page = json!({ "limit": FIRST_PAGE, "sortDirection": "desc", "itemsView": "full" });
         let params = json!({
             "threadId": shared.thread_id,
             "excludeTurns": true,
@@ -143,57 +152,101 @@ impl CodexAdapter {
         if text(result, "/thread/id") != Some(&thread_id) {
             return self.give_up("resume_failed", "it opened another session", out);
         }
-        let page = &result["initialTurnsPage"];
-        let Some(turns) = page["data"].as_array() else {
-            return self.give_up("protocol_changed", "a thread without its turns", out);
+        if !std::mem::replace(&mut shared.bound, true) {
+            let native_id = thread_id;
+            out.events.push(HarnessEvent::NativeBound { native_id });
+        }
+        shared.history = Some(History {
+            turns: Vec::new(),
+            held: Vec::new(),
+        });
+        self.on_history(&result["initialTurnsPage"], None, out);
+    }
+
+    /// While the thread's turns are read, whatever else it says is of later.
+    pub(super) fn hold(&mut self, line: &Value) -> bool {
+        match &mut self.session {
+            Session::Shared(Shared {
+                history: Some(history),
+                ..
+            }) => history.held.push(line.clone()),
+            _ => return false,
+        }
+        true
+    }
+
+    pub(super) fn on_history(&mut self, page: &Value, error: Option<&str>, out: &mut AdapterStep) {
+        let Session::Shared(shared) = &mut self.session else {
+            return;
         };
+        let Some(mut history) = shared.history.take() else {
+            return;
+        };
+        let more = page["data"].as_array().filter(|_| error.is_none());
+        if more.is_none() && error.is_none() {
+            return self.give_up("protocol_changed", "a thread without its turns", out);
+        }
         let readable = |turn: &Value| {
             text(turn, "/id").is_some()
                 && text(turn, "/status").is_some()
                 && turn["items"].is_array()
         };
-        if !turns.iter().all(readable) {
+        if !more.into_iter().flatten().all(readable) {
             let what = "a turn without its ID, status or items";
             return self.give_up("protocol_changed", what, out);
         }
-        let id = |turn: &Value| text(turn, "/id").unwrap_or_default().to_owned();
-        let told = match &self.told {
-            Told::Unknown => None,
-            Told::Nothing => page["nextCursor"].is_null().then_some(turns.len()),
-            Told::UpTo(last) => turns.iter().position(|turn| id(turn) == *last),
+        let Ok(next) = text_if_any(page, "nextCursor") else {
+            return self.give_up("protocol_changed", "an unreadable nextCursor", out);
         };
-        if told.is_none()
-            && !matches!(self.told, Told::Unknown)
-            && !page["nextCursor"].is_null()
-            && shared.turns < MOST_TURNS
-        {
-            shared.turns = MOST_TURNS;
-            return self.subscribe(out);
+        history.turns.extend(more.into_iter().flatten().cloned());
+
+        let turns = &history.turns;
+        let place = |id: &str| turns.iter().position(|turn| id_of(turn) == id);
+        let runs = |turn: &Value| text(turn, "/status") == Some("inProgress");
+        let what_runs = || turns.iter().position(|it| !runs(it)).unwrap_or(turns.len());
+        let current = self.execution.as_ref().map(|it| it.turn_id.as_str());
+        // The newest that aren't told, or not to their end.
+        let untold = match (current.and_then(place), &self.told) {
+            (Some(current), _) => Some(current + 1),
+            // Of what was there before us, only what runs is told.
+            (None, Told::Unknown) => Some(what_runs()),
+            (None, Told::Nothing) => (next.is_none() && error.is_none()).then_some(turns.len()),
+            (None, Told::UpTo(last)) => place(last),
+        };
+        if let (None, Some(cursor)) = (untold, next) {
+            let params = json!({
+                "threadId": shared.thread_id,
+                "cursor": cursor,
+                "limit": FURTHER_PAGE,
+                "sortDirection": "desc",
+                "itemsView": "full",
+            });
+            shared.history = Some(history);
+            return self.call(HISTORY, "thread/turns/list", params, out);
         }
-        shared.turns = FEW_TURNS;
-        if !std::mem::replace(&mut shared.bound, true) {
-            let native_id = thread_id.clone();
-            out.events.push(HarnessEvent::NativeBound { native_id });
-        }
-        self.link = Link::Ready(thread_id);
-        let current = self.execution.as_ref().map(|it| it.turn_id.clone());
-        // Of what was there before us, or a history that the person took back, only what runs is told.
-        let told = told.unwrap_or_else(|| {
-            let runs = |turn: &Value| {
-                text(turn, "/status") == Some("inProgress") || current == Some(id(turn))
-            };
-            turns.iter().position(|it| !runs(it)).unwrap_or(turns.len())
+        let untold = untold.unwrap_or_else(|| {
+            // The person took turns back. What is left was told, or nobody knows.
+            out.report("missing turns", &json!({ "error": error }));
+            what_runs()
         });
-        if let Some(last) = turns.get(told) {
-            self.told = Told::UpTo(id(last));
+        self.link = Link::Ready(shared.thread_id.clone());
+        self.catch_up(&history, untold, out);
+    }
+
+    fn catch_up(&mut self, history: &History, untold: usize, out: &mut AdapterStep) {
+        let turns = &history.turns;
+        if let Some(last) = turns.get(untold) {
+            self.told = Told::UpTo(id_of(last).into());
+        } else if matches!(self.told, Told::Unknown) {
+            self.told = Told::Nothing;
         }
-        for turn in turns[..told].iter().rev() {
-            let id = id(turn);
-            self.enter(&id, out);
+        for turn in turns[..untold].iter().rev() {
+            let id = id_of(turn);
+            self.enter(id, out);
             // One that was cut off while it began reads as interrupted, and hasn't ended.
             let ended = text(turn, "/status") != Some("inProgress") && has_ended(turn);
             for item in turn["items"].as_array().into_iter().flatten() {
-                self.on_item(item, &id, ended || has_ended(item), out);
+                self.on_item(item, id, ended || has_ended(item), out);
             }
             if let Link::Broken(_) = self.link {
                 return;
@@ -202,12 +255,18 @@ impl CodexAdapter {
                 self.on_turn_completed(turn, out);
             }
         }
-        if let Some(gone) = self.execution.take_if(|execution| {
-            let is_there = turns.iter().any(|turn| id(turn) == execution.turn_id);
-            !is_there
-        }) {
+        if let Some(gone) = self
+            .execution
+            .take_if(|it| !turns.iter().any(|turn| id_of(turn) == it.turn_id))
+        {
             let ending = failed_with("protocol_changed", "the turn is gone from its thread");
             self.end_execution(gone, ending, out);
+        }
+        for line in &history.held {
+            self.on_line(line, out);
+            if let Link::Broken(_) = self.link {
+                return;
+            }
         }
         if self.execution.as_ref().is_some_and(|it| it.interrupting) {
             self.interrupt(out);
@@ -253,6 +312,10 @@ impl CodexAdapter {
         }
         true
     }
+}
+
+fn id_of(turn: &Value) -> &str {
+    text(turn, "/id").unwrap_or_default()
 }
 
 fn has_ended(turn_or_item: &Value) -> bool {

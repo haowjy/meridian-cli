@@ -430,23 +430,123 @@ fn attached_goes_on_where_the_connection_was_lost() {
 }
 
 #[test]
-fn attached_asks_for_more_when_the_last_turn_told_is_further_back() {
+fn attached_reads_back_to_the_last_turn_told() {
+    let whole = |id: &str| {
+        let answer = says(&format!("m-{id}"), id, true);
+        turn(id, "completed", json!([user("x"), answer]))
+    };
+    let page = |turns: Value, next: Value| json!({ "id": "engine:history", "result": { "data": turns, "nextCursor": next } });
+    let more = |run: &mut Run, turns: Value| {
+        run.feed(lost());
+        open(run);
+        let mut now = stands(turns);
+        now["result"]["initialTurnsPage"]["nextCursor"] = json!("page-2");
+        run.feed(now);
+        run.written().pop().unwrap()
+    };
     let mut run = idle();
+    let asked = more(&mut run, json!([whole("new-4")]));
+    let params = json!({ "threadId": "th", "cursor": "page-2", "limit": 100,
+        "sortDirection": "desc", "itemsView": "full" });
+    assert_eq!(
+        (&asked["method"], &asked["params"]),
+        (&json!("thread/turns/list"), &params)
+    );
+    // What happens meanwhile comes after all that.
+    run.feed(began("new-5"));
+    run.feed(piece("new-5", "m", "fi"));
+    run.feed(page(
+        json!([whole("new-3"), whole("new-2")]),
+        json!("page-3"),
+    ));
+    assert_eq!(run.written()[0]["params"]["cursor"], "page-3");
+    run.feed(piece("new-5", "m", "ve"));
+    run.expect(&[]);
+    run.feed(page(
+        json!([whole("new-1"), whole("old"), whole("older")]),
+        json!("page-4"),
+    ));
+    assert_eq!(streamed(&run.events), "new-1new-2new-3new-4five");
+    let one = |id: &str| ["started ".to_owned(), format!("completed {id}")];
+    let mut told = ["new-1", "new-2", "new-3", "new-4"].map(one).concat();
+    told.push("started ".into());
+    assert_eq!(briefs(&run.events), told);
+    run.feed(settled());
+    run.feed(ended("new-5", "completed"));
+    run.events.clear();
+
+    // The person took turns back, so the last one told isn't there. What is there was told, or nobody knows.
+    reconnect(&mut run, json!([whole("old")]));
+    run.expect(&["reported missing turns"]);
+    // The same where Codex lost the place meanwhile.
+    more(&mut run, json!([whole("another")]));
+    let error = json!({ "code": -32600, "message": "invalid cursor" });
+    run.feed(json!({ "id": "engine:history", "error": error }));
+    run.expect(&["reported missing turns"]);
+    assert_eq!(methods(&mut run), ["thread/read"]);
+}
+
+/// Nothing was there at first, or only what ran. That is known, and so all that came after is new.
+#[test]
+fn attached_tells_what_followed_an_empty_history() {
+    let whole = |id: &str, by: &str| {
+        let answer = says(&format!("m-{id}"), id, true);
+        turn(id, "completed", json!([user(by), answer]))
+    };
+    let mut run = attached("th", "");
+    open(&mut run);
+    run.feed(stands(json!([])));
+    run.feed(settled());
+    run.input(message("a", false));
+    reconnect(&mut run, json!([whole("t", "a")]));
+    run.feed(settled());
+    run.expect(&["bound", "sending a", "started a", "completed t"]);
+
+    let mut run = attached("th", "");
+    open(&mut run);
+    run.feed(stands(json!([turn("t", "inProgress", json!([user("x")]))])));
+    run.feed(settled());
+    reconnect(&mut run, json!([whole("u", "x"), whole("t", "x")]));
+    run.expect(&[
+        "bound",
+        "started ",
+        "completed t",
+        "started ",
+        "completed u",
+    ]);
+
+    // More than a page of it.
+    let mut run = attached("th", "");
+    open(&mut run);
+    run.feed(stands(json!([])));
     run.feed(lost());
     open(&mut run);
-    let mut page = stands(json!([turn("new-2", "completed", json!([]))]));
-    page["result"]["initialTurnsPage"]["nextCursor"] = json!("more");
-    run.written();
-    run.feed(page);
-    let again = run.written().remove(0);
-    assert_eq!(again["params"]["initialTurnsPage"]["limit"], 100);
-    let [new_2, new_1, old] = ["new-2", "new-1", "old"].map(|id| turn(id, "completed", json!([])));
-    run.feed(stands(json!([new_2, new_1, old])));
-    run.expect(&["started ", "completed ", "started ", "completed "]);
+    let mut now = stands(json!([whole("2", "x")]));
+    now["result"]["initialTurnsPage"]["nextCursor"] = json!("page-2");
+    run.feed(now);
+    let rest = json!({ "data": [whole("1", "x")], "nextCursor": null });
+    run.feed(json!({ "id": "engine:history", "result": rest }));
+    run.expect(&[
+        "bound",
+        "started ",
+        "completed 1",
+        "started ",
+        "completed 2",
+    ]);
 
-    // The person took turns back, so the last one told isn't there. What is there was told.
-    reconnect(&mut run, json!([turn("old", "completed", json!([]))]));
-    run.expect(&[]);
+    // One that reads as over while it begins is told once it is.
+    let mut run = attached("th", "");
+    open(&mut run);
+    let mut begins = turn("t", "interrupted", json!([]));
+    begins["completedAt"] = json!(null);
+    run.feed(stands(json!([begins])));
+    run.feed(settled());
+    run.feed(began("t"));
+    run.input(message("a", true));
+    run.feed(accepted("a", "t"));
+    run.expect(&["bound", "started ", "sending a"]);
+    run.feed(item("t", user("a")));
+    run.expect(&["joined a"]);
 }
 
 #[test]
@@ -454,9 +554,10 @@ fn attached_message_lost_with_the_connection_is_never_sent_twice() {
     // In the history at once.
     let mut run = idle();
     run.input(message("a", false));
+    let old = || turn("old", "completed", json!([]));
     reconnect(
         &mut run,
-        json!([turn("t", "inProgress", json!([user("a")]))]),
+        json!([turn("t", "inProgress", json!([user("a")])), old()]),
     );
     run.feed(settled());
     run.expect(&["sending a", "started a"]);
@@ -466,10 +567,7 @@ fn attached_message_lost_with_the_connection_is_never_sent_twice() {
     run.input(message("a", false));
     let mut begins = turn("t", "interrupted", json!([]));
     begins["completedAt"] = json!(null);
-    reconnect(
-        &mut run,
-        json!([begins, turn("old", "completed", json!([]))]),
-    );
+    reconnect(&mut run, json!([begins, old()]));
     run.feed(settled());
     run.expect(&["sending a"]);
     run.feed(began("t"));
@@ -590,11 +688,9 @@ fn attached_message_given_without_a_connection_waits_for_one() {
     assert_eq!(methods(&mut run), [""; 0]);
     open(&mut run);
     // The person has begun meanwhile, and it may not join.
-    run.feed(stands(json!([turn(
-        "theirs",
-        "inProgress",
-        json!([user("x")])
-    )])));
+    let theirs = turn("theirs", "inProgress", json!([user("x")]));
+    let old = turn("old", "completed", json!([]));
+    run.feed(stands(json!([theirs, old])));
     run.expect(&["started "]);
     assert!(!methods(&mut run).contains(&"turn/start".to_owned()));
     run.feed(ended("theirs", "completed"));

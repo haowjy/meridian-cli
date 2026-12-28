@@ -331,7 +331,11 @@ impl CodexAdapter {
     }
 
     fn on_line(&mut self, line: &Value, out: &mut AdapterStep) {
-        match (text(line, "/method"), line.get("id")) {
+        let method = text(line, "/method");
+        if method.is_some() && self.hold(line) {
+            return;
+        }
+        match (method, line.get("id")) {
             (Some(method), Some(id)) => self.on_request(method, id, line, out),
             (Some(method), None) => self.on_notification(method, line, out),
             (None, Some(id)) => self.on_reply(id.as_str().unwrap_or_default(), line, out),
@@ -390,6 +394,7 @@ impl CodexAdapter {
                 Session::Own(_) => self.on_thread(result, error, out),
                 Session::Shared(_) => self.on_subscribed(result, error, out),
             },
+            attached::HISTORY => self.on_history(result, error, out),
             INTERRUPT => {}
             _ if self.on_settled(id, out) => {}
             _ => {
@@ -510,6 +515,10 @@ impl CodexAdapter {
     fn settle_sent(&mut self, out: &mut AdapterStep) {
         if let (Some(Sending { id, turn, .. }), Told::UpTo(ended)) = (&self.sending, &self.told)
             && turn.as_ref() == Some(ended)
+            && self
+                .execution
+                .as_ref()
+                .is_none_or(|it| it.turn_id != *ended)
         {
             let id = id.clone();
             self.sending = None;
@@ -530,9 +539,6 @@ impl CodexAdapter {
             turn_id: turn_id.into(),
             ..Default::default()
         });
-        if matches!(&self.told, Told::UpTo(last) if last == turn_id) {
-            self.told = Told::Unknown;
-        }
         if let Some(Sending {
             turn: turn @ None,
             doubt: Some(_),

@@ -41,7 +41,9 @@ crate's `AGENTS.md`.
   its item came is looked for in the thread and never sent again. Codex drops a request when the connection closes
   right behind it, so such a message may be nowhere.
 - **No event is repeated after a lost connection, but open approvals are.** The reply to `thread/resume` holds the
-  turns as they stand, and the approvals follow it. The reply to a `thread/read` sent after it comes later than all
+  newest turns as they stand, and the approvals follow it. `thread/turns/list` gives the older ones, and the adapter
+  reads back to the last turn that it told. Where the person took that one back, the adapter reports that turns are
+  missing and tells only what runs. The reply to a `thread/read` sent after it comes later than all
   of them: an approval that wasn't repeated by then was answered.
 - **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
 - **Every client gets each approval, and may answer for the person.** So one is opened only in a turn that began with a
@@ -97,6 +99,11 @@ crate's `AGENTS.md`.
 - **OpenCode repeats no event after its stream was lost**, and a piece of text doesn't say where it belongs. The
   adapter then holds what comes and reads how things stand (`Look`), and every event and every part of the transcript
   is told by its ID, so it can come twice. A new event that matters needs its counterpart in `on_transcript`.
+- **An OpenCode event can arrive long after a look told it**, as events and replies come over two connections. Its
+  IDs ascend within a server's process, and an ending's marker in the transcript has its event's ID with another
+  prefix. So all up to the last ending told is dropped by its ID.
+- **An OpenCode event that can't be read is a gap like a lost stream**, and the adapter looks again. A second one, with
+  nothing readable between, ends the process. A look's request that fails is asked again until the look's time is over.
 - **An OpenCode request that failed is never repeated by `http.rs`.** `unsent` means that the server can't have it all,
   `unanswered` that it may have acted on it.
 - **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
