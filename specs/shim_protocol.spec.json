@@ -50,8 +50,28 @@
         "State::interrupt_target",
         "State::next_command",
         "State::ending",
+        "State::idle_since",
+        "State::settle_reports",
+        "Message::fate",
         "MessageState",
         "MessageState::is_settled"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/receipts.rs",
+      "symbols": [
+        "Receipts::intend",
+        "Receipts::settle",
+        "Receipts::let_go",
+        "Receipts::is_held",
+        "Receipts::is_free",
+        "Fate"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/daemon/deliver.rs",
+      "symbols": [
+        "due"
       ]
     }
   ],

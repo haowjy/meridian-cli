@@ -5,6 +5,7 @@
 #[path = "../../meridian-engine/tests/support/simulated_cli.rs"]
 mod simulated_cli;
 
+use meridian::daemon::receipts::Receipts;
 use meridian::daemon::state::{
     Debt, Entry, Fact, Message, MessageState, Outcome, Position, ProcessEnd, Purpose, Recipe,
     State, first_message_id,
@@ -38,6 +39,18 @@ enum Op {
         allow: bool,
     },
     Waive,
+    /// What it is owed and isn't on its way: one report, or both.
+    Report {
+        both: bool,
+    },
+    /// The answer to a wait takes them instead.
+    Wait {
+        both: bool,
+    },
+    /// The client says that it printed the answer, or is gone.
+    Printed {
+        confirmed: bool,
+    },
     Cancel,
     /// The next command goes to the shim, which takes it.
     Send,
@@ -63,6 +76,9 @@ fn life() -> impl Strategy<Value = Vec<Op>> {
         2 => Just(Op::Interrupt),
         2 => any::<bool>().prop_map(|allow| Op::Answer { allow }),
         1 => Just(Op::Waive),
+        3 => any::<bool>().prop_map(|both| Op::Report { both }),
+        1 => any::<bool>().prop_map(|both| Op::Wait { both }),
+        2 => any::<bool>().prop_map(|confirmed| Op::Printed { confirmed }),
         1 => Just(Op::Cancel),
         12 => Just(Op::Send),
         14 => moment().prop_map(Op::Cli),
@@ -150,6 +166,15 @@ impl World {
         self.state.process.runs.is_some() && self.state.process.ended.is_none()
     }
 
+    /// As the daemon finds them for either.
+    fn owed(&self, both: bool, is_due: fn(&Receipts, &Debt) -> bool) -> Vec<Debt> {
+        let debts = [debt(), other_debt()];
+        let debts = debts.into_iter().take(1 + usize::from(both));
+        debts
+            .filter(|it| is_due(&self.state.receipts, it))
+            .collect()
+    }
+
     fn has_read_all(&self) -> bool {
         self.state.process.read.line == self.log.len() as u64
     }
@@ -216,6 +241,35 @@ impl World {
                     let debts = vec![debt()];
                     self.record(vec![Fact::AssignmentWaived { debts }]);
                 }
+            }
+            Op::Report { both } => {
+                let is_due = |receipts: &Receipts, debt: &Debt| {
+                    receipts.is_held(debt) && receipts.is_free(debt)
+                };
+                let reports = self.owed(both, is_due);
+                if self.runs() && self.state.open_assignment().is_some() && !reports.is_empty() {
+                    let id = self.state.next_id();
+                    let message = Message::of_reports(id, reports, "reports".to_owned());
+                    self.record(vec![Fact::Message(message)]);
+                }
+            }
+            Op::Wait { both } => {
+                let debts = self.owed(both, Receipts::is_free);
+                if !debts.is_empty() {
+                    let id = format!("wait.{}", self.clock);
+                    self.record(vec![Fact::ReportsGiven { id, debts }]);
+                }
+            }
+            Op::Printed { confirmed } => {
+                let open = self.state.receipts.open_intents();
+                let wait = open.map(str::to_owned).find(|it| it.starts_with("wait."));
+                let Some(id) = wait else {
+                    return;
+                };
+                self.record(vec![match confirmed {
+                    true => Fact::ReportsConfirmed { id },
+                    false => Fact::ReportsLost { id },
+                }]);
             }
             Op::Cancel => {
                 if self.runs() && self.state.cancel.is_none() {
@@ -358,6 +412,7 @@ impl World {
         );
         self.check_commands()?;
         self.check_ending()?;
+        self.check_reports()?;
         if self.runs() && self.has_read_all() {
             self.check_lockstep()?;
         }
@@ -394,6 +449,30 @@ impl World {
         if state.is_closing(&state.process) {
             prop_assert_eq!(urgent, (taken <= last).then_some(last + 1));
         }
+        Ok(())
+    }
+
+    /// A report that may have reached it, or still may, is sent once more and no third time.
+    fn check_reports(&self) -> Result<(), TestCaseError> {
+        let assignments = self.state.assignments.iter();
+        let messages: Vec<_> = assignments.flat_map(|it| &it.messages).collect();
+        for debt in [debt(), other_debt()] {
+            let with_it = messages.iter().filter(|it| it.reports.contains(&debt));
+            let may_have_it = with_it.filter(|it| {
+                let is_unsettled = !it.state.is_settled();
+                it.is_saved || is_unsettled || it.state == MessageState::Unknown
+            });
+            prop_assert!(may_have_it.count() <= 2);
+            let receipts = &self.state.receipts;
+            let is_coming = receipts.is_on_its_way(&debt) || receipts.is_free(&debt);
+            prop_assert!(!receipts.is_held(&debt) || is_coming);
+        }
+        let open = self.state.receipts.open_intents();
+        let is_settled = |id: &str| {
+            let message = messages.iter().find(|it| it.id == id);
+            message.is_some_and(|it| it.is_saved || it.state.is_settled())
+        };
+        prop_assert_eq!(open.filter(|it| is_settled(it)).count(), 0);
         Ok(())
     }
 
@@ -511,6 +590,13 @@ fn debt() -> Debt {
     }
 }
 
+fn other_debt() -> Debt {
+    Debt {
+        spawn: "t3".to_owned(),
+        assignment: "t3-1.2".to_owned(),
+    }
+}
+
 fn recipe() -> Recipe {
     let limits = Limits {
         may_spawn: true,
@@ -590,7 +676,15 @@ fn view(state: &State, sent: u64) -> String {
             assignments.collect::<Vec<_>>(),
             (
                 [state.ending(&[]), state.ending(&[debt()])],
-                state.receipts.is_held(&debt()),
+                [debt(), other_debt()].map(|it| {
+                    let receipts = &state.receipts;
+                    let is_free = receipts.is_free(&it);
+                    (
+                        receipts.is_held(&it),
+                        is_free,
+                        receipts.may_have_arrived(&it),
+                    )
+                }),
             ),
             [
                 state.next_command(&state.process, 0),

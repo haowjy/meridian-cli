@@ -20,7 +20,7 @@ mod live;
 mod peers;
 mod place;
 mod process;
-mod receipts;
+pub mod receipts;
 mod remote;
 mod requests;
 mod room;

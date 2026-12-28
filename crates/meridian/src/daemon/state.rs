@@ -573,7 +573,7 @@ pub enum MessageState {
 }
 
 impl MessageState {
-    fn is_settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         !matches!(self, Self::Waiting | Self::Sending | Self::InExecution)
     }
 }

@@ -1,7 +1,8 @@
 // Engine reducer shared by the shim and the daemon's log projection. The
 // shim's stdin write is deliberately NOT a log event or part of this reducer.
 module shim_engine {
-  type Purpose = Request | Note | Check | Report(int)
+  // Reports name whose they are, and which of them the parent may have had before.
+  type Purpose = Request | Note | Check | Reports({ of: Set[int], again: Set[int] })
   type Message = { purpose: Purpose, mayJoin: bool }
   type Command = Start | Give(Message) | Answer | Interrupt(int) | Close
   type Status = Waiting | Sending | Started | Ended | Failed | Unknown | Withdrawn

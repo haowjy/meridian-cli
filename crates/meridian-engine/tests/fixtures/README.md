@@ -44,7 +44,7 @@ QUINT_ITF_DIR="$traces" cargo test -p meridian-engine --test core_trace quint
 cd crates/meridian-engine/tests/fixtures/quint
 for file in *.itf.json; do
   trace="$traces/${file%.itf.json}Test.itf.json"
-  [ "$file" = randomRunToExit.itf.json ] && trace="$traces/random9.itf.json"
+  [ "$file" = randomRunToExit.itf.json ] && trace="$traces/random6.itf.json"
   jq -c '{vars, states: [.states[-1] | {s: {attempts: {"#map": [.s.attempts."#map"[]
     | select(.[1].log != []) | .[1] |= {commands, log, engine}]}}}]}' "$trace" > "$file"
 done
