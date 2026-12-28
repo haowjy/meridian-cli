@@ -490,6 +490,18 @@ impl Engine {
         Self { core, adapter }
     }
 
+    /// Another process carries the conversation from here. Only before the first was given anything.
+    pub fn replace_adapter(
+        &mut self,
+        adapter: Box<dyn CliAdapter>,
+        cache_lifetime_secs: Option<u64>,
+    ) {
+        self.core.cache_lifetime_secs = cache_lifetime_secs;
+        self.core.can_join_mid_execution = adapter.capabilities().can_join_mid_execution;
+        self.core.is_shared = adapter.is_shared();
+        self.adapter = adapter;
+    }
+
     pub fn input(&mut self, input: Input) -> EngineStep {
         let mut out = EngineStep::default();
         self.decide([input].into(), &mut out);

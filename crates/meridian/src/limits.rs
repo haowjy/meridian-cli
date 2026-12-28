@@ -59,7 +59,7 @@ impl Limits {
     }
 
     /// The narrower of both in each respect.
-    fn and(&self, other: &Self) -> io::Result<Self> {
+    pub fn and(&self, other: &Self) -> io::Result<Self> {
         let (a, b) = (&self.workspace, &other.workspace);
         let workspace = if a.starts_with(b) {
             a
@@ -78,6 +78,18 @@ impl Limits {
             workspace: workspace.clone(),
             sandbox: self.sandbox.min(other.sandbox),
         })
+    }
+
+    /// A directory may be another one than when these were given, as when a link leads elsewhere.
+    pub fn still_holds(&self, cwd: &Path) -> io::Result<()> {
+        if cwd.starts_with(&self.workspace) {
+            return Ok(());
+        }
+        let (cwd, workspace) = (plain_path(cwd), plain_path(&self.workspace));
+        let (cwd, workspace) = (cwd.display(), workspace.display());
+        Err(refused(format!(
+            "its directory is now {cwd}, outside its workspace, {workspace}"
+        )))
     }
 
     /// Also kept to what the agent's own profile gives it.
@@ -414,7 +426,7 @@ impl Caller {
             Authority::Owner { .. } => Ok(None),
             Authority::Agent(limits) => Ok(Some(limits)),
             Authority::Stranger { .. } => Err(refused(
-                "an agent on another machine can only look and send notes here so far",
+                "this was started on its own machine and not from yours, so an agent on yours can only look at it or cancel it",
             )),
         }
     }
@@ -526,13 +538,7 @@ impl Caller {
         max_depth: u32,
     ) -> io::Result<(PathBuf, Limits)> {
         let cwd = real_directory(cwd)?;
-        if !cwd.starts_with(&granted.workspace) {
-            let (cwd, workspace) = (plain_path(&cwd), plain_path(&granted.workspace));
-            let (cwd, workspace) = (cwd.display(), workspace.display());
-            return Err(refused(format!(
-                "its directory is now {cwd}, outside its workspace, {workspace}"
-            )));
-        }
+        granted.still_holds(&cwd)?;
         let mut limits = match self.limits()? {
             Some(limits) if note => {
                 limits.may_start()?;
