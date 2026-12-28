@@ -36,6 +36,7 @@ const REFUSALS: [i64; 2] = [-32600, -32602];
 
 /// Our own requests' IDs. A message's request carries the message's ID.
 const INITIALIZE: &str = "engine:initialize";
+const REQUIREMENTS: &str = "engine:requirements";
 const CONFIG: &str = "engine:config";
 const THREAD: &str = "engine:thread";
 const INTERRUPT: &str = "engine:interrupt";
@@ -122,7 +123,7 @@ impl Harness for Codex {
         let account = request.account_dir.clone();
         let account = account.or_else(|| (files.variable)(HOME_VARIABLE));
         let account = account.unwrap_or_else(|| files.home.join(".codex"));
-        sandbox::read_setup(request, files, &account.join("config.toml"))
+        sandbox::read_setup(request, files, &account)
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
@@ -393,7 +394,7 @@ impl CodexAdapter {
         let failure = line.get("error").filter(|error| !error.is_null());
         let error = failure.map(|error| text(error, "/message").unwrap_or("unnamed error"));
         match id {
-            INITIALIZE | CONFIG if error.is_some() => {
+            INITIALIZE | REQUIREMENTS | CONFIG if error.is_some() => {
                 self.give_up("handshake_failed", error.unwrap_or_default(), out);
             }
             INITIALIZE if !result.is_object() => {
@@ -402,16 +403,14 @@ impl CodexAdapter {
             INITIALIZE => {
                 out.write(json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }));
                 match &self.session {
-                    Session::Own(request, Some(_)) => {
-                        let params = json!({
-                            "cwd": request.cwd, "excludeOrigins": true, "includeLayers": true,
-                        });
-                        self.call(CONFIG, "config/read", params, out);
+                    Session::Own(_, Some(_)) => {
+                        self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
                     }
                     Session::Own(..) => self.open_thread(Map::new(), out),
                     Session::Shared(_) => self.subscribe(out),
                 }
             }
+            REQUIREMENTS => self.on_requirements(result, out),
             CONFIG => self.on_config(result, out),
             THREAD => match self.session {
                 Session::Own(..) => self.on_thread(result, error, out),
@@ -434,6 +433,23 @@ impl CodexAdapter {
         }
     }
 
+    /// Whoever manages the machine or the account sets these, and no setting of ours is above them.
+    fn on_requirements(&mut self, result: &Value, out: &mut AdapterStep) {
+        let Session::Own(request, Some(sandbox)) = &self.session else {
+            return;
+        };
+        let Some(requirements) = result.get("requirements") else {
+            return self.give_up("protocol_changed", "no requirements in the reply", out);
+        };
+        if let Err(why) = sandbox.check_requirements(&requirements["network"]) {
+            return self.give_up("sandbox_unsafe", &why, out);
+        }
+        let params = json!({
+            "cwd": request.cwd, "excludeOrigins": true, "includeLayers": true,
+        });
+        self.call(CONFIG, "config/read", params, out);
+    }
+
     /// What a policy needs to know of the user's configuration, before a thread is there.
     fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
         let Session::Own(_, Some(sandbox)) = &self.session else {
@@ -450,6 +466,10 @@ impl CodexAdapter {
             if let Err(why) = sandbox::check_layers(layers) {
                 return self.give_up("sandbox_unsafe", &why, out);
             }
+        }
+        let proxy = &result["config"]["features"]["network_proxy"];
+        if let Err(why) = sandbox.check_proxy(proxy) {
+            return self.give_up("sandbox_unsafe", &why, out);
         }
         // Only the thread's own table can turn one off: it replaces the launch flags'.
         let names = servers.as_object().into_iter().flat_map(Map::keys);

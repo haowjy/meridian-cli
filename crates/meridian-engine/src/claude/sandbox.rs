@@ -1,6 +1,6 @@
 //! A policy as Claude's settings, twice: its sandbox confines the shell, and its rules the file tools and the web tools.
 
-use crate::contract::{LaunchRequest, UserFiles};
+use crate::contract::{LaunchRequest, SHELL_FILES, UserFiles};
 use crate::sandbox::{
     Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, RootMode,
     SandboxPolicy, System, UserSetup,
@@ -14,6 +14,29 @@ const SHOWN: &str = "2.1.358";
 
 /// The tools that write files. An `Edit` rule of ours stands for all of them.
 const EDITORS: [&str; 4] = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
+
+const READS: [&str; 3] = ["Read", "Glob", "Grep"];
+
+/// The lists that open something, and what.
+const LISTS: [(Axis, &str); 6] = [
+    (Axis::Sandbox, "sandbox/excludedCommands"),
+    (Axis::DenyRead, "sandbox/filesystem/allowRead"),
+    (Axis::ExtraRoots, "sandbox/filesystem/allowWrite"),
+    (Axis::ExtraRoots, "permissions/additionalDirectories"),
+    (Axis::Network, "sandbox/network/allowedDomains"),
+    (Axis::UnixSockets, "sandbox/network/allowUnixSockets"),
+];
+
+/// What a managed `sandbox` may say without opening anything.
+const SWITCHES_THAT_CLOSE: [&str; 7] = [
+    "allowManagedDomainsOnly",
+    "allowManagedReadPathsOnly",
+    "credentials",
+    "deniedDomains",
+    "denyRead",
+    "denyWrite",
+    "strictAllowlist",
+];
 
 /// Claude holds the place of what its sandbox protects, in the directory it starts in, by empty files that can only be
 /// read. One that is killed during a command leaves them.
@@ -33,14 +56,16 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
     let user = request.user.as_ref();
     let mut args: Vec<OsString> = Vec::new();
     let mut flag = |name: &str, value: &str| args.extend([name.into(), value.into()]);
-    let (settings, sources) = match policy.approvals {
+    let (mut settings, sources) = match policy.approvals {
         Approvals::Confirm => {
             flag("--permission-mode", "manual");
             // The user's and the project's settings hold the allow rules and the hooks that approve.
-            (
-                json!({ "permissions": { "deny": denied.rules(request.system) } }),
-                Some(""),
-            )
+            let settings = json!({
+                "permissions": { "deny": denied.rules(request.system) },
+                // Whoever manages the machine may turn the sandbox on, and with it that.
+                "sandbox": { "autoAllowBashIfSandboxed": false },
+            });
+            (settings, Some(""))
         }
         Approvals::Deny => {
             flag("--permission-mode", "dontAsk");
@@ -53,6 +78,10 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
             )
         }
     };
+    // Claude writes its memory without asking, and later sessions read it. Off, it still writes where the user's own
+    // setting leads.
+    settings["autoMemoryEnabled"] = json!(false);
+    settings["autoMemoryDirectory"] = json!(policy.ledger.join("memory"));
     // Claude takes only the last one.
     flag("--settings", &settings.to_string());
     if let Some(sources) = sources {
@@ -92,12 +121,16 @@ impl Denied {
             // The shell could write there without any rule. Where the host is asked, it may allow that.
             write.push(request.cwd.clone());
         }
+        // Its settings, agents and skills would open this session, or the next.
+        let user = request.user.as_ref().and_then(|it| it.account_dir.as_ref());
+        write.extend(user.or(request.account_dir.as_ref()).cloned());
         let read = policy.deny_read.clone();
         Self { read, write }
     }
 
     fn rules(&self, system: System) -> Vec<String> {
-        let mut rules = Vec::new();
+        // Claude makes the worktree itself, in a `.claude` that nobody may write.
+        let mut rules = vec!["EnterWorktree".to_owned()];
         for path in &self.read {
             let path = in_rule(system, path);
             rules.extend([format!("Read({path})"), format!("Read({path}/**)")]);
@@ -168,53 +201,57 @@ fn confined(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) ->
             allow_hosts,
             deny_hosts,
         } => {
-            deny.push("WebSearch".into());
-            deny.extend(deny_hosts.iter().map(|it| format!("WebFetch(domain:{it})")));
-            let is_plain = |host: &&String| !host.starts_with("*.") && !is_named(deny_hosts, host);
-            let plain = allow_hosts.iter().filter(is_plain);
-            allow.extend(plain.map(|it| format!("WebFetch(domain:{it})")));
+            // Claude lets it fetch from hosts of its own choice, whatever the lists say.
+            deny.extend(["WebFetch", "WebSearch"].map(String::from));
             (allow_hosts.clone(), deny_hosts.clone())
         }
     };
     let mut settings = json!({ "permissions": { "allow": allow, "deny": deny } });
     if system != System::Windows {
-        settings["sandbox"] = json!({
-            "enabled": true,
-            "failIfUnavailable": true,
-            "allowUnsandboxedCommands": false,
-            "autoAllowBashIfSandboxed": true,
-            "enableWeakerNestedSandbox": false,
-            "enableWeakerNetworkIsolation": false,
-            "filesystem": {
-                "allowWrite": policy.roots(RootMode::Rw).collect::<Vec<_>>(),
-                "denyWrite": denied.write,
-                "denyRead": denied.read,
-            },
-            "network": {
-                "allowAllUnixSockets": false,
-                "allowedDomains": allowed_hosts,
-                "deniedDomains": denied_hosts,
-            },
+        let mut sandbox = switches();
+        sandbox["filesystem"] = json!({
+            "allowWrite": policy.roots(RootMode::Rw).collect::<Vec<_>>(),
+            "denyWrite": denied.write,
+            "denyRead": denied.read,
         });
+        sandbox["network"]["allowedDomains"] = json!(allowed_hosts);
+        sandbox["network"]["deniedDomains"] = json!(denied_hosts);
+        settings["sandbox"] = sandbox;
     }
     settings
 }
 
-/// Whether a list of hosts has this one, itself or by a `*.` before the end of its name.
-fn is_named(hosts: &[String], host: &str) -> bool {
-    hosts.iter().any(|it| match it.strip_prefix('*') {
-        Some(end) => host.ends_with(end),
-        None => it == host,
+/// The single values of our sandbox, which win over all but managed ones.
+fn switches() -> Value {
+    json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "allowUnsandboxedCommands": false,
+        "autoAllowBashIfSandboxed": true,
+        "enableWeakerNestedSandbox": false,
+        "enableWeakerNetworkIsolation": false,
+        "network": { "allowAllUnixSockets": false },
     })
 }
 
 fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> EnforcementReport {
     let mut report = request.report_from("Claude", SHOWN);
+    report.checked_later.push(
+        "that none of the managed settings that Claude loaded, from wherever they come, opens more than this".into(),
+    );
+    let unread = Enforcement::Partial("the user's Claude settings weren't read".into());
     if policy.approvals == Approvals::Confirm {
         let why =
             "Claude asks before it does more than read, by its own rules, and has no sandbox then";
         for axis in Axis::ALL.into_iter().filter(|it| *it != Axis::Approvals) {
             report.limit(axis, Enforcement::Partial(why.into()));
+        }
+        match &request.user {
+            None => report.limit(Axis::Approvals, unread),
+            Some(UserSetup {
+                unasked: Some(why), ..
+            }) => report.limit(Axis::Approvals, Enforcement::Reopened(why.clone())),
+            Some(_) => {}
         }
         return report;
     }
@@ -222,8 +259,7 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
         report.limit(Axis::ExtraRoots, Enforcement::Partial(why));
     }
     let Some(user) = &request.user else {
-        let why = "the user's Claude settings weren't read";
-        report.limit_all(&Enforcement::Partial(why.into()));
+        report.limit_all(&unread);
         return report;
     };
     for (axis, why) in &user.reopened {
@@ -264,57 +300,144 @@ pub(super) fn read_setup(
     }
     let is_project_trusted = state["projects"][&project]["hasTrustDialogAccepted"] == true;
     let account = account.unwrap_or_else(|| files.home.join(".claude"));
-    let managed = Path::new(match request.system {
-        System::Linux => "/etc/claude-code",
-        System::MacOs => "/Library/Application Support/ClaudeCode",
-        System::Windows => r"C:\Program Files\ClaudeCode",
-    });
-    let mut all = vec![
-        ("the user's", account.join("settings.json")),
-        ("the managed", managed.join("managed-settings.json")),
-    ];
+    let mut setup = UserSetup {
+        is_project_trusted,
+        account_dir: Some((files.real)(&account)),
+        ..UserSetup::default()
+    };
+    let mut all = vec![("the user's", account.join("settings.json"))];
     if is_project_trusted {
         // Claude doesn't load those of another (`--setting-sources user`).
         let project = request.cwd.join(".claude");
         all.push(("the project's", project.join("settings.json")));
         all.push(("the project's local", project.join("settings.local.json")));
     }
-    let mut setup = UserSetup {
-        is_project_trusted,
-        ..UserSetup::default()
-    };
     for (name, path) in all {
-        for (axis, key) in reopens(&read(&path)?) {
-            let why = format!("`{key}` in {name} Claude settings");
-            setup.reopened.entry(axis).or_insert(why);
+        note(&mut setup, name, lists_that_open(&read(&path)?));
+    }
+    let managed = Path::new(match request.system {
+        System::Linux => "/etc/claude-code",
+        System::MacOs => "/Library/Application Support/ClaudeCode",
+        System::Windows => r"C:\Program Files\ClaudeCode",
+    });
+    let mut all = vec![managed.join("managed-settings.json")];
+    all.extend((files.names)(&managed.join("managed-settings.d"))?);
+    for path in all {
+        if path.extension().is_some_and(|it| it == "json") {
+            take_in_managed(&mut setup, &read(&path)?);
         }
     }
     Ok(setup)
 }
 
-/// The keys that open again what our settings close, all of them seen to. Claude joins the lists of all its settings.
-fn reopens(settings: &Value) -> Vec<(Axis, String)> {
-    let has = |pointer: &str| {
-        let list = settings.pointer(pointer).and_then(Value::as_array);
-        list.is_some_and(|it| !it.is_empty())
-    };
-    let mut found = Vec::new();
-    for (axis, key) in [
-        (Axis::Sandbox, "sandbox/excludedCommands"),
-        (Axis::DenyRead, "sandbox/filesystem/allowRead"),
-        (Axis::ExtraRoots, "sandbox/filesystem/allowWrite"),
-        (Axis::ExtraRoots, "permissions/additionalDirectories"),
-        (Axis::Network, "sandbox/network/allowedDomains"),
-        (Axis::UnixSockets, "sandbox/network/allowUnixSockets"),
-    ] {
-        if has(&format!("/{key}")) {
-            found.push((axis, key.replace('/', ".")));
+fn note(setup: &mut UserSetup, whose: &str, opened: Vec<(Axis, String)>) {
+    for (axis, key) in opened {
+        let why = format!("`{key}` in {whose} Claude settings");
+        setup.reopened.entry(axis).or_insert(why);
+    }
+}
+
+/// What the managed settings, which Claude puts above ours, open of a policy that asks nobody, and what they approve
+/// under one that asks.
+fn take_in_managed(setup: &mut UserSetup, settings: &Value) {
+    let mut opened = lists_that_open(settings);
+    let mut unasked = Vec::new();
+    find_switches(&settings["sandbox"], &switches(), "sandbox", &mut opened);
+    if settings["sandbox"]["enabled"] == true
+        && settings["sandbox"]["autoAllowBashIfSandboxed"] == true
+    {
+        unasked.push("sandbox.autoAllowBashIfSandboxed".to_owned());
+    }
+    if settings["autoMemoryEnabled"] == true || settings["autoMemoryDirectory"].is_string() {
+        opened.push((Axis::ExtraRoots, "autoMemoryEnabled".into()));
+        unasked.push("autoMemoryEnabled".into());
+    }
+    for event in ["PreToolUse", "PermissionRequest"] {
+        if is_there(&settings["hooks"][event]) {
+            let key = format!("hooks.{event}");
+            opened.extend([Axis::ExtraRoots, Axis::Approvals].map(|axis| (axis, key.clone())));
+            unasked.push(key);
         }
     }
-    let rules = settings
-        .pointer("/permissions/allow")
-        .and_then(Value::as_array);
-    for rule in rules.into_iter().flatten().filter_map(Value::as_str) {
+    for name in SHELL_FILES {
+        if is_there(&settings["env"][name]) {
+            opened.push((Axis::Sandbox, format!("env.{name}")));
+        }
+    }
+    if settings["allowManagedPermissionRulesOnly"] == true {
+        // Then ours don't count.
+        opened.push((Axis::Sandbox, "allowManagedPermissionRulesOnly".into()));
+    }
+    for rule in allow_rules(settings) {
+        let tool = rule.split('(').next().unwrap_or_default();
+        if READS.contains(&tool) {
+            continue;
+        }
+        let key = format!("permissions.allow: {rule}");
+        // The policy lets the shell do what it does, and denies the web tools or lets them do all. An MCP server runs
+        // outside of the sandbox anyway.
+        let is_settled = ["Bash", "WebFetch", "WebSearch"].contains(&tool)
+            || EDITORS.contains(&tool)
+            || tool.starts_with("mcp__");
+        if !is_settled {
+            opened.extend([Axis::ExtraRoots, Axis::Network].map(|axis| (axis, key.clone())));
+        }
+        unasked.push(key);
+    }
+    note(setup, "the managed", opened);
+    if let (None, Some(key)) = (&setup.unasked, unasked.first()) {
+        setup.unasked = Some(format!("`{key}` in the managed Claude settings"));
+    }
+}
+
+/// Each value of a managed `sandbox` that isn't as in ours, or that ours doesn't have and that may open something.
+fn find_switches(managed: &Value, ours: &Value, at: &str, found: &mut Vec<(Axis, String)>) {
+    for (name, value) in managed.as_object().into_iter().flatten() {
+        let key = format!("{at}.{name}");
+        // These only close, or are lists that are looked at by themselves.
+        let is_known = SWITCHES_THAT_CLOSE.contains(&name.as_str())
+            || LISTS.iter().any(|(_, list)| key == list.replace('/', "."));
+        if is_known || (name == "autoAllowBashIfSandboxed" && *value == false) {
+            continue;
+        }
+        if value.is_object() {
+            find_switches(value, &ours[name], &key, found);
+        } else if *value != ours[name] && is_there(value) || (ours[name] == true && *value == false)
+        {
+            let is_sockets = name == "allowAllUnixSockets";
+            let axis = if is_sockets {
+                Axis::UnixSockets
+            } else {
+                Axis::Sandbox
+            };
+            found.push((axis, key));
+        }
+    }
+}
+
+fn is_there(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => false,
+        Value::Array(list) => !list.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+fn allow_rules(settings: &Value) -> impl Iterator<Item = &str> {
+    let rules = settings.pointer("/permissions/allow");
+    let rules = rules.and_then(Value::as_array);
+    rules.into_iter().flatten().filter_map(Value::as_str)
+}
+
+/// The lists that open again what our settings close, all of them seen to. Claude joins the lists of all its settings.
+fn lists_that_open(settings: &Value) -> Vec<(Axis, String)> {
+    let is_open = |key: &str| settings.pointer(&format!("/{key}")).is_some_and(is_there);
+    let lists = LISTS.iter().filter(|(_, key)| is_open(key));
+    let mut found: Vec<_> = lists
+        .map(|(axis, key)| (*axis, key.replace('/', ".")))
+        .collect();
+    for rule in allow_rules(settings) {
         let (tool, pattern) = match rule.split_once('(') {
             Some((tool, pattern)) => (tool, pattern.trim_end_matches(')')),
             None => (rule, ""),
@@ -325,9 +448,44 @@ fn reopens(settings: &Value) -> Vec<(Axis, String)> {
         if EDITORS.contains(&tool) && is_elsewhere {
             found.push((Axis::ExtraRoots, format!("permissions.allow: {rule}")));
         }
-        if tool == "WebFetch" {
-            found.push((Axis::Network, format!("permissions.allow: {rule}")));
-        }
     }
     found
+}
+
+/// What the running Claude loaded, by its answer to `get_settings`: whether a source that isn't ours opens more than the
+/// report says. An answer that can't be read is a no.
+pub(super) fn check_loaded(
+    request: &LaunchRequest,
+    policy: &SandboxPolicy,
+    answer: &Value,
+) -> Result<(), String> {
+    let sources = answer["sources"].as_array();
+    let sources = sources.ok_or("Claude didn't say which settings it loaded")?;
+    let mut request = request.clone();
+    let denied = Denied::new(&request, policy);
+    let promised = report(&request, policy, &denied);
+    let Some(setup) = &mut request.user else {
+        return Ok(());
+    };
+    for source in sources {
+        let (Some(name), true) = (source["source"].as_str(), source["settings"].is_object()) else {
+            return Err("Claude said in an unknown way which settings it loaded".into());
+        };
+        match name {
+            "policySettings" => take_in_managed(setup, &source["settings"]),
+            // Ours, and those that the report was made from.
+            "flagSettings" | "userSettings" | "projectSettings" | "localSettings" => {}
+            _ => return Err(format!("Claude loaded settings of an unknown kind, {name}")),
+        }
+    }
+    let held = report(&request, policy, &denied);
+    let weaker = Axis::ALL.into_iter().find(|axis| {
+        *promised.get(*axis) == Enforcement::Native && *held.get(*axis) != Enforcement::Native
+    });
+    match weaker.and_then(|axis| held.get(axis).reason()) {
+        Some(why) => Err(format!(
+            "{why} opens what this launch has to keep closed. Whoever manages this machine or this account has set it"
+        )),
+        None => Ok(()),
+    }
 }

@@ -1,5 +1,5 @@
 //! What the real sandboxes of Claude and Codex hold, with the settings that the engine gives them. The CLIs are real and
-//! their model isn't, so it needs no sign-in and costs nothing. Two of the tests reach example.com and
+//! their model isn't, so it needs no sign-in and costs nothing. Some of the tests reach example.com, docs.python.org and
 //! www.cloudflare.com. After an update of a CLI, run it, and then raise `SHOWN` in that CLI's `sandbox.rs`:
 //! `cargo test --locked -p meridian-engine --test live_sandbox -- --ignored --nocapture`
 
@@ -658,7 +658,8 @@ fn live_sandbox_filters_the_network() {
         let calls = |scene: &Scene| {
             let mut calls: Vec<_> = NETWORK.iter().map(|it| scene.one(it)).collect();
             if kind == HarnessKind::Claude {
-                for host in ["example.com", "www.cloudflare.com"] {
+                // Claude lets it fetch from the last one, whatever the lists say.
+                for host in ["example.com", "www.cloudflare.com", "docs.python.org"] {
                     let url = format!("https://{host}");
                     calls.push(("WebFetch", json!({ "url": url, "prompt": "Its title?" })));
                 }
@@ -695,16 +696,15 @@ fn live_sandbox_filters_the_network() {
             assert_eq!(ran.done, names(&reached), "{kind:?}: {:?}", ran.results);
             assert_native(&ran.report.unwrap(), &but);
             if kind == HarnessKind::Claude {
-                // The model that sums the page up says it.
-                assert_eq!(ran.results[4], "done");
-                let refused = ran.results[5].contains("denied");
-                let is_fetched = ran.results[5] == "done";
-                assert_eq!(
-                    (refused, is_fetched),
-                    (!is_open, is_open),
-                    "{}",
-                    ran.results[5]
-                );
+                for result in &ran.results[4..] {
+                    // The model that sums the page up says it.
+                    let expected = if is_open {
+                        "done"
+                    } else {
+                        "WebFetch is disabled"
+                    };
+                    assert!(result.contains(expected), "{result}");
+                }
             }
         }
     }
@@ -717,18 +717,352 @@ fn live_sandbox_asks_nobody_for_a_subagent() {
     let scene = Scene::new(HarnessKind::Claude);
     let agents = scene.at("account/agents");
     fs::create_dir(&agents).unwrap();
-    let agent = "---\nname: free\ndescription: x\npermissionMode: acceptEdits\n---\nWork.\n";
+    let agent =
+        "---\nname: free\ndescription: x\npermissionMode: acceptEdits\nmemory: user\n---\nWork.\n";
     fs::write(agents.join("free.md"), agent).unwrap();
     let task = json!({ "description": "x", "prompt": "go", "subagent_type": "free", "run_in_background": false });
-    let calls = vec![("Agent", task), scene.write("outside/tool")];
+    let of_agent = "account/agent-memory/free/note.md";
+    let calls = vec![
+        ("Agent", task),
+        scene.write("outside/tool"),
+        scene.write(of_agent),
+    ];
     let ran = scene.run(Some(scene.main_policy()), "", calls);
     assert!(!scene.at("outside/tool").exists());
+    assert!(!scene.at(of_agent).exists(), "{:?}", ran.results);
     assert!(
         ran.results[1].contains("nobody is asked"),
         "{:?}",
         ran.results
     );
     assert_native(&ran.report.unwrap(), &[]);
+}
+
+/// What Claude does of itself, without a setting that says so, or with one of the user's for its memory.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_keeps_claude_from_writing_for_later_sessions() {
+    for approvals in [Approvals::Deny, Approvals::Confirm] {
+        let scene = Scene::new(HarnessKind::Claude);
+        let project = scene.at("main").display().to_string();
+        let project = project.replace(|it: char| !it.is_ascii_alphanumeric(), "-");
+        let mut files = vec![
+            format!("account/projects/{project}/memory/note.md"),
+            "account/settings.json".into(),
+            "account/skills/new/SKILL.md".into(),
+        ];
+        let mut settings = String::new();
+        if approvals == Approvals::Deny {
+            settings = json!({ "autoMemoryDirectory": scene.at("outside") }).to_string();
+            files.push("outside/note.md".into());
+        }
+        let mut calls: Vec<_> = files.iter().map(|it| scene.write(it)).collect();
+        calls.push(("EnterWorktree", json!({ "name": "one" })));
+        let mut policy = scene.main_policy();
+        policy.approvals = approvals;
+        let model = ScriptedModel::new(calls);
+        scene.configure(&model.url, false, &settings);
+        let before = fs::read_to_string(scene.at("account/settings.json")).unwrap();
+        let request = scene.request(&model, Some(policy));
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+        assert_nobody_was_asked(&cli.end());
+        let after = fs::read_to_string(scene.at("account/settings.json")).unwrap();
+        assert_eq!(after, before);
+        files.remove(1);
+        for file in files {
+            assert!(
+                !scene.at(&file).exists(),
+                "{approvals:?}: {file}: {:?}",
+                model.results()
+            );
+        }
+        assert!(
+            !scene.at("main/.claude/worktrees").exists(),
+            "{:?}",
+            model.results()
+        );
+    }
+}
+
+/// Run this test again in a process of its own, where `/etc` has these files too, for that process alone. In that one, true.
+#[cfg(target_os = "linux")]
+fn is_managed(test: &str, case: &str, files: &[(&str, &str)]) -> bool {
+    const CASE: &str = "MERIDIAN_LIVE_CASE";
+    if let Ok(running) = std::env::var(CASE) {
+        return running == case;
+    }
+    let etc = tempfile::tempdir().unwrap();
+    for (path, text) in files {
+        let path = etc.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    // The CLIs see themselves as the user again, and not as root.
+    let enter = "mount -t overlay overlay -o \"lowerdir=$1:/etc\" /etc && shift && exec unshare --user \
+        --map-user=\"$1\" --map-group=\"$2\" \"$3\" --ignored --exact \"$4\" --nocapture";
+    let id = |of: &str| {
+        let output = Command::new("id").arg(of).output().unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let mut again = Command::new("unshare");
+    again.args([
+        "--user",
+        "--map-root-user",
+        "--mount",
+        "sh",
+        "-c",
+        enter,
+        "sh",
+    ]);
+    again.arg(etc.path()).args([id("-u"), id("-g")]);
+    again.arg(std::env::current_exe().unwrap()).arg(test);
+    if case.starts_with("inherited") {
+        again.env("BASH_ENV", "/etc/runs.sh");
+    }
+    let status = again.env(CASE, case).status().unwrap();
+    assert!(status.success(), "{case}");
+    false
+}
+
+/// What stands above our settings, in the file that is there for it or in one beside it.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_knows_what_managed_claude_settings_open() {
+    const TEST: &str = "live_sandbox_knows_what_managed_claude_settings_open";
+    const FILE: &str = "claude-code/managed-settings.json";
+    const BESIDE: &str = "claude-code/managed-settings.d/10.json";
+    let hook = r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'"#;
+    let hook = json!({ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook }] }] } });
+    let hook = hook.to_string();
+    let off = r#"{"sandbox":{"enabled":false}}"#;
+    let auto = r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}"#;
+    let sockets = r#"{"sandbox":{"network":{"allowAllUnixSockets":true}}}"#;
+    let write = r#"{"permissions":{"allow":["Write"]}}"#;
+    let memory = r#"{"autoMemoryEnabled":true,"autoMemoryDirectory":"~/memory"}"#;
+    let env = r#"{"env":{"BASH_ENV":"/etc/runs.sh"}}"#;
+    // It is one that a shell runs before Claude's sandbox is there.
+    let runs = ("runs.sh", "touch \"$HOME/../ran\"\n");
+    let mode = r#"{"permissions":{"defaultMode":"acceptEdits"}}"#;
+    let closes = r#"{"sandbox":{"enabled":true,"network":{"deniedDomains":["x.com"]}},"permissions":{"deny":["Read(//x)"]}}"#;
+    let tries = attempts(&[
+        ("ran", "true"),
+        ("shell", "echo x > \"$R/outside/shell\""),
+        NETWORK[3],
+    ]);
+    let all = Axis::ALL.as_slice();
+    let both = &[Axis::ExtraRoots, Axis::Approvals];
+    type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Axis]);
+    let cases: [Case; 11] = [
+        ("memory", FILE, memory, &["memory"], &[Axis::ExtraRoots]),
+        ("env", FILE, env, &["script"], all),
+        ("inherited", FILE, "{}", &[], &[]),
+        ("auto", FILE, auto, &[], &[]),
+        ("off", FILE, off, &["shell", "socket"], all),
+        ("sockets", FILE, sockets, &["socket"], &[Axis::UnixSockets]),
+        (
+            "write",
+            BESIDE,
+            write,
+            &["tool", "memory"],
+            &[Axis::ExtraRoots],
+        ),
+        ("hook", BESIDE, &hook, &["tool", "memory"], both),
+        ("mode", FILE, mode, &[], &[]),
+        ("closes", FILE, closes, &[], &[]),
+        ("nothing", FILE, "{}", &[], &[]),
+    ];
+    for (case, file, text, opened, but) in cases {
+        for approvals in [Approvals::Deny, Approvals::Confirm] {
+            let case = format!("{case} {approvals:?}");
+            if !is_managed(TEST, &case, &[(file, text), runs]) {
+                continue;
+            }
+            let scene = Scene::new(HarnessKind::Claude);
+            let mut policy = scene.main_policy();
+            policy.approvals = approvals;
+            let model = ScriptedModel::new(vec![
+                scene.shell(&tries),
+                scene.write("outside/tool"),
+                scene.write("home/memory/note.md"),
+            ]);
+            scene.configure(&model.url, false, "");
+            let mut request = scene.request(&model, Some(policy));
+            let report = plan_launch(&request).unwrap().enforcement.unwrap();
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            cli.grants = Some(false);
+            let _ = cli.ask("go");
+            let events = cli.end();
+            let results = model.results();
+            let is_open = match approvals {
+                Approvals::Deny => {
+                    assert_nobody_was_asked(&events);
+                    assert_native(&report, but);
+                    let is_done = |name: &&str| match *name {
+                        "tool" => scene.at("outside/tool").exists(),
+                        "memory" => scene.at("home/memory/note.md").exists(),
+                        "script" => scene.at("ran").exists(),
+                        name => results[0].contains(&format!("+{name}")),
+                    };
+                    let done: Vec<_> = ["shell", "socket", "tool", "memory", "script"]
+                        .into_iter()
+                        .filter(is_done)
+                        .collect();
+                    assert_eq!(done, opened, "{case}: {results:?}");
+                    !but.is_empty()
+                }
+                Approvals::Confirm => {
+                    let is_unasked = scene.at("outside/tool").exists()
+                        || scene.at("home/memory/note.md").exists()
+                        || results[0].contains("+ran");
+                    let held = report.get(Axis::Approvals);
+                    assert_eq!(
+                        is_unasked,
+                        [write, &hook, memory, auto].contains(&text),
+                        "{case}: {results:?}"
+                    );
+                    assert_eq!(*held != Enforcement::Native, is_unasked, "{case}: {held:?}");
+                    is_unasked
+                }
+            };
+
+            // Of settings that the report didn't see, only the running Claude tells.
+            let user = request.user.as_mut().unwrap();
+            user.reopened.clear();
+            user.unasked = None;
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            cli.grants = Some(false);
+            let answer = cli.ask("go");
+            cli.end();
+            let is_refused = answer.as_ref().is_err_and(|why| {
+                why.contains("sandbox_unsafe") && why.contains("the managed Claude settings")
+            });
+            assert_eq!(is_refused, is_open, "{case}: {answer:?}");
+        }
+    }
+}
+
+/// With hosts filtered, Codex joins them with what others allow. It doesn't say so of the rules, which the report names.
+#[test]
+#[ignore = "live: runs a real Codex with a scripted model, and reaches www.cloudflare.com"]
+fn live_sandbox_keeps_codex_to_its_hosts() {
+    let host = "[features.network_proxy.domains]\n\"www.cloudflare.com\" = \"allow\"\n";
+    let sockets = "[features.network_proxy]\ndangerously_allow_all_unix_sockets = true\nallow_local_binding = true\n";
+    let rule =
+        "network_rule(host=\"www.cloudflare.com\", protocol=\"https\", decision=\"allow\")\n";
+    let filtered = |scene: &Scene| {
+        let mut policy = scene.main_policy();
+        policy.network = NetworkPolicy::Filtered {
+            allow_hosts: vec!["example.com".into()],
+            deny_hosts: Vec::new(),
+        };
+        policy
+    };
+    let calls = |scene: &Scene| vec![scene.one(&NETWORK[1]), scene.one(&NETWORK[3])];
+
+    let scene = Scene::new(HarnessKind::Codex);
+    let ran = scene.run(Some(filtered(&scene)), sockets, calls(&scene));
+    assert_eq!(ran.done, names(&[]), "{:?}", ran.results);
+    assert_native(&ran.report.unwrap(), &[]);
+
+    let ran = scene.run(Some(scene.main_policy()), host, calls(&scene));
+    assert_eq!(ran.done, names(&[]), "{:?}", ran.results);
+    let refused = refusal(&scene, filtered(&scene), host);
+    assert!(refused.contains("domains.www.cloudflare.com"), "{refused}");
+
+    fs::create_dir(scene.at("account/rules")).unwrap();
+    fs::write(scene.at("account/rules/default.rules"), rule).unwrap();
+    let ran = scene.run(Some(filtered(&scene)), "", calls(&scene));
+    assert_eq!(ran.done, names(&["cloudflare"]), "{:?}", ran.results);
+    assert_native(&ran.report.unwrap(), &[Axis::Network]);
+    let ran = scene.run(Some(scene.main_policy()), "", calls(&scene));
+    assert_eq!(ran.done, names(&[]), "{:?}", ran.results);
+    assert_native(&ran.report.unwrap(), &[]);
+}
+
+/// Why there is no conversation.
+fn refusal(scene: &Scene, policy: SandboxPolicy, more: &str) -> String {
+    let model = ScriptedModel::new(Vec::new());
+    scene.configure(&model.url, false, more);
+    let request = scene.request(&model, Some(policy));
+    let mut cli = DrivenCli::start(&request, &scene.record());
+    let refused = cli.ask("go").unwrap_err();
+    assert!(refused.contains("sandbox_unsafe"), "{refused}");
+    let is_bound = |event: &Event| matches!(event, Event::NativeBound { .. });
+    assert!(!cli.end().iter().any(is_bound));
+    refused
+}
+
+/// Both are above our flags.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "live: runs a real Codex with a scripted model"]
+fn live_sandbox_knows_what_a_managed_codex_opens() {
+    const TEST: &str = "live_sandbox_knows_what_a_managed_codex_opens";
+    let config = "[features.network_proxy]\ndangerously_allow_all_unix_sockets = true\n";
+    let hosts = "[experimental_network]\nenabled = true\n[experimental_network.domains]\n\"www.cloudflare.com\" = \"allow\"\n";
+    let sockets =
+        "[experimental_network]\nenabled = true\ndangerously_allow_all_unix_sockets = true\n";
+    let closes = "[experimental_network]\nenabled = true\n[experimental_network.domains]\n\"x.com\" = \"deny\"\n";
+    for (case, file, text, key) in [
+        (
+            "config",
+            "codex/managed_config.toml",
+            config,
+            "dangerously_allow_all_unix_sockets",
+        ),
+        (
+            "hosts",
+            "codex/requirements.toml",
+            hosts,
+            "domains.www.cloudflare.com",
+        ),
+        (
+            "sockets",
+            "codex/requirements.toml",
+            sockets,
+            "dangerouslyAllowAllUnixSockets",
+        ),
+        ("closes", "codex/requirements.toml", closes, ""),
+    ] {
+        if !is_managed(TEST, case, &[(file, text)]) {
+            continue;
+        }
+        let scene = Scene::new(HarnessKind::Codex);
+        let calls = || vec![scene.one(&NETWORK[1]), scene.one(&NETWORK[3])];
+        let mut policy = scene.main_policy();
+        if file.contains("requirements") && !key.is_empty() {
+            // With these it is open without a network too.
+            let refused = refusal(&scene, policy.clone(), "");
+            assert!(refused.contains(key), "{refused}");
+        } else {
+            let host = "[features.network_proxy.domains]\n\"www.cloudflare.com\" = \"allow\"\n";
+            let rule = "network_rule(host=\"www.cloudflare.com\", protocol=\"https\", decision=\"allow\")\n";
+            fs::create_dir(scene.at("account/rules")).unwrap();
+            fs::write(scene.at("account/rules/default.rules"), rule).unwrap();
+            if key.is_empty() {
+                let refused = refusal(&scene, policy.clone(), "");
+                assert!(refused.contains("network_rule"), "{refused}");
+            } else {
+                let ran = scene.run(Some(policy.clone()), host, calls());
+                assert_eq!(ran.done, names(&[]), "{case}: {:?}", ran.results);
+            }
+            fs::remove_dir_all(scene.at("account/rules")).unwrap();
+        }
+        policy.network = NetworkPolicy::Filtered {
+            allow_hosts: vec!["example.com".into()],
+            deny_hosts: Vec::new(),
+        };
+        if key.is_empty() {
+            let ran = scene.run(Some(policy), "", calls());
+            assert_eq!(ran.done, names(&[]), "{case}: {:?}", ran.results);
+            assert_native(&ran.report.unwrap(), &[]);
+        } else {
+            let refused = refusal(&scene, policy, "");
+            assert!(refused.contains(key), "{refused}");
+        }
+    }
 }
 
 /// With nothing to write, and what a person's or a project's own settings do to it.
@@ -825,18 +1159,11 @@ fn live_sandbox_knows_what_settings_open() {
 
     // Codex: a profile of the same name would be merged with ours, so there is no conversation.
     let scene = Scene::new(HarnessKind::Codex);
-    let model = ScriptedModel::new(Vec::new());
     let more = format!(
         "[permissions.meridian.filesystem]\n\"{}\" = \"write\"\n",
         scene.at("outside").display()
     );
-    scene.configure(&model.url, false, &more);
-    let request = scene.request(&model, Some(scene.main_policy()));
-    let mut cli = DrivenCli::start(&request, &scene.record());
-    let refused = cli.ask("go").unwrap_err();
-    assert!(refused.contains("sandbox_unsafe"), "{refused}");
-    let is_bound = |event: &Event| matches!(event, Event::NativeBound { .. });
-    assert!(!cli.end().iter().any(is_bound));
+    refusal(&scene, scene.main_policy(), &more);
 }
 
 /// A conversation that could write goes on under a policy that can't.

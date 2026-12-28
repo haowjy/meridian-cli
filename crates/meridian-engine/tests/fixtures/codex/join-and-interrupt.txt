@@ -1,6 +1,8 @@
 > {"id": "engine:initialize", "jsonrpc": "2.0", "method": "initialize", "params": {"capabilities": {"experimentalApi": true}, "clientInfo": {"name": "meridian-engine", "version": "0.0.0"}}}
 < {"id": "engine:initialize", "result": {"userAgent": "meridian-engine/0.180.0"}}
 > {"jsonrpc": "2.0", "method": "initialized", "params": {}}
+> {"id": "engine:requirements", "jsonrpc": "2.0", "method": "configRequirements/read", "params": {}}
+< {"id": "engine:requirements", "result": {"requirements": null}}
 > {"id": "engine:config", "jsonrpc": "2.0", "method": "config/read", "params": {"cwd": "/work", "excludeOrigins": true}}
 < {"id": "engine:config", "result": {"config": {"mcp_servers": {"theirs": {"command": "x"}}}, "layers": []}}
 > {"id": "engine:thread", "jsonrpc": "2.0", "method": "thread/start", "params": {"approvalPolicy": "on-request", "approvalsReviewer": "user", "cwd": "/work", "model": "gpt-5.6-luna", "sandbox": "read-only"}}

@@ -194,10 +194,17 @@ servers of the user or of a project that they trust, which run outside of the sa
   start directory has to be writable as a whole for a task in `crates/foo`.
 - **It keeps `<start>/.git/worktrees` read-only by itself**, so an agent that starts in the main checkout can't commit in a
   linked worktree. `additionalDirectories` would open that, and with it the whole main checkout.
-- **It joins the lists of all settings.** A user's `allowRead` reads what the policy denies, `allowWrite`,
-  `additionalDirectories` or a bare `Edit` rule write outside of the roots, and `excludedCommands` runs outside of it all.
-  The report says `Reopened` and by which key. A trusted project's `Edit` rule does it too. Single values such as
-  `allowAllUnixSockets` are the launch's.
+- **It joins the lists of all settings, and a single value is the strongest source's**: managed, ours, the project's, the user's.
+  So ours wins over the user's for every single value that we set, never for a list, and never over a managed one. What
+  that leaves is under "What else a setting opens".
+- **It writes its memory without asking, under any mode**, in the account directory, and later sessions read it. So memory is off, and
+  leads into the ledger, since off alone still leaves the directory that the user names open. The file tools can't write in
+  the account directory at all: agents, skills and settings there would open this session or the next. A root inside it
+  can't be written then.
+- **`WebFetch` reaches hosts of Claude's own choice, such as `docs.python.org`, whatever the lists say.** So with a list of hosts it is
+  denied: it gets less than the policy allows, and the shell reaches the allowed ones.
+- **`EnterWorktree` makes a worktree in a protected `.claude`**, so it is denied. A subagent with `isolation: worktree` still makes
+  one, and can't write in it.
 - **A subagent's own `permissionMode` ends `dontAsk`**: one with `acceptEdits` asks to write outside of the roots. The engine says no.
 - **Without a screen it takes the settings of a project that nobody trusts**, and their `BASH_ENV` ran outside of the sandbox.
   So such a project's are left out (`--setting-sources user`). It counts as trusted by its own path in `.claude.json` alone:
@@ -207,7 +214,26 @@ servers of the user or of a project that they trust, which run outside of the sa
 - **On macOS a program that asks the system about certificates, such as curl, fails inside the sandbox** at hosts that are
   allowed. `enableWeakerNetworkIsolation` would mend that and open a way out, so it stays off.
 - **`/tmp/claude-<uid>` is always writable**, and it is the shell's `TMPDIR`.
-- Settings that an administrator manages always load. The report reads their `managed-settings.json`, which was never tried.
+
+#### What else a setting opens
+
+- **Managed settings are above ours, so what they open is reported**: a list as above, a `sandbox` value that isn't ours, one that we
+  don't know, an approving hook, memory, `BASH_ENV`, and an allow rule for a tool that the policy doesn't settle. Under `Confirm`
+  the same for `Approvals`, where every allow rule but one for reading counts. `managed-settings.json` and the files in
+  `managed-settings.d` were tried on Linux.
+- **The adapter asks the running Claude for them again** (`get_settings`, whose `policySettings` is all of them together) before the
+  first message, and gives up with `sandbox_unsafe` if they open an axis that the report calls native. macOS preferences and the
+  server's settings should be in there, and nobody has seen that. **It holds for the moment of the start:** the server's may
+  come later, and Claude takes up any changed settings while it runs. So override what can be overridden.
+- **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy** from the host's environment. The file that they name would run
+  outside of the sandbox.
+- **What the user's own settings, and a trusted project's, open without a word in the report**, until it is settled whether a
+  sandboxed Claude loads them at all: `filesystem.disabled`, `allowNestedUserNamespaces`, `allowAppleEvents`,
+  `allowNewRepositories`, `network.allowLocalBinding`, `network.allowMachLookup` and the proxy ports in `sandbox`; a
+  hook that approves; `BASH_ENV` in `env`; a skill's `allowed-tools`; an allow rule for `Monitor`, `Skill` or another
+  tool that isn't named in `claude/sandbox.rs`; and the `settings.local.json` of the repository's root, or of the main
+  checkout for a linked worktree.
+- **Nobody looked at** plugins, Windows' registry, `policyHelper`, or whether `SendMessage` reaches the user's other sessions.
 
 ### Codex's sandbox
 
@@ -229,6 +255,18 @@ servers of the user or of a project that they trust, which run outside of the sa
 - **It keeps `.git` closed in every root**, so a git directory that is to be written is a root of its own.
 - **`/tmp` is closed.** A program that needs it gets a granted directory as `TMPDIR` from the host.
 - **Hosts are filtered only with `--enable network_proxy`**, and a command that asks for another host is ended whole.
+- **`features.network_proxy` of every configuration is joined with our list of hosts.** Its two switches for sockets and for this
+  machine's services are overridden. `managed_config.toml` is above our flags, and a host or a socket can't be taken back, so
+  the adapter reads what is in force and gives up with `sandbox_unsafe` if that has more than ours. A name in that table that
+  `HARMLESS` in `codex/sandbox.rs` doesn't have counts as more. Without a network the table opens nothing.
+- **An administrator's requirements open their hosts and sockets even where the policy has no network.** No layer of
+  `config/read` shows them, so the adapter asks for them too (`configRequirements/read`). `requirements.toml` was tried;
+  those of the cloud and of macOS should come the same way, and nobody has seen that.
+- **A `network_rule` in a rules file opens its host**, and only the files say so: the user's, `/etc/codex`'s and a trusted
+  project's. The report says `Reopened` where hosts are filtered. Without a network it opens nothing, unless the requirements
+  turn the filter on: then the launch is given up.
+- **It takes up neither the network's settings nor rules while it runs.** Nobody looked at a remote exec server, or at what further
+  tools a user's features add.
 - **With an open network it leaves local sockets open too.**
 - Under `Confirm` its hooks are off, since one of the user's can approve, and so are the user's MCP servers, of which one may
   be set to approve its own tools.

@@ -27,10 +27,16 @@ fn codex_opens_joins_and_loses_a_message_accepted_just_before_an_interrupt() {
     ]);
     let written = run.written();
     let methods: Vec<_> = written.iter().map(|line| &line["method"]).collect();
-    let handshake = ["initialize", "initialized", "config/read", "thread/start"];
-    assert_eq!(methods[..4], handshake);
-    assert_eq!(written[4]["id"], a);
-    let thread = &written[3]["params"];
+    let handshake = [
+        "initialize",
+        "initialized",
+        "configRequirements/read",
+        "config/read",
+        "thread/start",
+    ];
+    assert_eq!(methods[..5], handshake);
+    assert_eq!(written[5]["id"], a);
+    let thread = &written[4]["params"];
     assert_eq!(thread["approvalsReviewer"], "user");
     assert_eq!(thread["config"]["default_permissions"], "meridian");
     let servers = json!({ "theirs": { "enabled": false } });
@@ -214,6 +220,7 @@ fn codex_message_it_needs_and_cannot_read_is_no_success() {
     let mut run = Run::new(HarnessKind::Codex, SessionMode::Fresh, true, "");
     run.input(message("a", true));
     run.feed(json!({ "id": "engine:initialize", "result": {} }));
+    run.feed(json!({ "id": "engine:requirements", "result": { "requirements": null } }));
     let servers = json!({ "config": { "mcp_servers": ["one"] } });
     run.feed(json!({ "id": "engine:config", "result": servers }));
     run.expect(&["failed a"]);

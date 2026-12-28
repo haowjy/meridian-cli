@@ -151,6 +151,8 @@ fn codex_thread(asked: &LaunchRequest) -> Value {
     let mut codex = adapter(asked);
     codex.on_message_waiting("a");
     codex.on_stdout_line(&json!({ "id": "engine:initialize", "result": {} }).to_string());
+    let result = json!({ "requirements": null });
+    codex.on_stdout_line(&json!({ "id": "engine:requirements", "result": result }).to_string());
     let result = json!({ "config": {}, "layers": [] });
     let step =
         codex.on_stdout_line(&json!({ "id": "engine:config", "result": result }).to_string());
@@ -260,11 +262,9 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
         read_user_setup(&asked)
     };
     for kind in [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Pi] {
-        assert_eq!(
-            read(kind, &project).unwrap(),
-            UserSetup::default(),
-            "{kind:?}"
-        );
+        let mut setup = read(kind, &project).unwrap();
+        setup.account_dir = None;
+        assert_eq!(setup, UserSetup::default(), "{kind:?}");
     }
     let name = project.to_str().unwrap();
     let config = format!("[projects.{}]\ntrust_level = \"trusted\"\n", json!(name));

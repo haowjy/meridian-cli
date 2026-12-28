@@ -292,8 +292,12 @@ impl System {
 pub struct UserSetup {
     /// The user told the CLI that they trust the directory it starts in. Of a CLI that asks no such thing, no.
     pub is_project_trusted: bool,
+    /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
+    pub account_dir: Option<PathBuf>,
     /// What their settings open again that a policy closes, and by what.
     pub reopened: BTreeMap<Axis, String>,
+    /// What approves an action under a policy that asks the host, before the host hears of it.
+    pub unasked: Option<String>,
 }
 
 /// Paths that a CLI's sandbox needs to be there, and those that it leaves behind.

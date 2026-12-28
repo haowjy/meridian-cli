@@ -19,6 +19,26 @@ pub(super) const READ_ONLY: &str = ":read-only";
 /// Codex keeps these from being created in a writable root, by an empty directory in their place.
 const HELD: [&str; 4] = [".git", ".agents", ".codex", ".aws"];
 
+/// Of the settings of its network proxy, without `_`: those that only close, or say how it runs. Whatever else is set
+/// may open something, also what a later version adds.
+const HARMLESS: [&str; 14] = [
+    // Codex says `domains` again in them.
+    "alloweddomains",
+    "denieddomains",
+    "enabled",
+    "httpport",
+    "socksport",
+    "proxyurl",
+    "socksurl",
+    "enablesocks5",
+    "enablesocks5udp",
+    "transparenttcp",
+    "allowupstreamproxy",
+    "mode",
+    "reviewdomains",
+    "managedalloweddomainsonly",
+];
+
 /// The settings of the process, and those of the thread over them.
 pub(super) struct Projection {
     pub args: Vec<String>,
@@ -28,6 +48,9 @@ pub(super) struct Projection {
     pub approval_policy: &'static str,
     /// An MCP server that the user set to approve its own tools would never ask.
     pub without_servers: bool,
+    network: NetworkPolicy,
+    /// A rule of the user's or the project's that allows a host.
+    host_rule: Option<String>,
     pub report: EnforcementReport,
     pub mount_points: Option<MountPoints>,
 }
@@ -37,6 +60,65 @@ impl Projection {
     pub fn needs_own_profile(&self) -> bool {
         self.profile == PROFILE
     }
+
+    /// The user's settings for Codex's filter of hosts, joined with a project's and the machine's. They change nothing unless
+    /// hosts are filtered.
+    pub fn check_proxy(&self, settings: &Value) -> Result<(), String> {
+        match &self.network {
+            NetworkPolicy::Filtered {
+                allow_hosts,
+                deny_hosts,
+            } => check_network(settings, allow_hosts, deny_hosts),
+            _ => Ok(()),
+        }
+    }
+
+    /// The same of an administrator. What they allow is open even where the policy leaves no network at all, and where they
+    /// turn the filter on, so is what a rule allows.
+    pub fn check_requirements(&self, settings: &Value) -> Result<(), String> {
+        match (&self.network, &self.host_rule) {
+            (NetworkPolicy::Off, Some(rule)) if settings["enabled"] == true => Err(format!(
+                "{rule} opens a host, since an administrator turned Codex's network proxy on"
+            )),
+            (NetworkPolicy::Off, _) => check_network(settings, &[], &[]),
+            _ => self.check_proxy(settings),
+        }
+    }
+}
+
+fn check_network(
+    settings: &Value,
+    allow_hosts: &[String],
+    deny_hosts: &[String],
+) -> Result<(), String> {
+    let is_ours = |host: &String| allow_hosts.contains(host) && !deny_hosts.contains(host);
+    for (name, value) in settings.as_object().into_iter().flatten() {
+        let opens = |key: &str| {
+            Err(format!(
+                "`{key}` in the settings of Codex's network proxy opens more than this launch may reach"
+            ))
+        };
+        // The requirements spell a name in the other way.
+        let plain = name.replace('_', "").to_ascii_lowercase();
+        let entries = value.as_object().into_iter().flatten();
+        let mut allowed = entries.filter(|(_, access)| *access == "allow");
+        match plain.as_str() {
+            "domains" => {
+                if let Some((host, _)) = allowed.find(|(host, _)| !is_ours(host)) {
+                    return opens(&format!("{name}.{host}"));
+                }
+            }
+            "unixsockets" => {
+                if let Some((path, _)) = allowed.next() {
+                    return opens(&format!("{name}.{path}"));
+                }
+            }
+            _ if HARMLESS.contains(&plain.as_str()) => {}
+            _ if [json!(null), json!(false), json!([]), json!({})].contains(value) => {}
+            _ => return opens(name),
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projection {
@@ -60,6 +142,8 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
         config,
         approval_policy,
         without_servers: asks,
+        network: policy.network.clone(),
+        host_rule: host_rule(request).cloned(),
         report: report(request, policy, profile),
         mount_points: match request.system {
             System::Linux => Some(MountPoints::new(policy, litter(policy))),
@@ -93,6 +177,12 @@ fn args(request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
     if matches!(policy.network, NetworkPolicy::Filtered { .. }) {
         // Without it Codex ignores the lists in silence.
         args.extend(["--enable", "network_proxy"].map(String::from));
+        for switch in ["dangerously_allow_all_unix_sockets", "allow_local_binding"] {
+            args.extend([
+                "-c".into(),
+                format!("features.network_proxy.{switch}=false"),
+            ]);
+        }
     }
     if policy.approvals == Approvals::Confirm {
         // A hook of the user's can approve what Codex asks, and the host would never hear of it.
@@ -136,6 +226,10 @@ fn settings(policy: &SandboxPolicy) -> Value {
     json!({ "filesystem": files, "network": network })
 }
 
+fn host_rule(request: &LaunchRequest) -> Option<&String> {
+    request.user.as_ref()?.reopened.get(&Axis::Network)
+}
+
 fn litter(policy: &SandboxPolicy) -> Vec<PathBuf> {
     let roots = policy.roots(RootMode::Rw);
     roots
@@ -157,7 +251,14 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
             partial("Codex runs what its sandbox allows without asking"),
         );
     }
-    if policy.network == NetworkPolicy::Open {
+    if let (NetworkPolicy::Filtered { .. }, Some(why)) = (&policy.network, host_rule(request)) {
+        report.limit(Axis::Network, Enforcement::Reopened(why.clone()));
+    }
+    if policy.network != NetworkPolicy::Open {
+        report.checked_later.push(
+            "that neither Codex's configuration nor what an administrator requires opens other hosts or sockets".into(),
+        );
+    } else {
         let why =
             "Codex closes local sockets only together with the network, or with a list of hosts";
         report.limit(Axis::UnixSockets, Enforcement::Unsupported(why.into()));
@@ -187,12 +288,13 @@ pub(super) fn check_layers(layers: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
-/// From the user's `config.toml`.
+/// From the user's `config.toml`, and the rules beside each configuration that Codex loads.
 pub(super) fn read_setup(
     request: &LaunchRequest,
     files: &UserFiles,
-    path: &Path,
+    account: &Path,
 ) -> Result<UserSetup, String> {
+    let path = &account.join("config.toml");
     let config = (files.text)(path)?;
     let config: toml::Table = config.parse().map_err(|error: toml::de::Error| {
         // Its whole text shows the lines around, which may hold a key.
@@ -203,8 +305,34 @@ pub(super) fn read_setup(
         .get("projects")
         .and_then(|it| it.get(project))
         .and_then(|it| it.get("trust_level"));
-    Ok(UserSetup {
+    let mut setup = UserSetup {
         is_project_trusted: level.and_then(toml::Value::as_str) == Some("trusted"),
         ..UserSetup::default()
+    };
+    let mut beside = vec![account.to_owned(), "/etc/codex".into()];
+    if setup.is_project_trusted {
+        beside.extend(request.cwd.ancestors().map(|it| it.join(".codex")));
+    }
+    for directory in beside {
+        for path in (files.names)(&directory.join("rules"))? {
+            let is_rules = path.extension().is_some_and(|it| it == "rules");
+            if is_rules && allows_a_host(&(files.text)(&path)?) {
+                let why = format!("a `network_rule` in {}", path.display());
+                setup.reopened.entry(Axis::Network).or_insert(why);
+            }
+        }
+    }
+    Ok(setup)
+}
+
+/// `config/read` doesn't show the rules. Every `network_rule` allows a host, unless it says that it denies it.
+fn allows_a_host(rules: &str) -> bool {
+    let lines = rules.lines();
+    let lines = lines.filter(|line| !line.trim_start().starts_with('#'));
+    let rules = lines.collect::<Vec<_>>().join("\n");
+    let mut uses = rules.split("network_rule").skip(1);
+    uses.any(|rule| {
+        let rule = rule.split(')').next().unwrap_or_default();
+        !rule.contains("\"deny\"")
     })
 }

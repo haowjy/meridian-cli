@@ -36,6 +36,10 @@ pub struct UserFiles<'a> {
     pub variable: &'a dyn Fn(&str) -> Option<PathBuf>,
     /// Empty where there is no such file.
     pub text: &'a dyn Fn(&Path) -> Result<String, String>,
+    /// What a directory has, in the order of the names. Nothing where there is none.
+    pub names: &'a dyn Fn(&Path) -> Result<Vec<PathBuf>, String>,
+    /// Where a path leads, through every link.
+    pub real: &'a dyn Fn(&Path) -> PathBuf,
 }
 
 pub trait Harness: Sync {
@@ -310,6 +314,10 @@ pub enum HttpFailure {
 /// inside Claude and start one itself, so it is removed for all of them.
 pub(crate) const NESTED_VARIABLE: &str = "CLAUDECODE";
 
+/// Each names a file that a shell runs when it starts. A CLI starts one around its sandbox, and the file may lie where an
+/// agent writes.
+pub(crate) const SHELL_FILES: [&str; 3] = ["BASH_ENV", "ENV", "ZDOTDIR"];
+
 impl LaunchPlan {
     /// What the launches of all CLIs have in common, with the refusals that follow from what this one can do.
     /// `program` is the CLI's usual name, and `account_variable` holds its account directory.
@@ -367,6 +375,10 @@ impl LaunchPlan {
             None if can.needs_program => return Err(LaunchError::ProgramNotGiven { cli }),
             None => program.into(),
         };
+        let mut env_remove = vec![NESTED_VARIABLE.into()];
+        if request.sandbox.is_some() {
+            env_remove.extend(SHELL_FILES.map(OsString::from));
+        }
         let account = account_variable.zip(request.account_dir.as_ref());
         let mut env = request.extra_env.clone();
         env.extend(account.map(|(variable, dir)| (variable.into(), dir.into())));
@@ -374,7 +386,7 @@ impl LaunchPlan {
             program,
             args,
             env,
-            env_remove: vec![NESTED_VARIABLE.into()],
+            env_remove,
             cache_lifetime_secs: can.default_cache_lifetime_secs,
             connection: Connection::Stdio,
             // For a CLI whose module says nothing.

@@ -2,6 +2,7 @@
 
 use crate::adapter::{for_cli, harness};
 use crate::contract::{LaunchRequest, UserFiles};
+use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -30,10 +31,30 @@ pub fn read_user_setup(request: &LaunchRequest) -> io::Result<UserSetup> {
         }
         Err(error) => Err(format!("can't read {}: {error}", path.display())),
     };
+    let names = |path: &Path| {
+        let read = std::fs::read_dir(path).and_then(|entries| {
+            let mut names: Vec<_> = entries
+                .map(|it| Ok(it?.path()))
+                .collect::<io::Result<_>>()?;
+            names.sort();
+            Ok(names)
+        });
+        match read {
+            Err(error)
+                if [ErrorKind::NotFound, ErrorKind::NotADirectory].contains(&error.kind()) =>
+            {
+                Ok(Vec::new())
+            }
+            read => read.map_err(|error| format!("can't read {}: {error}", path.display())),
+        }
+    };
+    let real = |path: &Path| std::fs::canonicalize(path).map_or(path.into(), |it| plain_path(&it));
     let files = UserFiles {
         home: &home,
         variable: &variable,
         text: &text,
+        names: &names,
+        real: &real,
     };
     let setup = harness(request.kind).read_setup(&request, &files);
     setup.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
