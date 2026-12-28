@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Readiness, SessionMode, Timer, Usage, failed, text,
+    Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -61,10 +61,8 @@ impl Harness for Claude {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             can_fork: true,
             can_join_mid_execution: true,
-            can_interrupt: true,
             supports_permissions: true,
             reports_background: true,
             takes_skills: false,
@@ -644,10 +642,7 @@ fn outcome(line: &Value, execution: Option<&Execution>, out: &mut AdapterStep) -
     if ended.is_some_and(|reason| reason.starts_with("aborted"))
         || (interrupting && subtype == "error_during_execution")
     {
-        return HarnessEvent::ExecutionCancelled {
-            interrupt_id: None,
-            text: String::new(),
-        };
+        return cancelled();
     }
     let api_error = execution.and_then(|execution| execution.api_error.clone());
     let answer = text(line, "/result");

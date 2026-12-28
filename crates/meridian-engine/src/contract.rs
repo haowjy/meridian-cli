@@ -44,10 +44,8 @@ pub trait Harness: Sync {
 /// What this adapter can do with its CLI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HarnessCapabilities {
-    pub can_resume: bool,
     pub can_fork: bool,
     pub can_join_mid_execution: bool,
-    pub can_interrupt: bool,
     pub supports_permissions: bool,
     /// Whether it says that work goes on after an execution, as `background.changed`. Of a CLI that doesn't,
     /// silence tells nothing.
@@ -185,17 +183,33 @@ pub enum Connection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpServer {
     pub user: &'static str,
-    /// The host puts a new random password in here. It must be in nothing that is recorded.
+    /// Takes a new random password. It must be in nothing that is recorded.
     pub password_variable: &'static str,
     /// The path of its one stream of events.
     pub events: &'static str,
 }
 
+/// In place of a line of the CLI's, where its events come over a connection that can be lost: how that stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamLine {
+    pub stream: StreamState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What came while the stream was lost is not sent again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamState {
+    Open,
+    Lost,
+}
+
 impl StreamState {
-    /// What a host gives an engine in place of a line of the CLI's.
+    /// The [`StreamLine`] that a host gives an engine.
     pub fn line(self, detail: Option<String>) -> String {
         let stream = self;
-        json!(HttpLine::Stream { stream, detail }).to_string()
+        json!(StreamLine { stream, detail }).to_string()
     }
 }
 
@@ -227,11 +241,7 @@ pub enum HttpLine {
     Event {
         event: Value,
     },
-    Stream {
-        stream: StreamState,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
-    },
+    Stream(StreamLine),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,14 +251,6 @@ pub enum HttpFailure {
     Unsent,
     /// It may have acted on it.
     Unanswered,
-}
-
-/// What came while the stream was lost is not sent again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StreamState {
-    Open,
-    Lost,
 }
 
 /// Set in what a Claude session runs, and Claude won't start inside another. Any CLI may be started from
@@ -504,6 +506,22 @@ pub(crate) fn failed(reason: &str, detail: Option<String>) -> HarnessEvent {
         reason: reason.into(),
         detail: detail.filter(|detail| !detail.is_empty()),
         text: String::new(),
+    }
+}
+
+/// The core fills in both.
+pub(crate) fn cancelled() -> HarnessEvent {
+    HarnessEvent::ExecutionCancelled {
+        interrupt_id: None,
+        text: String::new(),
+    }
+}
+
+/// This permission request, which nobody has to answer any more.
+pub(crate) fn withdrawn(id: &str) -> HarnessEvent {
+    HarnessEvent::PermissionClosed {
+        id: id.into(),
+        decision: "withdrawn".into(),
     }
 }
 

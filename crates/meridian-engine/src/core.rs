@@ -1,7 +1,7 @@
 //! One CLI process's conversation: its messages, its execution, interrupts. No I/O, and nothing of any
 //! one CLI.
 
-use crate::contract::{AdapterStep, CliAdapter, Readiness};
+use crate::contract::{AdapterStep, CliAdapter, Readiness, withdrawn};
 use crate::events::HarnessEvent;
 use std::collections::{BTreeSet, VecDeque};
 
@@ -291,8 +291,7 @@ impl EngineCore {
     fn settle_all(&mut self, adapter: &Readiness, out: &mut CoreStep) {
         self.process = ProcessState::None;
         for id in self.permissions.clone() {
-            let decision = "withdrawn".into();
-            self.emit(HarnessEvent::PermissionClosed { id, decision }, out);
+            self.emit(withdrawn(&id), out);
         }
         let unsettled: Vec<_> = self
             .messages

@@ -3,7 +3,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Preamble, Readiness, SessionMode, Timer, Usage, failed, text,
+    Phase, Preamble, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -50,12 +50,10 @@ impl Harness for Acp {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             // `session/fork` isn't stable yet, and most agents' forks miss the parent's cache.
             can_fork: false,
             // One agent answers the first prompt as finished once it gets a second, and works on.
             can_join_mid_execution: false,
-            can_interrupt: true,
             supports_permissions: true,
             reports_background: false,
             takes_skills: false,
@@ -412,10 +410,7 @@ impl AcpAdapter {
                     text: prompt.answer,
                 },
                 (Some("end_turn"), Some(what)) => failed("protocol_changed", what),
-                (Some("cancelled"), _) => HarnessEvent::ExecutionCancelled {
-                    interrupt_id: None,
-                    text: String::new(),
-                },
+                (Some("cancelled"), _) => cancelled(),
                 (Some(reason @ ("max_tokens" | "max_turn_requests" | "refusal")), _) => {
                     failed(reason, "it ended without finishing")
                 }
@@ -445,7 +440,7 @@ impl AcpAdapter {
             return self.give_up("protocol_changed", detail, out);
         };
         if self.prompt.as_ref().is_some_and(|it| it.interrupting) {
-            return answer(rpc_id, "result", &cancelled(), out);
+            return answer(rpc_id, "result", &no_choice(), out);
         }
         if text(params, "/sessionId") == Some(&self.session_id) {
             self.enter(out);
@@ -481,10 +476,7 @@ impl AcpAdapter {
             let gone = gone(permission);
             if gone {
                 answer(&permission.rpc_id, field, content, out);
-                out.events.push(HarnessEvent::PermissionClosed {
-                    id: id.clone(),
-                    decision: "withdrawn".into(),
-                });
+                out.events.push(withdrawn(id));
             }
             !gone
         });
@@ -643,7 +635,7 @@ impl CliAdapter for AcpAdapter {
         }
         let result = match allowed.or_else(|| pick("reject_once")) {
             Some(id) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
-            None => cancelled(),
+            None => no_choice(),
         };
         answer(&asked.rpc_id, "result", &result, &mut out);
         out.events.push(HarnessEvent::PermissionClosed {
@@ -661,7 +653,7 @@ impl CliAdapter for AcpAdapter {
             prompt.interrupting = true;
             let params = json!({ "sessionId": self.session_id });
             out.write(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
-            self.withdraw(|_| true, "result", &cancelled(), &mut out);
+            self.withdraw(|_| true, "result", &no_choice(), &mut out);
             self.reply_timer = Timer::Armed(INTERRUPT_LIMIT_MS);
         }
         self.finish(out)
@@ -680,7 +672,7 @@ fn answer(rpc_id: &Value, field: &str, content: &Value, out: &mut AdapterStep) {
     out.write(json!({ "jsonrpc": "2.0", "id": rpc_id, field: content }));
 }
 
-fn cancelled() -> Value {
+fn no_choice() -> Value {
     json!({ "outcome": { "outcome": "cancelled" } })
 }
 

@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Readiness, SessionMode, Timer, Usage, failed, text,
+    Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -65,10 +65,8 @@ impl Harness for Pi {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             can_fork: true,
             can_join_mid_execution: true,
-            can_interrupt: true,
             // Only an extension asks: Pi has none of its own.
             supports_permissions: true,
             // A command that it left running may go on.
@@ -474,7 +472,7 @@ impl PiAdapter {
             return out.report(method, line);
         };
         if !matches!(method, "confirm" | "select" | "input" | "editor") {
-            out.write(cancelled(id));
+            out.write(no_answer(id));
             return out.report(method, line);
         }
         out.events.push(HarnessEvent::PermissionOpened {
@@ -503,11 +501,8 @@ impl PiAdapter {
         self.questions.retain(|id, question| {
             let gone = gone(question);
             if gone {
-                out.write(cancelled(id));
-                out.events.push(HarnessEvent::PermissionClosed {
-                    id: id.clone(),
-                    decision: "withdrawn".into(),
-                });
+                out.write(no_answer(id));
+                out.events.push(withdrawn(id));
             }
             !gone
         });
@@ -705,7 +700,7 @@ fn whole(cwd: &Path, path: &Path) -> PathBuf {
     whole
 }
 
-fn cancelled(id: &str) -> Value {
+fn no_answer(id: &str) -> Value {
     json!({ "type": "extension_ui_response", "id": id, "cancelled": true })
 }
 
@@ -729,10 +724,7 @@ fn outcome(settled: &Value, last: &Value) -> HarnessEvent {
     let changed = |what: &str| failed("protocol_changed", Some(format!("Pi: {what}")));
     match settled["aborted"].as_bool() {
         Some(true) => {
-            return HarnessEvent::ExecutionCancelled {
-                interrupt_id: None,
-                text: String::new(),
-            };
+            return cancelled();
         }
         Some(false) => {}
         None => return changed("agent_settled without aborted"),

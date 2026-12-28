@@ -2,7 +2,7 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Preamble, Readiness, SessionMode, Timer, Usage, failed, text,
+    Phase, Preamble, Readiness, SessionMode, Timer, Usage, cancelled, failed, text,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
@@ -41,11 +41,9 @@ impl Harness for Agy {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             // Only its ACP server can.
             can_fork: false,
             can_join_mid_execution: false,
-            can_interrupt: true,
             supports_permissions: false,
             // Its execution lasts until that work is done and answered, so none goes on after one.
             reports_background: true,
@@ -378,14 +376,6 @@ impl CliAdapter for AgyAdapter {
 fn denied_actions(result: &Value) -> &[Value] {
     let denied = result["denied_actions"].as_array();
     denied.map_or(&[], Vec::as_slice)
-}
-
-/// The core fills in both.
-fn cancelled() -> HarnessEvent {
-    HarnessEvent::ExecutionCancelled {
-        interrupt_id: None,
-        text: String::new(),
-    }
 }
 
 /// How a result ends its execution. Only what is known to mean success does.

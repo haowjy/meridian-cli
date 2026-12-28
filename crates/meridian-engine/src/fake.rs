@@ -21,10 +21,8 @@ impl Harness for Fake {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             can_fork: false,
             can_join_mid_execution: true,
-            can_interrupt: true,
             supports_permissions: true,
             reports_background: true,
             takes_skills: false,

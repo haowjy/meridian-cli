@@ -1,6 +1,7 @@
 //! Codex, as `codex app-server --stdio` or as the server of a person's TUI: JSON-RPC both ways.
 //!
-//! `Session` says which of the two, and its methods hold every difference that isn't one of connecting.
+//! `Session` says which of the two, and its methods hold what they differ in beside connecting. How a shared
+//! thread connects, and catches up after a connection was lost, is in `attached`.
 
 mod attached;
 
@@ -8,7 +9,7 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Phase, Readiness, SessionMode, Timer, Usage, failed, text,
+    Phase, Readiness, SessionMode, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use attached::Shared;
@@ -68,10 +69,8 @@ impl Harness for Codex {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             can_fork: true,
             can_join_mid_execution: true,
-            can_interrupt: true,
             supports_permissions: true,
             // A command that it left running may go on.
             reports_background: false,
@@ -537,8 +536,8 @@ impl CodexAdapter {
 
     fn on_notification(&mut self, method: &str, line: &Value, out: &mut AdapterStep) {
         let params = &line["params"];
-        if method == "thread/status/changed" && attached::is_of(&self.session, params) {
-            self.on_stir(out);
+        if method == "thread/status/changed" {
+            self.on_status(params, out);
         }
         // One connection carries every thread, a subagent's too. A resume may repeat old executions.
         let Link::Ready(thread_id) = &self.link else {
@@ -677,10 +676,7 @@ impl CodexAdapter {
                 text: std::mem::take(&mut execution.answer),
             },
             (Some("completed"), Some(what)) => changed(what),
-            (Some("interrupted"), _) => HarnessEvent::ExecutionCancelled {
-                interrupt_id: None,
-                text: String::new(),
-            },
+            (Some("interrupted"), _) => cancelled(),
             (Some("failed"), _) => {
                 let message = text(ended, "/error/message").unwrap_or_default();
                 let info = &ended["error"]["codexErrorInfo"];
@@ -847,18 +843,16 @@ impl CliAdapter for CodexAdapter {
             "input": [{ "type": "text", "text": text }],
         });
         let joined = self.execution.as_ref().filter(|_| join_active);
-        let method = match (joined, &self.session) {
-            (Some(execution), _) => {
-                params["expectedTurnId"] = json!(execution.turn_id);
-                "turn/steer"
+        let method = if let Some(execution) = joined {
+            params["expectedTurnId"] = json!(execution.turn_id);
+            "turn/steer"
+        } else {
+            if let Session::Own(request) = &self.session
+                && let Some(effort) = &request.effort
+            {
+                params["effort"] = json!(effort);
             }
-            (None, Session::Own(request)) => {
-                if let Some(effort) = &request.effort {
-                    params["effort"] = json!(effort);
-                }
-                "turn/start"
-            }
-            (None, Session::Shared(_)) => "turn/start",
+            "turn/start"
         };
         self.sending = Some(Sending {
             id: id.into(),
@@ -938,13 +932,6 @@ impl CliAdapter for CodexAdapter {
             self.give_up("protocol_changed", &why, &mut out);
         }
         self.finish(out)
-    }
-}
-
-fn withdrawn(id: &str) -> HarnessEvent {
-    HarnessEvent::PermissionClosed {
-        id: id.into(),
-        decision: "withdrawn".into(),
     }
 }
 

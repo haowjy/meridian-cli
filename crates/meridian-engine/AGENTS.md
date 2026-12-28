@@ -78,8 +78,10 @@ core decides changes both and the model. `PROPTEST_CASES=20000` searches longer 
 
 `tui::attach_to_tui` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
 connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
-settings and executions are the person's. What only this mode does is in `Session` in `codex.rs` and in
-`codex/attached.rs`; keep checks for it out of the rest of the adapter.
+settings and executions are the person's. An execution goes through the same functions as in a process of our own, so
+the states that only this mode has are the adapter's too (`Link::Lost`, `Link::Unsaved`, `Sending::lost`,
+`Permission::repeated`). Most of what it does with them is in `codex/attached.rs`, and how it answers and what it takes for
+proof in `Session` in `codex.rs`: put a new difference in one of those.
 
 `tests/live_codex_tui.rs` runs it beside a real TUI in a private tmux server, and needs a Codex login:
 `cargo test -p meridian-engine --test live_codex_tui -- --ignored`.

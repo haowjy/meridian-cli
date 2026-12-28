@@ -3,7 +3,7 @@
 //! No crate does it: a caller has to know whether a request that failed may have been read, and nothing may be
 //! sent a second time by itself.
 
-use crate::contract::{HttpFailure, HttpLine, HttpRequest, HttpServer, StreamState};
+use crate::contract::{HttpFailure, HttpLine, HttpRequest, HttpServer, StreamLine, StreamState};
 use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -98,7 +98,7 @@ fn follow_events(peer: &Peer, path: &str, ended: &AtomicBool, emit: &impl Fn(Str
                 Err(error) => error.to_string(),
             };
             let (stream, detail) = (StreamState::Lost, Some(detail));
-            send(emit, &HttpLine::Stream { stream, detail });
+            send(emit, &HttpLine::Stream(StreamLine { stream, detail }));
             told_lost = true;
         }
         thread::sleep(wait);
@@ -177,7 +177,7 @@ impl Peer {
             )));
         }
         let (stream, detail) = (StreamState::Open, None);
-        take(HttpLine::Stream { stream, detail });
+        take(HttpLine::Stream(StreamLine { stream, detail }));
         let mut data = String::new();
         for line in BufReader::new(response.body).lines() {
             let line = line?;

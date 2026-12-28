@@ -5,7 +5,7 @@
 //! go through the same functions as the events, which tell every item by its ID, and so nothing twice.
 
 use super::{CodexAdapter, Link, Sending, Session, Told, failed_with};
-use crate::contract::{AdapterStep, CliAdapter, StreamState, text};
+use crate::contract::{AdapterStep, CliAdapter, StreamLine, StreamState, text};
 use crate::events::HarnessEvent;
 use serde_json::{Value, json};
 
@@ -54,24 +54,21 @@ pub(super) fn leave_to_the_tui(method: &str, line: &Value, out: &mut AdapterStep
     out.report_unless(FOR_THE_TUI, method, line);
 }
 
-/// Whether a notification is about the shared thread, also before it is open.
-pub(super) fn is_of(session: &Session, params: &Value) -> bool {
-    matches!(session, Session::Shared(shared) if text(params, "/threadId") == Some(&shared.thread_id))
-}
-
 impl CodexAdapter {
     pub(super) fn on_connection(&mut self, line: &Value, out: &mut AdapterStep) {
         let Session::Shared(shared) = &mut self.session else {
             return out.report("untyped", line);
         };
-        let state = serde_json::from_value(line["stream"].clone());
-        match state {
-            Ok(StreamState::Open) => {
+        let Ok(StreamLine { stream, detail }) = serde_json::from_value(line.clone()) else {
+            return out.report("untyped", line);
+        };
+        match stream {
+            StreamState::Open => {
                 shared.lost = None;
                 self.initialize(out);
             }
-            Ok(StreamState::Lost) => {
-                shared.lost = Some(text(line, "/detail").unwrap_or_default().into());
+            StreamState::Lost => {
+                shared.lost = Some(detail.unwrap_or_default());
                 shared.stirred = false;
                 self.link = LOST;
                 if let Some(sending) = &mut self.sending {
@@ -81,7 +78,6 @@ impl CodexAdapter {
                     permission.repeated = false;
                 }
             }
-            Err(_) => out.report("untyped", line),
         }
     }
 
@@ -98,6 +94,15 @@ impl CodexAdapter {
         });
         self.link = Link::Opening;
         self.call(super::THREAD, "thread/resume", params, out);
+    }
+
+    /// Also before the thread is open.
+    pub(super) fn on_status(&mut self, params: &Value, out: &mut AdapterStep) {
+        if let Session::Shared(shared) = &self.session
+            && text(params, "/threadId") == Some(&shared.thread_id)
+        {
+            self.on_stir(out);
+        }
     }
 
     /// The thread may be saved by now.

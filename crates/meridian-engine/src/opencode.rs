@@ -7,7 +7,7 @@
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
     HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Phase, Readiness, SessionMode,
-    StreamState, Timer, Usage, failed, text,
+    StreamState, Timer, Usage, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use serde_json::{Map, Value, json};
@@ -90,10 +90,8 @@ impl Harness for OpenCode {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_resume: true,
             can_fork: true,
             can_join_mid_execution: true,
-            can_interrupt: true,
             supports_permissions: true,
             reports_background: true,
             takes_skills: false,
@@ -270,7 +268,13 @@ struct Ask {
 struct Look {
     /// Whether it can tell what became of the message being sent. Not while its request is under way.
     settles: bool,
-    read: BTreeMap<&'static str, Value>,
+    /// What is asked for now.
+    part: LookPart,
+    active: bool,
+    inbox: Vec<Value>,
+    jobs: Vec<Value>,
+    permissions: Vec<Value>,
+    forms: Vec<Value>,
     /// The transcript, newest first.
     transcript: Vec<Value>,
     /// What came meanwhile.
@@ -278,14 +282,28 @@ struct Look {
 }
 
 /// In this order: an execution that isn't active any more has ended in the transcript read after.
-const LOOKS: [&str; 6] = [
-    "active",
-    "inbox",
-    "jobs",
-    "permissions",
-    "forms",
-    "transcript",
-];
+#[derive(Clone, Copy, PartialEq)]
+enum LookPart {
+    Active,
+    Inbox,
+    Jobs,
+    Permissions,
+    Forms,
+    Transcript,
+}
+
+impl LookPart {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Inbox => "inbox",
+            Self::Jobs => "jobs",
+            Self::Permissions => "permissions",
+            Self::Forms => "forms",
+            Self::Transcript => "transcript",
+        }
+    }
+}
 
 enum Outcome {
     Succeeded,
@@ -389,12 +407,11 @@ impl OpenCodeAdapter {
                 failed,
                 detail,
             } => self.on_reply(&reply, &Reply::Failed(failed, detail), out),
-            HttpLine::Stream {
-                stream: StreamState::Lost,
-                detail,
-            } => self.on_lost(detail.unwrap_or_default()),
-            // `server.connected` follows.
-            HttpLine::Stream { .. } => {}
+            HttpLine::Stream(it) => match it.stream {
+                StreamState::Lost => self.on_lost(it.detail.unwrap_or_default()),
+                // `server.connected` follows.
+                StreamState::Open => {}
+            },
             HttpLine::Event { event } if text(&event, "/type") == Some("server.connected") => {
                 self.connected = true;
                 self.lost = None;
@@ -973,10 +990,7 @@ impl OpenCodeAdapter {
             (Outcome::Succeeded, Some(what)) => {
                 failed("protocol_changed", Some(format!("OpenCode: {what}")))
             }
-            (Outcome::Interrupted, _) => HarnessEvent::ExecutionCancelled {
-                interrupt_id: None,
-                text: String::new(),
-            },
+            (Outcome::Interrupted, _) => cancelled(),
             (Outcome::Failed(reason, detail), _) => failed(&reason, detail),
         });
     }
@@ -1041,7 +1055,7 @@ impl OpenCodeAdapter {
         if let Some(id) = id
             && self.asks.remove(id).is_some()
         {
-            out.events.push(withdrawn_permission(id));
+            out.events.push(withdrawn(id));
         }
     }
 
@@ -1049,7 +1063,7 @@ impl OpenCodeAdapter {
         self.asks.retain(|id, ask| {
             let gone = gone(ask);
             if gone {
-                out.events.push(withdrawn_permission(id));
+                out.events.push(withdrawn(id));
             }
             !gone
         });
@@ -1069,29 +1083,34 @@ impl OpenCodeAdapter {
         let sending = self.sending.as_ref();
         self.look = Some(Look {
             settles: sending.is_none_or(|it| it.stage != Stage::Posted),
-            read: BTreeMap::new(),
+            part: LookPart::Active,
+            active: false,
+            inbox: Vec::new(),
+            jobs: Vec::new(),
+            permissions: Vec::new(),
+            forms: Vec::new(),
             transcript: Vec::new(),
             held: Vec::new(),
         });
-        self.look_at(LOOKS[0], None, out);
+        self.look_at(LookPart::Active, None, out);
     }
 
-    fn look_at(&mut self, what: &str, cursor: Option<&str>, out: &mut AdapterStep) {
+    fn look_at(&mut self, part: LookPart, cursor: Option<&str>, out: &mut AdapterStep) {
         let in_directory = format!("location%5Bdirectory%5D={}", encoded(&self.directory));
-        let path = match what {
-            "active" => "/api/session/active".into(),
-            "inbox" => self.path("/inbox"),
-            "jobs" => self.jobs_path(),
+        let path = match part {
+            LookPart::Active => "/api/session/active".into(),
+            LookPart::Inbox => self.path("/inbox"),
+            LookPart::Jobs => self.jobs_path(),
             // Those of subagents too.
-            "permissions" => format!("/api/permission/request?{in_directory}"),
-            "forms" => format!("/api/form?{in_directory}"),
-            _ => {
+            LookPart::Permissions => format!("/api/permission/request?{in_directory}"),
+            LookPart::Forms => format!("/api/form?{in_directory}"),
+            LookPart::Transcript => {
                 let cursor = cursor.map(|cursor| format!("&cursor={}", encoded(cursor)));
                 let cursor = cursor.unwrap_or_default();
                 self.path(&format!("/message?limit={PAGE}{cursor}"))
             }
         };
-        let id = format!("{LOOK}{}:{what}", self.looks);
+        let id = format!("{LOOK}{}:{}", self.looks, part.name());
         self.call(id, "GET", path, None, out);
     }
 
@@ -1099,46 +1118,73 @@ impl OpenCodeAdapter {
         let Some(look) = &mut self.look else {
             return;
         };
-        let what = LOOKS[look.read.len()];
-        if looked != format!("{}:{what}", self.looks) {
+        let part = look.part;
+        if looked != format!("{}:{}", self.looks, part.name()) {
             return;
         }
         if let Reply::Failed(_, why) = reply {
             // The stream goes with the server, and coming back brings the next look.
             return self.on_lost(why.clone());
         }
-        let expected = |data: &&Value| match what {
-            "active" => data.is_object(),
+        let expected = |data: &&Value| match part {
+            LookPart::Active => data.is_object(),
             _ => data.is_array(),
         };
         let Some(data) = reply.data().filter(expected) else {
-            let why = format!("{what}: {}", reply.describe());
+            let why = format!("{}: {}", part.name(), reply.describe());
             return self.give_up("protocol_changed", &why, out);
         };
-        if what != "transcript" {
-            look.read.insert(what, data.clone());
-            let next = LOOKS[look.read.len()];
-            return self.look_at(next, None, out);
-        }
-        let page = data.as_array().into_iter().flatten();
+        let items = data.as_array().cloned().unwrap_or_default();
+        look.part = match part {
+            LookPart::Active => {
+                look.active = data.get(&self.session_id).is_some();
+                LookPart::Inbox
+            }
+            LookPart::Inbox => {
+                look.inbox = items;
+                LookPart::Jobs
+            }
+            LookPart::Jobs => {
+                look.jobs = items;
+                LookPart::Permissions
+            }
+            LookPart::Permissions => {
+                look.permissions = items;
+                LookPart::Forms
+            }
+            LookPart::Forms => {
+                look.forms = items;
+                LookPart::Transcript
+            }
+            LookPart::Transcript => return self.on_page(items, reply, out),
+        };
+        let next = look.part;
+        self.look_at(next, None, out);
+    }
+
+    /// A page of the transcript.
+    fn on_page(&mut self, page: Vec<Value>, reply: &Reply, out: &mut AdapterStep) {
+        let Some(look) = &mut self.look else {
+            return;
+        };
+        let all = page.len();
         let old = self.told_up_to.as_deref();
-        let new = page.take_while(|it| old.is_none() || text(it, "/id") != old);
-        let before = look.transcript.len();
-        look.transcript.extend(new.cloned());
-        let (new, all) = (
-            look.transcript.len() - before,
-            data.as_array().map_or(0, Vec::len),
-        );
-        if new == all && all == PAGE {
+        let new = page.into_iter();
+        let new: Vec<_> = new
+            .take_while(|it| old.is_none() || text(it, "/id") != old)
+            .collect();
+        let is_all_new = new.len() == all;
+        look.transcript.extend(new);
+        if is_all_new && all == PAGE {
             let next = match reply {
                 Reply::Status(_, body) => text(body, "/cursor/next").map(str::to_owned),
                 Reply::Failed(..) => None,
             };
             if next.is_some() {
-                return self.look_at(what, next.as_deref(), out);
+                return self.look_at(LookPart::Transcript, next.as_deref(), out);
             }
         }
-        if new == all && old.is_some() {
+        if is_all_new && old.is_some() {
             let why = "the transcript doesn't have what was told of it before";
             return self.give_up("protocol_changed", why, out);
         }
@@ -1147,33 +1193,25 @@ impl OpenCodeAdapter {
 
     /// Tell what the look found, and then what came meanwhile.
     fn settle(&mut self, out: &mut AdapterStep) {
-        let Some(mut look) = self.look.take() else {
+        let Some(look) = self.look.take() else {
             return;
         };
-        let mut found = |what| match look.read.remove(what) {
-            Some(Value::Array(items)) => items,
-            Some(other) => vec![other],
-            None => Vec::new(),
-        };
-        let active = found("active")[0].get(&self.session_id).is_some();
         let began = look.held.iter().any(|event| {
             text(event, "/type") == Some("session.execution.started")
                 && text(event, "/data/sessionID") == Some(&self.session_id)
         });
-        let idle = !active && !began;
-        let inbox = found("inbox");
-        let (jobs, permissions, forms) = (found("jobs"), found("permissions"), found("forms"));
+        let idle = !look.active && !began;
 
         self.job_results.clear();
         // In an idle session nothing takes them before the next message.
-        for item in inbox.iter().filter(|_| !idle) {
+        for item in look.inbox.iter().filter(|_| !idle) {
             self.on_inbox_item(text(item, "/id"), text(item, "/payload/text"), item);
         }
         self.jobs.clear();
-        for job in &jobs {
+        for job in &look.jobs {
             self.on_job(job);
         }
-        let open = permissions.iter().chain(&forms);
+        let open = look.permissions.iter().chain(&look.forms);
         let open: BTreeSet<_> = open.filter_map(|it| text(it, "/id")).collect();
         for id in self.asks.keys().cloned().collect::<Vec<_>>() {
             if !open.contains(id.as_str()) {
@@ -1189,10 +1227,10 @@ impl OpenCodeAdapter {
             self.on_transcript(message, out);
         }
         // After the transcript, whose endings close what was asked before them.
-        for asked in &permissions {
+        for asked in &look.permissions {
             self.on_ask(asked, false, out);
         }
-        for asked in &forms {
+        for asked in &look.forms {
             self.on_ask(asked, true, out);
         }
 
@@ -1220,7 +1258,8 @@ impl OpenCodeAdapter {
             && look.settles
         {
             let native_id = native_message(id);
-            let waits = inbox
+            let waits = look
+                .inbox
                 .iter()
                 .any(|item| text(item, "/id") == Some(&native_id));
             if waits {
@@ -1491,13 +1530,6 @@ fn native_message(id: &str) -> String {
 
 fn is_running(job: &Value) -> bool {
     text(job, "/status") == Some("running")
-}
-
-fn withdrawn_permission(id: &str) -> HarnessEvent {
-    HarnessEvent::PermissionClosed {
-        id: id.into(),
-        decision: "withdrawn".into(),
-    }
 }
 
 fn failure(error: &Value) -> Outcome {
