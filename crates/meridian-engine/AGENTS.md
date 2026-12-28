@@ -15,9 +15,10 @@ feeds `core::Engine` lines, commands and a clock, and carries out what each step
 knows no CLI. `adapter.rs`, above them all, registers the CLIs and re-exports what a host uses. `tui.rs` and
 `tui/` hold what only a person's TUI needs, which a CLI without one leaves alone.
 
-`LaunchPlan::connection` says what carries the lines. For a CLI that is a server the host adds a random password to its
-environment and gives its stdout and the lines to `http::run`, which turns each line into a request and back. The
-adapter still only reads and writes lines (`HttpRequest`, `HttpLine`), and the CLI still ends when its stdin closes.
+`LaunchPlan::connection` says what carries the lines. The host adds its `variable` to the CLI's environment, and its
+`start` (`connection.rs`) gives a sender for the lines to the CLI. For a CLI that is a server those go through
+`http::run`, which turns each line into a request and back. The adapter still only reads and writes lines
+(`HttpRequest`, `HttpLine`), and the CLI still ends when its stdin closes.
 
 **Before you change a CLI's module, read its section in [.context/clis.md](.context/clis.md).** What was found of a CLI
 goes there.

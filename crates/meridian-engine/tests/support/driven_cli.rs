@@ -3,9 +3,9 @@
 use meridian_engine::adapter::{Connection, LaunchRequest, adapter, plan_launch};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
-use meridian_engine::{AttemptSpec, CliStdio, LaunchMode, RunningCli, http, start_cli};
+use meridian_engine::{AttemptSpec, CliStdio, ExitOutcome, LaunchMode, RunningCli, start_cli};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -21,12 +21,12 @@ const LIMIT: Duration = Duration::from_secs(120);
 pub struct DrivenCli {
     engine: Engine,
     cli: RunningCli,
-    stdin: Option<File>,
-    /// Where the lines for a server go.
-    requests: Option<Sender<String>>,
+    /// Its stdin, and where the lines for it go. The CLI ends once both are dropped.
+    input: Option<(File, Sender<String>)>,
     /// Of a server.
     pub cutter: Option<StreamCutter>,
-    stdout: Receiver<String>,
+    /// None is its end.
+    stdout: Receiver<Option<String>>,
     stderr: Option<JoinHandle<String>>,
     started: Instant,
     pub events: Vec<Event>,
@@ -63,9 +63,7 @@ impl DrivenCli {
             .collect();
         env.extend(plan.env);
         let password = message_id();
-        if let Connection::Http(server) = plan.connection {
-            env.push((server.password_variable.into(), password.clone().into()));
-        }
+        env.extend(plan.connection.variable(&password));
         let (cli, stdio) = start_cli(AttemptSpec {
             attempt_id: format!("live-{}", message_id()),
             record_path: record_path.to_owned(),
@@ -85,33 +83,22 @@ impl DrivenCli {
             stderr,
         } = stdio;
         let (line, lines) = channel();
-        let output = stdout.unwrap();
-        let (mut requests, mut cutter) = (None, None);
-        match plan.connection {
-            Connection::Stdio => {
-                std::thread::spawn(move || {
-                    for read in BufReader::new(output).lines().map_while(Result::ok) {
-                        let _ = line.send(read);
-                    }
-                });
-            }
+        let emit = move |read| {
+            let _ = line.send(read);
+        };
+        let (stdin, stdout) = (stdin.unwrap(), stdout.unwrap());
+        let start = plan.connection;
+        let (requests, cutter) = match start {
+            Connection::Stdio => (start.start(password, &stdin, stdout, emit), None),
             Connection::Http(server) => {
-                let (output, new) = StreamCutter::new(output, server.events);
-                cutter = Some(new);
-                let (sender, receiver) = channel();
-                requests = Some(sender);
-                std::thread::spawn(move || {
-                    http::run(server, &password, output, receiver, move |read| {
-                        let _ = line.send(read);
-                    });
-                });
+                let (stdout, cutter) = StreamCutter::new(stdout, server.events);
+                (start.start(password, &stdin, stdout, emit), Some(cutter))
             }
-        }
+        };
         let mut driven = Self {
             engine: Engine::new(adapter(request), plan.cache_lifetime_secs),
             cli,
-            stdin,
-            requests,
+            input: Some((stdin, requests.unwrap())),
             cutter,
             stdout: lines,
             stderr: Some(drain(stderr)),
@@ -125,9 +112,9 @@ impl DrivenCli {
 
     fn take(&mut self, step: EngineStep) {
         for line in step.lines_to_write {
-            match &self.requests {
-                Some(requests) => requests.send(line).unwrap(),
-                None => writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap(),
+            // Its end says why it takes no more.
+            if let Some((_, lines)) = &self.input {
+                let _ = lines.send(line);
             }
         }
         if step.request_signal_interrupt {
@@ -170,7 +157,7 @@ impl DrivenCli {
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.stdout.recv_timeout(left) {
-                Ok(line) => {
+                Ok(Some(line)) => {
                     let step = self.engine.stdout_line(&line);
                     self.take(step);
                 }
@@ -180,7 +167,7 @@ impl DrivenCli {
                     self.take(step);
                     return true;
                 }
-                Err(RecvTimeoutError::Disconnected) => {
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                     self.exited();
                     return false;
                 }
@@ -188,13 +175,17 @@ impl DrivenCli {
         }
     }
 
+    fn end_cli(&mut self, grace: Duration) -> ExitOutcome {
+        let stdin = self.input.take().map(|(stdin, _)| stdin);
+        self.cli.end(stdin, grace).unwrap()
+    }
+
     fn exited(&mut self) {
         let is_exit = |event: &Event| matches!(event, Event::HarnessExited { .. });
         if self.events.iter().any(is_exit) {
             return;
         }
-        let stdin = self.stdin.take();
-        let exit = self.cli.end(stdin, Duration::from_secs(10)).unwrap();
+        let exit = self.end_cli(Duration::from_secs(10));
         let step = self
             .engine
             .exited(exit.code, exit.signal, exit.killed, None);
@@ -210,7 +201,7 @@ impl DrivenCli {
                 return found;
             }
             if !goes_on || Instant::now() > limit {
-                let _ = self.cli.end(self.stdin.take(), Duration::from_secs(2));
+                self.end_cli(Duration::from_secs(2));
                 let stderr = self.stderr.take().unwrap().join().unwrap();
                 panic!("ended or silent: {:#?}\nstderr: {stderr}", self.events);
             }
@@ -234,8 +225,7 @@ impl DrivenCli {
 
     /// All that happened, the CLI's exit too.
     pub fn end(mut self) -> Vec<Event> {
-        let stdin = self.stdin.take();
-        self.cli.end(stdin, Duration::from_secs(10)).unwrap();
+        self.end_cli(Duration::from_secs(10));
         // A tool that it left may hold its output open.
         self.listen(Duration::from_secs(1));
         self.exited();

@@ -98,7 +98,7 @@ pub const RULES: Rules = Rules {
                     "CLIs",
                     &["acp", "agy", "claude", "codex", "fake", "opencode", "pi"],
                 ),
-                ("connections to CLIs", &["http"]),
+                ("connections to CLIs", &["connection", "http"]),
                 ("adapter contract", &["contract"]),
                 ("events", &["events"]),
                 ("starting and cleaning up", &["lib"]),

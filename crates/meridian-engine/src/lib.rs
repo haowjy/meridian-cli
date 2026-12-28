@@ -11,6 +11,7 @@ pub mod adapter;
 mod agy;
 mod claude;
 mod codex;
+mod connection;
 mod contract;
 pub mod core;
 pub mod events;
