@@ -355,13 +355,6 @@ def _execute_via_managed_attach(
     usage_seed: UsageSeed,
 ) -> PrimaryExecutionResult:
 
-    session_started = False
-
-    def on_connected(connection: HarnessConnection[Any]) -> None:
-        nonlocal session_started
-        session_started = True
-        native_run.connected(connection)
-
     try:
         managed_outcome = run_primary_attach_fn(
             harness_id,
@@ -372,7 +365,7 @@ def _execute_via_managed_attach(
             launch_spec,
             process_launcher,
             on_running,
-            on_connected,
+            native_run.connected,
             usage_seed,
         )
     except PrimaryAttachError as exc:
@@ -381,7 +374,7 @@ def _execute_via_managed_attach(
                 exc,
                 harness_id=harness_id,
                 launch=launch,
-                continue_chat_id=native_run.attempt.chat_id if session_started else None,
+                continue_chat_id=native_run.attempt.chat_id if native_run.has_connected else None,
             )
         ) from exc
     return PrimaryExecutionResult(
@@ -1037,7 +1030,10 @@ def run_harness_process(
                             child_env=child_env,
                             child_cwd=launch_child_cwd,
                             pid=native_primary_tui_pid,
-                            started=native_primary_tui_pid is not None,
+                            started=(
+                                native_primary_tui_pid is not None
+                                or (native_run is not None and native_run.has_connected)
+                            ),
                             started_at_epoch=primary_started_epoch or None,
                             prior_error=identity_error,
                             prior_error_phase=identity_error_phase,
