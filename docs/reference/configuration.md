@@ -184,7 +184,8 @@ does not list them):
 Use `-m`, an agent's `models` list or a Mars alias instead.
 
 `primary.model` and `primary.harness` are no longer read; delete them. Pi's `session-boundary`
-and `user-append-prompt` extensions are always loaded in both roles and have no switch.
+extension is always loaded in both roles, with `tool-rules` when there is an agent and
+`user-append-prompt` when there isn't. None of them has a switch.
 
 **User file only.** Command hooks, `[message]` and `[inbox]` are read from `~/.meridian/config.toml`
 alone: a row in a project file is ignored with a warning, because those run outside the sandbox or

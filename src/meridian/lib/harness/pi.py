@@ -235,6 +235,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             "interactive",
             "continue_harness_session_id",
             "continue_fork",
+            "agent",
             "appended_system_prompt",
             "user_turn_content",
             "projected_roots",
@@ -245,7 +246,6 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
         {
             "workspace_roots",
             "skills",
-            "agent",
             "adhoc_agent_payload",
             "model_override_explicit",
             "reference_items",
@@ -392,6 +392,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
 
     def resolve_launch_spec(self, run: SpawnParams) -> ResolvedLaunchSpec:
         continue_session_id = (run.continue_harness_session_id or "").strip() or None
+        agent_name = (run.agent or "").strip() or None
         if run.pi_harness_profile is not None:
             pi_profile = run.pi_harness_profile
         else:
@@ -401,6 +402,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
                 background_tasks_enabled=pi_profile.background_tasks_enabled(),
                 spawn_watch_enabled=pi_profile.spawn_watch.enabled,
                 interactive=run.interactive,
+                replaces_system_prompt=bool(agent_name and run.appended_system_prompt),
             ),
         )
         extra_entrypoints: tuple[str, ...] = ()
@@ -427,7 +429,7 @@ class PiAdapter(BaseHarnessAdapter[ResolvedLaunchSpec]):
             appended_system_prompt=run.appended_system_prompt,
             pi_extension_entrypoints=entrypoints,
             load_all_pi_extensions=pi_profile.load_all_pi_extensions,
-            agent_name=None,
+            agent_name=agent_name,
             skills=(),
         )
 

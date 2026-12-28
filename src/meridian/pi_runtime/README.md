@@ -14,10 +14,12 @@ Meridian does not bundle or control Pi itself.
 | `meridian-idle` | Primary TUI idle sensing and push/warn notification timers |
 | `meridian-message` | Primary TUI control socket: `meridian message` becomes a user turn |
 | `user-append-prompt` | The user's or project's `APPEND_SYSTEM.md`, which Pi skips when Meridian passes `--append-system-prompt` |
+| `tool-rules` | The `promptGuidelines` of tools that extensions add, which Pi drops when Meridian passes `--system-prompt` |
 | `meridian-permissions` | Scoped tool rules, allowlist backstops, and interactive/headless `ask` |
 
 Both launch roles load managed-bash and spawn-watch when enabled in `[harness.pi]`.
-Session-boundary and user-append-prompt are always loaded. Meridian-idle and meridian-message load only for
+Session-boundary is always loaded, with tool-rules when the launch has an agent and user-append-prompt
+when it doesn't. Meridian-idle and meridian-message load only for
 interactive primary launches. Meridian-permissions receives a typed launch-local policy in an internal
 environment variable and loads only when flags alone are insufficient. Both roles
 retain native skill, context-file, and prompt-template discovery.

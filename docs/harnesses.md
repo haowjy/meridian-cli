@@ -319,9 +319,10 @@ meridian pi --dry-run
 meridian pi --continue c123
 ```
 
-The dry run prints the full command: `pi --append-system-prompt <prompt file> --session-dir
+The dry run prints the full command: `pi --system-prompt <prompt file> --session-dir
 <dir> --session-id <uuid>` followed by one `-e <path>` per extension, then the `Permissions:`
-block. It needs `pi` on `PATH`, or `MERIDIAN_PI_BINARY` set to it, and `.pi` linked in the project
+block. Without an agent, the first flag is `--append-system-prompt`
+([why](#your-agent-replaces-pis-prompt)). It needs `pi` on `PATH`, or `MERIDIAN_PI_BINARY` set to it, and `.pi` linked in the project
 (`meridian mars link .pi`); without the link it stops with `explicit_harness_excluded`. It does not probe the
 version; a real launch does.
 
@@ -351,8 +352,10 @@ Meridian package, so a launch builds nothing.
   before you act.
 - **session-boundary**, always, no toggle: records Pi's own lifecycle so Meridian can verify
   which session exited. Only a clean `quit` counts; a session switch or reload does not.
-- **user-append-prompt**, always, no toggle: adds your own `APPEND_SYSTEM.md` to the system
-  prompt ([below](#your-own-system-prompt-files)).
+- **user-append-prompt**, launches without an agent, no toggle: adds your own
+  `APPEND_SYSTEM.md` to the system prompt ([below](#your-own-system-prompt-files)).
+- **tool-rules**, launches with an agent, no toggle: keeps the rules your own extensions' tools
+  add to the prompt ([below](#your-agent-replaces-pis-prompt)).
 - **meridian-idle**, interactive primaries only: feeds idle notices and the cache warning
   ([notifications.md](notifications.md)).
 - **meridian-message**, interactive primaries only: serves the primary's control socket from
@@ -364,6 +367,32 @@ Meridian package, so a launch builds nothing.
 
 A primary does not stop when a child notification arrives. A spawn finishes when its parent is
 idle, its descendants are done, and every result it owes has been delivered.
+
+### Your agent replaces Pi's prompt
+
+Pi's own system prompt tells the model it is a coding assistant. When you launch an agent, its
+profile takes that prompt's place, so a storyteller or a reviewer isn't also told to be one:
+
+```bash
+meridian pi -a reviewer        # the profile replaces Pi's prompt
+meridian pi                    # no agent: Pi's prompt, then Meridian's instructions
+```
+
+The second line has no agent only when your config sets no default one (`primary.agent`).
+Spawns, resumed sessions and forks follow the same rule.
+
+- **Pi still adds** your `APPEND_SYSTEM.md`, the project's `AGENTS.md`, its skill list, MCP
+  servers, the working directory and, in newer versions, the model's name. Every tool keeps its
+  description, and the rules an extension's tool adds to the prompt (`promptGuidelines`) stay.
+- **Pi leaves out** its one-line tool list, the rules for its built-in tools, such as `read`
+  instead of `cat`, general advice such as "Be concise in your responses", and where its own
+  documentation is. Put what your agent needs of that in its profile.
+
+A session an agent started before Meridian replaced the prompt changes on its next resume or
+fork. Where the model accepts a new system message partway through, as current Claude, GPT and
+Kimi models do on their own APIs, Pi sends the agent's prompt as an update and the cache holds,
+but Pi's old prompt stays at the top of that conversation. On other models Pi rewrites the top,
+and the first turn reads the whole conversation uncached. Start a new session for a clean prompt.
 
 ### Your own system prompt files
 
@@ -377,9 +406,13 @@ echo "Never edit generated/." >> .pi/APPEND_SYSTEM.md               # this proje
 
 A project file replaces your user file rather than adding to it, and Pi reads it only in a
 project you trust. A spawn cannot ask you, so trust the project first: run `pi` there and use
-`/trust`. The text goes where Pi puts it, right after Pi's own prompt; Meridian's instructions
-and the agent profile follow it. An edit applies to the next launch, or after `/reload`.
-`SYSTEM.md`, which replaces Pi's own prompt, works the same way.
+`/trust`. With an agent, the text follows Meridian's instructions and the profile. Without one it
+comes right after Pi's own prompt, and Meridian's instructions follow it. An edit applies to the
+next launch, or after `/reload`.
+
+`SYSTEM.md` replaces Pi's own prompt, and is found the same way. It applies to launches without
+an agent. An agent's profile replaces it too, as it does `model_instructions_file` on Codex. Put
+instructions every agent should follow in `APPEND_SYSTEM.md` instead.
 
 ### Long background commands in a spawn
 

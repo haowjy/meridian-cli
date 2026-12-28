@@ -41,6 +41,7 @@ class PiExtensionLaunchProfile:
     background_tasks_enabled: bool
     spawn_watch_enabled: bool
     interactive: bool
+    replaces_system_prompt: bool
     session_boundary_enabled: bool = True
 
 
@@ -64,18 +65,6 @@ def resolve_pi_permissions_entrypoint() -> tuple[str, ...]:
     return (_resolve_bundle_entrypoint(*_MERIDIAN_PERMISSIONS_EXTENSION_RELATIVE_PATH),)
 
 
-def resolve_pi_lifecycle_extension_entrypoint() -> tuple[str, ...]:
-    """Legacy alias for the spawn-watch policy extension."""
-
-    return resolve_pi_spawn_watch_entrypoint()
-
-
-def resolve_pi_background_tasks_entrypoint() -> tuple[str, ...]:
-    """Legacy alias for the managed-bash mechanism extension."""
-
-    return resolve_pi_managed_bash_entrypoint()
-
-
 def resolve_pi_extension_entrypoints(
     profile: PiExtensionLaunchProfile,
 ) -> tuple[str, ...]:
@@ -96,23 +85,12 @@ def resolve_pi_extension_entrypoints(
         entrypoints.append(
             _resolve_bundle_entrypoint("session-boundary", "session-boundary/index.js")
         )
-    entrypoints.append(
-        _resolve_bundle_entrypoint("user-append-prompt", "user-append-prompt/index.js")
-    )
+    # Each one restores what Pi leaves out under the prompt flag this launch passes.
+    prompt_extension = "tool-rules" if profile.replaces_system_prompt else "user-append-prompt"
+    entrypoints.append(_resolve_bundle_entrypoint(prompt_extension, f"{prompt_extension}/index.js"))
     if profile.interactive:
         entrypoints.extend(resolve_pi_idle_entrypoint())
     return tuple(entrypoints)
-
-
-def resolve_pi_all_extension_entrypoints() -> tuple[str, ...]:
-
-    return resolve_pi_extension_entrypoints(
-        PiExtensionLaunchProfile(
-            background_tasks_enabled=True,
-            spawn_watch_enabled=True,
-            interactive=True,
-        )
-    )
 
 
 def discover_pi_extension_entrypoints_under(root: Path) -> tuple[str, ...]:
@@ -178,11 +156,8 @@ __all__ = [
     "default_extra_extension_path",
     "discover_pi_extension_entrypoints_under",
     "resolve_extra_pi_extension_entrypoints",
-    "resolve_pi_all_extension_entrypoints",
-    "resolve_pi_background_tasks_entrypoint",
     "resolve_pi_extension_entrypoints",
     "resolve_pi_idle_entrypoint",
-    "resolve_pi_lifecycle_extension_entrypoint",
     "resolve_pi_managed_bash_entrypoint",
     "resolve_pi_permissions_entrypoint",
     "resolve_pi_spawn_watch_entrypoint",

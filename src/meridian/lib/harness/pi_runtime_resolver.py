@@ -24,6 +24,7 @@ _STABLE_VERSION_RE: Final[re.Pattern[str]] = re.compile(
 
 _REQUIRED_HELP_SURFACE_TOKEN_GROUPS_PRIMARY: Final[tuple[tuple[str, ...], ...]] = (
     ("--model",),
+    ("--system-prompt",),
     ("--append-system-prompt",),
     ("--session",),
     ("--session-id",),
@@ -34,6 +35,7 @@ _REQUIRED_HELP_SURFACE_TOKEN_GROUPS_SPAWNED: Final[tuple[tuple[str, ...], ...]] 
     ("--mode",),
     ("rpc",),
     ("--model",),
+    ("--system-prompt",),
     ("--append-system-prompt",),
     ("--session",),
     ("--session-id",),

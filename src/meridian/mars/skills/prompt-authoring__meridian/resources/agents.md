@@ -105,6 +105,11 @@ agent to follow `/NAME`.
 | `agy` (interactive) | `.agy/agents/` (`--agent`, unless `custom_agent = false`) | End-of-body `"Load these skills..."` line | No (dropped) | Shell commands only | Not printed |
 | Built plugins (`mars build plugin`) | Native plugin tree (`claude`, `opencode`, `agy`; Codex drops agents) | End-of-body `"Load these skills..."` line (+ Claude subagent `skills:` preload) | Claude only (shared-list caveat) | Target-native; check `build plugin --verbose` for dropped rules | N/A (`publishing.md`) |
 
+On `claude`, `codex`, `opencode`, and `pi`, and on `agy` launched with `--agent`, the body
+takes the place of the harness's own coding prompt, so its habits (when to run tests, how
+to edit, how long to answer) are gone too. Tool definitions, `AGENTS.md`, and the skill
+list still arrive. Write in the body the working habits the agent needs.
+
 ## Permissions
 
 `tools`, `sandbox`, and `network` are the policy; a sentence in the body only asks.

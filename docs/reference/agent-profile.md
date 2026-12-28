@@ -23,7 +23,8 @@ message goes. It cannot spawn and is not offered to other agents (`model-invocab
 set in [`[inbox.router]`](configuration.md).
 
 A profile is a markdown file. The frontmatter sets routing and policy; the body is the agent's
-system prompt, which replaces Claude's default system prompt when passed through `--agent`. On
+system prompt, which replaces the harness's own coding prompt on Claude, Codex, OpenCode and Pi
+([what Pi still adds](../harnesses.md#your-agent-replaces-pis-prompt)). On
 `agy` a native custom agent carries the body by default. A spawn without a native agent
 file receives the body in its first stdin message; an interactive launch refuses the missing
 file and asks you to sync. With `custom_agent = false`, a spawn receives the body in its first
