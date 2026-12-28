@@ -32,3 +32,5 @@ windows-sys = { version = "0.59", features = [
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
+# What crates/meridian's client stands on, without its tokio.
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }

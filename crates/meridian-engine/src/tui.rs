@@ -9,7 +9,7 @@ pub use codex::{Conversations, TuiLink};
 
 use crate::claude::{CONFIG_VARIABLE, Claude};
 use crate::codex::Codex;
-use crate::contract::{Harness, HarnessKind, NESTED_VARIABLE, text};
+use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use serde_json::Value;
 use std::io;
@@ -129,6 +129,26 @@ pub fn plan_tui_server(
         args,
         env_remove: vec![left_out.to_owned()],
     })
+}
+
+/// Drives a conversation that a person has open in a TUI, over a connection of its own to the TUI's server. `None`
+/// for a CLI whose TUI has no server.
+///
+/// Nothing can be asked of it but that conversation, as every setting is the person's. The host connects, and
+/// again whenever the connection is lost. It tells the engine of each with [`StreamState::line`], in order with
+/// the server's messages, and gives those as lines. `harness.exited` then says that the adapter gave up, or, from
+/// `Engine::exited`, that the host did: the host closes its connection, and the TUI goes on.
+///
+/// An execution that began without a message of the engine's is the person's (`Execution::began_alone`), and an
+/// interrupt of it is refused. The core still takes it for asked: it sends nothing more until that execution
+/// ends, so a host does better not to ask.
+///
+/// [`StreamState::line`]: crate::contract::StreamState::line
+pub fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dyn CliAdapter>> {
+    match kind {
+        HarnessKind::Codex => Some(crate::codex::attach(native_id)),
+        _ => None,
+    }
 }
 
 /// The port that a TUI's server listens on by now, from the line of its stderr that says so.

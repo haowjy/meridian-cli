@@ -59,7 +59,8 @@ pub enum HarnessEvent {
         tool: String,
         detail: Value,
     },
-    /// `allow`, `deny` or `withdrawn`.
+    /// `allow`, `deny` or `withdrawn`. `answered` where a person was asked too, and nothing says whose answer
+    /// counted.
     #[serde(rename = "permission.closed")]
     PermissionClosed { id: String, decision: String },
     #[serde(rename = "background.changed")]

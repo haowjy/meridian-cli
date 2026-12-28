@@ -26,6 +26,24 @@ crate's `AGENTS.md`.
 - **`codex app-server` picks its own port and says so on stderr** (`tui_server_port`). One that Meridian
   picked could be taken before Codex binds it.
 
+### A thread that a TUI has open
+
+`codex/attached.rs`, over a second connection to the TUI's `codex app-server`.
+
+- **A thread can't be resumed before its first turn is saved**: `no rollout found`. The adapter asks again
+  when the thread's status changes or a `turn/start` of its own is answered. That `turn/start` works before.
+- **A setting in `thread/resume` or `turn/start` changes the person's session**, so neither carries one.
+- **Only a message's own item, by its `clientId`, says that it joined or started.** The reply to `turn/start` or
+  `turn/steer` comes before that, and Codex can still drop the message.
+- **Codex doesn't notice a message sent twice**, even with the same `clientId`. One whose connection was lost before
+  its item came is looked for in the thread and never sent again. Codex drops a request when the connection closes
+  right behind it, so such a message may be nowhere.
+- **No event is repeated after a lost connection, but open approvals are.** The reply to `thread/resume` holds the
+  turns as they stand, and the approvals follow it. The reply to a `thread/read` sent after it comes later than all
+  of them: an approval that wasn't repeated by then was answered.
+- **Nothing says who answered an approval or how.** `serverRequest/resolved` comes for ours and the person's alike.
+- **An interrupt stops the turn whoever began it**, and drops what the person typed meanwhile.
+
 ## Pi
 
 - **Pi gets every message as `prompt` with `streamingBehavior: "steer"`**, idle or busy. After its `steer` and

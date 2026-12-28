@@ -1,6 +1,6 @@
 //! Plays a recorded or made-up conversation to the engine, with the adapter of its CLI.
 
-use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, adapter};
+use meridian_engine::adapter::{CliAdapter, HarnessKind, LaunchRequest, SessionMode, adapter};
 use meridian_engine::core::{Engine, EngineStep, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::Value;
@@ -19,6 +19,18 @@ pub fn interrupt(target: Option<&str>) -> Input {
         interrupt_id: "the-interrupt".into(),
         target_message_id: target.map(str::to_owned),
     }
+}
+
+/// The text of these events, without the reasoning.
+pub fn streamed(events: &[Event]) -> String {
+    let text = events.iter().filter_map(|event| match event {
+        Event::Stream {
+            text,
+            reasoning: false,
+        } => Some(text.as_str()),
+        _ => None,
+    });
+    text.collect()
 }
 
 /// One short line for an event, and none for those that only show progress.
@@ -60,12 +72,21 @@ pub fn briefs(events: &[Event]) -> Vec<String> {
     events.iter().filter_map(brief).collect()
 }
 
+/// Of a recording.
+pub fn lines(name: &str) -> Vec<String> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let recording = std::fs::read_to_string(fixtures.join(name)).unwrap();
+    recording.lines().map(str::to_owned).collect()
+}
+
 pub struct Run {
     pub engine: Engine,
     recording: std::vec::IntoIter<String>,
     pub events: Vec<Event>,
     /// What was written to the CLI and not looked at yet.
     pub written: Vec<Value>,
+    /// The CLI was to be signalled.
+    pub signalled: bool,
 }
 
 impl Run {
@@ -76,23 +97,22 @@ impl Run {
     }
 
     pub fn of(request: &LaunchRequest, recording: &str) -> Self {
-        let recording = match recording {
-            "" => String::new(),
-            name => {
-                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-                std::fs::read_to_string(fixtures.join(name)).unwrap()
-            }
+        Self::with(adapter(request), recording)
+    }
+
+    pub fn with(adapter: Box<dyn CliAdapter>, recording: &str) -> Self {
+        let recorded = match recording {
+            "" => Vec::new(),
+            name => lines(name),
         };
-        let lines: Vec<_> = recording
-            .lines()
-            .filter_map(|line| line.strip_prefix("< "))
-            .map(str::to_owned)
-            .collect();
+        let read = recorded.iter().filter_map(|line| line.strip_prefix("< "));
+        let lines: Vec<_> = read.map(str::to_owned).collect();
         let mut run = Self {
-            engine: Engine::new(adapter(request), None),
+            engine: Engine::new(adapter, None),
             recording: lines.into_iter(),
             events: Vec::new(),
             written: Vec::new(),
+            signalled: false,
         };
         run.input(Input::Opened);
         run
@@ -108,6 +128,7 @@ impl Run {
 
     pub fn take(&mut self, step: EngineStep) {
         self.events.extend(step.events);
+        self.signalled |= step.request_signal_interrupt;
         let lines = step.lines_to_write.iter();
         self.written
             .extend(lines.map(|line| serde_json::from_str::<Value>(line).unwrap()));
@@ -119,7 +140,11 @@ impl Run {
     }
 
     pub fn feed(&mut self, line: Value) {
-        let step = self.engine.stdout_line(&line.to_string());
+        self.line(&line.to_string());
+    }
+
+    pub fn line(&mut self, line: &str) {
+        let step = self.engine.stdout_line(line);
         self.take(step);
     }
 

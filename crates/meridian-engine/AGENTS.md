@@ -39,7 +39,9 @@ Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `li
 - **Only the adapter says a message can no longer start.** The core can't settle it at an execution's end:
   Claude starts it as its next one, and Codex may refuse it only after `turn/completed`, which means it
   can be sent again.
-- **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise.
+- **Every request a CLI makes gets an answer**, a refusal for one we don't know. It waits forever otherwise. The
+  exception is a conversation shared with a person's TUI (`tui::attach_to_tui`): there the first answer wins, so one
+  that isn't ours is left to the TUI.
 - **Only a result known to mean success completes an execution.** Claude sets `is_error` on some good reports;
   `outcome` in `claude.rs` says which.
 - **An event's preview is scrubbed** of what names the account. Never report a line another way.
@@ -59,6 +61,16 @@ one when a CLI's protocol changes instead of editing an old one.
 `tests/core_trace.rs` holds the core by itself to the Quint model in `specs/`: over generated
 conversations, against the model written again in Rust, and over histories Quint made. A change to what the
 core decides changes both and the model. `PROPTEST_CASES=20000` searches longer than the 256 it runs by default.
+
+## Beside a person's TUI
+
+`tui::attach_to_tui` gives an adapter for a conversation that a person has open in Codex's TUI. The host makes the
+connection and starts no process, so it signals none: `harness.exited` means that the attachment is over. Its
+settings and executions are the person's. What only this mode does is in `Session` in `codex.rs` and in
+`codex/attached.rs`; keep checks for it out of the rest of the adapter.
+
+`tests/live_codex_tui.rs` runs it beside a real TUI in a private tmux server, and needs a Codex login:
+`cargo test -p meridian-engine --test live_codex_tui -- --ignored`.
 
 ## Starting and cleaning up
 

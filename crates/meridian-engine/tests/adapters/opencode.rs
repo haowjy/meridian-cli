@@ -119,17 +119,6 @@ fn paths(run: &mut Run) -> Vec<String> {
     run.written().iter().map(line).collect()
 }
 
-fn streamed(run: &Run) -> String {
-    let text = run.events.iter().filter_map(|event| match event {
-        Event::Stream {
-            text,
-            reasoning: false,
-        } => Some(text.as_str()),
-        _ => None,
-    });
-    text.collect()
-}
-
 fn tools(run: &Run) -> Vec<String> {
     let tool = |event: &Event| match event {
         Event::ToolStart { name, .. } => Some(format!("{name} starts")),
@@ -292,7 +281,7 @@ fn opencode_tells_text_once_when_its_events_are_cut() {
     let mut run = recorded(SessionMode::Fresh, "lost-text");
     run.input(message("a", true));
     run.rest();
-    let text = streamed(&run);
+    let text = streamed(&run.events);
     run.expect(&[
         "sending a",
         "bound",
@@ -309,7 +298,7 @@ fn opencode_finds_an_ending_that_no_event_told() {
     run.rest();
     assert_eq!(tools(&run), ["shell starts", "shell ends, error false"]);
     assert_eq!(run.usage().len(), 2);
-    let text = streamed(&run);
+    let text = streamed(&run.events);
     run.expect(&[
         "sending a",
         "bound",
@@ -394,10 +383,10 @@ fn opencode_joins_what_a_look_found_to_the_pieces_that_came_meanwhile() {
     let user = json!({ "id": "msg_meridian_a", "type": "user" });
     let transcript = json!([said("n", "four fi"), said("m", "one two three "), user]);
     look(&mut run, true, json!({ "transcript": transcript }));
-    assert_eq!(streamed(&run), "one two three four five ");
+    assert_eq!(streamed(&run.events), "one two three four five ");
     piece(&mut run, "n", "delta", "six");
     piece(&mut run, "n", "ended", "four five six");
-    assert_eq!(streamed(&run), "one two three four five six");
+    assert_eq!(streamed(&run.events), "one two three four five six");
     event(&mut run, "session.execution.succeeded", json!({}));
     run.expect(&["completed four five six"]);
 }
@@ -562,7 +551,7 @@ fn opencode_repeated_model_call_tells_its_text_again() {
         let tokens = json!({ "assistantMessageID": "m", "tokens": { "input": 1, "output": 2 } });
         event(&mut run, "session.step.failed", tokens);
     }
-    assert_eq!(streamed(&run), "halfwhole");
+    assert_eq!(streamed(&run.events), "halfwhole");
     assert_eq!(run.usage(), [(1, 2), (1, 2)]);
     event(&mut run, "session.execution.succeeded", json!({}));
     run.expect(&["completed whole"]);

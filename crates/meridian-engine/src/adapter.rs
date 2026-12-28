@@ -2,12 +2,12 @@
 
 pub use crate::contract::{
     AcpProgram, AdapterStep, CliAdapter, Connection, HarnessCapabilities, HarnessKind, HttpServer,
-    LaunchError, LaunchPlan, LaunchRequest, SessionMode,
+    LaunchError, LaunchPlan, LaunchRequest, SessionMode, StreamState,
 };
 pub use crate::fake::FakeLine;
 pub use crate::tui::{
-    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, caller_of_tool,
-    is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
+    ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, attach_to_tui,
+    caller_of_tool, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
 };
 
 use crate::contract::Harness;

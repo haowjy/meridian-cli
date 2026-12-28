@@ -52,6 +52,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/agy.rs",
         "crates/meridian-engine/src/claude.rs",
         "crates/meridian-engine/src/codex.rs",
+        "crates/meridian-engine/src/codex/attached.rs",
         "crates/meridian-engine/src/contract.rs",
         "crates/meridian-engine/src/core.rs",
         "crates/meridian-engine/src/events.rs",

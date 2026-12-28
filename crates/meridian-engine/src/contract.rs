@@ -191,6 +191,14 @@ pub struct HttpServer {
     pub events: &'static str,
 }
 
+impl StreamState {
+    /// What a host gives an engine in place of a line of the CLI's.
+    pub fn line(self, detail: Option<String>) -> String {
+        let stream = self;
+        json!(HttpLine::Stream { stream, detail }).to_string()
+    }
+}
+
 /// A line to a CLI that is a server.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HttpRequest {
