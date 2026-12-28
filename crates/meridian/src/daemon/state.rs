@@ -54,33 +54,168 @@ pub struct Recipe {
     pub harness: HarnessKind,
     pub program: Option<PathBuf>,
     pub args: Vec<String>,
+    /// By the name that is the same in every harness.
     pub model: Option<String>,
+    /// What the harness itself calls it, where that is another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_model: Option<String>,
+    /// The model that was asked for, when the agent's own wasn't to be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
     pub cwd: PathBuf,
     pub limits: Limits,
-    /// The name of a file in `inputs/`, which is the hash of what it holds.
-    pub system_prompt: Option<String>,
+    /// The name of a file in `inputs/`, which is the hash of what it holds. Older builds know it
+    /// only by the shorter name.
+    #[serde(rename = "system_prompt", alias = "system_prompt_hash")]
+    pub system_prompt_hash: Option<String>,
     pub resume: Option<String>,
     #[serde(default)]
     pub mode: LaunchMode,
     /// Of a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalInfo>,
+    /// The resolved policy, in `inputs/` as the system prompt is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+impl Recipe {
+    /// What to tell the harness.
+    pub fn model_there(&self) -> Option<&str> {
+        self.harness_model.as_deref().or(self.model.as_deref())
+    }
+
+    /// Everything else is left to the harness.
+    pub fn new(harness: HarnessKind, mode: LaunchMode, cwd: PathBuf, limits: Limits) -> Self {
+        Self {
+            harness,
+            program: None,
+            args: Vec::new(),
+            model: None,
+            harness_model: None,
+            model_override: None,
+            cwd,
+            limits,
+            system_prompt_hash: None,
+            resume: None,
+            mode,
+            terminal: None,
+            policy_hash: None,
+            account: None,
+            cache_ttl_seconds: None,
+            agent: None,
+            effort: None,
+        }
+    }
+}
+
+/// The first line of every journal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Created {
+    pub handle: String,
+    pub project: String,
+    pub parent: Option<String>,
+    /// The most it is ever given.
+    pub limits: Limits,
+    /// Of a chat that began in another chat's TUI: how to open it in one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<Recipe>,
+    /// The thread whose conversation it began as a copy of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<String>,
+    /// The project's ID is the one its own config gives, the same on every machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_shared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What Python Meridian called it. They mean this thread for good.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by: Option<CallerRecord>,
+}
+
+impl Created {
+    pub fn new(handle: String, project: String, limits: Limits) -> Self {
+        Self {
+            handle,
+            project,
+            parent: None,
+            limits,
+            recipe: None,
+            forked_from: None,
+            project_shared: false,
+            project_root: None,
+            task_dir: None,
+            cwd: None,
+            agent: None,
+            work: None,
+            description: None,
+            old_ids: Vec::new(),
+            asked_by: None,
+        }
+    }
+}
+
+/// Who asked for a thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallerRecord {
+    Thread {
+        handle: String,
+        proc_num: u32,
+    },
+    Remote {
+        machine: String,
+    },
+    /// It had no token: a person, or an agent that lost its own.
+    Local {
+        #[serde(default)]
+        program: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub op: String,
+    /// The thread it was asked of.
+    pub target: Option<String>,
+    pub reason: String,
+    /// How often in a row, so far.
+    pub count: u64,
+}
+
+/// Since when a thread has had nothing to do, and until when its provider keeps its prompt cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Idle {
+    pub idle_since_ms: u64,
+    pub cache_deadline_ms: Option<u64>,
+    pub provider_ttl_seconds: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Fact {
     #[serde(rename = "thread.created")]
-    ThreadCreated {
-        handle: String,
-        project: String,
-        parent: Option<String>,
-        /// The most it is ever given.
-        limits: Limits,
-        /// Of a chat that began in another chat's TUI: how to open it in one of its own.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        recipe: Option<Recipe>,
-    },
+    ThreadCreated(Box<Created>),
     /// Continued by another thread, whose spawn it is from here on.
     #[serde(rename = "thread.adopted")]
     ThreadAdopted { parent: Option<String> },
@@ -88,7 +223,7 @@ pub enum Fact {
     ProcessStarted {
         proc_num: u32,
         attempt_id: String,
-        recipe: Recipe,
+        recipe: Box<Recipe>,
     },
     /// From here on a CLI may be running.
     #[serde(rename = "cli.authorized")]
@@ -141,6 +276,18 @@ pub enum Fact {
     /// Every CLI it covers is proved gone.
     #[serde(rename = "cancel.completed")]
     CancelCompleted,
+    /// The next process is to be started by the config of then, and not by the last one's recipe.
+    #[serde(rename = "recipe.rebuild_on_next_start")]
+    RecipeRebuildOnNextStart,
+    /// This thread asked for something it may not have. See [`State::refuse`].
+    #[serde(rename = "request.refused")]
+    RequestRefused(Refusal),
+    #[serde(rename = "work.changed")]
+    WorkChanged { work: Option<String> },
+    #[serde(rename = "model.changed")]
+    ModelChanged { model: String },
+    #[serde(rename = "idle.marked")]
+    IdleMarked(Idle),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,6 +428,24 @@ pub struct State {
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
+    pub forked_from: Option<String>,
+    pub project_shared: bool,
+    pub project_root: Option<PathBuf>,
+    pub task_dir: Option<PathBuf>,
+    /// As last set, by a process's recipe too. So are `agent` and `model`.
+    pub cwd: Option<PathBuf>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub work: Option<String>,
+    pub description: Option<String>,
+    pub old_ids: Vec<String>,
+    pub asked_by: Option<CallerRecord>,
+    pub rebuild_recipe_on_next_start: bool,
+    /// Absent once anything else was journaled.
+    pub last_refusal: Option<Refusal>,
+    /// Absent while it works.
+    pub idle: Option<Idle>,
+
     pub process: ProcessState,
     /// Those before it that still run: a chat can be opened again once its TUI has gone on in another
     /// conversation.
@@ -301,6 +466,8 @@ pub struct ProcessState {
     pub proc_num: u32,
     pub attempt_id: String,
     pub recipe: Option<Recipe>,
+    pub started_ms: Option<u64>,
+    pub ended_ms: Option<u64>,
     /// Its CLI may run.
     pub authorized: bool,
     /// Covered by an unfinished cancel, which may be in the journal of a thread above.
@@ -387,6 +554,10 @@ impl ProcessState {
 impl State {
     pub fn apply(&mut self, entry: Entry) {
         self.updated_ms = entry.ts_ms;
+        let is_refusal = |fact: &Fact| matches!(fact, Fact::RequestRefused(_));
+        if !entry.facts.iter().any(is_refusal) {
+            self.last_refusal = None;
+        }
         let last = self.process.proc_num;
         self.with_process(entry.process.unwrap_or(last), |state| {
             if let Some(position) = entry.log {
@@ -434,20 +605,27 @@ impl State {
 
     fn apply_fact(&mut self, fact: Fact, ts_ms: u64) {
         match fact {
-            Fact::ThreadCreated {
-                handle,
-                project,
-                parent,
-                limits,
-                recipe,
-            } => {
-                self.handle = handle;
-                self.process.ended = recipe.is_some().then(ProcessEnd::default);
-                self.process.recipe = recipe;
-                self.project = project;
-                self.parent = parent;
-                self.granted = Some(limits);
+            Fact::ThreadCreated(created) => {
+                self.handle = created.handle;
+                self.project = created.project;
+                self.parent = created.parent;
+                self.granted = Some(created.limits);
                 self.created_ms = ts_ms;
+                self.forked_from = created.forked_from;
+                self.project_shared = created.project_shared;
+                self.project_root = created.project_root;
+                self.task_dir = created.task_dir;
+                self.work = created.work;
+                self.description = created.description;
+                self.old_ids = created.old_ids;
+                self.asked_by = created.asked_by;
+                if let Some(recipe) = &created.recipe {
+                    self.follow_recipe(recipe);
+                    self.process.ended = Some(ProcessEnd::default());
+                }
+                self.process.recipe = created.recipe;
+                self.cwd = created.cwd.or(self.cwd.take());
+                self.agent = created.agent.or(self.agent.take());
             }
             Fact::ThreadAdopted { parent } => self.parent = parent,
             Fact::ProcessStarted {
@@ -455,7 +633,11 @@ impl State {
                 attempt_id,
                 recipe,
             } => {
-                let started = ProcessState::new(proc_num, attempt_id, recipe);
+                self.follow_recipe(&recipe);
+                self.rebuild_recipe_on_next_start = false;
+                self.idle = None;
+                let mut started = ProcessState::new(proc_num, attempt_id, *recipe);
+                started.started_ms = Some(ts_ms);
                 let last = std::mem::replace(&mut self.process, started);
                 if last.recipe.is_some() && last.ended.is_none() {
                     self.moved_on.push(last);
@@ -541,10 +723,53 @@ impl State {
                 self.process.cancelling = false;
                 self.process.permissions.clear();
                 self.process.ended = Some(end);
+                self.process.ended_ms = Some(ts_ms);
             }
             Fact::CancelRequested { covers } => self.cancel = Some(covers),
             Fact::CancelCompleted => self.cancel = None,
+            Fact::RecipeRebuildOnNextStart => self.rebuild_recipe_on_next_start = true,
+            Fact::RequestRefused(refusal) => self.last_refusal = Some(refusal),
+            Fact::WorkChanged { work } => self.work = work,
+            Fact::ModelChanged { model } => self.model = Some(model),
+            Fact::IdleMarked(idle) => self.idle = Some(idle),
         }
+    }
+
+    fn follow_recipe(&mut self, recipe: &Recipe) {
+        self.model = recipe.model.clone();
+        self.cwd = Some(recipe.cwd.clone());
+        if recipe.agent.is_some() {
+            self.agent = recipe.agent.clone();
+        }
+    }
+
+    /// Count a request of this thread's that was refused, and say what to journal of it: the first, and then
+    /// each time its count has doubled, or an agent that keeps trying would fill the journal.
+    pub fn refuse(&mut self, op: &str, target: Option<&str>, reason: &str) -> Option<Fact> {
+        let last = self.last_refusal.as_mut();
+        let same = |it: &&mut Refusal| {
+            it.op == op && it.target.as_deref() == target && it.reason == reason
+        };
+        let Some(last) = last.filter(same) else {
+            return Some(Fact::RequestRefused(Refusal {
+                op: op.to_owned(),
+                target: target.map(str::to_owned),
+                reason: reason.to_owned(),
+                count: 1,
+            }));
+        };
+        last.count += 1;
+        let refusal = last.clone();
+        let is_due = refusal.count.is_power_of_two();
+        is_due.then_some(Fact::RequestRefused(refusal))
+    }
+
+    /// Whether a process of it runs or its prompt cache may still be warm. The fallback counts from its
+    /// last journal line, where nothing says when its provider lets go of the cache.
+    pub fn is_warm_or_live(&self, now_ms: u64, fallback_ttl_ms: u64) -> bool {
+        let deadline = self.idle.as_ref().and_then(|it| it.cache_deadline_ms);
+        let deadline = deadline.unwrap_or(self.updated_ms.saturating_add(fallback_ttl_ms));
+        self.running().next().is_some() || deadline > now_ms
     }
 
     /// Take in an event of the log.
@@ -559,6 +784,7 @@ impl State {
                 self.show_own();
             }
             HarnessEvent::ExecutionStarted { message_ids } => {
+                self.idle = None;
                 self.process.executions += 1;
                 self.process.execution = Some(Execution {
                     started: self.process.read,

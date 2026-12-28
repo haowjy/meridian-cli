@@ -1,14 +1,14 @@
 //! One thread on disk: its journal, which is its record, its answers, and its process's log.
 
-use super::index::{Index, Summary};
+use super::index::{Found, Index, Summary};
 use super::room::Room;
 use super::state::{
     Answer, Assignment, Entry, Fact, MessageState, Outcome, Position, ProcessEnd, ProcessState,
     RequestRecord, State,
 };
 use crate::platform::{create_private, rename};
-use crate::transport::error;
-use crate::wire::{Cursor, LogEvent, LogLine, Status, ThreadState, now_ms};
+use crate::transport::{error, hash};
+use crate::wire::{Cursor, LogEvent, LogLine, Status, TerminalInfo, ThreadState, now_ms};
 use meridian_engine::events::HarnessEvent;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
@@ -28,6 +28,8 @@ pub type Visit<'a> = dyn Fn(&Thread, u32, &str, bool) -> io::Result<Vec<Fact>> +
 pub struct Thread {
     pub handle: String,
     directory: PathBuf,
+    /// Its project's.
+    inputs: PathBuf,
     project: String,
     index: Rc<Index>,
     marked_open: bool,
@@ -53,6 +55,7 @@ impl Thread {
     pub fn new(project_directory: &Path, project: &str, handle: String, index: Rc<Index>) -> Self {
         Self {
             directory: project_directory.join("threads").join(&handle),
+            inputs: project_directory.join("inputs"),
             handle,
             project: project.to_owned(),
             index,
@@ -68,9 +71,9 @@ impl Thread {
         }
     }
 
-    /// Read its journal, and index what it gained since `indexed`. `None` when the daemon was killed
-    /// before it had accepted the spawn.
-    pub fn load(mut self, indexed: u64) -> io::Result<Option<Self>> {
+    /// Read its journal, and index what it gained since the index last had it. `None` when the daemon was
+    /// killed before it had accepted the spawn.
+    pub fn load(mut self, indexed: Option<&Found>) -> io::Result<Option<Self>> {
         let path = self.journal_path();
         let journal = match fs::read(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -91,16 +94,41 @@ impl Thread {
                     format!("{handle} can't be read, its journal is damaged: {path}: {problem}");
                 error(io::ErrorKind::InvalidData, problem)
             })?;
-            if self.journal_length >= indexed {
+            if self.journal_length >= indexed.map_or(0, |it| it.offset) {
                 requests.extend(entry.request.clone());
             }
             self.journal_length += line.len() as u64;
             self.state.apply(entry);
         }
-        self.summarize(&requests)?;
+        // Looking at a thread writes nothing. One that is only marked as open was left so by a daemon that
+        // was killed before it wrote the line it was about to.
+        self.marked_open = self.is_open();
+        let is_indexed =
+            |it: &Found| it.offset == self.journal_length && it.open == self.marked_open;
+        if !indexed.is_some_and(is_indexed) {
+            self.summarize(&requests)?;
+        }
         let execution = self.state.process.execution.as_ref();
         self.rereading = execution.map(|execution| execution.started.offset);
         Ok((whole > 0).then_some(self))
+    }
+
+    fn is_open(&self) -> bool {
+        self.journal_length > 0 && self.state.is_open()
+    }
+
+    /// Keep a large text that processes are started with, once however many start with it. Returns the
+    /// hash that recipes name it by.
+    pub fn keep_input(&self, text: &str) -> io::Result<String> {
+        let name = hash(text);
+        if !self.input_path(&name).exists() {
+            write_whole(&self.inputs, &name, text.as_bytes())?;
+        }
+        Ok(name)
+    }
+
+    pub fn input_path(&self, hash: &str) -> PathBuf {
+        self.inputs.join(hash)
     }
 
     fn journal_path(&self) -> PathBuf {
@@ -151,6 +179,12 @@ impl Thread {
         (proc_num != self.state.process.proc_num).then_some(proc_num)
     }
 
+    /// This thread asked for something it may not have.
+    pub fn refuse(&mut self, op: &str, target: Option<&str>, reason: &str) -> io::Result<()> {
+        let refusal = self.state.refuse(op, target, reason);
+        refusal.map_or(Ok(()), |fact| self.record(vec![fact]))
+    }
+
     /// The effect of a client's request, which its answer is kept with.
     pub fn record_request(
         &mut self,
@@ -187,7 +221,7 @@ impl Thread {
         self.state.apply(entry);
         if let Err(error) = self.summarize(&requests) {
             // It stays marked as open there, so the next start reads it again.
-            eprintln!("can't index {}: {error}", self.handle);
+            super::daemon_log!("can't index {}: {error}", self.handle);
         }
         self.wake();
         Ok(())
@@ -204,26 +238,50 @@ impl Thread {
         let assignment = state.assignments.last();
         let status = self.status(assignment);
         let status = serde_json::json!(status);
-        let (recipe, exit) = (state.process.recipe.as_ref(), state.process.exit.as_ref());
-        let open = self.journal_length > 0 && state.is_open();
-        self.index.update(
+        let recipe = state.process.recipe.as_ref();
+        let open = self.is_open();
+        let terminal = recipe.and_then(|it| it.terminal.as_ref());
+        let shows = state.is_chat().then(|| {
+            let shown = state.running().map(|it| it.shown.as_ref());
+            let shown = shown.map(|it| it.map_or(&self.handle, |it| &it.thread));
+            shown.map(String::as_str).collect()
+        });
+        if let Err(error) = self.index.update(
             &Summary {
                 handle: &self.handle,
                 project: &self.project,
+                project_shared: state.project_shared,
                 parent: state.parent.as_deref(),
+                forked_from: state.forked_from.as_deref(),
                 status: status.as_str().unwrap_or_default(),
                 harness: recipe.map(|it| it.harness.name()),
-                model: recipe.and_then(|it| it.model.as_deref()),
+                agent: state.agent.as_deref(),
+                model: state.model.as_deref(),
+                work: state.work.as_deref(),
+                description: state.description.as_deref(),
+                project_root: state.project_root.as_deref(),
+                task_dir: state.task_dir.as_deref(),
+                cwd: state.cwd.as_deref(),
                 open,
                 journal_offset: self.journal_length,
                 created_ms: state.created_ms,
                 updated_ms: state.updated_ms,
-                exit_code: exit.and_then(|it| it.code),
-                exit_signal: exit.and_then(|it| it.signal),
+                started_ms: state.process.started_ms,
+                ended_ms: state.process.ended_ms,
+                idle_since_ms: state.idle.as_ref().map(|it| it.idle_since_ms),
+                cache_deadline_ms: state.idle.as_ref().and_then(|it| it.cache_deadline_ms),
                 native_id: state.native_id.as_deref(),
+                waiting_permission: !state.process.permissions.is_empty(),
+                terminal_label: terminal.and_then(terminal_label),
+                old_ids: &state.old_ids,
+                shows,
             },
             requests,
-        )?;
+        ) {
+            // Keep request keys from the journal in memory so client retries don't double-deliver.
+            self.index.remember_requests(requests);
+            return Err(error);
+        }
         self.marked_open = open;
         Ok(())
     }
@@ -543,7 +601,7 @@ impl Thread {
             handle: self.handle.clone(),
             parent: state.parent.clone(),
             harness: recipe.harness,
-            model: recipe.model.clone(),
+            model: state.model.clone(),
             native_id: state.native_id.clone(),
             assignment: found.map_or(String::new(), |it| it.id.clone()),
             status: self.status(found),
@@ -561,7 +619,24 @@ impl Thread {
             cursor: self.cursor(),
             moved_to: None,
             conflicted_with: Vec::new(),
+            forked_from: state.forked_from.clone(),
+            agent: state.agent.clone(),
+            work: state.work.clone(),
+            description: state.description.clone(),
+            project: self.project.clone(),
+            project_shared: state.project_shared,
+            project_root: state.project_root.clone(),
+            task_dir: state.task_dir.clone(),
+            cwd: state.cwd.clone(),
         })
+    }
+}
+
+/// What a person knows the terminal by. A plain one has no name.
+fn terminal_label(terminal: &TerminalInfo) -> Option<&str> {
+    match terminal {
+        TerminalInfo::Plain => None,
+        TerminalInfo::Herdr { id, name } => Some(name.as_ref().unwrap_or(id)),
     }
 }
 

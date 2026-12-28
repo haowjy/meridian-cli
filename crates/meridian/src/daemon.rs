@@ -1,14 +1,19 @@
 //! The one daemon of a home. It alone writes threads' journals, and learns what CLIs do only from
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
+mod context;
 mod index;
+mod launch;
 mod process;
 mod requests;
 mod room;
+mod settings;
 pub mod state;
 mod thread;
+mod views;
 
 use crate::ShimLock;
+use crate::config::snapshot::ConfigStore;
 use crate::image::Image;
 use crate::platform::{self, ServerStream, private_directory};
 use crate::transport::{Connection, DaemonKey, Home, Listener, error};
@@ -19,7 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use thread::Thread;
@@ -32,7 +37,7 @@ type Shared = Rc<RefCell<Thread>>;
 /// Of everything under `state/`.
 const STATE_VERSION: u32 = 1;
 
-/// Every thread is in one project until projects are resolved.
+/// Of a thread outside of any project.
 const PROJECT: &str = "default";
 
 struct Daemon {
@@ -43,6 +48,7 @@ struct Daemon {
     /// Shims not yet given their launch, which only this daemon has.
     starting: Cell<usize>,
     index: Rc<Index>,
+    config: RefCell<ConfigStore>,
     /// The open ones, and any other that someone is looking at.
     threads: RefCell<HashMap<String, Shared>>,
     last_spawn: Cell<u64>,
@@ -58,6 +64,18 @@ struct Daemon {
 /// written.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
+/// Writes a line to stderr without panicking if the log file is full or closed.
+pub(crate) fn log_error(args: std::fmt::Arguments<'_>) {
+    let _ = io::Write::write_fmt(&mut io::stderr(), format_args!("{args}\n"));
+}
+
+macro_rules! daemon_log {
+    ($($arg:tt)*) => {
+        $crate::daemon::log_error(format_args!($($arg)*))
+    };
+}
+pub(crate) use daemon_log;
+
 /// Runs until it is told to stop, or its program is replaced: the next one is then started from the
 /// new one. Its shims run on.
 pub fn run(home: Home) -> io::Result<()> {
@@ -65,7 +83,7 @@ pub fn run(home: Home) -> io::Result<()> {
         return Ok(());
     };
     if let Err(error) = platform::raise_file_limit() {
-        eprintln!("can't raise the limit on open files: {error}");
+        daemon_log!("can't raise the limit on open files: {error}");
     }
     let state = home.root.join("state");
     private_directory(&state)?;
@@ -75,29 +93,36 @@ pub fn run(home: Home) -> io::Result<()> {
     platform::link_program(&image.path, &home.launchers(), "meridian")?;
     let (index, empty) = Index::open(&state)?;
     let index = Rc::new(index);
+    if empty {
+        index_everything(&home, &index)?;
+    }
+    index.ready()?;
+    if let Err(error) = index::delete_older(&state) {
+        daemon_log!("can't delete the index of an older version: {error}");
+    }
+    let mut config = ConfigStore::new(&home.root);
+    if let Err(problem) = config.reload(None) {
+        daemon_log!("the user's configuration can't be used: {problem}");
+    }
+    let open = index.open_threads()?.into_iter().map(|it| it.handle);
     let daemon = Rc::new(Daemon {
-        key: DaemonKey::load(&home)?,
+        key: DaemonKey::load(&home, &open.collect::<Vec<_>>())?,
         image,
         starting: Cell::new(0),
         index: index.clone(),
+        config: RefCell::new(config),
         threads: RefCell::default(),
-        last_spawn: Cell::new(0),
-        last_chat: Cell::new(0),
+        last_spawn: Cell::new(index.last_number('p')?),
+        last_chat: Cell::new(index.last_number('c')?),
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         stop: Notify::new(),
         home,
     });
-    if empty {
-        daemon.index_everything()?;
-    }
-    index.ready()?;
-    daemon.last_spawn.set(index.last_number('p')?);
-    daemon.last_chat.set(index.last_number('c')?);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        // Shims being started, and dead ones cleaned up after.
-        .max_blocking_threads(4)
+        // Shims being started, dead ones cleaned up after, and Mars, which may take seconds.
+        .max_blocking_threads(16)
         .build()?;
     let result = LocalSet::new().block_on(&runtime, daemon.serve());
     runtime.shutdown_timeout(Duration::from_secs(1));
@@ -139,7 +164,7 @@ impl Daemon {
                         });
                     }
                     Err(error) => {
-                        eprintln!("can't accept a connection: {error}");
+                        daemon_log!("can't accept a connection: {error}");
                         sleep(Duration::from_millis(100)).await;
                     }
                 },
@@ -147,6 +172,7 @@ impl Daemon {
                     if self.image.is_replaced() {
                         break;
                     }
+                    self.refresh_configuration();
                     if self.unwritten.get() {
                         self.follow_up();
                         self.forget_closed();
@@ -172,49 +198,36 @@ impl Daemon {
         }
     }
 
-    fn unread_thread(&self, project: &str, handle: String) -> Thread {
-        let directory = self.home.root.join("state").join("projects").join(project);
-        Thread::new(&directory, project, handle, self.index.clone())
-    }
-
-    fn next_thread(&self, project: &str, prefix: char) -> Thread {
+    fn next_thread(&self, project: &str, prefix: char) -> io::Result<Thread> {
         let last = match prefix {
             'p' => &self.last_spawn,
             'c' => &self.last_chat,
             other => panic!("unexpected thread handle prefix: {other}"),
         };
-        // The index may have lost sight of one.
+        // The index may have lost sight of one, and a handle means one thread in all projects.
+        let mut projects = names_in(&projects(&self.home))?;
+        projects.push(project.to_owned());
         let mut next = last.get() + 1;
         loop {
-            let thread = self.unread_thread(project, format!("{prefix}{next}"));
-            if !thread.is_on_disk() {
+            let handle = format!("{prefix}{next}");
+            let thread =
+                |project: &String| unread_thread(&self.home, &self.index, project, handle.clone());
+            if !projects.iter().any(|it| thread(it).is_on_disk()) {
                 last.set(next);
-                return thread;
+                return Ok(thread(&project.to_owned()));
             }
             next += 1;
         }
     }
 
-    fn index_everything(&self) -> io::Result<()> {
-        let projects = self.home.root.join("state").join("projects");
-        for project in names_in(&projects)? {
-            for handle in names_in(&projects.join(&project).join("threads"))? {
-                if handle.starts_with('.') {
-                    continue;
-                }
-                if let Err(error) = self.unread_thread(&project, handle.clone()).load(0) {
-                    eprintln!("{error}");
-                    // So that its handle stays taken, and whoever asks for it is told.
-                    self.index.add_unreadable(&handle, &project)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn load(&self, found: &Found) -> io::Result<Option<Shared>> {
-        let thread = self.unread_thread(&found.project, found.handle.clone());
-        let thread = thread.load(found.offset)?;
+        let thread = unread_thread(
+            &self.home,
+            &self.index,
+            &found.project,
+            found.handle.clone(),
+        );
+        let thread = thread.load(Some(found))?;
         Ok(thread.map(|thread| self.add(thread)))
     }
 
@@ -249,7 +262,7 @@ impl Daemon {
     fn recover(self: &Rc<Self>) -> io::Result<()> {
         for found in self.index.open_threads()? {
             if let Err(error) = self.load(&found) {
-                eprintln!("{error}");
+                daemon_log!("{error}");
             }
         }
         // Cancels first, before anyone is answered.
@@ -315,7 +328,7 @@ impl Daemon {
             if let Err(error) = &written {
                 failed.set(true);
                 if !self.unwritten.get() {
-                    eprintln!("can't write {}'s journal: {error}", thread.handle);
+                    daemon_log!("can't write {}'s journal: {error}", thread.handle);
                 }
             }
             written.is_ok()
@@ -464,6 +477,36 @@ impl Daemon {
     }
 }
 
+fn projects(home: &Home) -> PathBuf {
+    home.root.join("state").join("projects")
+}
+
+fn unread_thread(home: &Home, index: &Rc<Index>, project: &str, handle: String) -> Thread {
+    Thread::new(
+        &projects(home).join(project),
+        project,
+        handle,
+        index.clone(),
+    )
+}
+
+fn index_everything(home: &Home, index: &Rc<Index>) -> io::Result<()> {
+    let projects = projects(home);
+    for project in names_in(&projects)? {
+        for handle in names_in(&projects.join(&project).join("threads"))? {
+            if handle.starts_with('.') {
+                continue;
+            }
+            if let Err(error) = unread_thread(home, index, &project, handle.clone()).load(None) {
+                daemon_log!("{error}");
+                // So that its handle stays taken, and whoever asks for it is told.
+                index.add_unreadable(&handle, &project)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn names_in(directory: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -475,7 +518,15 @@ fn names_in(directory: &Path) -> io::Result<Vec<String>> {
 }
 
 fn refusal(error: &io::Error) -> ClientResponse {
+    let code = match error.kind() {
+        io::ErrorKind::PermissionDenied => "refused",
+        io::ErrorKind::NotFound => "not_found",
+        io::ErrorKind::InvalidInput => "invalid_request",
+        io::ErrorKind::InvalidData => "invalid_data",
+        _ => "failed",
+    };
     ClientResponse::Error {
         message: error.to_string(),
+        code: Some(code.to_owned()),
     }
 }

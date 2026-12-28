@@ -76,6 +76,15 @@ pub fn create_private(path: &Path) -> io::Result<File> {
     options.write(true).create_new(true).mode(0o600).open(path)
 }
 
+/// What the machine calls itself.
+pub fn host_name() -> Option<String> {
+    let mut name = [0u8; 256];
+    // SAFETY: it writes at most that many bytes there.
+    check(unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) }).ok()?;
+    let length = name.iter().position(|byte| *byte == 0)?;
+    String::from_utf8(name[..length].to_vec()).ok()
+}
+
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }

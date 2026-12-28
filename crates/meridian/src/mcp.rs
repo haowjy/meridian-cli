@@ -1,8 +1,8 @@
 //! `meridian-next mcp`: the `meridian` tool, for the agent whose harness starts this. JSON-RPC, a line each,
 //! on stdin and stdout.
 
-use crate::client::Client;
-use crate::command::{Command, USAGE, asks_for_help};
+use crate::client::{Client, Preferences, code_of};
+use crate::command::{Command, USAGE, asks_for_help, asks_for_json, error_json};
 use meridian::limits::Origin;
 use meridian_engine::adapter::caller_of_tool;
 use serde_json::{Value, json};
@@ -132,8 +132,12 @@ async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool
     if asks_for_help(&args) {
         return (USAGE.to_owned(), false);
     }
-    let command = match Command::parse(args, false) {
+    let mut json = asks_for_json(&args);
+    let preferences = Preferences::here().inspect(|it| json |= it.json);
+    let command = preferences.and_then(|it| Command::parse(args, false, &it));
+    let command = match command {
         Ok(command) => command,
+        Err(problem) if json => return (error_json("usage", &problem), true),
         Err(problem) => {
             return (
                 format!("{problem}. This tool takes these commands:\n{USAGE}"),
@@ -148,6 +152,7 @@ async fn perform(args: Vec<String>, origin: io::Result<Origin>) -> (String, bool
     match reply {
         // One that hasn't finished yet is no error: the text says how it stands.
         Ok(reply) => (reply.text, matches!(reply.code, 1 | 2)),
+        Err(error) if json => (error_json(code_of(&error), &error.to_string()), true),
         Err(error) => (error.to_string(), true),
     }
 }
