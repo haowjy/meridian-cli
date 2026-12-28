@@ -105,6 +105,15 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
     })
 }
 
+/// The arguments a person gave the TUI, for a headless run that goes on from its conversation.
+pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
+    match kind {
+        HarnessKind::Codex => codex::headless_args(passed),
+        // Claude ignores a first prompt there, and what is about the screen.
+        _ => passed.to_vec(),
+    }
+}
+
 /// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). It lets in whoever
 /// has the secret with this SHA-256. `variables` are the names of all in the server's environment, which
 /// Meridian's MCP server gets too: what it starts runs in that. `None` for a CLI whose TUI needs no server.

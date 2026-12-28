@@ -55,9 +55,43 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     request.account_dir = Some("/accounts/work".into());
     let refusal = plan_launch(&request).unwrap_err().to_string();
     assert_eq!(refusal, "agy can't take an account directory");
+
+    // What makes a fork is given nothing that is for the one that goes on with it. What holds is said of that one.
+    request.account_dir = None;
+    request
+        .extra_env
+        .push(("BASH_ENV".into(), "/work/env".into()));
+    let goes_on = plan_launch(&request).unwrap();
     request.mode = SessionMode::Fork("native".into());
-    let refusal = plan_launch(&request).unwrap_err().to_string();
-    assert_eq!(refusal, "agy can't fork a session");
+    let plan = plan_launch(&request).unwrap();
+    assert!(plan.enforcement.is_some());
+    assert_eq!(plan.enforcement, goes_on.enforcement);
+    assert_eq!(plan.env_remove, goes_on.env_remove);
+    assert_eq!(plan.program, std::path::Path::new("agy"));
+    assert_eq!(plan.args, ["acp"]);
+    assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
+}
+
+#[test]
+fn agy_forks_through_its_server_without_a_message() {
+    let parent = "ad525944-67df-48e6-9a0e-74ac34a853d5";
+    let mode = SessionMode::Fork(parent.into());
+    let request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
+    let mut engine = Engine::new(&request, None);
+    let mut written = engine.open_conversation().lines_to_write;
+    let mut events = Vec::new();
+    for line in lines("agy/fork-acp.txt") {
+        if let Some(line) = line.strip_prefix("< ") {
+            let step = engine.stdout_line(line);
+            written.extend(step.lines_to_write);
+            events.extend(step.events);
+        }
+    }
+    let native_id = "c9b99a22-7860-47f7-97cc-140aee00fc9a".into();
+    assert_eq!(events, [Event::NativeBound { native_id }]);
+    let fork: Value = serde_json::from_str(&written[1]).unwrap();
+    assert_eq!(fork["method"], "session/fork");
+    assert_eq!(fork["params"]["sessionId"], parent);
 }
 
 #[test]

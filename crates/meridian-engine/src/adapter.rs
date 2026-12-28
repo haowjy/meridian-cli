@@ -11,7 +11,7 @@ pub use crate::sandbox::{
 };
 pub use crate::tui::{
     ClaudeHook, Conversations, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer, caller_of_tool,
-    is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
+    headless_args, is_session_saved, plan_tui, plan_tui_server, read_claude_hook, tui_server_port,
 };
 
 use crate::contract::{CliAdapter, Harness};
@@ -59,7 +59,15 @@ pub fn capabilities(kind: HarnessKind) -> HarnessCapabilities {
 }
 
 pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-    let mut plan = request.kind.harness().plan_launch(&for_cli(request))?;
+    let asked = for_cli(request);
+    let harness = asked.kind.harness();
+    let mut plan = harness.plan_launch(&asked)?;
+    if let Some(maker) = harness.fork_launch(&asked) {
+        // The conversation runs in the CLI itself, under the policy, and so the refusals and the report are its own.
+        let enforcement = plan.enforcement;
+        plan = maker.kind.harness().plan_launch(&maker)?;
+        plan.enforcement = enforcement;
+    }
     if is_given_up(request) {
         plan.enforcement = Some(EnforcementReport::unsupported(
             "Meridian confines no CLI on Windows",
@@ -84,7 +92,11 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
 
 /// For [`crate::core::Engine`].
 pub(crate) fn adapter(request: &LaunchRequest) -> Box<dyn CliAdapter> {
-    request.kind.harness().adapter(&for_cli(request))
+    let mut request = for_cli(request);
+    if let Some(maker) = request.kind.harness().fork_launch(&request) {
+        request = maker;
+    }
+    request.kind.harness().adapter(&request)
 }
 
 /// No CLI has a sandbox that holds on Windows, so a policy that asks nobody sets nothing there. One that asks the host
@@ -124,6 +136,11 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
 
 pub(crate) fn harness(kind: HarnessKind) -> &'static dyn Harness {
     kind.harness()
+}
+
+/// Whether a fork on this model, by the harness's name for it, is known to begin without its parent's prompt cache.
+pub fn forks_cold(kind: HarnessKind, model: Option<&str>) -> bool {
+    kind.harness().forks_cold(model)
 }
 
 /// Why a spawn's CLI can't be given this message, for whoever sends it. The CLI's adapter refuses it too.

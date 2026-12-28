@@ -549,6 +549,23 @@ impl Engine {
         self.adapter.readiness()
     }
 
+    /// Opens the conversation, which otherwise waits for a first message: a process that only makes a fork
+    /// ([`HarnessCapabilities::forks_apart`]) gets none.
+    ///
+    /// [`HarnessCapabilities::forks_apart`]: crate::adapter::HarnessCapabilities::forks_apart
+    pub fn open_conversation(&mut self) -> EngineStep {
+        let step = self.adapter.on_message_waiting("");
+        self.adapted(step)
+    }
+
+    /// The process of this request carries the conversation from here, as if the engine were a new one with what waits.
+    /// Only before another was given anything.
+    pub fn go_on_with(&mut self, request: &LaunchRequest, cache_lifetime_secs: Option<u64>) {
+        let mut next = Self::new(request, cache_lifetime_secs);
+        next.core.messages = std::mem::take(&mut self.core.messages);
+        *self = next;
+    }
+
     pub fn input(&mut self, input: Input) -> EngineStep {
         let mut out = EngineStep::default();
         self.decide([input].into(), &mut out);

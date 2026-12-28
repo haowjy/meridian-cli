@@ -57,6 +57,21 @@ is said at its head: read that before you change it.
   fixed name, so that a killed program leaves one such file at most. Use it only in Meridian's own directories. Beside a
   person's file, that name could be a file of theirs: `replace` and `write_beside` take a new name each time.
 
+## Forks
+
+- **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
+  its parent's recipe, `Recipe::fork`, and a note ahead of its task. A request holds a new spawn, a continued one or a
+  fork as a variant of `SpawnFrom`, each with only the fields that it allows, so it can't give a fork another recipe.
+- **A fork is held to its parent's limits by what `spawn --continue` uses** (`Limits::still_holds`, `Limits::and`).
+  Don't work out permissions in `fork.rs` itself.
+- **A fork takes its parent's `Recipe` whole**, so a field that you add to `Recipe` is frozen with it. Whatever changes
+  the beginning of the prompt loses the provider's cache, and with it what a fork is for. So all that is the fork's own
+  goes into its first message, and an option that would change that beginning is refused (`FIXED_IN_A_FORK`).
+- **Until `Recipe::resume` is set, a fork has no conversation**, and its thread's native ID is empty: never put the
+  parent's there. From the first `native.bound` on, `resume` wins over `fork`.
+- **`Daemon::fork` awaits nothing**, so nothing changes between its checks and the fork's journal: whether the caller
+  may copy the thread, its recipe, and whether it is in a tool call (`Execution::tools`).
+
 ## Who may do what
 
 - **Who asks is settled in `daemon/callers.rs`, and what they may do in `daemon/requests.rs` with `limits.rs`**, after

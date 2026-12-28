@@ -580,7 +580,33 @@ fn acp_launch_is_of_the_program_it_names() {
         refusal(&asked),
         "acp can't take a policy that asks the host"
     );
-    asked.sandbox = None;
-    asked.mode = SessionMode::Fork("parent".into());
-    assert_eq!(refusal(&asked), "acp can't fork a session");
+}
+
+#[test]
+fn acp_forks_a_session_where_the_agent_can() {
+    let asked = request(SessionMode::Fork("parent".into()));
+    let opened = |can: Value| {
+        let mut run = start(&asked, "");
+        run.input(message("a", true));
+        run.written();
+        run.feed(initialized(json!({ "sessionCapabilities": can })));
+        run
+    };
+    let mut run = opened(json!({ "fork": {} }));
+    let written = run.written();
+    assert_eq!(written[0]["method"], "session/fork");
+    assert_eq!(written[0]["params"]["sessionId"], "parent");
+    run.feed(json!({ "id": "engine:session", "result": { "sessionId": "new" } }));
+    run.expect(&["bound", "sending a"]);
+
+    // One that names no new session may be going on in the parent.
+    let mut run = opened(json!({ "fork": {} }));
+    run.feed(json!({ "id": "engine:session", "result": {} }));
+    run.expect(&["failed a"]);
+
+    let run = opened(json!({ "resume": {} }));
+    assert_eq!(
+        failure(&run),
+        "fork_failed: Agent 1.2.3: it can't fork a session"
+    );
 }

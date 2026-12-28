@@ -276,6 +276,18 @@ impl Scene {
         ))
     }
 
+    /// How many are saved.
+    fn codex_threads(&self) -> usize {
+        fn count(directory: &Path) -> usize {
+            let entries = fs::read_dir(directory).into_iter().flatten().flatten();
+            let paths = entries.map(|it| it.path());
+            paths
+                .map(|it| if it.is_dir() { count(&it) } else { 1 })
+                .sum()
+        }
+        count(&self.at("account/sessions"))
+    }
+
     fn command(&self, command: &str) -> Call {
         match self.kind {
             HarnessKind::Claude => ("Bash", json!({ "command": command, "description": "try" })),
@@ -1272,15 +1284,6 @@ fn live_sandbox_holds_in_a_conversation_that_goes_on() {
             scene.configure(&model.url, false, "");
             let mut request = scene.request(&model, Some(policy));
             request.mode = mode;
-            // Codex forks onto the default model without it.
-            request.model = Some(
-                if kind == HarnessKind::Claude {
-                    "haiku"
-                } else {
-                    "gpt-5.6-luna"
-                }
-                .into(),
-            );
             let mut cli = DrivenCli::start(&request, &scene.record());
             assert_eq!(
                 cli.ask("go").as_deref(),
@@ -1319,6 +1322,8 @@ fn live_sandbox_hands_a_codex_thread_back() {
         "right after a message",
         "at a request",
         "while it opens",
+        "a fork",
+        "a fork that asks for its parent",
     ] {
         let started = scene.at("granted/started");
         let command = format!("touch '{}'; sleep 60", started.display());
@@ -1360,7 +1365,23 @@ fn live_sandbox_hands_a_codex_thread_back() {
             }
             _ => assert_eq!(cli.ask("go").as_deref(), Ok("done"), "{case}"),
         }
-        let native_id = cli.native_id();
+        let mut native_id = cli.native_id();
+        let saved = scene.codex_threads();
+        if case.starts_with("a fork") {
+            cli.end();
+            request.mode = SessionMode::Fork(native_id.clone());
+            cli = DrivenCli::start(&request, &scene.record());
+            if case == "a fork" {
+                assert_eq!(cli.ask("go on").as_deref(), Ok("done"));
+                assert_ne!(cli.native_id(), native_id);
+                native_id = cli.native_id();
+            } else {
+                cli.send("go on");
+                while !cli.has_sent("thread/read") {
+                    assert!(cli.listen(Duration::from_millis(1)));
+                }
+            }
+        }
         if case == "while it opens" {
             cli.end();
             request.mode = SessionMode::Resume(native_id.clone());
@@ -1375,6 +1396,9 @@ fn live_sandbox_hands_a_codex_thread_back() {
         let unknown = |event: &&Event| matches!(event, Event::UnknownMessage { .. });
         let unknown: Vec<_> = events.iter().filter(unknown).collect();
         assert!(unknown.is_empty(), "{case}: {unknown:?}");
+        // None that nobody would know of.
+        let made = scene.codex_threads() - saved;
+        assert_eq!(made, usize::from(case == "a fork"), "{case}");
 
         // The command was ended with its turn, so the scripted model has nothing left to say but that it is done.
         let model = ScriptedModel::new(Vec::new());

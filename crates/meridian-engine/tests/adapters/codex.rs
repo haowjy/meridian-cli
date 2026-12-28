@@ -270,6 +270,10 @@ fn codex_fork_has_its_own_id_and_none_of_its_parents_usage() {
     let fork = fork.unwrap();
     assert_eq!(fork["method"], "thread/fork");
     assert_eq!(fork["params"]["threadId"], parent);
+    // As the parent says of itself, since nothing here names them.
+    assert_eq!(fork["params"]["model"], "gpt-5.6-luna");
+    let turn = written.iter().find(|line| line["id"] == message_id);
+    assert_eq!(turn.unwrap()["params"]["effort"], "low");
 
     // The parent's count may also come once the fork's first turn runs.
     let mut run = codex_execution();
@@ -300,6 +304,11 @@ fn codex_gets_instructions_only_where_it_reads_them() {
         run.input(Input::Opened);
         run.input(message("a", true));
         run.feed(json!({ "id": "engine:initialize", "result": {} }));
+        if method == "thread/fork" {
+            // What it doesn't say is as the launch has it.
+            run.feed(json!({ "id": "engine:parent", "result": { "thread": { "id": "p" } } }));
+            assert_eq!(run.written.remove(2)["method"], "thread/read");
+        }
         let id = if method == "thread/resume" {
             "p"
         } else {

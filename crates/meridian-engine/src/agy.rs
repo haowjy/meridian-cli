@@ -3,14 +3,17 @@
 mod sandbox;
 
 use crate::contract::{
-    AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any,
+    AcpProgram, AdapterStep, CliAdapter, Harness, HarnessCapabilities, HarnessKind, LaunchError,
+    LaunchPlan, LaunchRequest, Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled,
+    failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+
+const PROGRAM: &str = "agy";
 
 /// How long it may take to open the conversation, and then to begin on a message.
 const START_LIMIT_MS: u64 = 120_000;
@@ -44,8 +47,7 @@ impl Harness for Agy {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            // Only its ACP server can.
-            can_fork: false,
+            forks_apart: true,
             can_join_mid_execution: false,
             supports_permissions: false,
             // Its execution lasts until that work is done and answered, so none goes on after one.
@@ -63,17 +65,48 @@ impl Harness for Agy {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let mut plan = LaunchPlan::new(self, request, "agy", args(request), None)?;
+        let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
         let policy = request.sandbox.as_ref();
         plan.enforcement = policy.map(|policy| sandbox::report(request, policy));
-        // Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
-        plan.env.push(("_MERIDIAN_AGY_RUNNER".into(), "1".into()));
+        plan.env.push(runner_marker());
         Ok(plan)
+    }
+
+    /// Only its ACP server can fork, and calls no model for it.
+    fn fork_launch(&self, request: &LaunchRequest) -> Option<LaunchRequest> {
+        if !matches!(request.mode, SessionMode::Fork(_)) {
+            return None;
+        }
+        let mut server = request.clone();
+        server.kind = HarnessKind::Acp;
+        server.cli_path.get_or_insert_with(|| PROGRAM.into());
+        server.acp = Some(AcpProgram {
+            args: vec!["acp".into()],
+            account_variable: None,
+        });
+        server.extra_env.push(runner_marker());
+        // They are for the process that resumes the fork.
+        (server.model, server.effort) = (None, None);
+        if let Some(policy) = &mut server.sandbox {
+            // Nobody is there to be asked while a fork is made.
+            policy.approvals = Approvals::Deny;
+        }
+        Some(server)
+    }
+
+    /// Its first turn read nothing from the cache each time that it was measured.
+    fn forks_cold(&self, _model: Option<&str>) -> bool {
+        true
     }
 
     fn adapter(&self, request: &LaunchRequest) -> Box<dyn CliAdapter> {
         Box::new(AgyAdapter::new(request))
     }
+}
+
+/// Else the Python Meridian's plugin, where a person has it, takes the conversation for one of theirs.
+fn runner_marker() -> (OsString, OsString) {
+    ("_MERIDIAN_AGY_RUNNER".into(), "1".into())
 }
 
 fn args(request: &LaunchRequest) -> Vec<OsString> {
@@ -84,7 +117,7 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
         --disable-slash-commands";
     args.extend(fixed.split_whitespace().map(OsString::from));
     let mut flag = |name: &str, value: &str| args.extend([name.into(), value.into()]);
-    // A fork is refused in `LaunchPlan::new`.
+    // A fork is made by `fork_launch`'s process, which gets none of these.
     if let SessionMode::Resume(id) = &request.mode {
         flag("--conversation", id);
     }

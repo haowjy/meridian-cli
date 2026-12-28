@@ -6,7 +6,7 @@ the lines of `HttpLine` and `HttpRequest` in `contract.rs`, without the password
 | Files | From |
 |---|---|
 | `claude/midturn`, `interrupt`, `deny` | Claude Code 2.1.345, haiku, 2026-12-11. `interrupt` and `deny` begin with an `initialize`, which the engine never sends |
-| `claude/fork`, `codex/fork` | Claude Code 2.1.358, haiku, and codex-cli 0.180.0, `gpt-5.6-luna`, driven by a probe, 2026-12-27: a fork of a session in the middle of a tool call. Codex's request IDs are changed to the engine's, and the reply's old turns are cut out with the notice that they are deprecated |
+| `claude/fork`, `codex/fork` | Claude Code 2.1.358, haiku, and codex-cli 0.180.0, `gpt-5.6-luna`, driven by a probe, 2026-12-27: a fork of a session in the middle of a tool call. Codex's request IDs are changed to the engine's, and the reply's old turns are cut out with the notice that they are deprecated. The `thread/read` reply in `codex/fork` was recorded from another thread, 2026-12-28, shortened and given the ID of the fixture's parent |
 | `agy/denied` | Antigravity's `agy` 1.6.4, `gemini-4-hydrogen-low`, 2026-12-27, driven by a script with the engine's flags and `toolPermission: strict` |
 | the other `agy/` files | the same `agy` and model, driven by a probe, 2026-12-27. `!SIGINT` is a signal sent to it and `!eof` the end of its stdin. `broken-line` has a line of the probe's own that isn't JSON |
 | the other `claude/` files | Claude Code 2.1.358, haiku, driven by this engine, 2026-12-25 |

@@ -188,7 +188,7 @@ impl Server {
         let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
         let plan = plan_tui_server(harness, &hash(&secret), meridian, &variables);
         let plan = plan.ok_or_else(|| io::Error::other("this harness's TUI has no server"))?;
-        let env = environment(&mut self.launch, |name| {
+        let env = environment(std::mem::take(&mut self.launch.env), |name| {
             plan.env_remove.iter().any(|it| *name == **it)
         });
         let program = self.launch.program.clone();
@@ -396,6 +396,7 @@ mod tests {
             model: None,
             cwd: directory.path().to_owned(),
             resume: None,
+            fork: None,
             system_prompt_file: None,
             env: Vec::new(),
             shim_key: String::new(),

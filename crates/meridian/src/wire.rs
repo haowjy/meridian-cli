@@ -99,6 +99,10 @@ pub struct ShimLaunch {
     pub cwd: PathBuf,
     /// The native session to continue. One that can't be is an error, never a fresh start.
     pub resume: Option<String>,
+    /// Without one to continue: the native session to begin as a copy of. A shim that doesn't know it starts a fresh
+    /// one, and never writes to this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<String>,
     pub system_prompt_file: Option<PathBuf>,
     /// The CLI's environment.
     pub env: Vec<(String, String)>,
@@ -515,9 +519,10 @@ pub const NOT_NOW: &str = "not_now";
 pub struct RemoteStart {
     /// What it is called on the machine that asks.
     pub handle: String,
-    /// Its directory is one there, or else below the project's root, with `/` between its parts. It has no environment,
-    /// which is that of the machine it runs on.
-    pub spawn: SpawnRequest,
+    pub task: Task,
+    /// Its directory is one there, or else below the project's root, with `/` between its parts. It says nothing of an
+    /// environment, which is that of the machine it runs on.
+    pub spawn: NewSpawn,
     /// The ID of the project, which is the same on both machines. Absent when the directory alone says where.
     pub project: Option<String>,
     /// What an agent may give it. A person has no limits.
@@ -594,8 +599,12 @@ impl ClientRequest {
     /// the key of its start.
     pub fn target_mut(&mut self) -> Option<&mut String> {
         match self {
-            Self::Spawn(SpawnRequest { resume, .. })
-            | Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_mut(),
+            Self::Spawn(SpawnRequest { from, .. }) => match from {
+                SpawnFrom::Continued(Continued { handle, .. })
+                | SpawnFrom::Fork(ForkOf::Thread(handle)) => Some(handle),
+                SpawnFrom::New(_) | SpawnFrom::Fork(ForkOf::Caller) => None,
+            },
+            Self::ChatStart(ChatStartRequest { resume, .. }) => resume.as_mut(),
             Self::ChatStarted { handle, .. }
             | Self::ChatExited { handle, .. }
             | Self::Show { handle, .. }
@@ -611,11 +620,35 @@ impl ClientRequest {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SpawnRequest {
+    pub task: Task,
+    pub from: SpawnFrom,
+    pub env: Vec<(String, String)>,
+}
+
+/// What a spawn is for, whatever it begins from.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Task {
     pub prompt: String,
-    /// Continue this thread, which then becomes the caller's. What else is absent stays as it was.
-    pub resume: Option<String>,
+    /// Absent for the caller's own, and for that of a continued spawn.
+    pub work: Option<String>,
+    /// A continued spawn keeps its own.
+    pub description: Option<String>,
+}
+
+/// What a spawn begins from. Each says only what it may choose.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpawnFrom {
+    New(NewSpawn),
+    Continued(Continued),
+    /// By the recipe of the thread that it is a copy of.
+    Fork(ForkOf),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NewSpawn {
     /// Absent when the agent's own is to be used.
     #[schemars(with = "Option<String>")]
     pub harness: Option<HarnessKind>,
@@ -624,18 +657,29 @@ pub struct SpawnRequest {
     pub model: Option<String>,
     pub system_prompt: Option<String>,
     pub cwd: PathBuf,
-    pub env: Vec<(String, String)>,
     /// One of the project's agents, which Mars knows.
-    #[serde(default)]
     pub agent: Option<String>,
-    /// Absent for the caller's own.
-    #[serde(default)]
-    pub work: Option<String>,
-    #[serde(default)]
-    pub description: Option<String>,
-    /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project there what `cwd` is to it here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A directory on the machine that is to run it, when that is another one. Without it, the one that is to the project
+    /// there what `cwd` is to it here.
     pub cwd_there: Option<String>,
+}
+
+/// An ended spawn to go on with, which then becomes the caller's. What is absent stays as it was.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Continued {
+    pub handle: String,
+    pub program: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub model: Option<String>,
+}
+
+/// Whose conversation a fork is a copy of.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkOf {
+    /// That of the thread that asks.
+    Caller,
+    Thread(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

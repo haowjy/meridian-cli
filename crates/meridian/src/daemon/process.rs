@@ -19,6 +19,7 @@ use super::{Daemon, Shared};
 use crate::ShimLock;
 use crate::limits::{child_environment, refused};
 use crate::platform::{ServerStream, ShimProcess, running_image};
+use crate::shim::fork_attempt;
 use crate::transport::{Connection, error};
 use crate::wire::{
     BUILD, CommandKind, DaemonHello, LeftoverProcess, LogEvent, LogLine, LogNotice, ShimHello,
@@ -163,6 +164,7 @@ impl Daemon {
             model: recipe.model_there().map(str::to_owned),
             cwd: recipe.cwd.clone(),
             resume: recipe.resume.clone(),
+            fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
             env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
@@ -325,6 +327,11 @@ impl Daemon {
                 (attempt_id.clone(), record_path.clone(), log_path.clone());
             let cleanup = move || {
                 end_shim(&attempt_id, &log)?;
+                // The shim is dead, so none comes any more where there is none.
+                let (fork_id, fork_record) = fork_attempt(&attempt_id, &record);
+                if fork_record.exists() {
+                    clean_up(&fork_id, &fork_record)?;
+                }
                 clean_up(&attempt_id, &record)
             };
             let cleaned = spawn_blocking(cleanup).await;

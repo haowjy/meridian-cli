@@ -98,7 +98,7 @@ impl Harness for OpenCode {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            can_fork: true,
+            forks_apart: false,
             can_join_mid_execution: true,
             supports_permissions: true,
             reports_background: true,

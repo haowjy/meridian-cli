@@ -155,6 +155,18 @@ impl DrivenCli {
         self.take(step);
     }
 
+    /// Opens the conversation without a message.
+    pub fn open(&mut self) {
+        let step = self.engine.open_conversation();
+        self.take(step);
+    }
+
+    pub fn has_sent(&self, method: &str) -> bool {
+        self.lines
+            .iter()
+            .any(|it| it.contains(" > ") && it.contains(method))
+    }
+
     pub fn send(&mut self, text: &str) {
         self.message(text, false);
     }

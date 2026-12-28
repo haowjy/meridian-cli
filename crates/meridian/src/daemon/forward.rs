@@ -15,8 +15,8 @@ use crate::platform::ServerStream;
 use crate::registry::lookup;
 use crate::transport::Connection;
 use crate::wire::{
-    ClientHello, ClientRequest, ClientResponse, Opening, RemoteScope, SpawnRequest, ThreadState,
-    ThreadSummary, refused_as, unix,
+    ClientHello, ClientRequest, ClientResponse, Continued, Opening, RemoteScope, SpawnFrom,
+    SpawnRequest, ThreadState, ThreadSummary, refused_as, unix,
 };
 use serde::de::IgnoredAny;
 use std::error::Error;
@@ -134,10 +134,17 @@ impl Daemon {
     pub fn addressee(&self, hello: &mut ClientHello) -> io::Result<Route> {
         if let Some(machine) = self.named_machine(hello)? {
             let id = &machine.machine_id;
-            if let ClientRequest::Spawn(request) = &hello.request
-                && request.resume.is_none()
-            {
-                return Ok(Route::StartOn(id.clone()));
+            if let ClientRequest::Spawn(SpawnRequest { from, .. }) = &hello.request {
+                match from {
+                    SpawnFrom::New(_) => return Ok(Route::StartOn(id.clone())),
+                    SpawnFrom::Continued(_) => {}
+                    SpawnFrom::Fork(_) => {
+                        return Err(invalid(
+                            "a fork runs where the conversation is, so far without another machine. `spawn --machine` \
+                             starts a new one there",
+                        ));
+                    }
+                }
             }
             let own = match hello.request.target_mut() {
                 Some(target) => self.started_there(id).remove(target),
@@ -149,11 +156,14 @@ impl Daemon {
                 return Ok(Route::Ask(Addressee { machine, spawn }));
             };
             *target = own;
-        } else if let ClientRequest::Spawn(request) = &mut hello.request {
+        } else if let ClientRequest::Spawn(SpawnRequest {
+            from: SpawnFrom::New(new),
+            ..
+        }) = &mut hello.request
             // `--machine` with the name of this one.
-            if let Some(directory) = request.cwd_there.take() {
-                request.cwd = directory.into();
-            }
+            && let Some(directory) = new.cwd_there.take()
+        {
+            new.cwd = directory.into();
         }
         if !goes_to_runner(&hello.request) {
             return Ok(Route::Here);
@@ -317,7 +327,7 @@ impl Daemon {
         let operation = lookup(hello.request.wire_op()).expect("every request has a row");
         if operation.remote_scope == RemoteScope::None {
             if let ClientRequest::Spawn(SpawnRequest {
-                resume: Some(there),
+                from: SpawnFrom::Continued(Continued { handle: there, .. }),
                 ..
             }) = &hello.request
             {
