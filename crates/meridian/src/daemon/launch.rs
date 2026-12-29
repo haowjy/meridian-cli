@@ -146,24 +146,6 @@ fn denies_headless(config: &MeridianConfig, harness: &str) -> bool {
     denied.any(|it| it.eq_ignore_ascii_case(harness))
 }
 
-/// How an agent's instructions reach a TUI, which has no other way in: as arguments.
-pub fn tui_instructions(harness: HarnessKind, file: &Path) -> io::Result<Vec<String>> {
-    let file = file.to_str();
-    let file = file
-        .ok_or_else(|| invalid("a path isn't UTF-8"))?
-        .to_owned();
-    match harness {
-        HarnessKind::Claude => Ok(vec!["--append-system-prompt-file".to_owned(), file]),
-        // The text of a file, if there is one with that name.
-        HarnessKind::Pi => Ok(vec!["--append-system-prompt".to_owned(), file]),
-        other => Err(invalid(format!(
-            "this build can't give {}'s own screen an agent's instructions; start it as a spawn, or \
-             without --agent",
-            other.name()
-        ))),
-    }
-}
-
 fn mars_failed(problem: MarsError) -> io::Error {
     let kind = match &problem {
         MarsError::NotInstalled => io::ErrorKind::NotFound,
@@ -200,7 +182,7 @@ impl Daemon {
             mode,
         } = wanted;
         check_name("an agent", &agent)?;
-        let is_here = |name: &str| HarnessKind::ALL.iter().any(|it| it.name() == name);
+        let is_here = |name: &str| HarnessKind::named(name).is_some();
         let is_denied = |name: &str| mode == LaunchMode::Contained && denies_headless(config, name);
         let args = LaunchBundleArgs {
             agent: agent.clone(),
@@ -218,8 +200,7 @@ impl Daemon {
         let bundle = spawn_blocking(ask).await?.map_err(mars_failed)?;
         let has_skills_inline = config.spawn.skill_delivery == SkillDelivery::Inline;
         let system_prompt = compose_system_prompt(&bundle, has_skills_inline);
-        let mut known = HarnessKind::ALL.into_iter();
-        let routed = known.find(|it| it.name() == bundle.routing.harness);
+        let routed = HarnessKind::named(&bundle.routing.harness);
         let routed = routed.ok_or_else(|| {
             invalid(format!(
                 "{agent} runs in {}, which this build can't start",

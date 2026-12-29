@@ -83,7 +83,7 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         ["daemon", "--service"] => daemon::run_as_service(),
         ["service", home] => service::run(home.as_ref()).map(|()| ExitCode::SUCCESS),
-        ["hook", "claude" | "pi", event] => in_runtime(hook::run(event)),
+        ["hook", cli, event] => in_runtime(hook::run(cli, event)),
         ["mcp"] => in_runtime(mcp::serve()),
         ["chat-bridge"] => in_runtime(bridge::run()),
         ["hub", ..] => match Preferences::here()

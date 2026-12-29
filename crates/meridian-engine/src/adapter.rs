@@ -12,7 +12,7 @@ pub use crate::sandbox::{
 pub use crate::tui::{
     Conversations, ToolCaller, TuiHook, TuiLink, TuiPlan, TuiRequest, TuiServer, caller_of_tool,
     headless_args, is_session_saved, plan_tui, plan_tui_server, read_tui_hook,
-    takes_new_session_id, tui_server_port,
+    takes_new_session_id, tui_plugin, tui_server_port,
 };
 
 use crate::contract::{CliAdapter, Harness};
@@ -44,6 +44,10 @@ register! {
 }
 
 impl HarnessKind {
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         self.harness().name()
     }

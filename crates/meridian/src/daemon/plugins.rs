@@ -1,52 +1,30 @@
-//! Meridian's plugins for the CLIs that a person's chats run in, written out for those CLIs to load.
+//! Meridian's plugins for the CLIs that a person's chats run in, written out for those CLIs to load. The engine knows
+//! which files a CLI has.
 //!
-//! **A directory of them is never changed** (`clients/<hash of what is in it>`): Claude loads a plugin again whose files
-//! change, and a chat keeps the plugins of the build that it was started by. It appears whole, by a rename.
+//! **A directory of one is never changed** (`clients/<hash of what is in it>`): Claude loads a plugin again whose files
+//! change, and a chat keeps the plugin of the build that it was started by. It appears whole, by a rename.
 //!
-//! They name this program by its path. A CLI's `PATH` may lead to another `meridian`, by the person's own settings.
+//! It names this program by its path. A CLI's `PATH` may lead to another `meridian`, by the person's own settings.
 
 use crate::platform::{self, private_directory};
 use crate::transport::{Home, hash, random_id, replace_private};
+use meridian_engine::adapter::{HarnessKind, tui_plugin};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-const SHARED: &str = include_str!("../../clients/chat.ts");
-const FILES: [(&str, &str); 6] = [
-    (
-        "claude/.claude-plugin/plugin.json",
-        include_str!("../../clients/claude/plugin.json"),
-    ),
-    (
-        "claude/hooks/hooks.json",
-        include_str!("../../clients/claude/hooks.json"),
-    ),
-    (
-        "claude/hooks/register.ts",
-        include_str!("../../clients/claude/register.ts"),
-    ),
-    ("claude/hooks/chat.ts", SHARED),
-    (
-        "pi/meridian-next.ts",
-        include_str!("../../clients/pi/meridian-next.ts"),
-    ),
-    ("pi/chat.ts", SHARED),
-];
-
-/// Where they are for this program, once they are there.
-pub fn directory(home: &Home, meridian: &str) -> io::Result<PathBuf> {
-    let program = format!(
-        "export const MERIDIAN = {};\n",
-        serde_json::to_string(meridian)?
-    );
-    let mut files = FILES.to_vec();
-    files.extend(["claude/hooks/program.ts", "pi/program.ts"].map(|path| (path, program.as_str())));
+/// Where this CLI's is, once it is there. `None` for a CLI that has none.
+pub fn directory(home: &Home, cli: HarnessKind, meridian: &str) -> io::Result<Option<PathBuf>> {
+    let files = tui_plugin(cli, meridian);
+    if files.is_empty() {
+        return Ok(None);
+    }
     let mut name = hash(serde_json::to_vec(&files)?);
     name.truncate(16);
     let all = all(home);
     let directory = all.join(name);
     if directory.is_dir() {
-        return Ok(directory);
+        return Ok(Some(directory));
     }
     private_directory(&all, &home.root)?;
     let temporary = all.join(format!("{}.tmp", random_id()?));
@@ -63,7 +41,7 @@ pub fn directory(home: &Home, meridian: &str) -> io::Result<PathBuf> {
     if written.is_err() {
         let _ = fs::remove_dir_all(&temporary);
     }
-    written.map(|()| directory)
+    written.map(|()| Some(directory))
 }
 
 /// Only while no chat runs: each may have any of them open.

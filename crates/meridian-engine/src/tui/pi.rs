@@ -1,31 +1,71 @@
 //! Pi's TUI. Meridian's extension tells which conversation is on its screen, by the same hook as Claude's.
 
-use super::TuiRequest;
+use super::{CHAT, Plugin, Sessions, Tui, TuiRequest, utf8};
+use crate::pi::Pi;
+use std::path::{Path, PathBuf};
 
-/// The person's own arguments go after these.
-pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
-    // Pi shows the name of the file at each start.
-    let extension = request.plugins.join("pi").join("meridian-next.ts");
-    let extension = extension.to_str();
-    let extension = extension.ok_or("Meridian's home has a path that isn't UTF-8")?;
-    let session = request.native_id.map(|native_id| {
-        // The first is refused where there is no such session, and the second warns when it begins one.
-        let option = match request.is_resume {
-            true => "--session",
-            false => "--session-id",
-        };
-        [option, native_id]
-    });
-    let model = request.model.map(|model| ["--model", model]);
-    let ours = [Some(["--extension", extension]), session, model];
-    let args = ours.into_iter().flatten().flatten().map(str::to_owned);
-    Ok(args.chain(request.passed.iter().cloned()).collect())
+/// Pi shows this name at each start.
+const EXTENSION: &str = "meridian-next.ts";
+const FILES: [(&str, &str); 2] = [
+    (EXTENSION, include_str!("../../clients/pi/meridian-next.ts")),
+    ("chat.ts", CHAT),
+];
+
+/// It names a new session itself, and warns of an ID that it doesn't know.
+impl Tui for Pi {
+    fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+        let extension = request.plugin.map(|it| it.join(EXTENSION));
+        let extension = extension.as_deref().map(utf8).transpose()?;
+        let session = request.native_id.map(|native_id| {
+            // The first is refused where there is no such session, and the second warns when it begins one.
+            let option = match request.is_resume {
+                true => "--session",
+                false => "--session-id",
+            };
+            [option, native_id]
+        });
+        let model = request.model.map(|model| ["--model", model]);
+        let ours = [extension.map(|it| ["--extension", it]), session, model];
+        let args = ours.into_iter().flatten().flatten().map(str::to_owned);
+        Ok(args.chain(request.passed.iter().cloned()).collect())
+    }
+
+    /// The text of a file, if there is one with that name.
+    fn instructions_option(&self) -> Option<&'static str> {
+        Some("--append-system-prompt")
+    }
+
+    fn plugin(&self) -> Option<Plugin> {
+        Some(Plugin {
+            files: &FILES,
+            program: "program.ts",
+        })
+    }
+
+    fn has_hook(&self) -> bool {
+        true
+    }
+
+    /// One that Pi's settings put elsewhere isn't found, and Pi then opens it all the same: it knows it by its ID.
+    fn sessions(&self, home: &Path, set: &dyn Fn(&str) -> Option<PathBuf>) -> Option<Sessions> {
+        let sessions = set("PI_CODING_AGENT_SESSION_DIR");
+        let by_project = sessions.is_none();
+        let directory = sessions.unwrap_or_else(|| {
+            let config = set("PI_CODING_AGENT_DIR");
+            let config = config.unwrap_or_else(|| home.join(".pi").join("agent"));
+            config.join("sessions")
+        });
+        Some(Sessions {
+            directory,
+            by_project,
+            is_of: is_transcript,
+        })
+    }
 }
 
-/// Where Pi keeps its sessions is `<one for each working directory>/<time>_<ID>.jsonl`.
-pub(super) fn is_transcript(name: &str, native_id: &str) -> bool {
-    let id = name
-        .strip_suffix(".jsonl")
-        .and_then(|it| it.split_once('_'));
+/// `<time>_<ID>.jsonl`
+fn is_transcript(name: &str, native_id: &str) -> bool {
+    let id = name.strip_suffix(".jsonl");
+    let id = id.and_then(|it| it.split_once('_'));
     id.is_some_and(|(_, id)| id == native_id)
 }

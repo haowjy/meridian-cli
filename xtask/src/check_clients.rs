@@ -1,9 +1,9 @@
-//! `crates/meridian/clients/`: what Meridian's plugins inside other CLIs do, in a stand-in for one.
+//! `crates/meridian-engine/clients/`: what Meridian's plugins inside other CLIs do, in a stand-in for one.
 
 use std::path::Path;
 use std::process::Command;
 
-const DIRECTORY: &str = "crates/meridian/clients";
+const DIRECTORY: &str = "crates/meridian-engine/clients";
 
 pub fn run(root: &Path) -> Result<bool, String> {
     let tests = std::fs::read_dir(root.join(DIRECTORY));

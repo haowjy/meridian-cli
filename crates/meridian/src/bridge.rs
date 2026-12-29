@@ -1,6 +1,6 @@
 //! `meridian-next chat-bridge`: what Meridian's plugin in a person's chat starts to reach the daemon, as a plugin of
 //! Claude's has no sockets. It carries lines both ways and knows nothing of what they mean (`daemon/chats.rs` and
-//! `clients/chat.ts` do), except that after a refusal there is no use in coming back.
+//! the engine's `clients/chat.ts` do), except that after a refusal there is no use in coming back.
 //!
 //! **It ends when its input does**, whatever it is at, so it never outlives the CLI. The token is in its environment, and
 //! nothing that it prints names it.

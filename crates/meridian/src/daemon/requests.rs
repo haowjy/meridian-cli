@@ -6,7 +6,6 @@ use super::converse::{Delivery, Takeover, first_message};
 use super::fork::Copied;
 use super::launch::{
     Profile, Wanted as WantedProfile, check_description, check_headless, is_model_of,
-    tui_instructions,
 };
 use super::live::Look;
 use super::permissions::Decision;
@@ -1096,22 +1095,18 @@ impl Daemon {
         let meridian = self.image.path.to_str();
         let meridian = meridian.ok_or_else(|| invalid("this program's path isn't UTF-8"))?;
         let instructions = recipe.system_prompt_hash.as_ref();
-        let instructions = instructions.map(|hash| {
-            let file = thread.input_path(hash);
-            tui_instructions(recipe.harness, &file)
-        });
-        let mut passed = instructions.transpose()?.unwrap_or_default();
-        passed.extend_from_slice(&recipe.args);
-        let plugins = plugins::directory(&self.home, meridian)?;
+        let instructions = instructions.map(|hash| thread.input_path(hash));
+        let plugin = plugins::directory(&self.home, recipe.harness, meridian)?;
         let plan = plan_tui(&TuiRequest {
             kind: recipe.harness,
             native_id,
             is_resume: recipe.resume.is_some(),
             model: recipe.model_there(),
             meridian,
-            plugins: &plugins,
+            plugin: plugin.as_deref(),
+            instructions: instructions.as_deref(),
             server,
-            passed: &passed,
+            passed: &recipe.args,
         });
         plan.map_err(invalid)
     }

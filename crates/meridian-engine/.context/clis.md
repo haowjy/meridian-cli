@@ -29,7 +29,7 @@ crate's `AGENTS.md`.
 
 ### A mod in a person's Claude
 
-What `crates/meridian/clients/claude/register.ts` rests on, 2.1.358:
+What `clients/claude/register.ts` rests on, 2.1.358:
 
 - **The hooks on `session.append` run before a row is stored, one row after another**, and a request waits for the rows
   made so far. So a hook there decides what a conversation contains, also of a prompt that was queued before `/clear`.
@@ -124,7 +124,7 @@ What `crates/meridian/clients/claude/register.ts` rests on, 2.1.358:
 
 ### An extension in a person's Pi
 
-What `crates/meridian/clients/pi/meridian-next.ts` rests on, 1.12.0:
+What `clients/pi/meridian-next.ts` rests on, 1.12.0:
 
 - **`--session` finds a session in every project, and asks to fork one of another directory. `--session-id` opens one of
   this directory or begins it**, with a warning. So a new chat names no session, and Pi's own name for it is reported by the

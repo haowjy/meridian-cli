@@ -279,7 +279,7 @@ fn only_the_tui_itself_says_where_it_is() {
     chat.exit();
 }
 
-/// Every file that Meridian's plugins are, and what is in them.
+/// Every file of Meridian's plugins that is written out, and what is in it.
 fn plugins(home: &Home) -> Vec<(std::path::PathBuf, String)> {
     let mut directories = vec![home.root.path().join("clients")];
     let mut files = Vec::new();

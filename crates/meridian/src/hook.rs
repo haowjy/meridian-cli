@@ -1,5 +1,5 @@
-//! What Claude, or Meridian's extension in Pi, runs when a chat's TUI is in another conversation, and Claude also when it
-//! calls Meridian's tool. Claude waits for it, so what it reports is on disk before anything else happens there.
+//! What a CLI, or Meridian's plugin in it, runs when a chat's TUI is in another conversation, and some also when they
+//! call Meridian's tool. The CLI waits for it, so what it reports is on disk before anything else happens there.
 //!
 //! **The `PreToolUse` hook never answers about the call.** Any answer, even one that only changes the input, has a
 //! say in the person's permissions.
@@ -10,7 +10,7 @@
 use crate::client::{Client, unexpected};
 use meridian::limits::Claim;
 use meridian::wire::{ClientRequest, ClientResponse};
-use meridian_engine::adapter::{TuiHook, read_tui_hook};
+use meridian_engine::adapter::{HarnessKind, TuiHook, read_tui_hook};
 use serde_json::{Value, json};
 use std::io;
 use std::process::ExitCode;
@@ -18,15 +18,17 @@ use std::process::ExitCode;
 /// A failure leaves nobody knowing whose the call of the tool is, and the daemon then refuses it. Nothing
 /// is ever answered about the call itself: an answer that changes its input makes Claude's auto mode refuse it,
 /// and its manual mode run it unasked.
-pub async fn run(event: &str) -> io::Result<ExitCode> {
+pub async fn run(cli: &str, event: &str) -> io::Result<ExitCode> {
     let client = Client::from_environment()?;
     if matches!(client.origin.claim, Claim::Owner | Claim::Python(_)) {
         // Not a session of ours.
         return Ok(ExitCode::SUCCESS);
     }
     let payload: Value = serde_json::from_reader(io::stdin())?;
-    let unknown = || io::Error::other(format!("can't read the {event} hook"));
-    let hook = read_tui_hook(event, &payload).ok_or_else(unknown)?;
+    let unknown = || io::Error::other(format!("can't read {cli}'s {event} hook"));
+    let kind = HarnessKind::named(cli);
+    let hook = kind.and_then(|it| read_tui_hook(it, event, &payload));
+    let hook = hook.ok_or_else(unknown)?;
     let TuiHook {
         session_id: native_id,
         shown,

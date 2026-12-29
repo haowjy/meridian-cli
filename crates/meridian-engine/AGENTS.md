@@ -49,7 +49,8 @@ goes there.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
 it) and `pure_files` (no I/O). If it reads settings from a file in the project, `empty_project_file` names that file and a content
-that sets nothing. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+that sets nothing. To open it for a person in their terminal, implement `Tui` for it in a module of `tui/`, name it in `tui_of`, and
+put what Meridian runs inside it into `clients/`, where `chat.ts` has all that isn't the CLI's own. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 
 **A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the

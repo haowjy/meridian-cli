@@ -615,7 +615,7 @@ impl Command {
 
 pub fn parse_harness(args: &mut Args) -> Result<Option<HarnessKind>, String> {
     let harness = args.value("--harness")?.map(|name| {
-        let known = HarnessKind::ALL.into_iter().find(|it| it.name() == name);
+        let known = HarnessKind::named(&name);
         known.ok_or_else(|| {
             let names = HarnessKind::ALL.map(|it| it.name()).join(", ");
             format!("--harness is one of {names}, not {name}")
