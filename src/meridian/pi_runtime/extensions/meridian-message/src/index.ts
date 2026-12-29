@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 
-import type { ExtensionAPI, ExtensionContext, InputEvent } from "@earendil-works/pi-coding-agent";
+import type { AgentBeforeSettleEvent, ExtensionAPI, ExtensionContext, InputEvent } from "@earendil-works/pi-coding-agent";
 
 import { PromptInFlight } from "../../shared/prompt_in_flight";
 
@@ -13,6 +13,8 @@ const LAUNCH_PROMPT_ENV = "_MERIDIAN_PI_LAUNCH_PROMPT";
 // Same limit and read timeout as the Python ControlSocketServer.
 const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const REQUEST_READ_TIMEOUT_MS = 10_000;
+// Pi shows it as the box's label, and sessions store it.
+const MESSAGE_TYPE = "meridian-message";
 const UNSUPPORTED_SOCKET_CODES = new Set(["EOPNOTSUPP", "ENOTSUP", "EPERM"]);
 
 function formatBindError(socketPath: string, error: Error): string {
@@ -77,7 +79,9 @@ class MessageListener {
   private server: net.Server | null = null;
   private stopped = false;
   private readonly connections = new Set<net.Socket>();
-  private compacting = false;
+  private ctx: ExtensionContext | null = null;
+  /** A manual /compact or a /tree navigation began; over once Pi is idle or a run starts. */
+  private rewritingContext = false;
   private readonly prompt = new PromptInFlight();
   /** Messages waiting for a prompt's run to start. Their senders have no answer yet. */
   private readonly held = new Set<() => void>();
@@ -87,8 +91,8 @@ class MessageListener {
     private readonly socketPath: string,
   ) {}
 
-  setCompacting(value: boolean): void {
-    this.compacting = value;
+  contextRewriteStarted(): void {
+    this.rewritingContext = true;
   }
 
   inputReceived(event: InputEvent): void {
@@ -96,14 +100,16 @@ class MessageListener {
   }
 
   runStarted(): void {
+    this.rewritingContext = false;
     this.prompt.runStarted();
     this.releaseHeld();
   }
 
   // A listener is single-use: Pi builds a new extension instance for every runtime.
   // onError runs once if the server fails to listen or accept.
-  start(onError: (error: Error) => void): void {
+  start(ctx: ExtensionContext, onError: (error: Error) => void): void {
     this.stopped = false;
+    this.ctx = ctx;
     prepareSocketDirectory(path.dirname(this.socketPath));
     // A crash exit skips session_shutdown and leaves the file behind.
     unlinkIfPresent(this.socketPath);
@@ -200,20 +206,36 @@ class MessageListener {
   }
 
   private deliver(text: string): Response {
-    if (this.stopped) return refusal("the Pi session closed before it took the message");
-    if (this.compacting) {
-      // Pi rejects a prompt during a manual /compact, and only as an extension error in
-      // the transcript, so refuse here where the sender can see it. Auto-compaction
-      // runs inside the active run and queues a steer, so it is not refused.
-      return refusal("Pi is compacting its context; send the message again once it finishes");
+    if (this.stopped || !this.ctx) return refusal("the Pi session closed before it took the message");
+    const idle = this.ctx.isIdle();
+    if (this.rewritingContext && !idle) {
+      // Pi would start a run here, and the context it runs on is about to be replaced.
+      // Auto-compaction runs inside a run, so it is not refused.
+      return refusal("Pi is compacting its context or changing branches; send the message again once it finishes");
     }
-    // deliverAs is read only while a run is streaming, so "steer" also starts a turn
-    // when idle. Checking isIdle() first would race a run that starts before Pi's
-    // async prompt() re-checks. sendUserMessage returns nothing: a later rejection is
-    // shown only as an extension error in the TUI, so "posted" is all this can promise.
-    this.pi.sendUserMessage(text, { deliverAs: "steer" });
+    // While idle this starts a run at once, so a prompt typed next joins it. During a run it
+    // must not trigger: that uses Pi's steering queue, and Esc drops custom messages from
+    // that queue without a trace. Untriggered, Pi adds it to the session when the turn ends,
+    // interrupted or not, and `leftUnread` keeps the run going if nothing else does.
+    this.pi.sendMessage(
+      { customType: MESSAGE_TYPE, content: text, display: true },
+      { triggerTurn: idle },
+    );
     return { ok: true, delivery: "posted" };
   }
+}
+
+/** Whether a run is about to end with a message the model has not been sent. */
+function leftUnread(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
+  if (event.context.pendingMessages.some((message) => message.role === "custom" && message.customType === MESSAGE_TYPE)) {
+    return true;
+  }
+  // The session, not the event's context: Pi can leave a failed reply out of the context, and
+  // the message would then look unread after every failed attempt.
+  const last = ctx.sessionManager.getBranch().findLast((entry) =>
+    (entry.type === "message" && entry.message.role === "assistant")
+    || (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE));
+  return last?.type === "custom_message";
 }
 
 export default function meridianMessageExtension(pi: ExtensionAPI): void {
@@ -231,7 +253,7 @@ export default function meridianMessageExtension(pi: ExtensionAPI): void {
     const off = (message: string): void =>
       ctx.ui.notify(`Meridian messaging is off: ${message}`, "warning");
     try {
-      listener.start((error) => off(formatBindError(socketPath, error)));
+      listener.start(ctx, (error) => off(formatBindError(socketPath, error)));
     } catch (error) {
       off(formatBindError(socketPath, error as Error));
     }
@@ -252,11 +274,11 @@ export default function meridianMessageExtension(pi: ExtensionAPI): void {
   });
   pi.on("input", (event) => listener.inputReceived(event));
   pi.on("agent_start", () => listener.runStarted());
+  pi.on("agent_before_settle", (event, ctx) => leftUnread(event, ctx) ? { continue: true } : undefined);
   pi.on("session_before_compact", (event) => {
-    if (event.reason === "manual") listener.setCompacting(true);
+    if (event.reason === "manual") listener.contextRewriteStarted();
   });
-  pi.on("session_compact", () => listener.setCompacting(false));
-  pi.on("session_compact_failed", () => listener.setCompacting(false));
+  pi.on("session_before_tree", () => listener.contextRewriteStarted());
   pi.on("session_shutdown", () => {
     cancelPendingBind?.();
     listener.stop();
