@@ -7,8 +7,10 @@ mod home;
 use home::{Home, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
+use meridian_engine::plain_path;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Lines, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 const TUI: [&str; 7] = [
@@ -394,6 +396,80 @@ fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     assert_eq!(home.show("c1").exit_code, Some(0));
 }
 
+/// A TUI can show a conversation that began in another chat's, which worked elsewhere.
+#[test]
+fn a_conversation_goes_on_where_its_own_thread_says() {
+    let home = Home::new();
+    std::fs::create_dir(home.work.path().join("sub")).unwrap();
+    let work = home.work.path().canonicalize().unwrap();
+    let sub = work.join("sub");
+    let place = |handle: &str| home.show(handle).task_dir.unwrap();
+    let first = Chat::start(&home, &CLAUDE);
+    let a = native_id(&home, "c1");
+    first.exit();
+
+    let mut second = Chat::start(&home, &[&CLAUDE[..], &["--task-dir", "sub"]].concat());
+    second.go_to(&a);
+    // Until then it is held to what the open CLI was given, and was told where that one works.
+    let (spawn, done) = second.cli(&a, &SPAWN);
+    assert!(done, "{spawn}");
+    assert_eq!(home.show(&spawn).parent.as_deref(), Some("c1"));
+    assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&sub));
+    // A conversation that can't be read isn't a caller without one.
+    let journal = std::fs::read(home.journal("c1")).unwrap();
+    home.kill_daemon();
+    std::fs::write(home.journal("c1"), "{\n{\n").unwrap();
+    let (refused, done) = second.cli(&a, &SPAWN);
+    assert!(!done && refused.contains("c1"), "{refused}");
+    home.kill_daemon();
+    std::fs::write(home.journal("c1"), journal).unwrap();
+    second.go_to("session-b");
+    second.exit();
+    let places = ["c1", "c2", "c3"].map(place);
+    assert_eq!(places, [work.clone(), sub.clone(), sub.clone()]);
+
+    for (handle, place, session) in [("c1", &work, &*a), ("c3", &sub, "session-b")] {
+        let mut again = Chat::start(&home, &["--continue", handle]);
+        let (spawn, done) = again.cli(session, &SPAWN);
+        assert!(done, "{spawn}");
+        assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(place));
+        again.exit();
+        assert_eq!(home.show(handle).task_dir.as_ref(), Some(place));
+    }
+}
+
+/// Windows lets only an administrator make a link.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_running_session_s_directory_is_not_followed() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let sub = work.join("sub");
+    for directory in ["sub", "other"] {
+        std::fs::create_dir(work.join(directory)).unwrap();
+    }
+    let mut first = Chat::start(&home, &[&CLAUDE[..], &["--task-dir", "sub"]].concat());
+    first.go_to("session-b");
+    Chat::start(&home, &["--continue", "c1"]).exit();
+    home.kill_daemon();
+    assert_eq!(first.cli("session-b", &SPAWN), ("p1".to_owned(), true));
+    assert_eq!(home.show("p1").task_dir.as_ref(), Some(&sub));
+
+    std::fs::rename(&sub, work.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&work, &sub).unwrap();
+    let (refused, done) = first.cli("session-b", &SPAWN);
+    assert!(
+        !done && refused.contains("leads somewhere else now"),
+        "{refused}"
+    );
+    // Where it isn't used, nobody asks for it.
+    let elsewhere = [&SPAWN[..], &["--task-dir", "other"]].concat();
+    assert_eq!(first.cli("session-b", &elsewhere), ("p2".to_owned(), true));
+    let (waited, done) = first.cli("session-b", &["spawn", "wait", "p1"]);
+    assert!(done, "{waited}");
+    first.exit();
+}
+
 /// A chat with a stand-in for both halves of Codex.
 struct Codex {
     chat: Chat,
@@ -433,13 +509,24 @@ impl Codex {
     }
 
     fn answer(&mut self, id: &Value) -> Value {
+        self.reply(id)["result"].take()
+    }
+
+    fn reply(&mut self, id: &Value) -> Value {
         loop {
             if let Some(at) = self.early.iter().position(|it| it["id"] == *id) {
-                return self.early.remove(at)["result"].take();
+                return self.early.remove(at);
             }
             let answer = self.chat.json();
             self.early.push(answer);
         }
+    }
+
+    #[cfg(unix)]
+    fn refused(&mut self, id: &Value) -> String {
+        let reply = self.reply(id);
+        let why = reply["error"]["message"].as_str();
+        why.unwrap_or_else(|| panic!("{reply}")).to_owned()
     }
 
     /// A new conversation. `id` is how the request's own ID begins.
@@ -480,7 +567,9 @@ fn log(home: &Home, handle: &str) -> String {
 #[test]
 fn a_codex_call_acts_as_the_conversation_it_comes_from() {
     let home = Home::new();
-    let (mut codex, a) = Codex::start(&home, &CODEX);
+    std::fs::create_dir(home.work.path().join("sub")).unwrap();
+    let there = [&CODEX[..], &["--task-dir", "sub"]].concat();
+    let (mut codex, a) = Codex::start(&home, &there);
     let shown = |id: &str| format!(r#""type":"conversation.shown","native_id":"{id}""#);
     assert!(log(&home, "c1").contains(&shown(&a)), "before the TUI knew");
     assert_eq!(native_id(&home, "c1"), a);
@@ -515,6 +604,38 @@ fn a_codex_call_acts_as_the_conversation_it_comes_from() {
 
     codex.resume(&a);
     home.wait_until("c1", |it| !it.ended && it.moved_to.is_none());
+    for (params, own, is_told) in [
+        (json!({}), "Mine.", true),
+        // What a TUI says itself takes the place of what is configured, and has it already.
+        (
+            json!({ "developerInstructions": "Mine.\n\nDraw." }),
+            "Mine.\n\nDraw.",
+            true,
+        ),
+        (
+            json!({ "config": { "developer_instructions": "Now." } }),
+            "Now.",
+            true,
+        ),
+        (json!({ "ephemeral": true }), "", false),
+    ] {
+        for method in ["thread/start", "thread/resume"] {
+            let mut params = params.clone();
+            params["threadId"] = json!(a);
+            let asked = codex.ask("", method, params);
+            let told = codex.answer(&asked)["thread"]["told"].take();
+            let told = told.as_str().unwrap_or_default();
+            let ours = told
+                .strip_prefix(own)
+                .unwrap_or_else(|| panic!("{method}: {told}"));
+            assert_eq!(
+                ours.starts_with("\n\n# Where you work\n"),
+                is_told,
+                "{told}"
+            );
+            assert!(!ours.contains("Mine."), "{told}");
+        }
+    }
     codex.chat.exit();
     let ended = home.show("c1");
     assert_eq!((ended.status, ended.exit_code), (Status::Ok, Some(0)));
@@ -530,6 +651,155 @@ fn a_codex_call_acts_as_the_conversation_it_comes_from() {
     assert!(log(&home, "c1").contains("server.exited"));
     let (codex, resumed) = Codex::start(&home, &["--continue", "c1"]);
     assert_eq!(resumed, a);
+    codex.chat.exit();
+}
+
+#[test]
+fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    for directory in ["a", "b"] {
+        std::fs::create_dir(work.join(directory)).unwrap();
+    }
+    std::fs::write(outside.join("meridian.toml"), "").unwrap();
+    let start = |task_dir: &Path| {
+        let place = ["--task-dir", task_dir.to_str().unwrap()];
+        Codex::start(&home, &[&CODEX[..], &place].concat())
+    };
+    // What the agent there was told, and where what it starts works.
+    let goes_by = |codex: &mut Codex, id: &str, place: &Path| {
+        let asked = codex.ask("", "told", json!({ "threadId": id }));
+        let (told, _) = codex.said(&asked);
+        let line = format!("Your task directory is {}\n", plain_path(place).display());
+        assert_eq!(told.matches("Your task directory is ").count(), 1, "{told}");
+        assert!(told.contains(&line), "{place:?}: {told}");
+        let (spawn, done) = codex.meridian("tool", id, &SPAWN);
+        assert!(done, "{spawn}");
+        assert_eq!(home.show(&spawn).task_dir.as_deref(), Some(place));
+    };
+    let (a, b) = (work.join("a"), work.join("b"));
+    let (first, of_a) = start(&a);
+    first.chat.exit();
+    let (third, of_outside) = start(&outside);
+    third.chat.exit();
+
+    let (mut codex, of_b) = start(&b);
+    codex.resume(&of_a);
+    let asked = codex.ask("", "thread/fork", json!({ "threadId": of_a }));
+    let copy = codex.answer(&asked)["thread"]["id"].take();
+    let copy = copy.as_str().unwrap();
+    for _ in ["before a summary", "after it"] {
+        for (id, place) in [(&*of_a, &a), (copy, &a), (&of_b, &b)] {
+            goes_by(&mut codex, id, place);
+            let asked = codex.ask("", "summarize", json!({ "threadId": id }));
+            codex.answer(&asked);
+        }
+    }
+    // The limits are still those of the process.
+    codex.resume(&of_outside);
+    let (refused, done) = codex.meridian("tool", &of_outside, &SPAWN);
+    let shown = plain_path(&outside);
+    let why = format!("{} is outside this session's workspace", shown.display());
+    assert!(!done && refused.contains(&why), "{refused}");
+    codex.chat.exit();
+
+    let (mut again, resumed) = Codex::start(&home, &["--continue", "c4"]);
+    assert_eq!(resumed, copy);
+    goes_by(&mut again, copy, &a);
+    again.chat.exit();
+}
+
+/// `codex fork` makes one without Meridian.
+#[test]
+fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let start = |name: &str| {
+        let place = work.join(name);
+        std::fs::create_dir(&place).unwrap();
+        let named = ["--task-dir", place.to_str().unwrap()];
+        let (codex, id) = Codex::start(&home, &[&CODEX[..], &named].concat());
+        (codex, id, place)
+    };
+    let (mut a, of_a, _) = start("a");
+    let file = |id: &str| home.root.path().join(format!("{id}.history"));
+    let history =
+        |id: &str| -> Value { serde_json::from_slice(&std::fs::read(file(id)).unwrap()).unwrap() };
+    let mut copied = history(&of_a);
+    copied["forked_from"] = json!(of_a);
+    std::fs::write(file("copy"), copied.to_string()).unwrap();
+
+    let (mut b, _, place) = start("b");
+    b.resume("copy");
+    // Until Codex summarizes, its history still tells of the other one, which Meridian can't know.
+    for told in ["opened_with", "told"] {
+        for codex in [&mut b, &mut a] {
+            codex.resume("copy");
+            let line = format!("Your task directory is {}\n", plain_path(&place).display());
+            let history = history("copy");
+            assert!(
+                history[told].as_str().unwrap().contains(&line),
+                "{told}: {history}"
+            );
+            let (spawn, done) = codex.meridian("tool", "copy", &SPAWN);
+            assert!(done, "{spawn}");
+            assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&place), "{told}");
+        }
+        let asked = b.ask("", "summarize", json!({ "threadId": "copy" }));
+        b.answer(&asked);
+    }
+    a.chat.exit();
+    b.chat.exit();
+}
+
+/// Windows lets only an administrator make a link.
+#[cfg(unix)]
+#[test]
+fn a_codex_conversation_whose_directory_moved_is_not_opened() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let there = [&CODEX[..], &["--task-dir", "sub"]].concat();
+    let (first, of_sub) = Codex::start(&home, &there);
+    first.chat.exit();
+    let (mut codex, _) = Codex::start(&home, &CODEX);
+    std::fs::rename(&sub, work.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&work, &sub).unwrap();
+    for method in ["thread/resume", "thread/fork"] {
+        let asked = codex.ask("", method, json!({ "threadId": of_sub }));
+        let why = codex.refused(&asked);
+        assert!(why.contains("leads somewhere else now"), "{method}: {why}");
+    }
+    std::fs::remove_file(&sub).unwrap();
+    std::fs::rename(work.join("moved"), &sub).unwrap();
+    codex.resume(&of_sub);
+    codex.chat.exit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_does_not_answer_keeps_no_codex_tui_waiting() {
+    let home = Home::new();
+    let (first, a) = Codex::start(&home, &CODEX);
+    first.chat.exit();
+    let (mut codex, _) = Codex::start(&home, &CODEX);
+    let daemon = home.daemon().to_string();
+    let signal = |name: &str| {
+        let mut kill = std::process::Command::new("kill");
+        assert!(kill.args([name, &daemon]).status().unwrap().success());
+    };
+    signal("-STOP");
+    let asked = codex.ask("", "thread/resume", json!({ "threadId": a }));
+    // What needs no daemon goes on meanwhile.
+    codex.open("", json!({}));
+    let is_answered = codex.early.iter().any(|it| it["id"] == asked);
+    let why = codex.refused(&asked);
+    signal("-CONT");
+    assert!(!is_answered && why.contains("didn't answer"), "{why}");
+    codex.resume(&a);
     codex.chat.exit();
 }
 

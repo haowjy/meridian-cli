@@ -197,6 +197,13 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
+    internal(
+        "chat.instructions",
+        "chat.instructions",
+        &["chat_instructions"],
+    )
+    .by(CallerPolicy::ChatTui)
+    .repeatable(),
     // These two are found by a project's directory, which another machine doesn't know.
     asked_for_by("work list", "work.list", "work.list", &["work"]).repeatable(),
     asked_for_by("standing", "standing.show", "standing.show", &["standing"]).repeatable(),
@@ -461,11 +468,12 @@ mod tests {
         let samples = json!([
             {"op": "ping"},
             {"op": "spawn", "task": {"prompt": "x"}, "env": [], "from":
-                {"new": {"args": [], "cwd": "/", "harness": "claude"}}},
-            {"op": "chat_start", "args": [], "cwd": "/", "terminal": {"kind": "plain"}},
+                {"new": {"args": [], "task_dir": "/", "harness": "claude"}}},
+            {"op": "chat_start", "args": [], "task_dir": "/", "terminal": {"kind": "plain"}},
             {"op": "chat_started", "handle": "c1", "proc_num": 1},
             {"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": 0},
             {"op": "report_conversation", "native_id": "x", "shown": true},
+            {"op": "chat.instructions", "native_id": "x"},
             {"op": "show", "handle": "p1"},
             {"op": "wait", "handle": "p1", "assignment": "x"},
             {"op": "spawn.owed"},
@@ -499,7 +507,7 @@ mod tests {
         ]);
         let between_machines = json!([
             {"op": "remote.start", "handle": "p1", "project": "x", "limits": null, "task": {"prompt": "x"},
-                "spawn": {"args": [], "cwd": "."}},
+                "spawn": {"args": [], "task_dir": "."}},
             {"op": "remote.cancel", "start": "x"},
             {"op": "remote.known", "start": "x"},
             {"op": "remote.report", "handle": "p1", "start": "x", "state": {

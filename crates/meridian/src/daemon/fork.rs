@@ -9,11 +9,11 @@ use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::state::Recipe;
 use crate::limits::{Audience, Caller, Limits, refused};
+use crate::places::Place;
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{forks_cold, headless_args};
 use std::io;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 /// What is taken over from the parent, as it stands when the fork begins.
@@ -35,7 +35,7 @@ enum Calling {
 
 impl Copied {
     /// For a process of the fork's own, held to what its parent was given as well.
-    pub fn recipe_in(&self, cwd: PathBuf, limits: Limits) -> io::Result<Recipe> {
+    pub fn recipe_within(&self, limits: Limits) -> io::Result<Recipe> {
         let parent = &self.recipe.limits;
         if limits.sandbox < parent.sandbox {
             let (own, wanted) = (&limits.sandbox, &parent.sandbox);
@@ -46,10 +46,9 @@ impl Copied {
                 self.parent
             )));
         }
-        parent.still_holds(&cwd)?;
+        parent.still_holds(&self.recipe.places.task_dir)?;
         let limits = parent.and(&limits)?.in_sandbox(parent.sandbox)?;
         Ok(Recipe {
-            cwd,
             limits,
             ..self.recipe.clone()
         })
@@ -114,6 +113,7 @@ impl Daemon {
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
             warnings: copied.warning().into_iter().collect(),
+            place: Place::Saved(copied.recipe.places.task_dir.clone()),
             source: Source::Copy(Box::new(copied)),
         };
         self.begin(asked, task, env, prepared, None)
@@ -157,6 +157,7 @@ impl Daemon {
             fork: Some(native_id),
             ..recipe.ok_or_else(|| invalid("no recipe"))?
         };
+        recipe.places.must_be_there()?;
         recipe.follow_model(state.model.clone());
         if state.is_chat() {
             recipe.args = headless_args(recipe.harness, &recipe.args);

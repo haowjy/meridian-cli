@@ -6,6 +6,7 @@
 //! one that sheds its environment and detaches itself is taken for the owner.
 
 use crate::git::root_around;
+use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
@@ -45,7 +46,7 @@ pub struct Limits {
     pub may_spawn: bool,
     /// How many more levels of spawns fit below it.
     pub remaining_depth: u32,
-    /// A real path. The working directory of everything below it is inside.
+    /// A real path. The task directory of everything below it is inside.
     pub workspace: PathBuf,
     pub sandbox: Sandbox,
 }
@@ -83,15 +84,15 @@ impl Limits {
         })
     }
 
-    /// A directory may be another one than when these were given, as when a link leads elsewhere.
-    pub fn still_holds(&self, cwd: &Path) -> io::Result<()> {
-        if cwd.starts_with(&self.workspace) {
+    /// A task directory may be another one than when these were given, as when a link leads elsewhere.
+    pub fn still_holds(&self, task_dir: &Path) -> io::Result<()> {
+        if task_dir.starts_with(&self.workspace) {
             return Ok(());
         }
-        let (cwd, workspace) = (plain_path(cwd), plain_path(&self.workspace));
-        let (cwd, workspace) = (cwd.display(), workspace.display());
+        let (task_dir, workspace) = (plain_path(task_dir), plain_path(&self.workspace));
+        let (task_dir, workspace) = (task_dir.display(), workspace.display());
         Err(refused(format!(
-            "its directory is now {cwd}, outside its workspace, {workspace}"
+            "its task directory is now {task_dir}, outside its workspace, {workspace}"
         )))
     }
 
@@ -219,6 +220,12 @@ pub struct PythonCaller {
     /// Its spawn or chat.
     pub id: String,
     pub limits: Limits,
+    /// The project that it was given, and where it works. Its commands run anywhere. Either may be gone by now: whoever
+    /// starts something there is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dir: Option<PathBuf>,
 }
 
 /// The parts of Python Meridian's record that matter here. A field it adds later is skipped.
@@ -284,19 +291,21 @@ impl PythonCaller {
         };
         let depth: u32 = number("_MERIDIAN_DEPTH")?.unwrap_or(0);
         let deepest = number("_MERIDIAN_CALLER_MAX_DEPTH")?.unwrap_or(PYTHON_MAX_DEPTH);
-        // It was given both, and may work in either.
-        let given = ["MERIDIAN_TASK_DIR", "MERIDIAN_PROJECT_DIR"];
-        let given: Vec<PathBuf> = given
-            .iter()
-            .filter_map(|name| PathBuf::from(text(name)?).canonicalize().ok())
-            .collect();
-        let directory = directory.canonicalize()?;
-        let workspace = given
-            .iter()
-            .find(|workspace| directory.starts_with(workspace))
-            .or(given.first())
-            .unwrap_or(&directory)
-            .clone();
+        let given = |name: &str| {
+            let path = directory.join(text(name)?);
+            Some(path.canonicalize().unwrap_or(path))
+        };
+        let task_dir = given("MERIDIAN_TASK_DIR");
+        // It was given both, and may work in either. Where one workspace can't hold both, the task directory counts, since
+        // its commands start in the other one whatever it works on.
+        let project_dir = given("MERIDIAN_PROJECT_DIR");
+        let project = project_dir.clone();
+        let project =
+            project.filter(|it| task_dir.as_ref().is_none_or(|task| task.starts_with(it)));
+        let workspace = match project.or_else(|| task_dir.clone()) {
+            Some(given) => given,
+            None => directory.canonicalize()?,
+        };
         // A record from an older build, without `primary`, says only what its profile could do.
         let constrained = boundary.sandbox <= Sandbox::WorkspaceWrite;
         let refuses = boundary.spawn == Some(false) && (boundary.primary.is_some() || constrained);
@@ -315,15 +324,10 @@ impl PythonCaller {
                 workspace,
                 sandbox: boundary.sandbox,
             },
+            project_dir,
+            task_dir,
         }))
     }
-}
-
-/// The real path of a working directory. Looked up for every process, since a link in it may lead
-/// elsewhere by then.
-fn real_directory(path: &Path) -> io::Result<PathBuf> {
-    let real = path.canonicalize();
-    real.map_err(|problem| error(problem.kind(), format!("{}: {problem}", path.display())))
 }
 
 /// Who asks, whatever it may do, as its own machine knows it. Machines tell each other this.
@@ -525,33 +529,33 @@ impl Caller {
 
     /// Where a spawn of the caller's works, and what it gets there. `max_depth` is how many spawns deep a
     /// person's own can go.
-    pub fn child_limits(&self, cwd: &Path, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
-        let cwd = real_directory(cwd)?;
-        let limits = self.limits_in(&cwd, max_depth)?;
-        Ok((cwd, limits))
+    pub fn child_limits(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
+        let task_dir = place.look()?;
+        let limits = self.limits_in(&task_dir, max_depth)?;
+        Ok((task_dir, limits))
     }
 
     /// Where a person's chat works, and what it gets there. Every level of spawns fits below it.
-    pub fn chat_limits(&self, cwd: &Path, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
-        self.child_limits(cwd, max_depth.saturating_add(1))
+    pub fn chat_limits(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
+        self.child_limits(place, max_depth.saturating_add(1))
     }
 
-    fn limits_in(&self, cwd: &Path, max_depth: u32) -> io::Result<Limits> {
+    fn limits_in(&self, task_dir: &Path, max_depth: u32) -> io::Result<Limits> {
         let within = match self.limits()? {
             Some(limits) => {
                 limits.may_start()?;
-                if !cwd.starts_with(&limits.workspace) {
-                    let (cwd, workspace) = (plain_path(cwd), plain_path(&limits.workspace));
-                    let (cwd, workspace) = (cwd.display(), workspace.display());
+                if !task_dir.starts_with(&limits.workspace) {
+                    let (it, workspace) = (plain_path(task_dir), plain_path(&limits.workspace));
+                    let (it, workspace) = (it.display(), workspace.display());
                     return Err(refused(format!(
-                        "{cwd} is outside this session's workspace, {workspace}"
+                        "{it} is outside this session's workspace, {workspace}"
                     )));
                 }
                 Some(limits)
             }
             None => None,
         };
-        let project = root_around(cwd).unwrap_or(cwd);
+        let project = root_around(task_dir).unwrap_or(task_dir);
         let workspace = match within {
             Some(limits) if !project.starts_with(&limits.workspace) => &limits.workspace,
             _ => project,
@@ -570,29 +574,29 @@ impl Caller {
         .enforceable()
     }
 
-    /// Where a dormant thread runs when the caller wakes it, and under what: never more than it was
-    /// given at birth, nor, when the caller asks for work, more than the caller could give a new spawn.
+    /// What a dormant thread runs under when the caller wakes it: never more than it was given at birth, nor, when the
+    /// caller asks for work, more than the caller could give a new spawn.
     pub fn waking_limits(
         &self,
         granted: &Limits,
-        cwd: &Path,
+        places: &Places,
         note: bool,
         max_depth: u32,
-    ) -> io::Result<(PathBuf, Limits)> {
-        let cwd = real_directory(cwd)?;
-        granted.still_holds(&cwd)?;
+    ) -> io::Result<Limits> {
+        places.must_be_there()?;
+        granted.still_holds(&places.task_dir)?;
         let mut limits = match self.limits()? {
             Some(limits) if note => {
                 limits.may_start()?;
                 granted.clone()
             }
-            Some(_) => granted.and(&self.limits_in(&cwd, max_depth)?)?,
+            Some(_) => granted.and(&self.limits_in(&places.task_dir, max_depth)?)?,
             None => granted.clone(),
         };
         if let Some(ceiling) = self.ceiling() {
             limits.sandbox = limits.sandbox.min(ceiling);
         }
-        Ok((cwd, limits.enforceable()?))
+        limits.enforceable()
     }
 
     /// What this machine's owner lets another one's callers have a hand in.

@@ -737,7 +737,7 @@ fn a_hub_that_calls_this_machine_by_anothers_name_has_nothing_done_here() {
     let place = [
         "--machine",
         "desk",
-        "--cwd",
+        "--task-dir",
         laptop.work.path().to_str().unwrap(),
     ];
     laptop.refusal(&[&args[..], &place].concat());

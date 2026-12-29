@@ -55,6 +55,7 @@ def compose_spawn_launch_surface(
         project_root=project_paths.project_root,
         harness_registry=harness_registry,
         catalog=catalog,
+        mars_agents=mars_agents,
         dry_run=dry_run,
     )
     return prepare_launch_surface(

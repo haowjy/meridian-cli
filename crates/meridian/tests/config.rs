@@ -472,6 +472,7 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
 #[test]
 fn a_workspace_is_the_root_of_the_project() {
     use meridian::limits::Caller;
+    use meridian::places::Place;
     let files = Files::new();
     let project = &files.project;
     let status = std::process::Command::new("git")
@@ -492,7 +493,9 @@ fn a_workspace_is_the_root_of_the_project() {
         ("own/deep", "own"),
     ] {
         let at = project.join(at);
-        let (_, limits) = Caller::owner().child_limits(&at, 3).unwrap();
+        let (_, limits) = Caller::owner()
+            .child_limits(&Place::Named(at.clone()), 3)
+            .unwrap();
         assert_eq!(
             limits.workspace,
             resolve_project_root(&at).unwrap(),

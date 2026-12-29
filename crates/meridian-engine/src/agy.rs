@@ -58,6 +58,7 @@ impl Harness for Agy {
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
             tui_has_server: false,
+            tui_takes_instructions: false,
             closing_check: false,
             default_cache_lifetime_secs: Some(1800),
             min_version: "1.6.4",

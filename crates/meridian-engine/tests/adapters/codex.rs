@@ -292,16 +292,13 @@ fn codex_fork_has_its_own_id_and_none_of_its_parents_usage() {
     assert_eq!(run.usage(), []);
 }
 
+/// Without them a thread that goes on has them only until it is summarized.
 #[test]
-fn codex_gets_instructions_only_where_it_reads_them() {
-    for (mode, method, instructions) in [
-        (SessionMode::Fresh, "thread/start", json!("Be brief.")),
-        (
-            SessionMode::Resume("p".into()),
-            "thread/resume",
-            json!(null),
-        ),
-        (SessionMode::Fork("p".into()), "thread/fork", json!(null)),
+fn codex_gets_instructions_beside_the_persons_own() {
+    for (mode, method, id) in [
+        (SessionMode::Fresh, "thread/start", "new"),
+        (SessionMode::Resume("p".into()), "thread/resume", "p"),
+        (SessionMode::Fork("p".into()), "thread/fork", "new"),
     ] {
         let mut request = LaunchRequest::new(HarnessKind::Codex, mode, "/work".into());
         request.model = Some("gpt-5.6-luna".into());
@@ -312,22 +309,23 @@ fn codex_gets_instructions_only_where_it_reads_them() {
         run.input(Input::Opened);
         run.input(message("a", true));
         run.feed(json!({ "id": "engine:initialize", "result": {} }));
+        assert_eq!(run.written.remove(2)["method"], "config/read");
+        let config = json!({ "developer_instructions": "Mine." });
+        run.feed(json!({ "id": "engine:config", "result": { "config": config } }));
         if method == "thread/fork" {
             // What it doesn't say is as the launch has it.
             run.feed(json!({ "id": "engine:parent", "result": { "thread": { "id": "p" } } }));
             assert_eq!(run.written.remove(2)["method"], "thread/read");
         }
-        let id = if method == "thread/resume" {
-            "p"
-        } else {
-            "new"
-        };
         run.feed(json!({ "id": "engine:thread", "result": { "thread": { "id": id } } }));
         let written = run.written();
         let (thread, turn) = (&written[2], &written[3]);
         assert_eq!(thread["method"], method);
         assert_eq!(thread["params"]["model"], "gpt-5.6-luna");
-        assert_eq!(thread["params"]["developerInstructions"], instructions);
+        assert_eq!(
+            thread["params"]["developerInstructions"],
+            "Mine.\n\nBe brief."
+        );
         assert_eq!(turn["params"]["effort"], "low");
     }
 }

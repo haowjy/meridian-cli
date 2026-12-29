@@ -678,7 +678,9 @@ fn what_an_agent_may_give_its_spawn_goes_along() {
         "what whoever asks may give",
     );
     says(
-        asked(13, all.clone(), &|it| it.spawn.cwd = "../x".into()),
+        asked(13, all.clone(), &|it| {
+            it.spawn.task_dir = Some("../x".into())
+        }),
         "isn't a place below",
     );
     let part = limits(&|it| it.workspace = "part".to_owned());
@@ -885,23 +887,14 @@ fn a_start_that_this_machine_cannot_place_says_what_to_do() {
     let other = desk.root.path().join("other");
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("meridian.toml"), "[project]\nid = \"both\"\n").unwrap();
-    let mut args = vec![
-        "spawn",
-        "--harness",
-        "fake",
-        "--program",
-        AGENT,
-        "--prompt",
-        "x",
-    ];
-    args.extend(["--cwd", other.to_str().unwrap()]);
-    desk.run(&args);
+    let args = ["spawn", "--harness", "fake", "--program", AGENT];
+    desk.run_in(&other, &[&args[..], &["--prompt", "x"]].concat());
     assert_eq!(
         code_of(laptop.ask(Some(LATE), started(&[]))),
         "project_ambiguous"
     );
     let mut there = asks_for(&[]);
-    (there.project, there.spawn.cwd) = (None, other.clone());
+    (there.project, there.spawn.task_dir) = (None, Some(other.clone()));
     let there = ClientRequest::RemoteStart(Box::new(there));
     assert_eq!(handle_of(laptop.ask(Some(NEW), there)), "p4");
     assert_eq!(laptop.next().report().status, Status::Ok);
