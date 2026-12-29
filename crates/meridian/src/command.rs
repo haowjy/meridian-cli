@@ -1170,6 +1170,13 @@ fn held_text(held: &HeldBack, json: bool) -> String {
                 "Nothing in that chat takes messages now: Meridian isn't connected to its CLI, or that doesn't take them. It gets this once that is so.",
             );
         }
+        (HeldBecause::WiderLimits, _) => {
+            return format!(
+                "Not sent: {handle} has ended, and it may do more than this session, which is held to a sandbox. So nothing from \
+                 here wakes it. The text is kept as {id}, and your user can send it: {} message {handle} --wake --held {id}",
+                Audience::Person.program()
+            );
+        }
         (HeldBecause::NeverWoken, _) => {
             "`idle.wake` says that no message wakes it by itself".to_owned()
         }

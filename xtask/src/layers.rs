@@ -150,7 +150,7 @@ pub const RULES: Rules = Rules {
                 ("operation registry", &["registry"]),
                 ("what is said", &["wire"]),
                 ("what a sandboxed agent may touch", &["sandbox"]),
-                ("config and mars", &["config", "mars"]),
+                ("config and mars", &["config", "mars", "mars_settings"]),
                 (
                     "callers, this machine and the running file",
                     &["image", "limits", "machine"],

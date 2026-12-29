@@ -198,15 +198,14 @@ impl Thread {
         self.journal_length > 0 && self.state.is_open()
     }
 
-    /// Keep a large text that processes are started with, once however many start with it. Returns the
-    /// hash that recipes name it by.
-    pub fn keep_input(&self, text: &str) -> io::Result<String> {
-        let name = hash(text);
-        if !self.input_path(&name).exists() {
+    /// Keep a large text that processes are started with, once however many start with it, by the hash that recipes name.
+    pub fn keep_input(&self, text: &str) -> io::Result<()> {
+        let path = self.input_path(&hash(text));
+        if !path.exists() {
             fs::create_dir_all(&self.inputs)?;
-            replace_private(&self.input_path(&name), text.as_bytes())?;
+            replace_private(&path, text.as_bytes())?;
         }
-        Ok(name)
+        Ok(())
     }
 
     pub fn input_path(&self, hash: &str) -> PathBuf {
