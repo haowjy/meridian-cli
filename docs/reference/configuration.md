@@ -263,10 +263,11 @@ says when to pick each value. The value comes from the project whose `mars.toml`
 [Files and precedence](#files-and-precedence)), so it also holds in that project's subfolders.
 This check and sync step is skipped for spawns, launches an agent makes, `--dry-run`, and launches
 without a terminal (`--no-input` included); `--yes` answers yes to any prompt, and no answer in
-15 seconds means no (changing nothing). Both the `sync` and `upgrade` checks give up after 10
-seconds, print nothing when a package source can't be reached or refuses access (`meridian doctor`
-reports those), and print one line when the versions in `mars.toml` conflict; the `upgrade` check
-also shows one progress line while it runs. In every mode, any launch except `--dry-run`, including
+15 seconds means no (changing nothing). Both the `sync` and `upgrade` checks give up after 10 seconds and print one line when the versions
+in `mars.toml` conflict. The `upgrade` check shows one progress line while it runs and prints
+nothing when a package source can't be reached or refuses access (`meridian doctor` reports those).
+The `sync` check only contacts a remote when a locked package is not yet cached locally, and prints
+one line before continuing the launch if that download fails or times out. In every mode, any launch except `--dry-run`, including
 spawns, still runs `meridian mars sync` once without asking on a fresh clone, after a Meridian
 upgrade, or after a change to `spawn.builtin_agents` (when `<project>/.mars/machine.lock` is
 missing or its host row disagrees).

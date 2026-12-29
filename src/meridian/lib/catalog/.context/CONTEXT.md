@@ -102,12 +102,14 @@ The default is `sync`: a terminal launch by a person runs `mars sync --diff --js
 pinned changes to `mars.toml`, `mars.lock`, `.mars-src/`, or linked targets without moving packages
 to newer versions. Because rewriting skill or agent text on disk costs already-open Antigravity
 sessions one uncached turn (and OpenCode on some agent changes; Pi and Claude Code keep their
-cache), `update_packages` reads live sessions in the project via `HistoryIndex` + `overlay_derived`
-(`lib/state/history_index.py`, `lib/state/spawn_status.py`) without creating an empty SQLite index
-on fresh projects (short-circuiting when neither `spawns.jsonl` nor `spawns/` exists), and asks
-`[Y/n]` before syncing when at least one other session is live (controlled by
-`_ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS` in `cli/package_update.py`); with no other session open,
-pinned changes install without asking. On `n` or timeout (15 s), nothing changes. Because `mars
+cache), `update_packages` reads live sessions directly from the project lifetime lock
+(`project_lifetime_lock_path` + `recent_claim_roots` for an O(1) empty fast path) and per-spawn
+`launch.lock` files (`lib/state/launch_lock.py`, reading `state.json` only for exclusively held
+runners) without opening or building `HistoryIndex` (so an upgrade from an older index schema never
+stalls a launch rebuilding SQLite), and asks `[Y/n]` before syncing when at least one other session
+is live (controlled by `_ASK_BEFORE_SYNC_ONLY_WITH_OPEN_SESSIONS` in `cli/package_update.py`);
+with no other session open, pinned changes install without asking. On `n` or timeout (15 s), nothing
+changes. Because `mars
 outdated --json` queries remotes live, `sync` mode reads a per-project cache at
 `~/.meridian/projects/<id>/mars-outdated-cache.json` (keyed by `mars.lock`'s SHA-256 so worktrees
 with identical lockfiles share hits, 15 min TTL) and refreshes it off the launch path via a detached
@@ -129,9 +131,12 @@ which stops Mars and child `git` together on timeout or Meridian exit. Both `mar
 `mars sync` leave a current host row, so `host_sync_needed` finds nothing to do afterward. Ctrl-C
 during any check skips the rest of `update_packages` immediately without prompting; Ctrl-C during an
 upgrade runs nothing more, so if Mars was writing, that launch runs on part of the new release, and
-the next sync or upgrade recovers Mars's journal (`.mars/pending-canonical.json`). `_preview`
-suppresses Mars exit code 3 (source failure: no network, refused password, deleted repository) so
-offline launches stay silent, and prints one line on exit code 2 (config or resolution).
+the next sync or upgrade recovers Mars's journal (`.mars/pending-canonical.json`). For `upgrade`,
+`_preview` suppresses Mars exit code 3 (source failure: no network, refused password, deleted
+repository) and timeouts so offline launches stay silent, printing one line on exit code 2 (config
+or resolution). For `sync`, cached packages need no network, so `_preview` reports exit code 3 and
+timeouts (`mars sync did not finish (...). The launch goes on.`) rather than hiding a failed
+required download.
 Syncing commands pass the wheel's bundle as a host layer,
 so the built-ins win in every native agent folder sync writes (`.agy/agents/`, and `.claude/agents/`
 and the like where `[settings.native_agents]` asks for copies). `meridian skills` reads from the
