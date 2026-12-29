@@ -335,10 +335,13 @@ What it doesn't hold, and a person has to be told:
 - **In an `agy` chat a message without content begins the turn, and its hook puts the text in** (`Client::wake`, engine `tui/agy/talk.rs`). The text
   can't be in the message: whether the person has written or gone elsewhere meanwhile is known only once the hook asks. Until then the text is held in
   memory, the next call of the model there takes it, whoever began that turn, and every other way out proves that it didn't arrive.
+  A long text goes in as parts. Its last line names it and is what is looked for, so no cut goes through that.
 - **What `agy` has saved says how a turn ended, whether the person's prompt was in it and what became of a report** (`chat/agy/saved.rs`), never what the
-  hook was told or that it printed something. A turn is new if it begins behind another saved end. An `agy` that went on after a kill asked the hook before
+  hook was told or that it printed something. **The hook and the look each second read the same (`Talk::look`), and `Talk` hears of every turn since the last
+  that it was told of, in their order.** Whoever takes only the newest forgets that the one before failed. **Each kind of row counts by itself**: where only
+  the texts can't be read, the turn has ended all the same, its report is unknown, and nothing is given until all can be read again. An `agy` that went on after a kill asked the hook before
   it saved the prompt, so the prompt is looked for once more at the end of the turn; without that the chat waited for a person who was there.
-- **What `agy` didn't take waits for the person's prompt** (`Talk::saw_offer`), as the next try would go the same way. An Esc doesn't: the next report comes by
+- **What `agy` didn't take waits for the person's prompt** (`Talk::settle_open`), as the next try would go the same way. An Esc doesn't: the next report comes by
   itself and says that the stopped work stays stopped.
 - **The way to wake `agy` is known to `meridian-next chat` alone** (`chat/agy/way.rs`), and never on disk, in a log, an argument or the daemon. On Linux `agy`
   tells nobody its token, so it gets one at its start, in the environment, in the place of any that the person has there. Elsewhere it writes its own into a

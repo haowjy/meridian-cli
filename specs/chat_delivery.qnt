@@ -15,6 +15,8 @@ module chat_delivery {
     | OldPromptOpensNothing | AbsentOnlyForSure | UnclearIsUnknown
     // Of OpenCode alone, whose server takes a turn in beside another.
     | GateKeepsApart | LaterEndsTheHold
+    // Of agy alone, whose client reads later that a turn has ended.
+    | EveryEndCounts
   // Claude: a row that isn't found may have been hidden by a compaction. Pi: it was never there. Codex: Meridian's client
   // isn't in the CLI but in a program of its own, and the CLI's server answers, shows and saves in steps of their own.
   // OpenCode: such a client too. The server saves, begins the turn and only then answers, and an undo may delete a row.
@@ -44,7 +46,8 @@ module chat_delivery {
   // Of OpenCode, too: `isThere`, what it `missed`, and as `unclear` what it couldn't find then. Of OpenCode alone: it is `asking`
   // whether something is in the way of one, and that one `mayGo`.
   type Client = { mayStart: bool, held: Set[Text], put: Set[Text], isThere: bool, saw: Set[Text], missed: Set[Text],
-    unclear: Set[Text], asking: Set[Text], mayGo: Set[Text] }
+    unclear: Set[Text], asking: Set[Text], mayGo: Set[Text],
+    unheard: Set[Turn] } // of agy alone: the one that failed, until the client reads so
   // What nobody in here knows. `back`: said not to have arrived. `quiet`: nothing of ours may start a turn.
   type Seen = { rows: Set[(Text, int)], hidden: Set[int], back: Set[int], given: Set[Text], quiet: bool, wronged: bool,
     hasty: bool, // given again while the client could still say that it had arrived
@@ -64,7 +67,7 @@ module chat_delivery {
   pure def withChat(t: State, f: Chat => Chat): State = { ...t, chat: f(t.chat) }
   pure def note(t: State, f: Seen => Seen): State = { ...t, seen: f(t.seen) }
   pure val newCopy: Client = { mayStart: false, held: Set(), put: Set(), isThere: true, saw: Set(), missed: Set(), unclear: Set(),
-    asking: Set(), mayGo: Set() }
+    asking: Set(), mayGo: Set(), unheard: Set() }
   pure def hasServer(t: State): bool = Set(Codex, OpenCode).contains(t.cli)
   // Its client is a program of its own, and knows what it was given for as long as it runs.
   pure def isOutside(t: State): bool = hasServer(t) or t.cli == Agy
@@ -158,10 +161,15 @@ module chat_delivery {
     else sayNone(withClient(t, c => { ...c, held: c.held.exclude(texts) }), texts)
   pure def isReadyNow(t: State): bool = and {
     t.chat.runs, t.client.mayStart or not(keeps(t, WatchedItEnd)), t.chat.turn == NoTurn, t.chat.prompt == NoPrompt,
-    t.client.held == Set(), t.client.isThere, t.chat.sent == Set(),
+    t.client.held == Set(), t.client.isThere, t.chat.sent == Set(), t.client.unheard == Set(),
     t.cli == OpenCode implies t.client.asking.union(t.client.put) == Set()
   }
   action saysReady = all { s.up, s.connected, not(s.ready), isReadyNow(s), s' = { ...s, ready: true } }
+  // By its own look, or because the next turn's hook asks: whoever comes first reads all turns since the last that it knew of.
+  pure def hears(t: State): State =
+    if (t.client.unheard == Set() or not(keeps(t, EveryEndCounts))) t
+    else withClient(forget(t, t.client.held), c => { ...c, mayStart: false, unheard: Set() })
+  action looksAtTurns = all { s.cli == Agy, s.client.unheard != Set(), s.client.isThere, s' = hears(s) }
   // agy's hook has it, for the conversation on the screen. Whether agy takes it nobody knows yet.
   pure def hooked(t: State, texts: Set[Text]): State =
     withChat(withClient(t, c => { ...c, held: c.held.exclude(texts), put: c.put.union(texts) }), c =>
@@ -237,8 +245,9 @@ module chat_delivery {
     t.cli == OpenCode and t.client.put.exclude(t.client.missed).intersect(t.chat.sent.union(t.chat.inbox)).exists(it => not(it.along))
 
   // It takes along what is there. Ours that hasn't begun is taken back first.
-  pure def pressed(t: State): State = {
-    val isInTurn = t.chat.turn != NoTurn
+  pure def pressed(before: State): State = {
+    val isInTurn = before.chat.turn != NoTurn
+    val t = if (isInTurn) before else hears(before)
     // The hook of agy asks once the prompt has begun the turn, and is given what was held for a turn of ours.
     val back = if (t.cli != Agy) withdraw(forget(t, t.client.held)) else if (isInTurn) t else hooked(t, t.client.held)
     val alone = note(withClient(back, c => { ...c, mayStart: false }), x => { ...x, quiet: false })
@@ -270,7 +279,7 @@ module chat_delivery {
   action promptBegins = all {
     s.chat.prompt == Queued, s.cli == Codex implies s.chat.sent.filter(it => not(it.along)) == Set(),
     keeps(s, GateKeepsApart) implies not(isShut(s)),
-    val begun = note(putIn(s, s.chat.queue.filter(it => it.along)), x => { ...x, quiet: x.quiet and s.chat.isOld })
+    val begun = note(putIn(hears(s), s.chat.queue.filter(it => it.along)), x => { ...x, quiet: x.quiet and s.chat.isOld })
     val turn = if (s.chat.isOld and keeps(s, OldPromptOpensNothing)) ByItself else Theirs
     val taken = if (s.cli == Codex) takeIn(begun, begun.chat.sent) else begun
     s' = withChat(taken, c => { ...c, prompt: NoPrompt, isOld: false, turn: turn, inbox: if (c.shown == 1) Set() else c.inbox })
@@ -319,7 +328,8 @@ module chat_delivery {
   // A turn that the server begins, such as a goal's.
   action beginsByItself = all {
     isOutside(s), s.chat.runs, s.chat.turn == NoTurn, s.cli == Agy implies s.chat.prompt == NoPrompt,
-    s' = withChat(hooked(s, s.client.held), c => { ...c, turn: ByItself })
+    val at = hears(s)
+    s' = withChat(hooked(at, at.client.held), c => { ...c, turn: ByItself })
   }
 
   // ---- what agy does ----
@@ -329,8 +339,11 @@ module chat_delivery {
     s.cli == Agy, s.chat.queue.contains(it), s.chat.turn == NoTurn, s.chat.prompt == NoPrompt,
     val read = withChat(s, c => { ...c, queue: c.queue.exclude(Set(it)) })
     s' = if (s.chat.shown != 1) read
-      else note(withChat(hooked(read, s.client.held), c => { ...c, turn: Ours }), x =>
-        { ...x, wronged: x.wronged or (x.quiet and s.client.held != Set()) })
+      else {
+        val at = hears(read)
+        note(withChat(hooked(at, at.client.held), c => { ...c, turn: Ours }), x =>
+          { ...x, wronged: x.wronged or (x.quiet and at.client.held != Set()) })
+      }
   }
   // It doesn't wait for its hook any more, or somebody else has asked in its place.
   action isIgnored(it: Text): bool = all {
@@ -448,7 +461,10 @@ module chat_delivery {
     // After a post without an answer OpenCode's chat starts nothing any more, if that one may have begun a turn.
     val opens = (s.chat.turn == Theirs or (s.chat.turn == Ours and not(isOutside(s)))) and
       (s.cli == OpenCode implies s.client.missed.filter(it => not(it.along)) == Set())
-    s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: opens or c.mayStart })
+    // Two of agy's turns look like one to whoever has missed how the first ended.
+    val looksLikeTheirs = s.client.unheard.contains(Theirs)
+    s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c =>
+      { ...c, mayStart: opens or looksLikeTheirs or c.mayStart, unheard: Set() })
   }
   // From here on nothing of ours may start a turn, until the person's next prompt. OpenCode gets the person's requests in the
   // order in which they came, so a prompt that is held up goes on before this, with nothing.
@@ -456,11 +472,17 @@ module chat_delivery {
     val isLetGo = t.cli == OpenCode and t.chat.prompt == Waits and keeps(t, LaterEndsTheHold)
     val prompt = if (isLetGo) Queued else t.chat.prompt
     val chat = withChat(t, c => { ...c, turn: NoTurn, prompt: prompt, isOld: hasServer(t) and prompt == Queued })
-    note(withClient(chat, c => { ...c, mayStart: false }), x => { ...x, quiet: true })
+    note(withClient(chat, c => { ...c, mayStart: false, unheard: Set() }), x => { ...x, quiet: true })
   }
   // Esc, an error, or a "no". In agy only an error: after the others the report says that the work stays stopped, so there they
-  // end a turn as any other. A prompt that was queued agy sends after an error too, and that one brings the person back.
-  action isStopped = all { s.chat.turn != NoTurn, s' = hush(withdraw(forget(s, s.client.held.filter(it => not(it.along))))) }
+  // end a turn as any other. A prompt that was queued agy sends after an error too, and that one brings the person back. Its client
+  // reads of the error later, when the next turn may run already.
+  action isStopped = all {
+    s.chat.turn != NoTurn,
+    s' = if (s.cli != Agy) hush(withdraw(forget(s, s.client.held.filter(it => not(it.along)))))
+      else note(withClient(withChat(s, c => { ...c, turn: NoTurn }), c =>
+        { ...c, unheard: if (c.isThere) Set(s.chat.turn) else Set() }), x => { ...x, quiet: true })
+  }
   action switches = all {
     s.chat.runs, s.chat.prompt != Waits, not(s.other),
     val left = if (isOutside(s)) withdraw(s) else save(s)
@@ -508,7 +530,7 @@ module chat_delivery {
 
   action goesOn = any {
     { nondet i = s.now.debts.keys().oneOf() becomesReady(i) },
-    connects, saysReady, give, seesEnds, startDaemon, wait, prompts, promptBegins, saves, turnEnds,
+    connects, saysReady, give, seesEnds, looksAtTurns, startDaemon, wait, prompts, promptBegins, saves, turnEnds,
     all { s.coming != Set(), nondet it = s.coming.oneOf() nondet isBusy = Set(true, false).oneOf() comesIn(it, isBusy) },
     all { s.chat.queue != Set(), nondet it = s.chat.queue.oneOf() any { lineComesUp(it), messageComesUp(it) } },
     all { arrivals(s) != Set(), nondet it = arrivals(s).oneOf() saysArrived(it) },

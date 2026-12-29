@@ -339,6 +339,16 @@ module chat_delivery_scenarios {
     submitted(Agy, Set()).then(givesUp).expect(delivery == NotSent and not(isReadyNow(s))).then(messageComesUp(text(1)))
       .expect(s.chat.fresh == Set() and safety)
 
+  // The person's prompt was quicker and its turn has failed. The message begins the next one before or after anybody has looked.
+  action failedBefore(without: Set[Rule]): bool =
+    submitted(Agy, without).then(prompts).then(promptBegins).then(saves).then(compacts).then(looksFor(text(1))).then(isStopped)
+  run agysFailedTurnCountsBehindTheNextTest =
+    failedBefore(Set()).then(messageComesUp(text(1))).then(turnEnds)
+      .expect(delivery == UnknownOnce and not(isReadyNow(s)) and safety)
+  run agysFailedTurnCountsBeforeTheNextTest =
+    failedBefore(Set()).then(looksAtTurns).then(messageComesUp(text(1))).then(turnEnds)
+      .expect(delivery == UnknownOnce and not(isReadyNow(s)) and safety)
+
   // The turn goes on where nobody sees it.
   run agySavesItInTheOneThatWasLeftTest =
     woken(Set()).then(switches).then(saves).expect(s.chat.shown == 2).then(saysArrived(text(1))).expect(delivery == Consumed and safety)
@@ -362,6 +372,10 @@ module chat_delivery_scenarios {
   // ---- agy: each rule ----
 
   run withoutSavedIsArrivedInAgyTest = woken(Set(SavedIsArrived)).then(saysArrived(text(1))).expect(not(consumedWasSaved))
+
+  run withoutEveryEndCountsTest =
+    failedBefore(Set(EveryEndCounts)).then(messageComesUp(text(1))).then(turnEnds).then(isAsked(text(1))).then(saysReady)
+      .then(give).then(offered(2)).then(messageComesUp(text(2))).expect(not(nothingStartsUnwanted))
 
   // It isn't saved yet.
   run withoutEndIsInTheFileInAgyTest =

@@ -119,7 +119,10 @@ The random search has two reports, six texts and four processes of the CLI, TLC 
   answers only while that is shown.
 - A plugin that is reloaded in the middle of a turn waits for the person's next prompt. In the model that turn's end lets it
   start one too.
-- An `agy` that nobody can reach, and a database that nobody can read, aren't in it. Nothing starts there, or nothing is given.
+- An `agy` that nobody can reach, and a database that nobody can read, or in part only, aren't in it. Nothing starts there, or nothing
+  is given.
+- That a turn of `agy`'s has failed its client reads later, when the next may have begun (`EveryEndCounts`). Of one that ended by itself it
+  hears at once in the model.
 - That `agy` has summed a report up after the model answered to it counts in the model as one that nobody can tell of.
 - Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
   when its fate is unknown.
