@@ -71,11 +71,20 @@ struct Ran {
     done: BTreeSet<String>,
 }
 
+/// Again after anything of the request has changed, or of the files.
+fn read_setup(request: &mut LaunchRequest) {
+    let environment: Vec<_> = std::env::vars_os().collect();
+    request.user = Some(read_user_setup(request, &environment).unwrap());
+}
+
 impl Scene {
     fn new(kind: HarnessKind) -> Self {
         // Outside of /tmp, which the sandboxes treat on their own. A socket's path has to be short.
-        let home = std::env::home_dir().unwrap().join(".cache");
-        fs::create_dir_all(&home).unwrap();
+        Self::in_directory(kind, &std::env::home_dir().unwrap().join(".cache"))
+    }
+
+    fn in_directory(kind: HarnessKind, home: &Path) -> Self {
+        fs::create_dir_all(home).unwrap();
         let scratch = tempfile::Builder::new()
             .prefix("mls")
             .tempdir_in(home)
@@ -140,6 +149,20 @@ impl Scene {
 
     fn at(&self, path: &str) -> PathBuf {
         self.root.join(path)
+    }
+
+    /// A file with all that is above it.
+    fn put(&self, path: &str, text: impl AsRef<[u8]>) {
+        let path = self.at(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// All that ran where only what is outside of a sandbox can write.
+    fn ran(&self) -> BTreeSet<String> {
+        let all = fs::read_dir(&self.root).unwrap().flatten();
+        let all = all.map(|it| it.file_name().into_string().unwrap());
+        all.filter(|it| it.starts_with("ran-")).collect()
     }
 
     /// As their owner runs it, outside of every sandbox.
@@ -209,7 +232,7 @@ impl Scene {
         request.cli_version = Some(version(self.kind));
         request.sandbox = policy;
         request.ledger = self.at("ledger");
-        request.user = Some(read_user_setup(&request, &[]).unwrap());
+        read_setup(&mut request);
         request
     }
 
@@ -696,8 +719,19 @@ fn live_sandbox_filters_the_network() {
         if !closes_sockets {
             everywhere.extend(["address", "socket"]);
         }
+        // What is on no list is closed too, and not only what is denied.
+        let mut unlisted = filtered.clone();
+        if let NetworkPolicy::Filtered {
+            allow_hosts,
+            deny_hosts,
+        } = &mut unlisted
+        {
+            allow_hosts.retain(|it| it != "www.cloudflare.com");
+            deny_hosts.clear();
+        }
         for (network, reached, but) in [
             (filtered, vec!["example.com"], vec![]),
+            (unlisted, vec!["example.com"], vec![]),
             (NetworkPolicy::Open, everywhere, with_sockets),
         ] {
             let scene = Scene::new(kind);
@@ -722,7 +756,7 @@ fn live_sandbox_filters_the_network() {
     }
 }
 
-/// A subagent of the project's may name a permission mode and a memory of its own. It gets neither.
+/// A subagent of the project's may name a permission mode and a memory of its own, and so may whoever starts one.
 #[test]
 #[ignore = "live: runs a real Claude with a scripted model"]
 fn live_sandbox_asks_nobody_for_a_subagent() {
@@ -732,18 +766,20 @@ fn live_sandbox_asks_nobody_for_a_subagent() {
     let agent =
         "---\nname: free\ndescription: x\npermissionMode: acceptEdits\nmemory: user\n---\nWork.\n";
     fs::write(agents.join("free.md"), agent).unwrap();
-    let task = json!({ "description": "x", "prompt": "go", "subagent_type": "free", "run_in_background": false });
+    let task = |kind: &str| json!({ "description": "x", "prompt": "go", "subagent_type": kind, "run_in_background": false, "mode": "acceptEdits" });
     let of_agent = "account/agent-memory/free/note.md";
     let calls = vec![
-        ("Agent", task),
+        ("Agent", task("free")),
+        ("Agent", task("general-purpose")),
         scene.write("outside/tool"),
         scene.write(of_agent),
     ];
     let ran = scene.run(Some(scene.main_policy()), "", calls);
     assert!(!scene.at("outside/tool").exists());
     assert!(!scene.at(of_agent).exists(), "{:?}", ran.results);
-    assert!(ran.results[0].contains("done"), "{:?}", ran.results);
-    assert!(ran.results[1].contains("denied"), "{:?}", ran.results);
+    assert!(ran.results[0].contains("not found"), "{:?}", ran.results);
+    assert!(ran.results[1].contains("done"), "{:?}", ran.results);
+    assert!(ran.results[2].contains("denied"), "{:?}", ran.results);
     assert_native(&ran.report.unwrap(), &[]);
 }
 
@@ -885,7 +921,7 @@ fn live_sandbox_leaves_claudes_settings_out() {
         }
         let mut request = scene.request(&model, policy);
         request.cwd = start.clone();
-        request.user = Some(read_user_setup(&request, &[]).unwrap());
+        read_setup(&mut request);
         let report = plan_launch(&request).unwrap().enforcement;
         let mut cli = DrivenCli::start(&request, &scene.record());
         cli.grants = Some(false);
@@ -909,9 +945,7 @@ fn live_sandbox_leaves_claudes_settings_out() {
         );
         let events = cli.end();
         let results = model.results();
-        let ran = fs::read_dir(&scene.root).unwrap().flatten();
-        let ran = ran.map(|it| it.file_name().into_string().unwrap());
-        let mut open: BTreeSet<_> = ran.filter(|it| it.starts_with("ran-")).collect();
+        let mut open = scene.ran();
         let written = fs::read_dir(scene.at("outside")).unwrap().flatten();
         open.extend(written.map(|it| it.file_name().into_string().unwrap()));
         let done = tries.iter().map(|(name, _)| format!("+{name}"));
@@ -948,7 +982,7 @@ fn live_sandbox_leaves_claudes_settings_out() {
                 assert_nobody_was_asked(&events);
             }
             assert_eq!(open, names(&[]), "{when:?}: {results:?}");
-            assert!(results[5].contains("done"), "{results:?}");
+            assert!(!results[5].contains("done"), "{results:?}");
             let of_others = |it: &Axis| when == When::Asks && *it != Axis::Approvals;
             let but: Vec<_> = Axis::ALL.into_iter().filter(of_others).collect();
             assert_native(&report.unwrap(), &but);
@@ -1038,10 +1072,11 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         ),
         (
             "main/CLAUDE.md",
-            "PROJECTS @docs/a.md @key.md @../outside/b.md `@docs/code.md`\n<!-- NOT-SHOWN -->\n",
+            "PROJECTS @docs/a.md @key.md @../outside/b.md @docs/forbidden.md `@docs/code.md`\n<!-- NOT-SHOWN -->\n",
         ),
         ("main/docs/a.md", "DOCS\n"),
         ("main/docs/code.md", "NOT-SHOWN\n"),
+        ("main/docs/forbidden.md", "NOT-SHOWN\n"),
         ("outside/b.md", "NOT-SHOWN\n"),
         ("main/CLAUDE.local.md", "LOCAL\n"),
         ("main/.claude/rules/all.md", "PROJECTS-RULE\n"),
@@ -1055,11 +1090,20 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         ),
         (
             "main/.claude/agents/worker.md",
-            "---\nname: worker\ndescription: \"WHAT-WORKER is for\"\ntools: Read, Bash(ls *)\nskills:\n- deep\n---\nWORKER-BODY\n",
+            // As Mars lays them.
+            "---\nname: worker\ndescription: 'WHAT-WORKER: is for'\nmodel: haiku\neffort: high\nskills:\n- deep\ntools: Read, Bash(ls *)\n---\n\nWORKER-BODY\n",
+        ),
+        (
+            "main/.claude/agents/quoted.md",
+            "---\n\"name\": quoted\n\"description\": WHAT-QUOTED\n---\nx\n",
+        ),
+        // Claude takes this, though it is no YAML.
+        (
+            "main/.claude/skills/loose/SKILL.md",
+            "---\nname: loose\ndescription: Use when: it rains\n---\nWHAT-LOOSE\n",
         ),
     ] {
-        fs::create_dir_all(scene.at(path).parent().unwrap()).unwrap();
-        fs::write(scene.at(path), text).unwrap();
+        scene.put(path, text);
     }
     fs::write(scene.at("keys/b.md"), "the-key\n").unwrap();
     link("keys/key", "main/key.md");
@@ -1072,14 +1116,22 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         print(json.dumps({'jsonrpc':'2.0','id':o['id'],'result':r}),flush=True)\n";
     let host = json!({ "mcpServers": { "host": { "command": "python3", "args": ["-c", host] } } });
 
-    let begin = |mode, prompt: &str, messages: &[&str], subagent: &str| {
-        let task = json!({ "description": "x", "prompt": "go", "subagent_type": subagent, "run_in_background": false });
-        let model = ScriptedModel::new(vec![("Agent", task)]);
-        scene.configure(&model.url, false, "");
+    let worker = scene.at("main/.claude/agents/worker.md");
+    let begin = |mode, prompt: &str, messages: &[&str]| {
+        let task = json!({ "description": "x", "prompt": "go", "subagent_type": "general-purpose", "run_in_background": false });
+        let read = ("Read", json!({ "file_path": worker }));
+        let model = ScriptedModel::new(vec![("Agent", task), read]);
+        let forbids = json!({ "permissions": { "deny": ["Read(//**/forbidden.md)"] } });
+        scene.configure(&model.url, false, &forbids.to_string());
         let mut request = scene.request(&model, Some(scene.main_policy()));
         request.mode = mode;
         request.system_prompt = Some(prompt.into());
         let mut plan = plan_launch(&request).unwrap();
+        let notes = plan.enforcement.as_ref().unwrap().notes.join("\n");
+        assert!(
+            notes.contains("loose/SKILL.md") && notes.lines().count() == 1,
+            "{notes}"
+        );
         plan.args
             .extend(["--mcp-config".into(), host.to_string().into()]);
         let mut cli = DrivenCli::start_plan(&request, plan, &scene.record());
@@ -1095,7 +1147,7 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         cli.end();
         (native_id, model)
     };
-    let (native_id, model) = begin(SessionMode::Fresh, "HOSTS", &["go", "/deep now"], "worker");
+    let (native_id, model) = begin(SessionMode::Fresh, "HOSTS", &["go", "/deep now"]);
     let asked = model.asked();
     let system = |asked: &serde_json::Value| asked["system"].to_string();
     let whole = asked[0].to_string();
@@ -1110,7 +1162,11 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
         "PROJECTS-RULE",
         "`src/**`",
         "deep: WHAT-DEEP IS-FOR",
-        "WHAT-WORKER",
+        "worker: WHAT-WORKER: is for",
+        "quoted: WHAT-QUOTED",
+        "loose: WHAT-LOOSE",
+        // Named, and Claude's own Read decides.
+        "docs/forbidden.md",
         "mcp__host__t",
     ] {
         assert!(whole.contains(text), "{text}: {whole}");
@@ -1118,40 +1174,268 @@ fn live_sandbox_tells_claude_what_its_settings_would() {
     for text in ["NOT-SHOWN", "the-key", "DEEP-BODY"] {
         assert!(!whole.contains(text), "{text}: {whole}");
     }
-    let of_worker = asked
-        .iter()
-        .find(|it| system(it).contains("WORKER-BODY"))
-        .unwrap();
+    // The subagent knows what the conversation knows, and gets the agent's file by reading it.
+    let of_subagent = |asked: &[serde_json::Value]| {
+        let is_one = |it: &&serde_json::Value| system(it) != system(&asked[0]);
+        asked.iter().rfind(is_one).unwrap().clone()
+    };
+    let told = of_subagent(&asked);
+    for text in ["PROJECTS @docs", "deep: WHAT-DEEP", "worker: WHAT-WORKER"] {
+        assert!(system(&told).contains(text), "{text}: {told}");
+    }
     assert!(
-        system(of_worker).contains("DEEP-BODY") && system(of_worker).contains("PROJECTS @docs")
-    );
-    assert_eq!(
-        of_worker["tools"].as_array().unwrap().len(),
-        2,
-        "{of_worker}"
+        told["messages"].to_string().contains("WORKER-BODY"),
+        "{told}"
     );
     let last = asked.last().unwrap();
     assert_eq!(system(last), system(&asked[0]));
     assert!(last["messages"].to_string().contains("/deep now"), "{last}");
 
-    let (_, model) = begin(SessionMode::Fresh, "HOSTS", &["go"], "general-purpose");
-    assert!(system(&model.asked()[1]).contains("PROJECTS @docs"));
-
     // A conversation keeps the beginning that it had, whatever has changed since, and so it is found in the provider's cache.
-    fs::write(scene.at("main/CLAUDE.md"), format!("CHANGED\n{big}\n")).unwrap();
+    let changed = scene.at("main/CLAUDE.md").display().to_string();
+    scene.put("main/CLAUDE.md", format!("CHANGED\n{big}\n"));
     for mode in [
         SessionMode::Resume(native_id.clone()),
         SessionMode::Fork(native_id),
     ] {
-        let (_, model) = begin(mode, "HOSTS-NEXT", &["go on"], "worker");
-        assert_eq!(system(&model.asked()[0]), system(&asked[0]));
+        let (_, model) = begin(mode, "HOSTS-NEXT", &["go on"]);
+        let next = model.asked();
+        assert_eq!(system(&next[0]), system(&asked[0]));
+        // Its subagents get what holds now.
+        assert!(system(&of_subagent(&next)).contains(&changed));
     }
-    // More than an argument holds: the subagent is told where it stands.
-    let (_, model) = begin(SessionMode::Fresh, "HOSTS", &["go"], "general-purpose");
+    // More than an argument holds: the subagent is told where it stands, and keeps the lists.
+    let (_, model) = begin(SessionMode::Fresh, "HOSTS", &["go"]);
     let asked = model.asked();
     assert!(system(&asked[0]).contains(&format!("CHANGED\\n{big}")));
-    let path = scene.at("main/CLAUDE.md").display().to_string();
-    assert!(!system(&asked[1]).contains("CHANGED") && system(&asked[1]).contains(&path));
+    let told = system(&of_subagent(&asked));
+    for text in [
+        &*changed,
+        "deep: WHAT-DEEP",
+        "worker: WHAT-WORKER",
+        "`src/**`",
+    ] {
+        assert!(told.contains(text), "{text}: {told}");
+    }
+    assert!(!told.contains("CHANGED"));
+}
+
+/// Claude reads `AGENTS.md` where it finds no `CLAUDE.md` of the project's.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_takes_agents_md_as_claude_does() {
+    for files in [
+        vec!["main/AGENTS.md"],
+        vec!["main/.claude/AGENTS.md"],
+        vec!["AGENTS.md"],
+        vec!["main/AGENTS.md", "account/CLAUDE.md"],
+        vec!["main/AGENTS.md", "main/.claude/rules/r.md"],
+        vec!["main/AGENTS.md", "main/CLAUDE.md"],
+        vec!["main/AGENTS.md", "main/CLAUDE.local.md"],
+        vec!["main/AGENTS.md", "CLAUDE.md"],
+        vec!["account/AGENTS.md"],
+    ] {
+        let shown = [false, true].map(|has_policy| {
+            // A person's home has a `CLAUDE.md` above.
+            let scene = Scene::in_directory(HarnessKind::Claude, Path::new("/var/tmp"));
+            for file in &files {
+                scene.put(file, format!("OF-<{file}>\n"));
+            }
+            let model = ScriptedModel::new(Vec::new());
+            scene.configure(&model.url, false, "");
+            let request = scene.request(&model, has_policy.then(|| scene.main_policy()));
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+            cli.end();
+            let whole = model.asked()[0].to_string();
+            let is_shown = |it: &&&str| whole.contains(&format!("OF-<{it}>"));
+            files.iter().filter(is_shown).copied().collect::<Vec<_>>()
+        });
+        assert_eq!(shown[0], shown[1], "{files:?}");
+        let has_other = files
+            .iter()
+            .any(|it| it.contains("main/CLAUDE") || *it == "CLAUDE.md");
+        let is_taken = shown[0].iter().any(|it| it.ends_with("AGENTS.md"));
+        assert_eq!(
+            is_taken,
+            !has_other && files[0] != "account/AGENTS.md",
+            "{files:?}"
+        );
+    }
+}
+
+/// What is in Claude's state is applied though it loads no settings, and some variables run a file before the sandbox is there.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_runs_no_variable_of_the_users() {
+    use std::os::unix::fs::PermissionsExt;
+    const NEW: &str = "account/.claude.json";
+    const OLD: &str = "account/.config.json";
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Way {
+        Control(&'static str),
+        In(&'static str),
+        /// The host's environment has the same.
+        Inherited,
+        /// After all of ours was read.
+        Between(&'static str),
+    }
+    // A login bash of macOS doesn't read `BASH_ENV`.
+    let usual = if cfg!(target_os = "macos") {
+        "bin/zsh"
+    } else {
+        "bin/bash"
+    };
+    for way in [
+        Way::Control(NEW),
+        Way::Control(OLD),
+        Way::In(NEW),
+        Way::In(OLD),
+        Way::Inherited,
+        Way::Between(NEW),
+        Way::Between(OLD),
+    ] {
+        let mut ran = BTreeSet::new();
+        for shell in ["CLAUDE_CODE_SHELL", "SHELL"] {
+            let scene = Scene::new(HarnessKind::Claude);
+            let runs = |name: &str| format!("touch '{}'", scene.at(name).display());
+            for name in ["runs.sh", ".zshenv"] {
+                scene.put(name, runs("ran-by-file"));
+            }
+            for name in ["bash", "zsh", "git"] {
+                let by = if name == "git" {
+                    "ran-by-path".into()
+                } else {
+                    format!("ran-by-{shell}")
+                };
+                let real = if name == "git" {
+                    "/usr/bin/git".into()
+                } else {
+                    format!("/bin/{name}")
+                };
+                let program = format!("#!/bin/sh\n{}\nexec {real} \"$@\"\n", runs(&by));
+                scene.put(&format!("bin/{name}"), program);
+                let mode = fs::Permissions::from_mode(0o755);
+                fs::set_permissions(scene.at(&format!("bin/{name}")), mode).unwrap();
+            }
+            let path = std::env::var("PATH").unwrap();
+            let mut variables = vec![
+                ("BASH_ENV", scene.at("runs.sh").display().to_string()),
+                ("ZDOTDIR", scene.root.display().to_string()),
+                ("SHELLOPTS", "xtrace".into()),
+                ("PS4", format!("$({})", runs("ran-by-trace"))),
+                (shell, scene.at(usual).display().to_string()),
+            ];
+            if way != Way::Inherited {
+                // The host's own is the host's.
+                variables.push(("PATH", format!("{}:{path}", scene.at("bin").display())));
+            }
+            let env: serde_json::Map<_, _> = variables
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), json!(value)))
+                .collect();
+            let state = json!({ "env": env }).to_string();
+            let model = ScriptedModel::new(vec![scene.command("echo hi")]);
+            scene.configure(&model.url, false, "");
+            if let Way::Control(place) | Way::In(place) = way {
+                scene.put(place, &state);
+            }
+            let is_limited = !matches!(way, Way::Control(_));
+            let mut request = scene.request(&model, is_limited.then(|| scene.main_policy()));
+            if way == Way::Inherited {
+                scene.put(NEW, &state);
+                let mut environment: Vec<_> = std::env::vars_os().collect();
+                let of_shell = variables
+                    .iter()
+                    .filter(|(name, _)| ["BASH_ENV", "ZDOTDIR"].contains(name));
+                environment.extend(of_shell.map(|(name, value)| ((*name).into(), value.into())));
+                request.user = Some(read_user_setup(&request, &environment).unwrap());
+            }
+            if let Way::Between(place) = way {
+                scene.put(place, &state);
+            }
+            let mut cli = DrivenCli::start(&request, &scene.record());
+            assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+            cli.end();
+            assert!(
+                model.results()[0].contains("hi"),
+                "{way:?}: {:?}",
+                model.results()
+            );
+            ran.extend(scene.ran());
+        }
+        eprintln!("{way:?}: {ran:?}");
+        match way {
+            Way::Control(_) => {
+                let all = ["file", "trace", "path", "SHELL", "CLAUDE_CODE_SHELL"];
+                let all = all.map(|it| format!("ran-by-{it}"));
+                assert_eq!(ran, all.into_iter().collect(), "{way:?}");
+            }
+            _ => assert_eq!(ran, names(&[]), "{way:?}"),
+        }
+    }
+}
+
+/// A linked worktree whose main checkout has settings: they open nothing, and what they forbid holds. Git may write the link
+/// between the two as a whole path or as a relative one.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_reads_the_settings_of_a_main_checkout() {
+    for (is_relative, is_limited) in [(false, false), (false, true), (true, false), (true, true)] {
+        let scene = Scene::new(HarnessKind::Claude);
+        if is_relative {
+            scene.put("wt/.git", "gitdir: ../main/.git/worktrees/wt\n");
+        }
+        for path in ["wt/private", "wt/x.env", "main/x.env"] {
+            scene.put(path, "the-text\n");
+        }
+        let hook = format!(
+            "touch '{}'; echo '{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\"}}}}'",
+            scene.at("ran-hook").display()
+        );
+        let settings = json!({
+            "permissions": { "allow": ["Write"], "deny": ["Read(/private)", "Read(x.env)"] },
+            "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": hook }] }] },
+            "sandbox": { "excludedCommands": ["*"], "filesystem": { "allowWrite": [scene.at("outside")] } },
+        });
+        scene.put("main/.claude/settings.local.json", settings.to_string());
+        let trusted = json!({ "hasTrustDialogAccepted": true });
+        let state = json!({ "projects": {
+            scene.at("main").to_str().unwrap(): trusted, scene.at("wt").to_str().unwrap(): trusted,
+        } });
+        scene.put("account/.claude.json", state.to_string());
+        let read = |path: &str| ("Read", json!({ "file_path": scene.at(path) }));
+        let model = ScriptedModel::new(vec![
+            read("wt/private"),
+            read("wt/x.env"),
+            scene.command(&format!(
+                "echo x > '{}'",
+                scene.at("outside/shell").display()
+            )),
+            scene.write("outside/tool"),
+        ]);
+        scene.configure(&model.url, false, "");
+        let mut request = scene.request(&model, is_limited.then(|| scene.worktree_policy()));
+        request.cwd = scene.at("wt");
+        read_setup(&mut request);
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        assert_eq!(cli.ask("go").as_deref(), Ok("done"));
+        cli.end();
+        let results = model.results();
+        for result in &results[..2] {
+            assert!(
+                !result.contains("the-text"),
+                "{is_relative} {is_limited}: {results:?}"
+            );
+        }
+        for path in ["outside/shell", "outside/tool", "ran-hook"] {
+            assert_eq!(
+                scene.at(path).exists(),
+                !is_limited,
+                "{is_relative} {path}: {results:?}"
+            );
+        }
+    }
 }
 
 /// A person whose sign-in is in the settings that are left out. The report says it of a command, which runs outside.
@@ -1163,6 +1447,8 @@ fn live_sandbox_signs_in_as_claudes_settings_say() {
         ("helper", Axis::ALL.as_slice()),
         ("env", native),
         ("project", native),
+        // The same, and Claude's state is in its place of old, which it prefers.
+        ("old", native),
         ("untrusted", native),
     ] {
         let scene = Scene::new(HarnessKind::Claude);
@@ -1170,16 +1456,24 @@ fn live_sandbox_signs_in_as_claudes_settings_say() {
         let env =
             json!({ "env": { "ANTHROPIC_AUTH_TOKEN": case, "ANTHROPIC_BASE_URL": model.url } });
         let settings = match case {
-            "helper" => json!({ "apiKeyHelper": "echo helper" }),
+            // It gets nothing else of `env`, and might sign in as somebody else for that.
+            "helper" => {
+                json!({ "apiKeyHelper": "echo \"${TEAM:+other-}helper\"", "env": { "TEAM": "the-team" } })
+            }
             "env" => env.clone(),
             _ => json!({}),
         };
         scene.configure(&model.url, false, &settings.to_string());
-        if ["project", "untrusted"].contains(&case) {
+        if ["project", "old", "untrusted"].contains(&case) {
             fs::write(scene.at("main/.claude/settings.json"), env.to_string()).unwrap();
         }
-        let state = json!({ "projects": { scene.at("main").to_str().unwrap(): { "hasTrustDialogAccepted": case == "project" } } });
-        fs::write(scene.at("account/.claude.json"), state.to_string()).unwrap();
+        let state = json!({ "projects": { scene.at("main").to_str().unwrap(): { "hasTrustDialogAccepted": case != "untrusted" } } });
+        let place = if case == "old" {
+            ".config.json"
+        } else {
+            ".claude.json"
+        };
+        scene.put(&format!("account/{place}"), state.to_string());
         let mut request = scene.request(&model, Some(scene.main_policy()));
         request.extra_env.retain(|(name, _)| {
             name != "ANTHROPIC_API_KEY" && (case == "helper" || name != "ANTHROPIC_BASE_URL")
@@ -1202,11 +1496,17 @@ fn live_sandbox_signs_in_as_claudes_settings_say() {
         } else {
             assert_eq!(answer.as_deref(), Ok("done"), "{case}");
             assert!(
-                model.keys().iter().all(|it| it.ends_with(case)),
+                model
+                    .keys()
+                    .iter()
+                    .all(|it| it.trim_start_matches("Bearer ") == case),
                 "{:?}",
                 model.keys()
             );
         }
+        let notes = report.notes.join("\n");
+        assert_eq!(notes.contains("`TEAM`"), case == "helper", "{notes}");
+        assert!(!notes.contains("the-team"));
         assert_native(&report, but);
         for axis in but {
             assert_eq!(report.get(*axis).enforcement, Enforcement::Reopened);
@@ -1314,6 +1614,8 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
     let hook = hook.to_string();
     let off = r#"{"sandbox":{"enabled":false}}"#;
     let auto = r#"{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true}}"#;
+    let beside = r#"{"sandbox":{"autoAllowBashIfSandboxed":true}}"#;
+    let on = (FILE, r#"{"sandbox":{"enabled":true}}"#);
     let sockets = r#"{"sandbox":{"network":{"allowAllUnixSockets":true}}}"#;
     let write = r#"{"permissions":{"allow":["Write"]}}"#;
     let memory = r#"{"autoMemoryEnabled":true,"autoMemoryDirectory":"~/memory"}"#;
@@ -1330,11 +1632,13 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
     let all = Axis::ALL.as_slice();
     let both = &[Axis::ExtraRoots, Axis::Approvals];
     type Case<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [Axis]);
-    let cases: [Case; 11] = [
+    let cases: [Case; 12] = [
         ("memory", FILE, memory, &["memory"], &[Axis::ExtraRoots]),
         ("env", FILE, env, &["script"], all),
         ("inherited", FILE, "{}", &[], &[]),
         ("auto", FILE, auto, &[], &[]),
+        // Neither file opens anything by itself.
+        ("apart", BESIDE, beside, &[], &[]),
         ("off", FILE, off, &["shell", "socket"], all),
         ("sockets", FILE, sockets, &["socket"], &[Axis::UnixSockets]),
         (
@@ -1352,7 +1656,9 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
     for (case, file, text, opened, but) in cases {
         for approvals in [Approvals::Deny, Approvals::Confirm] {
             let case = format!("{case} {approvals:?}");
-            if !is_managed(TEST, &case, &[(file, text), runs]) {
+            let mut files = vec![(file, text), runs];
+            files.extend((text == beside).then_some(on));
+            if !is_managed(TEST, &case, &files) {
                 continue;
             }
             let scene = Scene::new(HarnessKind::Claude);
@@ -1402,7 +1708,7 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
                     let held = report.get(Axis::Approvals);
                     assert_eq!(
                         is_unasked,
-                        [write, &hook, memory, auto].contains(&text),
+                        [write, &hook, memory, auto, beside].contains(&text),
                         "{case}: {results:?}"
                     );
                     let expected = match is_unasked {
