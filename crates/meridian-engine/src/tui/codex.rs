@@ -355,10 +355,10 @@ impl TuiLink {
                     instead: None,
                 }
             }
-            (Some(id), Some(method)) => Told {
-                events: Vec::new(),
-                instead: talk.on_request(&id, &method, message),
-            },
+            (Some(id), Some(method)) => {
+                talk.on_request(&id, &method, message);
+                Told::default()
+            }
             _ => Told::default(),
         }
     }
