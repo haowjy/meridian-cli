@@ -8,6 +8,7 @@ launch's stdout may be parsed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import select
 import subprocess
@@ -124,8 +125,7 @@ class _OutdatedCache(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     checked_at: float
-    lock_mtime_ns: int | None = None
-    lock_size: int | None = None
+    lock_sha256: str | None = None
     updates: tuple[_OutdatedMove, ...] = ()
 
 
@@ -170,10 +170,13 @@ def update_packages(project_root: Path) -> None:
         return
     if mode == "off":
         return
-    if mode == "sync":
-        _handle_sync_mode(root.path)
-        return
-    _handle_upgrade_mode(root.path)
+    try:
+        if mode == "sync":
+            _handle_sync_mode(root.path)
+            return
+        _handle_upgrade_mode(root.path)
+    except KeyboardInterrupt:
+        _say("Skipped the check for Mars package updates.")
 
 
 def _handle_sync_mode(root: Path) -> None:
@@ -420,12 +423,12 @@ def _outdated_cache_path(mars_root: Path) -> Path | None:
     return runtime_root / "mars-outdated-cache.json"
 
 
-def _lock_fingerprint(mars_root: Path) -> tuple[int | None, int | None]:
+def _lock_sha256(mars_root: Path) -> str | None:
     try:
-        stat = (mars_root / "mars.lock").stat()
+        data = (mars_root / "mars.lock").read_bytes()
     except OSError:
-        return (None, None)
-    return (stat.st_mtime_ns, stat.st_size)
+        return None
+    return hashlib.sha256(data).hexdigest()
 
 
 def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
@@ -434,7 +437,7 @@ def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
     cache_path = _outdated_cache_path(mars_root)
     if cache_path is None:
         return ()
-    mtime_ns, size = _lock_fingerprint(mars_root)
+    lock_hash = _lock_sha256(mars_root)
     cache: _OutdatedCache | None = None
     try:
         raw = cache_path.read_text(encoding="utf-8")
@@ -443,7 +446,7 @@ def _cached_outdated_updates(mars_root: Path) -> tuple[_OutdatedMove, ...]:
         cache = None
 
     now = time.time()
-    lock_matches = cache is not None and cache.lock_mtime_ns == mtime_ns and cache.lock_size == size
+    lock_matches = cache is not None and cache.lock_sha256 == lock_hash
     is_fresh = (
         lock_matches
         and cache is not None
@@ -491,18 +494,13 @@ def _run_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
         executable = resolve_mars_executable()
         if executable is None:
             return
-        mtime_ns, size = _lock_fingerprint(mars_root)
+        lock_hash = _lock_sha256(mars_root)
         try:
-            result = subprocess.run(
+            result = _run_gated(
                 [executable, "--root", mars_root.as_posix(), "outdated", "--json"],
                 cwd=mars_root,
-                check=False,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
+                env=mars_env(),
                 timeout=_BACKGROUND_OUTDATED_TIMEOUT_SECONDS,
-                env=_unattended_env(mars_env()),
             )
         except (OSError, subprocess.TimeoutExpired):
             return
@@ -512,12 +510,11 @@ def _run_outdated_refresh(mars_root: Path, cache_path: Path) -> None:
         if updates is None:
             return
         # If mars.lock changed while `mars outdated` ran, drop the now-stale snapshot.
-        if _lock_fingerprint(mars_root) != (mtime_ns, size):
+        if _lock_sha256(mars_root) != lock_hash:
             return
         payload = _OutdatedCache(
             checked_at=time.time(),
-            lock_mtime_ns=mtime_ns,
-            lock_size=size,
+            lock_sha256=lock_hash,
             updates=updates,
         )
         with suppress(OSError):
@@ -562,7 +559,11 @@ def _parse_outdated_moves(stdout: str) -> tuple[_OutdatedMove, ...] | None:
         latest_s = latest.strip()
         if not name or not locked_s or not updateable_s or not latest_s:
             continue
-        if "?" in (updateable_s, latest_s) or locked_s == "-" or locked_s == updateable_s:
+        if (
+            "?" in (locked_s, updateable_s, latest_s)
+            or "-" in (locked_s, updateable_s)
+            or locked_s == updateable_s
+        ):
             continue
         if name in seen:
             continue
@@ -636,9 +637,6 @@ def _preview(
         failure = _failure_line(result)
     except (subprocess.TimeoutExpired, SystemExit):
         return None
-    except KeyboardInterrupt:
-        _say("Skipped the check for Mars package updates.")
-        return None
     except ValidationError:
         failure = "Mars's answer was not readable."
     except (ValueError, OSError) as exc:
@@ -677,12 +675,24 @@ def _run_unattended(
     env: dict[str, str],
     **_: object,
 ) -> subprocess.CompletedProcess[str]:
-    """``subprocess.run`` for a check nobody asked for by name.
+    """``subprocess.run`` for a check nobody asked for by name."""
 
-    It never asks for a password: it has no terminal, and git and ssh get no askpass program. The
-    gate stops Mars and its git together, with SIGTERM first so that git removes a half-made clone
-    from Mars's cache, then SIGKILL. It does so when this function leaves early and also when
-    Meridian dies, so nothing is left holding ``.mars/sync.lock``.
+    return _run_gated(command, cwd=cwd, env=env, timeout=_CHECK_TIMEOUT_SECONDS)
+
+
+def _run_gated(
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+) -> subprocess.CompletedProcess[str]:
+    """Run *command* unattended behind a ``LaunchGate`` so child ``git`` stops with ``mars``.
+
+    Never asks for a password: no terminal, and git and ssh get no askpass program. The gate stops
+    Mars and its git together, with SIGTERM first so git removes a half-made clone from Mars's
+    cache, then SIGKILL. It does so on timeout, on early exit, and when Meridian dies, so nothing
+    is left holding ``.mars/sync.lock``.
     """
 
     gate = LaunchGate()
@@ -702,7 +712,7 @@ def _run_unattended(
     ):
         gate.adopt(process.pid)
         gate.open()
-        stdout, _stderr = process.communicate(timeout=_CHECK_TIMEOUT_SECONDS)
+        stdout, _stderr = process.communicate(timeout=timeout)
         gate.stop()
     return subprocess.CompletedProcess(command, process.returncode, stdout, "")
 

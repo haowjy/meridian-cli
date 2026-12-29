@@ -114,15 +114,15 @@ meridian mars add ../my-package
 ### Keep packages up to date
 
 By default, starting or continuing a primary session yourself checks whether `meridian mars sync`
-would install any pinned changes (`primary.auto_update = "sync"`): edits to `mars.toml`,
-`mars.lock`, or your own agents and skills in `.mars-src/`, or deleted files in linked harness
-directories. It does not move packages to newer versions.
+would install any pinned changes (`primary.auto_update = "sync"`): edits to `mars.toml`, the locked
+versions in `mars.lock`, your own agents and skills under `.mars-src/`, or deleted files in linked
+harness directories. It does not move packages to newer versions.
 
-Why Meridian asks before installing: rewriting skill or agent text on disk costs already-open
-Antigravity sessions in the same project one uncached turn (re-sending the full conversation once),
-and affects OpenCode on some agent changes; Pi and Claude Code keep their prompt cache. When
-another session is live in the same project and `sync` has changes to install, Meridian names the
-open sessions, explains the cache impact, and asks first:
+Why Meridian asks before installing: rewriting skill or agent text on disk invalidates the prompt
+cache of already-open Antigravity sessions in the same project (so each re-sends its full
+conversation once, costing time and tokens), and affects OpenCode on some agent changes; Pi and
+Claude Code keep their cache. When another session is live in the same project and `sync` has
+changes to install, Meridian names the open sessions, explains the cache impact, and asks first:
 
 ```text
 $ meridian -a tech-lead
@@ -136,8 +136,8 @@ Pressing Enter runs `meridian mars sync`. Answering `n`, or giving no answer wit
 changes nothing and goes on with the launch. When no other session is open in the project, nothing
 can lose its cache, so `sync` installs pinned changes without asking. When nothing would change, a
 launch leaves the project's files alone. In `sync` mode, the `Newer version available:` line comes
-from a background check cached under `~/.meridian/` so it never slows down a launch; until the
-first check finishes, the line is omitted.
+from a background check so it never slows down a launch; until the first check finishes, the line
+is omitted.
 
 To change what a launch by hand does, set `primary.auto_update` in a `meridian.toml` beside the
 project's `mars.toml` (or run `meridian config set primary.auto_update upgrade`):
@@ -149,7 +149,7 @@ auto_update = "upgrade"    # or "sync", "off"
 
 - `sync` (the default) keeps launches aligned with pinned edits to `mars.toml`, `mars.lock`, and
   `.mars-src/`, asks before installing whenever another session is live in the project, and reports
-  cached newer versions without offering to install them.
+  newer versions from the background check without offering to install them.
 - `upgrade` checks for newer compatible releases as well as pinned edits, and always asks before
   moving packages to a newer version. An upgrade updates `mars.lock` beside `mars.toml`; commit it
   if the project tracks it.
@@ -157,13 +157,11 @@ auto_update = "upgrade"    # or "sync", "off"
   to a prompt) when you want to avoid touching files under open Antigravity or OpenCode sessions,
   manage installed files yourself, or skip checks on a slow connection. Even with `off`, any launch
   except `--dry-run`, including spawns, still runs `meridian mars sync` once without asking when a
-  project has not been synced yet, or when its `.mars/machine.lock` host row no longer matches the
-  current Meridian version or `spawn.builtin_agents` setting.
+  project has never been synced, when Meridian itself was upgraded, or when the built-in-agent
+  setting (`spawn.builtin_agents`) changed.
 
 The setting holds in the project's subfolders too. To set it for all your projects, put the same
-lines in `~/.meridian/config.toml`; a project's own value wins. Launch-time `upgrade` checks skip
-packages you installed with `--user` (see below); run `meridian mars --user upgrade` for those. A
-launch sync still installs your user-level items.
+lines in `~/.meridian/config.toml`; a project's own value wins.
 
 With `auto_update = "upgrade"`, when a package has a newer release that its constraint in
 `mars.toml` allows, Meridian lists the updates and asks first:
@@ -187,9 +185,11 @@ When only newer releases are waiting (no pinned edits), the prompt is `[Y/n]`. W
 changes are waiting (no newer releases), `upgrade` follows the same rule as `sync`: it installs
 without asking if no other session is open, and asks `[Y/n]` otherwise.
 
-The update list shows only versions you can refuse. When an edit to `mars.toml` rules out the
-locked version of a package, or you upgraded one of your user-level packages (`~/.mars/`), a sync
-moves it too, so it is part of the pinned sync rather than listed as an optional upgrade.
+The update list shows only newer releases you can refuse. When an edit to `mars.toml` rules out the
+locked version of a package, a sync moves it too, so it is part of the pinned changes rather than
+listed as an optional upgrade. User-level packages installed with `--user` (see below) are never
+upgraded by a project launch — run `meridian mars --user upgrade` for those — though a project sync
+still copies their items in.
 
 Ctrl-C skips whichever step is running, and the launch goes on. It also goes on when a step fails,
 for example offline. If Ctrl-C stopped an upgrade that was already writing files, that session can

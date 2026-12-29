@@ -4,22 +4,23 @@ One section per Meridian release, newest first. Each topic under a release says 
 
 ## 0.46.0
 
-### Launching a session syncs packages instead of offering upgrades by default
+### Launching a session asks before changing packages when another session is open
 
 - **What changed.** `primary.auto_update` now defaults to `"sync"` instead of `"upgrade"`, and a
   launch by hand asks before installing changes whenever another session is live in the same
   project.
-  - Both syncs and upgrades that change skill or agent text cost already-open Antigravity sessions
-    one uncached turn (and affect OpenCode on some agent changes; Pi and Claude Code keep their
-    cache). When another session is open here, the prompt names the open sessions, explains which
-    apps lose their cache, and waits up to 15 seconds (`[Y/n]`). With no other session open, `sync`
+  - Both syncs and upgrades that change skill or agent text invalidate the prompt cache of
+    already-open Antigravity sessions (forcing each to re-send its whole conversation once, and
+    affecting OpenCode on some agent changes; Pi and Claude Code keep their cache). When another
+    session is open in the same project, the prompt names the open sessions, explains which apps
+    lose their cache, and waits up to 15 seconds (`[Y/n]`). With no other session open, `sync`
     installs pinned changes without asking.
-  - In `sync` mode, a launch does not offer to upgrade to newer versions; it shows cached newer
-    versions (refreshed in the background so launch speed is unaffected) and points to
-    `meridian mars upgrade`.
-  - In `upgrade` mode, declining (`n` or 15-second timeout) no longer runs `meridian mars sync`
-    behind your back. When both pinned changes and newer versions are waiting, the prompt offers
-    `[Y/s/n]` (`Enter` upgrades and syncs, `s` installs only pinned changes, `n` changes nothing).
+  - In `sync` mode, a launch does not offer to upgrade to newer versions; once a background check
+    has finished (so launch speed is unaffected), it reports newer versions and points to
+    `meridian mars upgrade`. Until the first check finishes, that line is omitted.
+  - In `upgrade` mode, declining (`n` or 15-second timeout) no longer runs `meridian mars sync`.
+    When both pinned changes and newer versions are waiting, the prompt offers `[Y/s/n]` (`Enter`
+    upgrades and syncs, `s` installs only pinned changes, `n` or timeout changes nothing).
 - **What to do.**
   - Run `meridian mars upgrade` when you want newer package releases.
   - To opt a project back into upgrade checks at launch, run
@@ -27,13 +28,15 @@ One section per Meridian release, newest first. Each topic under a release says 
     entirely, run `meridian config set primary.auto_update off`. To set either for all projects,
     put `auto_update = "upgrade"` (or `"off"`) under `[primary]` in `~/.meridian/config.toml`.
   - Even with `off`, any launch except `--dry-run`, including spawns, still runs
-    `meridian mars sync` once without asking when `.mars/machine.lock` is missing or its host row
-    no longer matches the current Meridian version or `spawn.builtin_agents` setting.
-- **Nothing to do** if you already set `primary.auto_update` explicitly (note the new `s` answer
-  and non-syncing `n` in `upgrade` mode).
+    `meridian mars sync` once without asking on a fresh clone, after a Meridian upgrade, or after a
+    change to `spawn.builtin_agents` (when `.mars/machine.lock` is missing or its host row
+    disagrees).
+- **If you already set `primary.auto_update` explicitly.** Your configured mode stays as set, with
+  the updated prompt rules above: `sync` now asks when another session is live in the same project,
+  and `upgrade` adds the `s` answer and leaves files untouched on `n` or timeout.
 - **Going back.** Builds from 0.43.12 through 0.45.x accept `"sync"`, `"upgrade"`, and `"off"` and
-  default to `"upgrade"` when unset, so downgrading restores the previous behavior without a config
-  change.
+  default to `"upgrade"` when unset, so downgrading restores the previous `0.45.x` behavior for
+  that mode without a config change.
 
 See [Keep packages up to date](getting-started.md#keep-packages-up-to-date).
 
