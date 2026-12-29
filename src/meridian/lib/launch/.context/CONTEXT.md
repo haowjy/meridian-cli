@@ -157,12 +157,18 @@ prompt and reuses it on resume until compaction, even if Meridian passes differe
 text. Profile or launch-config edits therefore cannot reach that conversation until
 compaction.
 
-A Claude fork is the exception. `--fork-session` copies the source's record, so a fork left on
-the default runs its source's agent, and a forked primary is told its source's chat and links.
-The fork, and every continue of it, passes `--system-prompt-snapshot off`
-(`_bind_claude_runtime`). It must be repeated: `off` ignores the record without replacing it, and
-the next launch without it goes back to the source's prompt. `LaunchPolicySnapshot.forked_session`
-carries the fact to those continues; an older build drops it, and its continue reverts. `off` is
+Two cases are the exception, and pass `--system-prompt-snapshot off` (`_bind_claude_runtime`):
+
+- **A fork.** `--fork-session` copies the source's record, so a fork left on the default runs its
+  source's agent, and a forked primary is told its source's chat and links. A chat born from
+  Claude's own `/fork` counts too.
+- **A continue on another model whose `append_instructions` block differs.** The model change has
+  lost the cache already. Models are compared by resolved ID, so an alias of the same model isn't
+  a change, and with no per-model text on either side the record is still right.
+
+Every later continue passes it too: `off` ignores the record without replacing it, and the next
+launch without it goes back to the old prompt. `LaunchPolicySnapshot.ignore_recorded_prompt`
+carries the fact; an older build drops it, and its continue reverts. `off` is
 passed on every fork, not only when the text changed: Claude renders the same bytes from the same
 text (checked on 2.1.358, across git changes, with and without an agent), so a fork that changes
 nothing keeps its cache. Ordinary sessions stay on the default, so a Meridian or Claude upgrade

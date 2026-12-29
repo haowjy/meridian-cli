@@ -244,20 +244,19 @@ def bind_claude_spec(
 def _bind_claude_runtime(
     spec: ResolvedLaunchSpec, env: Mapping[str, str], policy: LaunchPolicySnapshot | None
 ) -> ResolvedLaunchSpec:
-    """Send a forked session its own system prompt, on the fork and on every later continue.
+    """Send this launch's system prompt when the one Claude recorded is not the session's.
 
-    ``--fork-session`` copies the source's recorded prompt into the new session, and Claude
-    prefers a record to the prompt it is passed. The option must be repeated because it only
-    ignores the record: a launch without it goes back to the source's prompt.
+    Claude prefers its record to the prompt it is passed, and ``--fork-session`` copies the
+    source's record. The option only ignores the record, so every later continue repeats it.
     """
 
-    if policy is None or not policy.forked_session:
+    if policy is None or not policy.ignore_recorded_prompt:
         return spec
     version = claude_version(env)
     if version is None:
         logger.warning(
-            "Omitting --system-prompt-snapshot off on forked Claude session: "
-            "claude version is missing or unreadable"
+            "Claude may keep this session's earlier system prompt: its version is missing or "
+            "unreadable, so --system-prompt-snapshot off was left out"
         )
         return spec
     if version < _PROMPT_SNAPSHOT_MIN_VERSION:

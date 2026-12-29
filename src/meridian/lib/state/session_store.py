@@ -1524,9 +1524,9 @@ def _get_or_create_observed_chat_locked(
         if forked or not has_stored_policy
         else None
     )
-    if forked and source_snapshot is not None and not source_snapshot.forked_session:
+    if forked and source_snapshot is not None and not source_snapshot.ignore_recorded_prompt:
         policy_hash: str | None = write_policy(
-            runtime_root, source_snapshot.model_copy(update={"forked_session": True})
+            runtime_root, source_snapshot.model_copy(update={"ignore_recorded_prompt": True})
         )
     elif has_stored_policy:
         policy_hash = source.launch_policy_hash

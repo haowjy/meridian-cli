@@ -152,7 +152,13 @@ meridian spawn --fork-fresh p12 -a reviewer -p "Review what you just built."
 A fork runs on its own system prompt: its agent's body and skills, and, for an interactive
 session, its own chat ID and work and task directories. Meridian passes
 `--system-prompt-snapshot off` on the fork and on each later `--continue` of it, because Claude
-copies the source's record into the fork and would go back to it. What each costs in prompt cache:
+copies the source's record into the fork and would go back to it. A fork to no agent (`-a ""`)
+still runs the old agent's body when the project has a `.claude/agents` file for it, because Claude
+restores the agent it saved with the conversation.
+
+`--continue -m MODEL` does the same when the new model has its own
+[instructions](reference/agent-profile.md#your-own-instructions-append_instructions), or the old
+one had. What each costs in prompt cache:
 
 | Launch | Prompt cache |
 |---|---|
@@ -160,11 +166,12 @@ copies the source's record into the fork and would go back to it. What each cost
 | `meridian spawn --fork`, same agent, nothing edited | Kept: the system prompt is the same |
 | `meridian --fork` of an interactive session | Conversation re-read once: the prompt names the new chat |
 | `--fork-fresh` that changes the agent, its skills or its text | Conversation re-read once |
-| `--continue` of a fork | Kept, unless a Meridian or Claude Code upgrade changed the prompt since |
+| `--continue -m` another model | Conversation re-read once, as with any model change |
+| A later `--continue` of either | Kept, unless a Meridian or Claude Code upgrade changed the prompt since |
 
-A fork that you resume with plain `claude --resume` goes back to its source's prompt; continue it
-with `meridian --continue`. A fork made before Meridian did this still has its source's agent: fork
-it again. Claude Code before 2.1.257 has no such option, and doesn't need it: it uses the prompt it
+Resumed with plain `claude --resume`, such a session goes back to its old prompt; continue it with
+`meridian --continue`. A fork made before Meridian did this still has its source's agent: fork it
+again. Claude Code before 2.1.257 has no such option, and doesn't need it: it uses the prompt it
 is given.
 
 ### Messages from other sessions
