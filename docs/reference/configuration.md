@@ -248,9 +248,9 @@ strict permission mode may refuse to read them.
 
 | Value | Before the harness starts |
 | --- | --- |
-| `sync` (default) | Run `meridian mars sync` every time; install what `mars.toml` and `mars.lock` say, never look for newer versions |
+| `sync` (default) | Run `meridian mars sync` on each covered launch; install what `mars.toml` and `mars.lock` say, never look for newer versions |
 | `upgrade` | Check what `meridian mars upgrade` would change. If it would move a package to a newer version that a sync would not, ask first; after a no, run `meridian mars sync` only if the sync has something to install. If there are only other changes, run the sync without asking. If nothing would change, or the check can't finish, run nothing |
-| `off` | No upgrade check or package sync (see host-row sync below) |
+| `off` | No upgrade check or package sync (except the first-sync / version-change sync below) |
 
 ```toml
 # ~/.meridian/config.toml for every project, or meridian.toml for one
@@ -265,12 +265,11 @@ It does not apply to spawns, to a launch an agent makes, to `--dry-run`, or with
 (`--no-input` included); in `upgrade` mode, `--yes` answers yes and no answer in 15 seconds means
 no. Mars's
 output goes to stderr, so a launch's stdout stays parseable. The `upgrade` check shows one line
-while it runs and gives up after 10 seconds. It says nothing
-when a package source can't be reached or refuses access, which `meridian doctor` reports, and
-prints one line when the versions in `mars.toml` conflict. In every mode, any launch (including
-spawns, except `--dry-run`) still runs `meridian mars sync` once when the project has not been
-synced yet, or when the last sync was made by another Meridian version or with a different
-`spawn.builtin_agents` setting.
+while it runs and gives up after 10 seconds. It prints nothing when a package source can't be
+reached or refuses access (`meridian doctor` reports those), and prints one line when the versions
+in `mars.toml` conflict. In every mode, any launch except `--dry-run`, including spawns, still runs
+`meridian mars sync` once when `<project>/.mars/machine.lock` is missing or its host row no longer
+matches the current Meridian version or `spawn.builtin_agents` setting.
 
 ### Ignoring direnv during harness launches
 

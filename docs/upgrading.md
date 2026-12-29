@@ -9,21 +9,23 @@ One section per Meridian release, newest first. Each topic under a release says 
 - **What changed.** `primary.auto_update` now defaults to `"sync"` instead of `"upgrade"`. Starting
   or continuing a session by hand runs `meridian mars sync` to install what `mars.toml`,
   `mars.lock`, and `.mars-src/` say, and no longer checks for or offers newer Mars package releases.
-  A sync that changes skill or agent text costs already-open Antigravity sessions one uncached turn
-  (and OpenCode on agent changes; Pi and Claude Code keep their cache), so moving packages to newer
-  releases is now opt-in.
+  Both syncs and upgrades that change skill or agent text cost already-open Antigravity sessions one
+  uncached turn (and OpenCode on agent changes; Pi and Claude Code keep their cache). Pulling newer
+  releases on every launch would pay that cost repeatedly, so moving packages to newer versions is
+  now opt-in.
 - **What to do.**
   - Run `meridian mars upgrade` when you want newer package releases.
   - To restore the previous upgrade prompts for one project, run
-    `meridian config set primary.auto_update upgrade`. To stop launches from syncing or touching
-    installed files at all, set `off` instead. To set either for all projects, put
+    `meridian config set primary.auto_update upgrade`. To skip launch-time package syncs for one
+    project, run `meridian config set primary.auto_update off`. To set either for all projects, put
     `auto_update = "upgrade"` (or `"off"`) under `[primary]` in `~/.meridian/config.toml`.
-  - Even with `off`, any launch except `--dry-run` still runs `meridian mars sync` once when
-    `.mars/machine.lock` is missing or its host row was written by another Meridian version or a
-    different `spawn.builtin_agents` setting.
+  - Even with `off`, any launch except `--dry-run`, including spawns, still runs
+    `meridian mars sync` once when `.mars/machine.lock` is missing or its host row no longer matches
+    the current Meridian version or `spawn.builtin_agents` setting.
 - **Nothing to do** if you already set `primary.auto_update` explicitly.
-- **Going back.** Builds from 0.43.12 onward accept `"sync"`, `"upgrade"`, and `"off"` and default
-  to `"upgrade"` when unset.
+- **Going back.** Builds from 0.43.12 through 0.45.x accept `"sync"`, `"upgrade"`, and `"off"` and
+  default to `"upgrade"` when unset, so downgrading restores the previous upgrade prompts without a
+  config change.
 
 See [Keep packages up to date](getting-started.md#keep-packages-up-to-date).
 
