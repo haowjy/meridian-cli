@@ -282,17 +282,23 @@ impl LaunchRequest {
     /// A report to begin with: all is native on Linux and macOS from this version of the CLI on, which is the one
     /// that the live tests ran.
     pub(crate) fn report_from(&self, cli: &str, shown: &str) -> EnforcementReport {
-        let mut report = EnforcementReport::native();
+        let mut report = EnforcementReport::default();
         let found = self.cli_version.as_deref().and_then(version);
         if self.system == System::Windows {
             let why = format!("{cli} has no sandbox that holds on Windows");
-            report.limit_all(Enforcement::Unsupported, &why);
+            report.limit_all(
+                Enforcement::Unsupported,
+                &why,
+                Some("They hold on Linux and on macOS."),
+            );
         } else if found.is_none() {
             let why = format!("the version of {cli} isn't known");
-            report.limit_all(Enforcement::Partial, &why);
+            let remedy = "See that it prints its version with `--version`.";
+            report.limit_all(Enforcement::Partial, &why, Some(remedy));
         } else if found < version(shown) {
             let why = format!("Meridian has confirmed it only for {cli} {shown} and later");
-            report.limit_all(Enforcement::Partial, &why);
+            let remedy = format!("Update {cli}.");
+            report.limit_all(Enforcement::Partial, &why, Some(&remedy));
         }
         report
     }

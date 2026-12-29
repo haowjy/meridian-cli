@@ -2,7 +2,8 @@
 
 use crate::contract::LaunchRequest;
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, NetworkPolicy, RootMode, SandboxPolicy, System,
+    Approvals, Axis, Enforcement, EnforcementReport, NetworkPolicy, RootMode, SandboxPolicy,
+    System, USE_ANOTHER,
 };
 use serde_json::{Value, json};
 use std::path::Path;
@@ -46,10 +47,11 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
         );
     }
     let is_mac = request.system == System::MacOs;
-    let mut report = EnforcementReport::native();
+    let mut report = EnforcementReport::default();
     let why = "Meridian hasn't confirmed what agy's sandbox holds";
-    report.limit_all(Enforcement::Partial, why);
-    let mut set = |axis, why: &str| report.limit(axis, Enforcement::Partial, why);
+    report.limit_all(Enforcement::Partial, why, Some(USE_ANOTHER));
+    let mut set =
+        |axis, why: &str| report.limit(axis, Enforcement::Partial, why, Some(USE_ANOTHER));
     if !policy.is_writable(&request.cwd) && policy.roots(RootMode::Rw).next().is_some() {
         let why =
             "agy can't commit in a linked worktree while the project's main checkout is read-only";
@@ -72,7 +74,12 @@ pub(super) fn report(request: &LaunchRequest, policy: &SandboxPolicy) -> Enforce
     }
     if !is_mac {
         let why = "agy's sandbox leaves the sockets in /tmp open";
-        report.limit(Axis::UnixSockets, Enforcement::Unsupported, why);
+        report.limit(
+            Axis::UnixSockets,
+            Enforcement::Unsupported,
+            why,
+            Some(USE_ANOTHER),
+        );
     }
     report
 }

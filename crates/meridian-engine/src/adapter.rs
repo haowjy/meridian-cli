@@ -7,8 +7,9 @@ pub use crate::contract::{
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
 pub use crate::sandbox::{
-    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, Held, MountPoints,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MountPoints,
     NetworkPolicy, Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
+    Weakness,
 };
 pub use crate::tui::{
     Conversations, HookedInstructions, Instead, Telling, ToolCaller, TuiHook, TuiLink, TuiPlan,

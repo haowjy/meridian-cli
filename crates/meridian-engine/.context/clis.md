@@ -397,6 +397,8 @@ The words that the code and this page use:
 - **Reopened** is an axis that holds, less what the user's own settings open again, such as a directory that they let
   Codex write in, or a command that signs them in to Claude. They know of it, so it is to be told and no reason to refuse. What an administrator's settings open is
   `Partial`, and an axis whose protection is switched off is `Unsupported`. The report keeps every cause, and the worst counts.
+- **A weakness** is one cause with all the axes that it weakens, and what a person can do about it. Printed, it is a whole line for
+  them. One command that signs in weakens every axis, and is still said once.
 - **A stand-in** is an empty file or directory that the engine lays where a protected one is missing, so that nobody can create it.
 - **Litter** is what a CLI lays for the same purpose, and leaves behind if it is killed.
 - **The ledger** is a directory of the host's, closed to every CLI. In it a file, `stand-ins.json`, says which stand-ins and litter

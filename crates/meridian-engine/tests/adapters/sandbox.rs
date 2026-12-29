@@ -1,9 +1,9 @@
 //! What each CLI's settings and report make of a policy. What the settings do is `tests/live_sandbox.rs`'s.
 
 use meridian_engine::adapter::{
-    AcpProgram, Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, HarnessKind,
-    LaunchPlan, LaunchRequest, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode,
-    SymlinkPattern, System, UserSetup, plan_launch,
+    AcpProgram, Approvals, Axis, Carried, Enforcement, ExtraRoot, HarnessKind, LaunchPlan,
+    LaunchRequest, NetworkPolicy, Opening, RootMode, SandboxPolicy, SessionMode, SymlinkPattern,
+    System, UserSetup, plan_launch,
 };
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::setup::read_user_setup;
@@ -73,10 +73,9 @@ fn every_cli_says_of_each_axis_what_holds_or_why_not() {
             for axis in Axis::ALL {
                 let held = report.get(axis);
                 let case = format!("{kind:?} {system:?} {axis:?}: {held:?}");
-                let is_native = held.enforcement == Enforcement::Native;
+                let is_native = held == Enforcement::Native;
                 let commits = kind != HarnessKind::Claude || axis != Axis::ExtraRoots;
                 assert_eq!(is_native, can_hold && commits, "{case}");
-                assert_eq!(held.causes.is_empty(), is_native, "{case}");
             }
             // Nothing is enforced on a guess.
             let guesses: [fn(&mut LaunchRequest); 3] = [
@@ -94,7 +93,7 @@ fn every_cli_says_of_each_axis_what_holds_or_why_not() {
                     continue;
                 };
                 let report = plan.enforcement.unwrap();
-                let is_native = |axis: &Axis| report.get(*axis).enforcement == Enforcement::Native;
+                let is_native = |axis: &Axis| report.get(*axis) == Enforcement::Native;
                 assert!(!Axis::ALL.iter().any(is_native), "{kind:?} {at}");
             }
         }
@@ -107,28 +106,39 @@ fn opening(leaves: Enforcement, by: &str) -> Opening {
         leaves,
         only_under: Some(Approvals::Deny),
         by: by.into(),
+        remedy: "Do this.".into(),
     }
 }
 
+/// A person reads a line for each cause, whatever it opens.
 #[test]
-fn a_report_shows_all_that_opens_an_axis_and_the_worst_of_it_counts() {
+fn a_report_says_each_cause_once_and_the_worst_of_them_counts() {
     let mut asked = request(HarnessKind::Claude, System::Linux, worktree());
     asked.user.as_mut().unwrap().opened = vec![
         opening(Enforcement::Reopened, "a list"),
         opening(Enforcement::Unsupported, "a switch"),
     ];
     let report = plan_launch(&asked).unwrap().enforcement.unwrap();
-    let held = report.get(Axis::Network);
-    assert_eq!(held.enforcement, Enforcement::Unsupported);
-    assert_eq!(held.causes, ["a list", "a switch"]);
-
-    // An older build wrote it, which didn't know of an axis.
-    let mut written = serde_json::to_value(&report).unwrap();
-    written["axes"].as_object_mut().unwrap().remove("network");
-    let read: EnforcementReport = serde_json::from_value(written).unwrap();
-    let held = read.get(Axis::Network);
-    assert_eq!(held.enforcement, Enforcement::Unsupported);
-    assert!(!held.causes.is_empty());
+    assert_eq!(report.get(Axis::Network), Enforcement::Unsupported);
+    let said = |axes: &[Axis], enough| {
+        let lines = report.weaknesses(axes, enough).map(|it| it.to_string());
+        // Claude can't commit there either way.
+        let lines = lines.filter(|it| !it.contains("can't write in"));
+        lines.collect::<Vec<_>>()
+    };
+    let switch = "Not enforced (all limits): a switch. Do this.";
+    assert_eq!(
+        said(&Axis::ALL, Enforcement::Native),
+        [
+            "Enforced with an exception (all limits): a list. Do this.",
+            switch
+        ]
+    );
+    assert_eq!(said(&Axis::ALL, Enforcement::Reopened), [switch]);
+    assert_eq!(
+        said(&[Axis::Network, Axis::DenyRead], Enforcement::Reopened),
+        ["Not enforced (what it may not read, the network): a switch. Do this."]
+    );
 }
 
 /// The report was made with a list of the user's that opens every axis.
@@ -148,7 +158,8 @@ fn claude_gets_no_message_where_managed_settings_open_what_they_didnt_before() {
         (&off, ours, true, true),
     ] {
         if is_known {
-            let known = opening(Enforcement::Unsupported, known);
+            let mut known = opening(Enforcement::Unsupported, known);
+            known.remedy = "Whoever manages this machine can change that.".into();
             asked.user.as_mut().unwrap().opened.push(known);
         }
         let mut claude = opened(&asked);

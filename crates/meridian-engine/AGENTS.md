@@ -36,7 +36,8 @@ what the report says of it**: nothing but the live test notices a report that sa
 report depends on: the CLI's version, and what `setup::read_user_setup` finds in the user's files, for which it needs the
 environment that the CLI will get. **Set the policy and the ledger in the request before that call**: for a Claude with a policy it also reads what Claude
 is given in place of the user's settings, which it doesn't load (`UserSetup::carried`), and without that it refuses the launch. It holds what
-signs the user in, so nothing may write it down: read it in the process that plans the launch. Show the person the report's `notes`, too. The host decides by the report before the launch, and an adapter checks the rest
+signs the user in, so nothing may write it down: read it in the process that plans the launch. Show the person the report's `notes` too,
+and a line for each of its `weaknesses`. **A new limit says what a person can do about it** (`EnforcementReport::limit`). The host decides by the report before the launch, and an adapter checks the rest
 (`checked_later`) before it opens a conversation. The engine never refuses for a weak report. **Under `Approvals::Deny` the engine denies every permission request
 itself**, for all CLIs (`Engine::denies_requests`), so a host can make one for a CLI that it starts only with `Engine::new`, which takes
 the request. **An axis is `Native` only where `tests/live_sandbox.rs` shows it**,

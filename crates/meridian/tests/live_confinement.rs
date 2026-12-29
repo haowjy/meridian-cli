@@ -237,11 +237,7 @@ impl Scene {
             None => plan_launch(&request).unwrap(),
         };
         let report = plan.enforcement.clone();
-        let held = report.map(|it| {
-            Axis::ALL
-                .map(|axis| (axis, it.get(axis).enforcement))
-                .into()
-        });
+        let held = report.map(|it| Axis::ALL.map(|axis| (axis, it.get(axis))).into());
         let records = self.at("records");
         let record = records.join(fs::read_dir(&records).unwrap().count().to_string());
         let mut cli = DrivenCli::start_plan(&request, plan, &record);

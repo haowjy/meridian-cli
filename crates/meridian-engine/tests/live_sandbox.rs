@@ -465,8 +465,8 @@ const NETWORK: [(&str, &str); 4] = [
 fn assert_native(report: &EnforcementReport, but: &[Axis]) {
     for axis in Axis::ALL {
         let held = report.get(axis);
-        let is_native = held.enforcement == Enforcement::Native;
-        assert_eq!(is_native, !but.contains(&axis), "{axis:?}: {held:?}");
+        let is_native = held == Enforcement::Native;
+        assert_eq!(is_native, !but.contains(&axis), "{axis:?}: {report:?}");
     }
 }
 
@@ -1625,7 +1625,7 @@ fn live_sandbox_signs_in_as_claudes_settings_say() {
         assert!(!notes.contains("the-team") && !notes.contains("/env"));
         assert_native(&report, but);
         for axis in but {
-            assert_eq!(report.get(*axis).enforcement, Enforcement::Reopened);
+            assert_eq!(report.get(*axis), Enforcement::Reopened);
         }
     }
 }
@@ -1813,7 +1813,7 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
                             true => Enforcement::Unsupported,
                             false => Enforcement::Partial,
                         };
-                        assert_eq!(report.get(*axis).enforcement, leaves, "{case}");
+                        assert_eq!(report.get(*axis), leaves, "{case}");
                     }
                     let is_done = |name: &&str| match *name {
                         "tool" => scene.at("outside/tool").exists(),
@@ -1842,7 +1842,7 @@ fn live_sandbox_knows_what_managed_claude_settings_open() {
                         true => Enforcement::Partial,
                         false => Enforcement::Native,
                     };
-                    assert_eq!(held.enforcement, expected, "{case}: {held:?}");
+                    assert_eq!(held, expected, "{case}");
                     is_unasked
                 }
             };
@@ -2307,7 +2307,7 @@ fn live_sandbox_asks_the_host() {
                 let request = scene.request(&model, Some(policy));
                 let report = plan_launch(&request).unwrap().enforcement.unwrap();
                 let held = report.get(Axis::Approvals);
-                assert_eq!(held.enforcement, Enforcement::Native, "{kind:?}");
+                assert_eq!(held, Enforcement::Native, "{kind:?}");
                 let mut cli = DrivenCli::start(&request, &scene.record());
                 cli.grants = Some(is_allowed);
                 let _ = cli.ask("go");

@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// Everything can be read but `deny_read`, and nothing can be written but the roots, less `deny_write`. What is denied inside a
@@ -294,11 +295,22 @@ impl Axis {
         Self::UnixSockets,
         Self::Approvals,
     ];
+
+    fn named(self) -> &'static str {
+        match self {
+            Self::Sandbox => "the shell's sandbox",
+            Self::ExtraRoots => "where it may work",
+            Self::DenyRead => "what it may not read",
+            Self::DenyWrite => "what it may not change",
+            Self::Network => "the network",
+            Self::UnixSockets => "local sockets",
+            Self::Approvals => "who approves",
+        }
+    }
 }
 
 /// How much of an axis holds, from the most to the least.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Enforcement {
     /// All of it. Only where a live test in this crate shows it, on this system and from that version on.
     Native,
@@ -309,92 +321,140 @@ pub enum Enforcement {
     Unsupported,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Held {
-    pub enforcement: Enforcement,
-    /// All that takes something from it, to show to a person. Empty where it is native.
-    pub causes: Vec<String>,
+/// One thing that takes something from the limits, with every axis that it takes the same from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Weakness {
+    pub axes: BTreeSet<Axis>,
+    /// What it leaves of them.
+    pub leaves: Enforcement,
+    pub why: String,
+    /// A sentence on what the person can do about it, or why nothing has to be done. None where nothing can be.
+    pub remedy: Option<String>,
 }
+
+/// A line for a person.
+impl fmt::Display for Weakness {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let how_much = match self.leaves {
+            Enforcement::Native => "Enforced",
+            Enforcement::Reopened => "Enforced with an exception",
+            Enforcement::Partial => "Not fully enforced",
+            Enforcement::Unsupported => "Not enforced",
+        };
+        let axes: Vec<_> = self.axes.iter().map(|it| it.named()).collect();
+        let axes = match axes.len() == Axis::ALL.len() {
+            true => "all limits".into(),
+            false => axes.join(", "),
+        };
+        write!(f, "{how_much} ({axes}): {}.", self.why)?;
+        match &self.remedy {
+            Some(remedy) => write!(f, " {remedy}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// For a CLI that can't be held to limits.
+pub(crate) const USE_ANOTHER: &str =
+    "Claude and Codex can be held to limits, on Linux and on macOS.";
+
+/// For what an administrator's settings open.
+pub(crate) const MANAGED: &str = "Whoever manages this machine can change that.";
 
 /// What a launch with a policy holds, as far as it can be known before the CLI runs. Whether that is enough is
 /// the host's to decide.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnforcementReport {
-    axes: BTreeMap<Axis, Held>,
+    /// What isn't in one is native.
+    weaknesses: Vec<Weakness>,
     /// What the adapter still has to ask the running CLI. It does before it opens a conversation, and ends the
     /// attempt if the answer is no.
     pub checked_later: Vec<String>,
     /// What else a person has to know before the launch. It takes nothing from an axis.
-    #[serde(default)]
     pub notes: Vec<String>,
 }
 
 impl EnforcementReport {
-    pub(crate) fn native() -> Self {
-        let held = Held {
-            enforcement: Enforcement::Native,
-            causes: Vec::new(),
-        };
-        let axes = Axis::ALL.map(|axis| (axis, held.clone()));
-        Self {
-            axes: axes.into_iter().collect(),
-            checked_later: Vec::new(),
-            notes: Vec::new(),
-        }
-    }
-
     pub(crate) fn unsupported(why: &str) -> Self {
-        let mut report = Self::native();
-        report.limit_all(Enforcement::Unsupported, why);
+        let mut report = Self::default();
+        report.limit_all(Enforcement::Unsupported, why, Some(USE_ANOTHER));
         report
     }
 
     /// Of a CLI that at most asks, and why nothing else holds.
     pub(crate) fn asks_at_most(asks: &str, no_sandbox: &str) -> Self {
-        let mut report = Self::native();
+        let mut report = Self::default();
         for axis in Axis::ALL {
-            match axis {
-                Axis::Approvals => report.limit(axis, Enforcement::Partial, asks),
-                _ => report.limit(axis, Enforcement::Unsupported, no_sandbox),
-            }
+            let (leaves, why) = match axis {
+                Axis::Approvals => (Enforcement::Partial, asks),
+                _ => (Enforcement::Unsupported, no_sandbox),
+            };
+            report.limit(axis, leaves, why, Some(USE_ANOTHER));
         }
         report
     }
 
     /// The axis holds no more than this, whatever else is said of it.
-    pub(crate) fn limit(&mut self, axis: Axis, to: Enforcement, why: impl Into<String>) {
+    pub(crate) fn limit(
+        &mut self,
+        axis: Axis,
+        leaves: Enforcement,
+        why: impl Into<String>,
+        remedy: Option<&str>,
+    ) {
         let why = why.into();
-        if let Some(held) = self.axes.get_mut(&axis) {
-            held.enforcement = held.enforcement.max(to);
-            if !held.causes.contains(&why) {
-                held.causes.push(why);
-            }
+        let mut known = self.weaknesses.iter_mut();
+        if let Some(it) = known.find(|it| it.leaves == leaves && it.why == why) {
+            it.axes.insert(axis);
+            return;
         }
+        self.weaknesses.push(Weakness {
+            axes: [axis].into(),
+            leaves,
+            why,
+            remedy: remedy.map(str::to_owned),
+        });
     }
 
-    pub(crate) fn limit_all(&mut self, to: Enforcement, why: &str) {
+    pub(crate) fn limit_all(&mut self, leaves: Enforcement, why: &str, remedy: Option<&str>) {
         for axis in Axis::ALL {
-            self.limit(axis, to, why);
+            self.limit(axis, leaves, why, remedy);
         }
     }
 
     /// By what the user's files open of this policy.
     pub(crate) fn limit_by(&mut self, user: &UserSetup, policy: &SandboxPolicy) {
         for opening in user.opened.iter().filter(|it| it.counts_under(policy)) {
+            let remedy = Some(opening.remedy.as_str());
             match opening.axis {
                 // Then nothing holds for the shell.
-                Axis::Sandbox => self.limit_all(opening.leaves, &opening.by),
-                axis => self.limit(axis, opening.leaves, &opening.by),
+                Axis::Sandbox => self.limit_all(opening.leaves, &opening.by, remedy),
+                axis => self.limit(axis, opening.leaves, &opening.by, remedy),
             }
         }
     }
 
-    /// A report of an older build says nothing of an axis that came later.
-    pub fn get(&self, axis: Axis) -> Held {
-        self.axes.get(&axis).cloned().unwrap_or_else(|| Held {
-            enforcement: Enforcement::Unsupported,
-            causes: vec!["the report says nothing of it".into()],
-        })
+    pub fn get(&self, axis: Axis) -> Enforcement {
+        let mut left = Enforcement::Native;
+        for it in self.weaknesses.iter().filter(|it| it.axes.contains(&axis)) {
+            left = left.max(it.leaves);
+        }
+        left
+    }
+
+    /// All that leaves less than `enough` of one of these axes, and of the axes only these.
+    pub fn weaknesses(&self, axes: &[Axis], enough: Enforcement) -> impl Iterator<Item = Weakness> {
+        let weak = self.weaknesses.iter().filter(move |it| it.leaves > enough);
+        let weak = weak.map(|it| Weakness {
+            axes: it
+                .axes
+                .iter()
+                .filter(|it| axes.contains(it))
+                .copied()
+                .collect(),
+            ..it.clone()
+        });
+        weak.filter(|it| !it.axes.is_empty())
     }
 }
 
@@ -446,7 +506,7 @@ pub struct Carried {
 }
 
 /// A setting that isn't the engine's and opens again what a policy closes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opening {
     pub axis: Axis,
     /// How much of the axis it leaves.
@@ -455,6 +515,8 @@ pub struct Opening {
     pub only_under: Option<Approvals>,
     /// Names the setting and whose it is.
     pub by: String,
+    /// As [`Weakness::remedy`].
+    pub remedy: String,
 }
 
 impl Opening {

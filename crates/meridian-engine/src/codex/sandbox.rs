@@ -2,8 +2,8 @@
 
 use crate::contract::{LaunchRequest, UserFiles};
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, MountPoints, NetworkPolicy, Opening, RootMode,
-    SandboxPolicy, System, UserSetup,
+    Approvals, Axis, Enforcement, EnforcementReport, MANAGED, MountPoints, NetworkPolicy, Opening,
+    RootMode, SandboxPolicy, System, UserSetup,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ impl Projection {
     pub fn check_requirements(&self, settings: &Value) -> Result<(), String> {
         match (&self.network, &self.host_rule) {
             (NetworkPolicy::Off, Some(rule)) if settings["enabled"] == true => Err(format!(
-                "{rule} opens a host, since an administrator turned Codex's network proxy on"
+                "{rule}, and that counts since an administrator turned Codex's network proxy on"
             )),
             (NetworkPolicy::Off, _) => check_network(settings, &[], &[]),
             _ => self.check_proxy(settings),
@@ -244,14 +244,17 @@ fn limit_on_linux(report: &mut EnforcementReport, policy: &SandboxPolicy) {
         let why = format!(
             "{path} can be replaced by a link, and Codex lets the agent write wherever that leads, unless it is a root too"
         );
-        report.limit(Axis::ExtraRoots, Enforcement::Partial, &why);
-        report.limit(Axis::DenyWrite, Enforcement::Partial, &why);
+        let remedy = format!("Let it write in {path} itself, or give it a directory elsewhere.");
+        for axis in [Axis::ExtraRoots, Axis::DenyWrite] {
+            report.limit(axis, Enforcement::Partial, &why, Some(&remedy));
+        }
     }
     for root in policy.roots(RootMode::Ro) {
         if let Some(around) = policy.deny_read.iter().find(|it| root.starts_with(it)) {
             let (root, around) = (root.display(), around.display());
             let why = format!("Codex can't read {root} while {around} around it is closed");
-            report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+            let remedy = format!("Open {around} to it too, or give it a directory elsewhere.");
+            report.limit(Axis::ExtraRoots, Enforcement::Partial, why, Some(&remedy));
         }
     }
 }
@@ -265,14 +268,14 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
         Some(user) => report.limit_by(user, policy),
         None => {
             let why = "the user's Codex configuration wasn't read";
-            report.limit_all(Enforcement::Partial, why);
+            report.limit_all(Enforcement::Partial, why, None);
         }
     }
     if policy.approvals == Approvals::Confirm
         && (policy.roots(RootMode::Rw).next().is_some() || policy.network != NetworkPolicy::Off)
     {
         let why = "Codex runs what its sandbox allows without asking";
-        report.limit(Axis::Approvals, Enforcement::Partial, why);
+        report.limit(Axis::Approvals, Enforcement::Partial, why, None);
     }
     if policy.network != NetworkPolicy::Open {
         report.checked_later.push(
@@ -281,7 +284,13 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, profile: &str) -> Enf
     } else {
         let why =
             "Codex closes local sockets only together with the network, or with a list of hosts";
-        report.limit(Axis::UnixSockets, Enforcement::Unsupported, why);
+        let remedy = "Close the network, or name the hosts that it needs.";
+        report.limit(
+            Axis::UnixSockets,
+            Enforcement::Unsupported,
+            why,
+            Some(remedy),
+        );
     }
     if profile == PROFILE {
         report.checked_later.push(format!(
@@ -333,6 +342,12 @@ pub(super) fn read_setup(
         (Enforcement::Reopened, account.to_owned()),
         (Enforcement::Partial, "/etc/codex".into()),
     ];
+    let remedy = |leaves| match leaves {
+        Enforcement::Reopened => {
+            "Take the rule away if no agent with limits is to reach that host."
+        }
+        _ => MANAGED,
+    };
     if setup.is_project_trusted {
         let above = request.cwd.ancestors();
         beside.extend(above.map(|it| (Enforcement::Reopened, it.join(".codex"))));
@@ -345,7 +360,8 @@ pub(super) fn read_setup(
                     axis: Axis::Network,
                     leaves,
                     only_under: None,
-                    by: format!("a `network_rule` in {}", path.display()),
+                    by: format!("a `network_rule` in {} allows a host", path.display()),
+                    remedy: remedy(leaves).into(),
                 });
             }
         }

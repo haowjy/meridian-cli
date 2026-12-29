@@ -485,7 +485,7 @@ fn on_windows_nothing_of_a_policy_holds() {
         request.user = Some(read_user_setup(&request, &environment).unwrap());
         let report = plan_launch(&request).unwrap().enforcement.unwrap();
         for axis in Axis::ALL {
-            let held = report.get(axis).enforcement;
+            let held = report.get(axis);
             assert_eq!(held, Enforcement::Unsupported, "{kind:?} {axis:?}");
         }
     }
@@ -542,7 +542,10 @@ fn a_plan_asks_the_program_that_will_run_and_refuses_one_that_does_not_hold() {
         refused.contains("can't be held to this agent's limits"),
         "{refused}"
     );
-    assert_eq!(plan(&[]).unwrap().len(), Axis::ALL.len());
+    // One cause for all of them is said once, with what to do.
+    let warnings = plan(&[]).unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].ends_with("Update Claude."), "{warnings:?}");
 }
 
 /// Of the user's home, wherever a variable moves a part of it, and where a link in it leads.

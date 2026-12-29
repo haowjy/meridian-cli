@@ -6,7 +6,7 @@
 use super::users::{PLUGINS, SCRUB};
 use crate::contract::{LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
-    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MountPoints,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MANAGED, MountPoints,
     NetworkPolicy, Opening, RootMode, SandboxPolicy, System,
 };
 use serde_json::{Value, json};
@@ -144,15 +144,18 @@ impl Denied {
         rules
     }
 
-    /// The roots that can't be used as the policy says, and why.
-    fn conflicts(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<String> {
+    /// Why roots can't be used as the policy says, and what to do.
+    fn conflicts(&self, request: &LaunchRequest, policy: &SandboxPolicy) -> Vec<(String, String)> {
         let worktrees = request.cwd.join(".git").join("worktrees");
         let conflict = |root: &ExtraRoot| {
             let path = &root.real_path;
             let shown = path.display();
             if root.mode == RootMode::Rw && path.starts_with(&worktrees) {
-                return Some(format!(
-                    "Claude's sandbox keeps {shown} read-only, so nothing can be committed in that worktree"
+                return Some((
+                    format!(
+                        "Claude's sandbox keeps {shown} read-only, so nothing can be committed in that worktree"
+                    ),
+                    "Commit there yourself, or let Codex do it.".into(),
                 ));
             }
             let (action, closed) = match root.mode {
@@ -161,8 +164,9 @@ impl Denied {
             };
             let mut closed = self.read.iter().chain(closed);
             let around = closed.find(|it| path.starts_with(it))?.display();
-            Some(format!(
-                "Claude can't {action} {shown} while {around} around it is closed"
+            Some((
+                format!("Claude can't {action} {shown} while {around} around it is closed"),
+                format!("Open {around} to it too, or give it a directory elsewhere."),
             ))
         };
         policy.extra_roots.iter().filter_map(conflict).collect()
@@ -251,11 +255,11 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
         let why =
             "Claude asks before it does more than read, by its own rules, and has no sandbox then";
         for axis in Axis::ALL.into_iter().filter(|it| *it != Axis::Approvals) {
-            report.limit(axis, Enforcement::Partial, why);
+            report.limit(axis, Enforcement::Partial, why, None);
         }
     } else {
-        for why in denied.conflicts(request, policy) {
-            report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
+        for (why, remedy) in denied.conflicts(request, policy) {
+            report.limit(Axis::ExtraRoots, Enforcement::Partial, why, Some(&remedy));
         }
     }
     if let Some(user) = &request.user {
@@ -326,6 +330,7 @@ pub(super) fn managed_openings(settings: &Value) -> Vec<Opening> {
         },
         only_under: Some(approvals),
         by: format!("`{key}` in the managed Claude settings"),
+        remedy: MANAGED.into(),
     };
     let opened = opened.into_iter();
     let opened = opened.map(|(axis, key)| of(Approvals::Deny, axis, key));

@@ -384,6 +384,7 @@ fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
             leaves: Enforcement::Reopened,
             only_under: Some(Approvals::Deny),
             by: format!("{what}, which runs outside of the sandbox"),
+            remedy: "Nothing has to be done if no agent can write what that command reads.".into(),
         });
     };
     for name in HELPERS {
