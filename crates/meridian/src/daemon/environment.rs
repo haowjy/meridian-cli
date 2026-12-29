@@ -26,6 +26,14 @@ impl Environment {
         }
     }
 
+    /// What whoever asks has given, for settings alone.
+    pub fn given(&self) -> &[(String, String)] {
+        match self {
+            Self::Own(env) => env,
+            Self::Login => &[],
+        }
+    }
+
     pub async fn read(&self) -> io::Result<Vec<(String, String)>> {
         match self {
             Self::Own(env) => Ok(env.clone()),

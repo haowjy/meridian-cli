@@ -133,8 +133,8 @@ is said at its head: read that before you change it.
   goes into its first message, and an option that would change that beginning is refused (`FIXED_IN_A_FORK`).
 - **Until `Recipe::resume` is set, a fork has no conversation**, and its thread's native ID is empty: never put the
   parent's there. From the first `native.bound` on, `resume` wins over `fork`.
-- **`Daemon::fork` awaits nothing**, so nothing changes between its checks and the fork's journal: whether the caller
-  may copy the thread, its recipe, and whether it is in a tool call (`Execution::tools`).
+- **`Daemon::fork` awaits nothing after its last look at the parent** (`to_copy`), so nothing changes between that and the
+  fork's journal: whether the caller may copy the thread, its recipe, and whether it is in a tool call (`Execution::tools`).
 
 ## Who may do what
 
@@ -162,11 +162,14 @@ is said at its head: read that before you change it.
 - **A limited agent says what is to be done and never how it is run.** It names no program and no argument
   (`Caller::may_say_how`), and nothing that it starts, wakes or has asked, Mars included, gets its environment: take that from
   `Environment::of`, never from the request. Each of the three would run what it likes outside of its sandbox. A new field
-  of a request that decides how something runs goes into `ClientRequest::how`.
+  that decides how something runs goes into `NewSpawn::how`, or `ClientRequest::how` for what isn't a new spawn: this
+  machine's requests and another one's (`Daemon::starter`) are both held to these.
+- **A login shell and Mars run only for what isn't refused already** (`Daemon::may_begin`, `Daemon::woken`). Both are asked
+  again after them, since an answer from before an `await` is old.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
-  the project's files for everyone, and so do `[timeouts]`; an agent's `[context]` and `[env]` come from the user's
-  alone.
+  the project's files for everyone, and so do `[timeouts]`; an agent's `[env]` comes from the user's
+  alone, and so does the `[context]` of a limited one.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).
@@ -185,9 +188,12 @@ is said at its head: read that before you change it.
 - **No text from an agent goes on the wire uncut.** A line of the protocol that is longer than 4 MiB is
   dropped whole, so `daemon/room.rs` shortens the text in a reply and names the file that has all of it.
 - **A limited agent can't read `state/`, so no text for it names a file there** (`Rest`): what it is told by itself names the
-  command that shows it, and an answer to that command has the text in it.
+  command that shows it, and an answer to that command has the text in it. Where that has no more room either, neither names
+  anything.
 - **A file that an agent may have named or put there is read by `files.rs` alone.** It opens the file once, never waits for a pipe, and
-  asks what was opened where it is. Never look at the path first: a link can lead elsewhere by the time you open it. What the
+  asks what was opened where it is (`read_where`), if that matters. Never look at the path first: a link can lead elsewhere by
+  the time you open it. A file that is replaced meanwhile is opened again, and never counts as missing: settings would fall back
+  to their defaults. (On Windows opening it can itself say so for a moment.) What the
   `meridian` tool is told to read goes through `read_for_agent`, since that program isn't in the agent's sandbox.
 - **Text for a person's terminal goes through `plain.rs`**, as `Reply::new` and the tables in `listing.rs` do. The
   JSON has it as it came. `command.rs` returns its answer instead of printing it, because the MCP server
@@ -206,6 +212,7 @@ Nothing starts one yet: `Limits::enforceable` still refuses. The daemon already 
   put in the place of one of its roots. `Confinement::can_lead_astray` says so for two of them: ask it both ways before a launch,
   against every agent that runs.
 - **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
+  `Limits::new` makes every grant one to read where the sandbox only reads, so nothing else has to.
 - **A new file in the home is closed to agents by itself.** To open one, name it in `OPEN` in `sandbox.rs`, with the
   reason. No grant may lie in a closed directory, since neither Claude nor Codex can reliably open one inside it.
 - **A secret that is a file by itself isn't safe on Linux**, `config.toml` among them: once it is replaced, a command

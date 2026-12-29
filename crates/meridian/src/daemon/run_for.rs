@@ -8,8 +8,8 @@
 //! **An answer to a start that isn't meant to be final has to have a code that says so** (`is_final`): `not_trusted`
 //! or `not_now`. Every other refusal ends the spawn on the machine that asked.
 //!
-//! **The order of a start:** first the environment, then Mars, then the checks, so a lost connection repeats only
-//! that. Trust, `Policy` and drain are looked at right before the accepting line, and again right before
+//! **The order of a start:** first the checks, then the environment, then Mars, then the checks again, so a lost
+//! connection repeats only that. Trust, `Policy` and drain are looked at right before the accepting line, and again right before
 //! `cli.authorized` (`may_run_for`), with no `await` between looking and writing.
 //!
 //! **`remote.cancel`, `remote.known` and `remote.report` need trust and the matching key, and nothing else.** With
@@ -158,15 +158,16 @@ impl Daemon {
         });
         let about_path = LoginShell::of_user()?.about_path();
         let prepare = async {
-            let env = Environment::Login.read().await?;
+            let place = Place::Named(task_dir);
+            let env = Environment::Login;
             let mut prepared = self
-                .prepare(&caller, project, Place::Named(task_dir), new, &env)
+                .prepare(&caller, project, place, &start.task, new, env)
                 .await?;
-            self.must_have_program(&caller, &env, &prepared, &about_path)?;
+            self.must_have_program(&caller, &prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
-            Ok::<_, io::Error>((env, prepared))
+            Ok::<_, io::Error>(prepared)
         };
-        let (env, prepared) = self
+        let prepared = self
             .guests
             .in_turn(&self.guests.get(&id.0), prepare)
             .await?;
@@ -183,7 +184,7 @@ impl Daemon {
             key: id.1.clone(),
             handle: start.handle,
         };
-        let answer = self.begin(asked, start.task, env, prepared, Some(report_to))?;
+        let answer = self.begin(asked, start.task, prepared, Some(report_to))?;
         if let ClientResponse::Accepted(accepted) = &answer {
             let thread = self.thread(&accepted.handle)?;
             spawn_local(
@@ -198,7 +199,6 @@ impl Daemon {
     fn must_have_program(
         &self,
         caller: &Caller,
-        env: &[(String, String)],
         prepared: &Prepared,
         about_path: &str,
     ) -> io::Result<()> {
@@ -218,7 +218,7 @@ impl Daemon {
         let Ok(plan) = plan_launch(&launch) else {
             return Ok(());
         };
-        let env = with_configured(env.to_vec(), prepared.project.env_for(caller));
+        let env = with_configured(prepared.env.clone(), prepared.project.env_for(caller));
         let env = child_environment(env, &self.home.root, &self.home.launchers(), String::new())?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));
         let path = path.map(|(_, it)| OsStr::new(it));

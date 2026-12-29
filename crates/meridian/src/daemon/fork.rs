@@ -5,8 +5,10 @@
 //! the provider's cache is hit only while that stays the same. What is the fork's own goes into its first message.
 
 use super::Daemon;
+use super::environment::Environment;
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
+use super::settings::Project;
 use super::state::Recipe;
 use crate::limits::{Audience, Caller, Limits, refused};
 use crate::places::Place;
@@ -98,24 +100,41 @@ impl Copied {
 }
 
 impl Daemon {
-    /// A spawn that begins as a copy of a thread, if the caller may have that. **Nothing is awaited between the request's
-    /// admission and the fork's journal**, so all of it is of one moment.
-    pub fn fork(
+    /// A spawn that begins as a copy of a thread, if the caller may have that. **Nothing is awaited between the last look at
+    /// the thread and the fork's journal**, so all of it is of one moment.
+    pub async fn fork(
         self: &Rc<Self>,
-        asked: &Asked,
+        asked: &mut Asked,
         task: Task,
         parent: &str,
-        env: Vec<(String, String)>,
+        env: Environment,
     ) -> io::Result<ClientResponse> {
-        let copied = self.copied(asked, parent)?;
-        let project = self.project_of(&self.thread(parent)?)?;
+        // First without an environment, which can take a login shell to read.
+        let (copied, project, place) = self.to_copy(asked, parent)?;
+        let harness = Some(copied.recipe.harness);
+        let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
+        copied.recipe_within(limits)?;
+        let env = env.read().await?;
+        self.identify_again(asked)?;
+        if let Some(answer) = self.repeated(asked)? {
+            return Ok(answer);
+        }
+        let (copied, project, place) = self.to_copy(asked, parent)?;
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
             warnings: copied.warning().into_iter().collect(),
-            place: Place::Saved(copied.recipe.places.task_dir.clone()),
+            place,
             source: Source::Copy(Box::new(copied)),
+            env,
         };
-        self.begin(asked, task, env, prepared, None)
+        self.begin(asked, task, prepared, None)
+    }
+
+    fn to_copy(&self, asked: &Asked, parent: &str) -> io::Result<(Copied, Project, Place)> {
+        let copied = self.copied(asked, parent)?;
+        let project = self.project_of(&self.thread(parent)?)?;
+        let place = Place::Saved(copied.recipe.places.task_dir.clone());
+        Ok((copied, project, place))
     }
 
     fn copied(&self, asked: &Asked, parent: &str) -> io::Result<Copied> {

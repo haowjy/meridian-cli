@@ -22,7 +22,7 @@ use super::thread::{LogReader, PIECE, Thread};
 use super::views::Listing;
 use super::waits::Wanted;
 use super::{Daemon, Shared, refusal};
-use crate::limits::{Authority, Caller, Origin, PROXY_SECRET_VARIABLE, with_configured};
+use crate::limits::{Authority, Caller, Limits, Origin, PROXY_SECRET_VARIABLE, with_configured};
 use crate::places::{Place, Places};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
@@ -120,6 +120,7 @@ pub struct Prepared {
     pub project: Project,
     pub place: Place,
     pub source: Source,
+    pub env: Vec<(String, String)>,
     pub warnings: Vec<String>,
 }
 
@@ -390,16 +391,6 @@ impl Daemon {
         Ok(answer.map(|it| serde_json::from_str(&it)).transpose()?)
     }
 
-    /// The same, for whoever still wants to know what became of it on another machine.
-    async fn answer_again(&self, asked: &Asked) -> io::Result<Option<ClientResponse>> {
-        match self.repeated(asked)? {
-            Some(ClientResponse::Accepted(accepted)) if asked.runs_on.is_some() => {
-                self.first_answer(accepted).await.map(Some)
-            }
-            answer => Ok(answer),
-        }
-    }
-
     /// What was journaled for it.
     pub fn kept_answer(&self, asked: &Asked) -> io::Result<Option<String>> {
         let Some(key) = &asked.key else {
@@ -434,7 +425,7 @@ impl Daemon {
             self.catch_up_chats().await?;
             self.identify_again(asked)?;
         }
-        match self.answer_again(asked).await? {
+        match self.repeated(asked)? {
             Some(ClientResponse::ChatLaunch(launch)) => {
                 let ClientRequest::ChatStart(request) = &request else {
                     return Err(invalid("this request key was used for something else"));
@@ -442,6 +433,9 @@ impl Daemon {
                 let project = self.project_of(&self.thread(&launch.handle)?)?;
                 let project = project.with_variables(&asked.caller, &request.env)?;
                 return self.complete(asked, launch, &project).await;
+            }
+            Some(ClientResponse::Accepted(accepted)) if asked.runs_on.is_some() => {
+                return self.first_answer(accepted).await;
             }
             Some(answer) => return Ok(answer),
             None => {}
@@ -482,45 +476,37 @@ impl Daemon {
                 code,
                 signal,
             } => self.chat_exited(&handle, proc_num, code, signal).await,
-            ClientRequest::Spawn(SpawnRequest {
-                task,
-                from: SpawnFrom::Continued(continued),
-                env,
-            }) => {
-                let delivery = Delivery {
-                    text: task.prompt,
-                    may_join: true,
-                    wake: true,
-                    held: None,
-                    env: Environment::of(&asked.caller, env),
-                    takeover: Some(Takeover {
-                        program: continued.program,
-                        args: continued.args,
-                        model: continued.model,
-                        work: task.work,
-                    }),
-                };
-                self.converse(asked, &continued.handle, delivery).await
-            }
             ClientRequest::Spawn(SpawnRequest { task, from, env }) => {
-                let env = Environment::of(&asked.caller, env).read().await?;
-                self.identify_again(asked)?;
-                if let Some(answer) = self.answer_again(asked).await? {
-                    return Ok(answer);
-                }
+                let env = Environment::of(&asked.caller, env);
                 match (from, &asked.runs_on) {
                     (SpawnFrom::New(new), None) => self.new_spawn(asked, task, new, env).await,
                     (SpawnFrom::New(new), Some(machine)) => {
-                        let accepted = self.begin_there(asked, machine, task, new, &env)?;
+                        // That machine reads its own.
+                        let accepted = self.begin_there(asked, machine, task, new, env.given())?;
                         self.first_answer(accepted).await
                     }
                     (SpawnFrom::Fork(ForkOf::Thread(parent)), _) => {
-                        self.fork(asked, task, &parent, env)
+                        self.fork(asked, task, &parent, env).await
                     }
                     (SpawnFrom::Fork(ForkOf::Caller), _) => {
                         unreachable!("`asked` names the caller's thread")
                     }
-                    (SpawnFrom::Continued(_), _) => unreachable!("it goes on above"),
+                    (SpawnFrom::Continued(continued), _) => {
+                        let delivery = Delivery {
+                            text: task.prompt,
+                            may_join: true,
+                            wake: true,
+                            held: None,
+                            env,
+                            takeover: Some(Takeover {
+                                program: continued.program,
+                                args: continued.args,
+                                model: continued.model,
+                                work: task.work,
+                            }),
+                        };
+                        self.converse(asked, &continued.handle, delivery).await
+                    }
                 }
             }
             ClientRequest::Message {
@@ -838,16 +824,16 @@ impl Daemon {
         asked: &mut Asked,
         task: Task,
         mut new: NewSpawn,
-        env: Vec<(String, String)>,
+        env: Environment,
     ) -> io::Result<ClientResponse> {
         let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
-        let prepared = self.prepare(&asked.caller, project, place, new, &env);
+        let prepared = self.prepare(&asked.caller, project, place, &task, new, env);
         let prepared = prepared.await?;
         self.identify_again(asked)?;
         if let Some(answer) = self.repeated(asked)? {
             return Ok(answer);
         }
-        self.begin(asked, task, env, prepared, None)
+        self.begin(asked, task, prepared, None)
     }
 
     /// What takes a while and leaves no trace: everything that a new spawn needs from its project and Mars.
@@ -856,15 +842,17 @@ impl Daemon {
         caller: &Caller,
         project: Project,
         place: Place,
+        task: &Task,
         mut new: NewSpawn,
-        env: &[(String, String)],
+        env: Environment,
     ) -> io::Result<Prepared> {
-        let project = project.with_variables(caller, env)?;
-        // Before Mars runs anywhere.
-        let max_depth = project.config.effective_config.spawn.max_depth;
-        let (task_dir, _) = caller.child_limits(&place, max_depth)?;
+        // Before a login shell or Mars runs. A variable only ever narrows what these go by.
+        let (task_dir, _) = self.may_begin(caller, &project, &place, task, new.harness)?;
+        let env = env.read().await?;
+        let project = project.with_variables(caller, &env)?;
         let Some(agent) = new.agent.take() else {
             return Ok(Prepared {
+                env,
                 project,
                 place,
                 source: Source::New(Box::new(new), None),
@@ -880,13 +868,35 @@ impl Daemon {
             model: new.model.take(),
             mode: LaunchMode::Contained,
         };
-        let profile = self.profile(&project, &task_dir, wanted, env).await?;
+        let profile = self.profile(&project, &task_dir, wanted, &env).await?;
         Ok(Prepared {
+            env,
             warnings: profile.warnings(),
             project,
             place,
             source: Source::New(Box::new(new), Some(Box::new(profile))),
         })
+    }
+
+    /// What can be said against it without the environment or a profile. `harness` once it is known.
+    pub fn may_begin(
+        &self,
+        caller: &Caller,
+        project: &Project,
+        place: &Place,
+        task: &Task,
+        harness: Option<HarnessKind>,
+    ) -> io::Result<(PathBuf, Limits)> {
+        self.takes_new_work()?;
+        let config = &project.config.effective_config;
+        if let Some(harness) = harness {
+            check_headless(config, harness)?;
+            must_be_takeable(harness, &task.prompt)?;
+        }
+        if let Some(text) = &task.description {
+            check_description(text)?;
+        }
+        caller.child_limits(place, config.spawn.max_depth)
     }
 
     /// Check all of it as it stands now, and have the spawn on disk before anything of it runs. `report_to` when it is
@@ -895,17 +905,15 @@ impl Daemon {
         self: &Rc<Self>,
         asked: &Asked,
         task: Task,
-        env: Vec<(String, String)>,
         Prepared {
             project,
             place,
             source,
+            env,
             warnings,
         }: Prepared,
         report_to: Option<ReportTo>,
     ) -> io::Result<ClientResponse> {
-        self.takes_new_work()?;
-        let config = &project.config.effective_config;
         let harness = match &source {
             Source::New(new, profile) => {
                 let harness = profile.as_ref().map(|it| it.harness).or(new.harness);
@@ -913,14 +921,9 @@ impl Daemon {
             }
             Source::Copy(copied) => copied.recipe.harness,
         };
-        check_headless(config, harness)?;
-        must_be_takeable(harness, &task.prompt)?;
-        if let Some(text) = &task.description {
-            check_description(text)?;
-        }
+        let caller = &asked.caller;
+        let (task_dir, limits) = self.may_begin(caller, &project, &place, &task, Some(harness))?;
         let work = self.work_of(asked, task.work)?;
-        let max_depth = config.spawn.max_depth;
-        let (task_dir, limits) = asked.caller.child_limits(&place, max_depth)?;
         let (thread, recipe, copied) = match source {
             Source::Copy(copied) => {
                 let recipe = copied.recipe_within(limits)?;
