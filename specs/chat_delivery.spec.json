@@ -80,16 +80,16 @@
       "crates/meridian/src/daemon/receipts.rs#Receipts::may_have_arrived": "899029377191781ec08b2e57cb4edc6300c82796be5d7cf97897af12f452559f",
       "crates/meridian/src/daemon/deliver.rs#due": "e2ee4261ef723c33409e5a9ee1786303ef0d7c954687c36591dbf51685f05d03",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_reports": "c24223d5e996773a9caae5fe320d68046a20edd57cb2206f60cab7f8336a3598",
-      "crates/meridian/src/daemon/deliver.rs#Daemon::offer": "22fef90b60f743e0d8696c7c8bef77dd37a25df61836ca5ec39d0dee3e68943e",
-      "crates/meridian/src/daemon/deliver.rs#Daemon::offer_along": "aafcbbb0ebe70bd4a35a4d5d273033de434f77e2125c591e72a97597eca69c47",
+      "crates/meridian/src/daemon/deliver.rs#Daemon::offer": "3691c276e95b0c3febc0e8935db6f42bd5efb29039020446b9edbc2f9fd7b7d1",
+      "crates/meridian/src/daemon/deliver.rs#Daemon::offer_along": "6eb4825a1feb4943cdb603f58d518c06a7c274a87ec58f2cbafa471815427ef5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::lost": "86431f5fab48bafa9811b5ff72cdbeda443ad7ee4bb651aa044c4f6bb183a0de",
-      "crates/meridian/src/daemon/chats.rs#Chats::opening": "e891d9f7f2e1541fa2a90c0663d093aa8e9ca1fd1d35543d740edcd2e5b47e62",
+      "crates/meridian/src/daemon/chats.rs#Chats::opening": "45c30be2eda6c098fe564d142ea969aa83c8190ef27f709e7de20952a21a9777",
       "crates/meridian/src/daemon/chats.rs#Chats::send_offer": "68d363dd195b73f187f1d3cabdd18a4c354935e4f532007dea2963f459cb7848",
-      "crates/meridian/src/daemon/chats.rs#Daemon::look_at_chats": "8374e0c976a01769ea5d45cedd5d0f236a99c9a7d0651c34caf365bd367049f2",
-      "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "271251e9bd67d4d7fe1719479ca826a7ebbb57fff22ef07b36b07278904665f0",
+      "crates/meridian/src/daemon/chats.rs#Daemon::look_at_chats": "0894fec159b7326e8059eea04a35d30666f9f3108751a96f2aa05aadfe00e8f9",
+      "crates/meridian/src/daemon/chats.rs#Daemon::take_word": "27d76048c08939955a5bc477ad1d269fbfb86244f8f4cadddce0af8aa8f1d0f6",
       "crates/meridian/src/daemon/chats.rs#Daemon::settle_offer": "02a313aa9e25944ac4aca32218e6b00d78c2757d0b6312706a2cafa62d4392f1"
     },
-    "fingerprint": "e2e49a3aa59712fc2a0de3824578ab8c8a20ad040e98327f245de75c4c44f1ed",
-    "specFingerprint": "bd2156faa0341e555181c063179d54cacb876da0cdbf3cea6a1cff54560ba312"
+    "fingerprint": "0f30b3396684f6dd8f64e407462829c082776d1048be4bc8657b12b26cc675d3",
+    "specFingerprint": "d50e550f99b30e831b69956e6333e65e27a59dd48615ffc46dc4011c1763674c"
   }
 }
