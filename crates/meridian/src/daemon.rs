@@ -348,7 +348,9 @@ impl Daemon {
                         goes_by,
                     };
                     let call = tool_use_id.as_deref();
-                    let reported = self.report_conversation(&hello.origin, reporter, visit, call);
+                    let process = self.own_tui(&hello.origin, reporter);
+                    let reported =
+                        process.and_then(|it| self.report_conversation(it, visit, call));
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }

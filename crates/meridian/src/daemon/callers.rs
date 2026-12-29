@@ -361,16 +361,13 @@ impl Daemon {
         Ok(())
     }
 
-    /// Only from the program that the TUI itself started: a harness that someone runs inside this one has
-    /// the same token, and would bring its own conversation in.
+    /// The TUI of this process is in that conversation. [`Daemon::own_tui`] says who may tell so.
     pub fn report_conversation(
         &self,
-        origin: &Origin,
-        reporter: u32,
+        (thread, proc_num): (Shared, u32),
         visit: Visit,
         tool_use_id: Option<&str>,
     ) -> io::Result<ClientResponse> {
-        let (thread, proc_num) = self.own_tui(origin, reporter)?;
         let (native_id, shown) = (visit.native_id.clone(), visit.shown);
         let is_said = visit.goes_by != GoesBy::Unsaid;
         let before = {
@@ -463,7 +460,8 @@ impl Daemon {
         }))
     }
 
-    /// The process whose TUI this program is a direct child of, as that's hooks and plugins are.
+    /// The process whose TUI this program is a direct child of, as that's hooks and plugins are. No other program may speak for
+    /// it: a harness that someone runs inside this one has the same token, and would bring its own conversation in.
     pub fn own_tui(&self, origin: &Origin, program: u32) -> io::Result<(Shared, u32)> {
         if origin.from_mcp {
             return Err(refused(
