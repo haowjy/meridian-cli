@@ -8,44 +8,9 @@ from typing import Any, cast
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.config.loader import load_config_with_sources
-from meridian.lib.core.types import HarnessId
 from meridian.lib.core.util import FormatContext
 from meridian.lib.ops.default_agent import DefaultAgent, default_agent, package_label
 from meridian.lib.ops.mars import PackageAgent, mars_package_agent
-
-_KNOWN_LINK_NAMES = frozenset({*(harness.value for harness in HarnessId), "grok", "agents"})
-
-
-def _is_path_like_target(value: str) -> bool:
-    name = value.rstrip("/")
-    if name.startswith(".") and "/" not in name and name not in {".", ".."}:
-        return False  # `.claude/`, as a shell completes it
-    return "/" in value or value in {".", ".."} or value.startswith("~")
-
-
-def split_init_link_and_path(
-    path: str | None,
-    link: list[str] | None,
-) -> tuple[str | None, list[str] | None]:
-    """Give back the trailing positional path swallowed by greedy ``init --link``.
-
-    Scripts pass ``meridian init --link .claude ./repo`` or ``--link .claude repo``.
-    Because ``--link`` uses ``consume_multiple``, Cyclopts attaches that trailing path
-    to ``link`` when no explicit ``path`` preceded it. When more than one value was
-    collected and the last one is path-like or names an existing non-dotted directory
-    that isn't a known harness/target name, treat it as ``path``. A value with a comma is
-    always names.
-    """
-    if path is None and link is not None and len(link) > 1 and "," not in link[-1]:
-        last = link[-1]
-        if _is_path_like_target(last) or (
-            bool(last.strip())
-            and not last.startswith(".")
-            and last.lower() not in _KNOWN_LINK_NAMES
-            and Path(last).is_dir()
-        ):
-            return last, link[:-1]
-    return path, link
 
 
 class InitPrimaryAgent(DefaultAgent):

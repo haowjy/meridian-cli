@@ -38,13 +38,23 @@ See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian
 
 - **What changed.** `meridian init --link claude,codex` links several harnesses at once. A name Mars
   doesn't know is refused, and nothing is written. Before, `--link cluade` made a `.cluade/` folder,
-  and `--link claude,codex` made one folder with that whole name. `meridian mars link` and
-  `meridian mars unlink` check names the same way.
+  and `--link claude,codex` made one folder with that whole name. `meridian mars link`
+  checks names the same way. `meridian mars unlink` doesn't refuse any: it removes the names the
+  project links and says which ones it doesn't.
+- **With `--add`,** the harnesses are linked before the package is installed. If the package can't be
+  added, they stay linked: correct the package and run the same command again.
 - **What to do.**
   - To link a folder of your own, write its dot: `--link .mytool`. Folders a project already links
     keep working under either spelling.
   - To set up a folder that doesn't exist yet, put it before the flag, or write `./`:
-    `meridian init newrepo --link claude`.
+    `meridian init newrepo --link claude`. A name right after a `--link` is always a harness, so
+    `--link claude --link newrepo` is refused.
+  - If you ran `--link claude,codex` on an older version, `targets` in `mars.toml` holds
+    `".claude,codex"` and there is a folder with that name. Before you upgrade, run
+    `meridian mars unlink .claude,codex`. After you upgrade that command means two harnesses and
+    can't reach the folder, so delete `".claude,codex"` from `targets` by hand, then run
+    `meridian init --link claude,codex`. It links both harnesses and removes what Mars put in the old
+    folder. Files of your own keep the folder there; an empty one you can delete.
 - **Nothing to do** if you link `claude`, `codex`, `opencode`, `pi`, `agy`, `grok` or `agents`, with
   or without the dot.
 
