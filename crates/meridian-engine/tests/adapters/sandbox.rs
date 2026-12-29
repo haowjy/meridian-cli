@@ -354,7 +354,8 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     let read = |kind, project: &PathBuf| {
         let mut asked = LaunchRequest::new(kind, SessionMode::Fresh, project.clone());
         asked.account_dir = Some(account.clone());
-        asked.sandbox = Some(worktree());
+        // Windows is given none that asks nobody.
+        asked.sandbox = Some(SandboxPolicy::read_and_ask());
         read_user_setup(&asked, &environment)
     };
     for kind in [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Pi] {
@@ -399,7 +400,7 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     std::fs::create_dir_all(&of_home).unwrap();
     std::fs::write(of_home.join("settings.json"), settings.to_string()).unwrap();
     let mut asked = LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, project.clone());
-    asked.sandbox = Some(worktree());
+    asked.sandbox = Some(SandboxPolicy::read_and_ask());
     assert_eq!(read_user_setup(&asked, &home).unwrap().opened, opened);
     let elsewhere = scratch.path().join("elsewhere").into_os_string();
     asked.extra_env = vec![("CLAUDE_CONFIG_DIR".into(), elsewhere)];

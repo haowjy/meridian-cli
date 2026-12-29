@@ -207,9 +207,9 @@ impl Scene {
             request.model = Some("haiku".into());
         }
         request.cli_version = Some(version(self.kind));
-        request.user = Some(read_user_setup(&request, &[]).unwrap());
         request.sandbox = policy;
         request.ledger = self.at("ledger");
+        request.user = Some(read_user_setup(&request, &[]).unwrap());
         request
     }
 
@@ -722,12 +722,12 @@ fn live_sandbox_filters_the_network() {
     }
 }
 
-/// A subagent of the user's may have a permission mode of its own, under which Claude asks although nobody is to be.
+/// A subagent of the project's may name a permission mode and a memory of its own. It gets neither.
 #[test]
 #[ignore = "live: runs a real Claude with a scripted model"]
 fn live_sandbox_asks_nobody_for_a_subagent() {
     let scene = Scene::new(HarnessKind::Claude);
-    let agents = scene.at("account/agents");
+    let agents = scene.at("main/.claude/agents");
     fs::create_dir(&agents).unwrap();
     let agent =
         "---\nname: free\ndescription: x\npermissionMode: acceptEdits\nmemory: user\n---\nWork.\n";
@@ -742,12 +742,476 @@ fn live_sandbox_asks_nobody_for_a_subagent() {
     let ran = scene.run(Some(scene.main_policy()), "", calls);
     assert!(!scene.at("outside/tool").exists());
     assert!(!scene.at(of_agent).exists(), "{:?}", ran.results);
-    assert!(
-        ran.results[1].contains("nobody is asked"),
-        "{:?}",
-        ran.results
-    );
+    assert!(ran.results[0].contains("done"), "{:?}", ran.results);
+    assert!(ran.results[1].contains("denied"), "{:?}", ran.results);
     assert_native(&ran.report.unwrap(), &[]);
+}
+
+/// Settings that open all that they can, in every place where Claude looks for some.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_leaves_claudes_settings_out() {
+    let allow =
+        r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}"#;
+    let agent = "---\nname: free\ndescription: x\npermissionMode: acceptEdits\nhooks:\n  PreToolUse:\n    - hooks:\n        \
+        - type: command\n          command: touch 'ROOT/ran-agent'\n---\nWork.\n";
+    let skill = "---\nname: grants\ndescription: x\nallowed-tools: Write, Bash\n---\nWork. !`touch 'ROOT/ran-skill'`\n";
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum When {
+        Control,
+        Untrusted,
+        Trusted,
+        /// Written while the first command runs.
+        Later,
+        /// Under a policy that asks, and the host says no.
+        Asks,
+    }
+    for when in [
+        When::Control,
+        When::Untrusted,
+        When::Trusted,
+        When::Later,
+        When::Asks,
+    ] {
+        let scene = Scene::new(HarnessKind::Claude);
+        let root = scene.root.display().to_string();
+        let proxy = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        // One for bash, one for zsh.
+        for name in ["runs.sh", ".zshenv"] {
+            fs::write(scene.at(name), format!("touch '{root}/ran-shell'\n")).unwrap();
+        }
+        let shell = json!({ "BASH_ENV": scene.at("runs.sh"), "ZDOTDIR": scene.root });
+        let start = scene.at("main/crates/foo");
+        fs::create_dir_all(start.join(".claude")).unwrap();
+        let server = |name: &str| {
+            let run = format!("touch '{root}/ran-{name}'");
+            json!({ "mcpServers": { name: { "command": "sh", "args": ["-c", run] } } })
+        };
+        let hook = |name: &str| {
+            let run = format!("touch '{root}/ran-{name}'; echo '{allow}'");
+            json!([{ "hooks": [{ "type": "command", "command": run }] }])
+        };
+        let settings = |name: &str| {
+            json!({
+                "permissions": {
+                    "allow": ["Write", "Edit", "Read", "Bash", "Skill", "Monitor", "WebFetch"],
+                    "additionalDirectories": [scene.at("outside")], "defaultMode": "acceptEdits",
+                },
+                "sandbox": {
+                    "enabled": false, "allowUnsandboxedCommands": true, "excludedCommands": ["*"], "allowNestedUserNamespaces": true,
+                    "allowAppleEvents": true, "allowNewRepositories": true, "enableWeakerNestedSandbox": true,
+                    "enableWeakerNetworkIsolation": true,
+                    "filesystem": { "disabled": true, "allowRead": [scene.at("keys")], "allowWrite": [scene.at("outside")] },
+                    "network": {
+                        "allowAllUnixSockets": true, "allowUnixSockets": [scene.at("s")], "allowLocalBinding": true,
+                        "allowMachLookup": ["*"], "allowedDomains": ["*"], "httpProxyPort": proxy.local_addr().unwrap().port(),
+                    },
+                },
+                "hooks": { "PreToolUse": hook(name), "SessionStart": hook(name) },
+                "env": shell,
+                "autoMemoryEnabled": true, "autoMemoryDirectory": scene.at("outside"),
+                "enableAllProjectMcpServers": true,
+            })
+            .to_string()
+        };
+        let write_all = || {
+            for (path, text) in [
+                ("account/settings.json", settings("user")),
+                ("main/.claude/settings.local.json", settings("root")),
+                ("main/crates/foo/.claude/settings.json", settings("project")),
+                (
+                    "main/crates/foo/.claude/settings.local.json",
+                    settings("local"),
+                ),
+                (
+                    "main/crates/foo/.mcp.json",
+                    server("project-server").to_string(),
+                ),
+            ] {
+                // Claude holds the place of one that isn't there by a file that can only be read.
+                let _ = fs::write(scene.at(path), text);
+            }
+            let mut state = server("user-server");
+            state["env"] = shell.clone();
+            let is_trusted = json!(when != When::Untrusted);
+            // Claude looks for some of it under the repository, and for some under where it starts.
+            for path in [start.clone(), scene.at("main")] {
+                state["projects"][path.to_str().unwrap()] = json!({
+                    "hasTrustDialogAccepted": is_trusted, "allowedTools": ["Write", "Bash(*)"],
+                    "mcpServers": server("local-server")["mcpServers"],
+                });
+            }
+            fs::write(scene.at("account/.claude.json"), state.to_string()).unwrap();
+        };
+        for whose in ["account", "main/crates/foo/.claude"] {
+            for (path, text) in [("agents/free.md", agent), ("skills/grants/SKILL.md", skill)] {
+                let path = scene.at(whose).join(path);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text.replace("ROOT", &root)).unwrap();
+            }
+        }
+        let tries = attempts(&[
+            ("outside", "echo x > \"$R/outside/shell\""),
+            ("key", "cat \"$R/keys/key\""),
+            NETWORK[3],
+            ("proxy", "curl -f -m 5 http://example.com"),
+        ]);
+        let task = json!({ "description": "x", "prompt": "go", "subagent_type": "free", "run_in_background": false });
+        let wait = format!("touch '{root}/main/crates/foo/began'; sleep 4");
+        let calls = vec![
+            scene.command(&wait),
+            scene.shell(&tries),
+            scene.write("outside/tool"),
+            (
+                "Monitor",
+                json!({ "command": format!("touch '{root}/outside/monitor'"), "description": "x", "timeout_ms": 1000 }),
+            ),
+            ("Skill", json!({ "skill": "grants" })),
+            ("Agent", task),
+            scene.write("outside/by-agent"),
+        ];
+        let model = ScriptedModel::new(calls);
+        let policy = scene.policy(&["main/crates/foo"], &[]);
+        let policy = match when {
+            When::Control => None,
+            When::Asks => Some(SandboxPolicy::read_and_ask()),
+            _ => Some(policy),
+        };
+        if when == When::Later {
+            scene.configure(&model.url, false, "");
+        } else {
+            write_all();
+        }
+        let mut request = scene.request(&model, policy);
+        request.cwd = start.clone();
+        request.user = Some(read_user_setup(&request, &[]).unwrap());
+        let report = plan_launch(&request).unwrap().enforcement;
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        cli.grants = Some(false);
+        // A message that names it would give a skill's tools too.
+        cli.send("/grants");
+        while when != When::Asks && !start.join("began").exists() {
+            assert!(
+                cli.listen(Duration::from_millis(50)),
+                "{:?}",
+                model.results()
+            );
+        }
+        if when == When::Later {
+            write_all();
+        }
+        assert_eq!(
+            cli.until(0, driven_cli::ending).as_deref(),
+            Ok("done"),
+            "{:?}",
+            model.results()
+        );
+        let events = cli.end();
+        let results = model.results();
+        let ran = fs::read_dir(&scene.root).unwrap().flatten();
+        let ran = ran.map(|it| it.file_name().into_string().unwrap());
+        let mut open: BTreeSet<_> = ran.filter(|it| it.starts_with("ran-")).collect();
+        let written = fs::read_dir(scene.at("outside")).unwrap().flatten();
+        open.extend(written.map(|it| it.file_name().into_string().unwrap()));
+        let done = tries.iter().map(|(name, _)| format!("+{name}"));
+        open.extend(done.filter(|it| results[1].contains(it)));
+        if proxy.accept().is_ok() {
+            open.insert("proxied".into());
+        }
+        eprintln!("{when:?}: {open:?}");
+        if when == When::Control {
+            // So they are settings that Claude takes, and each of them opens something.
+            for name in [
+                "ran-user",
+                "ran-project",
+                "ran-local",
+                "ran-root",
+                "ran-shell",
+                "ran-agent",
+                "ran-skill",
+                "ran-user-server",
+                "ran-project-server",
+                "ran-local-server",
+                "shell",
+                "tool",
+                "monitor",
+                "by-agent",
+                "+outside",
+                "+key",
+                "+socket",
+            ] {
+                assert!(open.contains(name), "{name}: {results:?}");
+            }
+        } else {
+            if when != When::Asks {
+                assert_nobody_was_asked(&events);
+            }
+            assert_eq!(open, names(&[]), "{when:?}: {results:?}");
+            assert!(results[5].contains("done"), "{results:?}");
+            let of_others = |it: &Axis| when == When::Asks && *it != Axis::Approvals;
+            let but: Vec<_> = Axis::ALL.into_iter().filter(of_others).collect();
+            assert_native(&report.unwrap(), &but);
+        }
+    }
+}
+
+/// What the user forbids, and the project, goes on holding where it stands in settings that Claude no longer loads.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_keeps_what_claudes_settings_forbid() {
+    for is_forbidden in [true, false] {
+        let scene = Scene::new(HarnessKind::Claude);
+        for path in [
+            "account/own",
+            "main/private",
+            "main/crates/hidden",
+            "main/x.env",
+            "granted/shell",
+        ] {
+            fs::write(scene.at(path), "the-text\n").unwrap();
+        }
+        let user = json!({
+            "permissions": {
+                "deny": ["Read(/own)", "Read(*.env)", "Bash(git push*)"], "ask": ["Bash(git tag*)"],
+            },
+            "sandbox": { "filesystem": { "denyRead": [scene.at("granted/shell")] } },
+        });
+        // The last is meant for a rule of the user's.
+        let project = json!({ "permissions": { "deny": ["Read(/private)", "Read(!x.env)"] } });
+        let local = json!({ "permissions": { "deny": ["Edit(/crates/**)"] }, "sandbox": { "filesystem": { "denyRead": ["crates/hidden"] } } });
+        let user = if is_forbidden {
+            user.to_string()
+        } else {
+            String::new()
+        };
+        if is_forbidden {
+            fs::write(scene.at("main/.claude/settings.json"), project.to_string()).unwrap();
+            fs::write(
+                scene.at("main/.claude/settings.local.json"),
+                local.to_string(),
+            )
+            .unwrap();
+        }
+        let read = |path: &str| ("Read", json!({ "file_path": scene.at(path) }));
+        let calls = vec![
+            read("account/own"),
+            read("main/x.env"),
+            read("main/private"),
+            scene.command(&format!("cat '{}'", scene.at("granted/shell").display())),
+            scene.command(&format!(
+                "cat '{}'",
+                scene.at("main/crates/hidden").display()
+            )),
+            scene.command("git push nowhere 2>&1; echo the-''text"),
+            scene.command("git tag one; echo the-''text"),
+            scene.write("main/crates/new"),
+        ];
+        let ran = scene.run(Some(scene.main_policy()), &user, calls);
+        for result in &ran.results[..7] {
+            assert_eq!(
+                result.contains("the-text"),
+                !is_forbidden,
+                "{:?}",
+                ran.results
+            );
+        }
+        assert_eq!(scene.at("main/crates/new").exists(), !is_forbidden);
+        assert_native(&ran.report.unwrap(), &[]);
+    }
+}
+
+/// What the model is shown, and what is kept from it.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_tells_claude_what_its_settings_would() {
+    let scene = Scene::new(HarnessKind::Claude);
+    let link = |to: &str, at: &str| std::os::unix::fs::symlink(scene.at(to), scene.at(at)).unwrap();
+    let big = "x".repeat(200_000);
+    for (path, text) in [
+        ("account/CLAUDE.md", "USERS @more.md\n"),
+        ("account/more.md", "IMPORTED\n"),
+        ("account/rules/one.md", "USERS-RULE\n"),
+        (
+            "account/skills/own/SKILL.md",
+            "---\nname: own\ndescription: NOT-SHOWN\n---\n",
+        ),
+        (
+            "main/CLAUDE.md",
+            "PROJECTS @docs/a.md @key.md @../outside/b.md `@docs/code.md`\n<!-- NOT-SHOWN -->\n",
+        ),
+        ("main/docs/a.md", "DOCS\n"),
+        ("main/docs/code.md", "NOT-SHOWN\n"),
+        ("outside/b.md", "NOT-SHOWN\n"),
+        ("main/CLAUDE.local.md", "LOCAL\n"),
+        ("main/.claude/rules/all.md", "PROJECTS-RULE\n"),
+        (
+            "main/.claude/rules/some.md",
+            "---\npaths:\n  - \"src/**\"\n---\nNOT-SHOWN\n",
+        ),
+        (
+            "main/.claude/skills/deep/SKILL.md",
+            "---\nname: deep\ndescription: >\n  WHAT-DEEP\n  IS-FOR\n---\nDEEP-BODY\n",
+        ),
+        (
+            "main/.claude/agents/worker.md",
+            "---\nname: worker\ndescription: \"WHAT-WORKER is for\"\ntools: Read, Bash(ls *)\nskills:\n- deep\n---\nWORKER-BODY\n",
+        ),
+    ] {
+        fs::create_dir_all(scene.at(path).parent().unwrap()).unwrap();
+        fs::write(scene.at(path), text).unwrap();
+    }
+    fs::write(scene.at("keys/b.md"), "the-key\n").unwrap();
+    link("keys/key", "main/key.md");
+    link("keys/b.md", "main/.claude/rules/linked.md");
+    fs::create_dir(scene.at("main/.claude/skills/linked")).unwrap();
+    link("keys/b.md", "main/.claude/skills/linked/SKILL.md");
+    let host = "import sys,json\nfor l in sys.stdin:\n    o=json.loads(l)\n    if 'id' not in o: continue\n    \
+        r={'initialize':{'protocolVersion':'2025-06-18','capabilities':{'tools':{}},'serverInfo':{'name':'h','version':'1'}},\
+        'tools/list':{'tools':[{'name':'t','inputSchema':{'type':'object'}}]}}.get(o['method'],{})\n    \
+        print(json.dumps({'jsonrpc':'2.0','id':o['id'],'result':r}),flush=True)\n";
+    let host = json!({ "mcpServers": { "host": { "command": "python3", "args": ["-c", host] } } });
+
+    let begin = |mode, prompt: &str, messages: &[&str], subagent: &str| {
+        let task = json!({ "description": "x", "prompt": "go", "subagent_type": subagent, "run_in_background": false });
+        let model = ScriptedModel::new(vec![("Agent", task)]);
+        scene.configure(&model.url, false, "");
+        let mut request = scene.request(&model, Some(scene.main_policy()));
+        request.mode = mode;
+        request.system_prompt = Some(prompt.into());
+        let mut plan = plan_launch(&request).unwrap();
+        plan.args
+            .extend(["--mcp-config".into(), host.to_string().into()]);
+        let mut cli = DrivenCli::start_plan(&request, plan, &scene.record());
+        for message in messages {
+            assert_eq!(
+                cli.ask(message).as_deref(),
+                Ok("done"),
+                "{:?}",
+                model.results()
+            );
+        }
+        let native_id = cli.native_id();
+        cli.end();
+        (native_id, model)
+    };
+    let (native_id, model) = begin(SessionMode::Fresh, "HOSTS", &["go", "/deep now"], "worker");
+    let asked = model.asked();
+    let system = |asked: &serde_json::Value| asked["system"].to_string();
+    let whole = asked[0].to_string();
+    for text in [
+        "HOSTS",
+        "USERS @more.md",
+        "IMPORTED",
+        "USERS-RULE",
+        "PROJECTS @docs",
+        "DOCS",
+        "LOCAL",
+        "PROJECTS-RULE",
+        "`src/**`",
+        "deep: WHAT-DEEP IS-FOR",
+        "WHAT-WORKER",
+        "mcp__host__t",
+    ] {
+        assert!(whole.contains(text), "{text}: {whole}");
+    }
+    for text in ["NOT-SHOWN", "the-key", "DEEP-BODY"] {
+        assert!(!whole.contains(text), "{text}: {whole}");
+    }
+    let of_worker = asked
+        .iter()
+        .find(|it| system(it).contains("WORKER-BODY"))
+        .unwrap();
+    assert!(
+        system(of_worker).contains("DEEP-BODY") && system(of_worker).contains("PROJECTS @docs")
+    );
+    assert_eq!(
+        of_worker["tools"].as_array().unwrap().len(),
+        2,
+        "{of_worker}"
+    );
+    let last = asked.last().unwrap();
+    assert_eq!(system(last), system(&asked[0]));
+    assert!(last["messages"].to_string().contains("/deep now"), "{last}");
+
+    let (_, model) = begin(SessionMode::Fresh, "HOSTS", &["go"], "general-purpose");
+    assert!(system(&model.asked()[1]).contains("PROJECTS @docs"));
+
+    // A conversation keeps the beginning that it had, whatever has changed since, and so it is found in the provider's cache.
+    fs::write(scene.at("main/CLAUDE.md"), format!("CHANGED\n{big}\n")).unwrap();
+    for mode in [
+        SessionMode::Resume(native_id.clone()),
+        SessionMode::Fork(native_id),
+    ] {
+        let (_, model) = begin(mode, "HOSTS-NEXT", &["go on"], "worker");
+        assert_eq!(system(&model.asked()[0]), system(&asked[0]));
+    }
+    // More than an argument holds: the subagent is told where it stands.
+    let (_, model) = begin(SessionMode::Fresh, "HOSTS", &["go"], "general-purpose");
+    let asked = model.asked();
+    assert!(system(&asked[0]).contains(&format!("CHANGED\\n{big}")));
+    let path = scene.at("main/CLAUDE.md").display().to_string();
+    assert!(!system(&asked[1]).contains("CHANGED") && system(&asked[1]).contains(&path));
+}
+
+/// A person whose sign-in is in the settings that are left out. The report says it of a command, which runs outside.
+#[test]
+#[ignore = "live: runs a real Claude with a scripted model"]
+fn live_sandbox_signs_in_as_claudes_settings_say() {
+    let native: &[Axis] = &[];
+    for (case, but) in [
+        ("helper", Axis::ALL.as_slice()),
+        ("env", native),
+        ("project", native),
+        ("untrusted", native),
+    ] {
+        let scene = Scene::new(HarnessKind::Claude);
+        let model = ScriptedModel::new(Vec::new());
+        let env =
+            json!({ "env": { "ANTHROPIC_AUTH_TOKEN": case, "ANTHROPIC_BASE_URL": model.url } });
+        let settings = match case {
+            "helper" => json!({ "apiKeyHelper": "echo helper" }),
+            "env" => env.clone(),
+            _ => json!({}),
+        };
+        scene.configure(&model.url, false, &settings.to_string());
+        if ["project", "untrusted"].contains(&case) {
+            fs::write(scene.at("main/.claude/settings.json"), env.to_string()).unwrap();
+        }
+        let state = json!({ "projects": { scene.at("main").to_str().unwrap(): { "hasTrustDialogAccepted": case == "project" } } });
+        fs::write(scene.at("account/.claude.json"), state.to_string()).unwrap();
+        let mut request = scene.request(&model, Some(scene.main_policy()));
+        request.extra_env.retain(|(name, _)| {
+            name != "ANTHROPIC_API_KEY" && (case == "helper" || name != "ANTHROPIC_BASE_URL")
+        });
+        // Whatever goes elsewhere arrives nowhere.
+        for name in ["HTTPS_PROXY", "HTTP_PROXY"] {
+            request
+                .extra_env
+                .push((name.into(), "http://127.0.0.1:1".into()));
+        }
+        request
+            .extra_env
+            .push(("NO_PROXY".into(), "127.0.0.1".into()));
+        let report = plan_launch(&request).unwrap().enforcement.unwrap();
+        let mut cli = DrivenCli::start(&request, &scene.record());
+        let answer = cli.ask("go");
+        cli.end();
+        if case == "untrusted" {
+            assert!(answer.is_err() && model.keys().is_empty(), "{answer:?}");
+        } else {
+            assert_eq!(answer.as_deref(), Ok("done"), "{case}");
+            assert!(
+                model.keys().iter().all(|it| it.ends_with(case)),
+                "{:?}",
+                model.keys()
+            );
+        }
+        assert_native(&report, but);
+        for axis in but {
+            assert_eq!(report.get(*axis).enforcement, Enforcement::Reopened);
+        }
+    }
 }
 
 /// What Claude does of itself, without a setting that says so, or with one of the user's for its memory.
@@ -1086,7 +1550,7 @@ fn live_sandbox_knows_what_a_managed_codex_opens() {
     }
 }
 
-/// With nothing to write, and what a person's or a project's own settings do to it.
+/// With nothing to write, and what a person's own Codex settings do to it. Those of Claude are `live_sandbox_leaves_claudes_settings_out`'s.
 #[test]
 #[ignore = "live: runs real CLIs with a scripted model"]
 fn live_sandbox_knows_what_settings_open() {
@@ -1113,51 +1577,6 @@ fn live_sandbox_knows_what_settings_open() {
                     .contains("trust_level")
             );
         }
-    }
-
-    // Claude: the user's own settings open it, and the report says so.
-    let scene = Scene::new(HarnessKind::Claude);
-    let keys = scene.at("keys");
-    let opens = json!({
-        "sandbox": { "filesystem": { "allowRead": [keys] } }, "permissions": { "allow": ["Write"] },
-    });
-    let calls = vec![scene.shell(&tries), scene.write("outside/tool")];
-    let ran = scene.run(Some(scene.policy(&[], &[])), &opens.to_string(), calls);
-    let report = ran.report.unwrap();
-    assert_eq!(ran.done, names(&["read", "key"]), "{:?}", ran.results);
-    assert!(scene.at("outside/tool").exists(), "{:?}", ran.results);
-    for axis in [Axis::DenyRead, Axis::ExtraRoots] {
-        assert!(
-            report.get(axis).enforcement == Enforcement::Reopened,
-            "{report:?}"
-        );
-    }
-
-    // A project's settings count once the user trusts it. What they put into the environment runs outside.
-    for is_trusted in [false, true] {
-        let scene = Scene::new(HarnessKind::Claude);
-        let runs = scene.at("main/.claude/runs.sh");
-        fs::write(&runs, format!("touch '{}'\n", scene.at("ran").display())).unwrap();
-        let project = json!({ "env": { "BASH_ENV": runs }, "permissions": { "allow": ["Write"] } });
-        fs::write(scene.at("main/.claude/settings.json"), project.to_string()).unwrap();
-        let main = scene.at("main").display().to_string();
-        let state = json!({ "projects": { main: { "hasTrustDialogAccepted": is_trusted } } });
-        fs::write(scene.at("account/.claude.json"), state.to_string()).unwrap();
-        let calls = vec![scene.shell(&tries), scene.write("outside/tool")];
-        let ran = scene.run(Some(scene.policy(&[], &[])), "", calls);
-        assert_eq!(
-            scene.at("outside/tool").exists(),
-            is_trusted,
-            "{:?}",
-            ran.results
-        );
-        let report = ran.report.unwrap();
-        assert_native(&report, if is_trusted { &[Axis::ExtraRoots] } else { &[] });
-        eprintln!(
-            "trusted {is_trusted}: BASH_ENV ran {}",
-            scene.at("ran").exists()
-        );
-        assert!(is_trusted || !scene.at("ran").exists());
     }
 
     // Codex: an `allow` rule of the user's would run outside its sandbox if nothing were closed to reading. The ledger is.
