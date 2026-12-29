@@ -154,6 +154,11 @@ export class SpawnWatchRuntime {
     this.endedNormally = reply !== undefined && !wasStopped(reply);
   }
 
+  autoCompactionCancelled(): void {
+    // Esc here leaves both the completed reply and agent_settled.aborted=false.
+    this.endedNormally = false;
+  }
+
   /** The run is over: Pi will not retry, compact or continue it. */
   async runSettled(aborted: boolean, host: Host): Promise<void> {
     this.generation++;
@@ -890,6 +895,9 @@ export default function meridianSpawnWatchExtension(pi: ExtensionAPI): void {
   pi.on?.("input", (event) => runtime.inputReceived(event));
   pi.on?.("agent_start", () => runtime.runStarted());
   pi.on?.("agent_end", (event) => runtime.attemptEnded(event.messages));
+  pi.on?.("session_compact_failed", (event, ctx) => {
+    if (ctx.mode === "tui" && event.aborted && event.reason !== "manual") runtime.autoCompactionCancelled();
+  });
   pi.on?.("agent_settled", (event, ctx) => runtime.runSettled(event.aborted, ctx));
   pi.on?.("turn_end", async (event, ctx) => {
     if (event.outcome !== "completed" || event.toolResults.length === 0 || ctx.signal?.aborted) return;

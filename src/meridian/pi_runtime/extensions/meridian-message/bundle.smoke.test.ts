@@ -79,6 +79,7 @@ describe.skipIf(!existsSync(bundlePath))("meridian-message bundle smoke", () => 
       "agent_start",
       "agent_before_settle",
       "session_before_compact",
+      "session_compact_failed",
       "session_before_tree",
       "session_shutdown",
     ]);

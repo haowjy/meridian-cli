@@ -80,8 +80,7 @@ class MessageListener {
   private stopped = false;
   private readonly connections = new Set<net.Socket>();
   private ctx: ExtensionContext | null = null;
-  /** A manual /compact or a /tree navigation began; over once Pi is idle or a run starts. */
-  private rewritingContext = false;
+  private contextState: "ready" | "rewriting" | "interrupted" = "ready";
   private readonly prompt = new PromptInFlight();
   /** Messages waiting for a prompt's run to start. Their senders have no answer yet. */
   private readonly held = new Set<() => void>();
@@ -92,7 +91,17 @@ class MessageListener {
   ) {}
 
   contextRewriteStarted(): void {
-    this.rewritingContext = true;
+    this.contextState = "rewriting";
+  }
+
+  autoCompactionCancelled(): void {
+    this.contextState = "interrupted";
+  }
+
+  shouldContinue(event: AgentBeforeSettleEvent, ctx: ExtensionContext): boolean {
+    // Esc during retry leaves an error outcome. During auto-compaction it leaves
+    // the previous reply's outcome, even when that reply completed.
+    return this.contextState === "ready" && event.outcome === "completed" && leftUnread(event, ctx);
   }
 
   inputReceived(event: InputEvent): void {
@@ -100,7 +109,7 @@ class MessageListener {
   }
 
   runStarted(): void {
-    this.rewritingContext = false;
+    this.contextState = "ready";
     this.prompt.runStarted();
     this.releaseHeld();
   }
@@ -208,7 +217,8 @@ class MessageListener {
   private deliver(text: string): Response {
     if (this.stopped || !this.ctx) return refusal("the Pi session closed before it took the message");
     const idle = this.ctx.isIdle();
-    if (this.rewritingContext && !idle) {
+    if (idle) this.contextState = "ready";
+    if (this.contextState === "rewriting") {
       // Pi would start a run here, and the context it runs on is about to be replaced.
       // Auto-compaction runs inside a run, so it is not refused.
       return refusal("Pi is compacting its context or changing branches; send the message again once it finishes");
@@ -274,9 +284,12 @@ export default function meridianMessageExtension(pi: ExtensionAPI): void {
   });
   pi.on("input", (event) => listener.inputReceived(event));
   pi.on("agent_start", () => listener.runStarted());
-  pi.on("agent_before_settle", (event, ctx) => leftUnread(event, ctx) ? { continue: true } : undefined);
+  pi.on("agent_before_settle", (event, ctx) => listener.shouldContinue(event, ctx) ? { continue: true } : undefined);
   pi.on("session_before_compact", (event) => {
     if (event.reason === "manual") listener.contextRewriteStarted();
+  });
+  pi.on("session_compact_failed", (event) => {
+    if (event.aborted && event.reason !== "manual") listener.autoCompactionCancelled();
   });
   pi.on("session_before_tree", () => listener.contextRewriteStarted());
   pi.on("session_shutdown", () => {

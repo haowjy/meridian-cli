@@ -456,10 +456,11 @@ Meridian package, so a launch builds nothing.
   inside Pi, so `meridian message` reaches it. A message shows in a box labelled
   `[meridian-message]`, like a finished child's report, so you can tell it from what you typed. An
   idle Pi starts a turn for it; what you type meanwhile joins that turn. During a turn the
-  message appears after the current tool calls or reply, and the agent answers it before the turn
-  ends. If you press Esc first, the message stays in the chat and starts nothing: the agent reads
-  it with your next prompt. One that arrives just after you press Enter waits up to 30 seconds for your turn to
-  start and joins it. Pi returns nothing for a message, so the sender sees `posted`, not
+  message appears after the current tool calls or reply. If it arrives during a retry wait, the
+  retry goes first. If the run fails or you press Esc first, the message stays in the chat and
+  starts nothing: the agent reads it with your next prompt. A message that arrives just after
+  you press Enter waits up to 30 seconds for your turn to start and joins it. Pi returns
+  nothing for a message, so the sender sees `posted`, not
   `acknowledged`. During a manual `/compact`, or while `/tree` summarizes a branch, the extension
   refuses the message (kind `refused`: nothing was sent, so send it again once Pi is done). If the
   socket cannot be set up, Pi shows a "Meridian messaging is off" notice.

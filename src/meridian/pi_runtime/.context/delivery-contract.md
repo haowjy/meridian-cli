@@ -27,7 +27,9 @@ remain independent obligations.
 `mayDeliver` in `meridian-spawn-watch` is the whole rule. It reads how the chat's last run
 ended, which is known only at `agent_settled`: `agent_end` can be followed by a retry or a
 compaction. A run ended normally when it was not aborted and its last reply did not stop on
-an error.
+an error. In the TUI, cancelling automatic compaction also counts as an interrupt:
+Pi reports it at `session_compact_failed`, but not at `agent_settled`. The last reply
+can still look successful, so reloading loses this interrupt.
 
 | Last run | At a tool boundary | While idle |
 |---|---|---|
@@ -74,10 +76,10 @@ back in the editor only what the person typed. A custom message in it vanishes.
 | manual `/compact`, `/tree` navigation | refused. Pi would start a run on a context it is about to replace |
 
 - `triggerTurn: false` starts no request, so a message that lands after the last reply would sit
-  unread. At `agent_before_settle` the extension continues the run when a message comes after the
-  session's last assistant message. Pi skips that event for an interrupted run, so nothing
-  starts after Esc. Each continued attempt saves an assistant message, even a failed one, so
-  this can't loop.
+  unread. At `agent_before_settle` the extension continues a completed turn when a message comes
+  after the session's last assistant message. Esc during a reply skips that event. Esc during
+  a retry leaves an error outcome, and Esc during automatic compaction leaves the previous
+  reply's outcome. Neither cancellation may start another request.
 - Known gap: a message that arrives while another extension's `agent_before_settle` handler is
   still working, after this one ran, is saved but read only with the next prompt.
 - Pi gives no event for a `/tree` navigation that is cancelled or fails, so the refusal ends when
