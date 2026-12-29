@@ -16,7 +16,7 @@
 //! `--set-env NAME=VALUE` is for those. `--meridian-tool [...]` gives
 //! them to the `meridian` tool instead, and adds what that answers. `--run-shell LINE` has the system's shell run
 //! this, which the test then writes for each system, and adds what that prints. `--show-env` adds the
-//! names of Meridian's variables, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
+//! names of Meridian's variables, `--show-variable NAME` what is in this one, and `--fill N` that many letters. `--leave-sleep-ms N` starts, once, a
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
@@ -197,6 +197,11 @@ impl Agent {
             say(&part);
             text += &part;
         }
+        for name in self.options.values("--show-variable") {
+            let part = format!("\n{name}: {:?}", std::env::var(name).ok());
+            say(&part);
+            text += &part;
+        }
         let filling = "a".repeat(self.options.number("--fill") as usize);
         if !filling.is_empty() {
             say(&filling);
@@ -307,17 +312,21 @@ fn run_shell(line: &str) -> String {
     String::from_utf8_lossy(&text).trim().to_owned()
 }
 
-/// One call at an MCP server of its own, which ends with its stdin.
 fn call_meridian_tool(args: &str) -> String {
     let args: Value = serde_json::from_str(args).expect("JSON");
-    let params = json!({ "name": "meridian", "arguments": { "args": args } });
+    let mut server = Command::new("meridian");
+    call_tool(server.arg("mcp"), &json!({ "args": args }), &Value::Null)
+}
+
+/// One call at an MCP server of its own, which ends with its stdin. `meta` says whose it is, where the CLI says it.
+fn call_tool(server: &mut Command, arguments: &Value, meta: &Value) -> String {
+    let mut params = json!({ "name": "meridian", "arguments": arguments });
+    if !meta.is_null() {
+        params["_meta"] = meta.clone();
+    }
     let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
-    let mut command = Command::new("meridian");
-    command
-        .arg("mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut server = command.spawn().expect("meridian is on its PATH");
+    let server = server.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut server = server.spawn().expect("the MCP server");
     let mut stdin = server.stdin.take().expect("it is piped");
     writeln!(stdin, "{call}").expect("the MCP server reads this");
     let stdout = server.stdout.take().expect("it is piped");

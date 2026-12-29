@@ -16,6 +16,7 @@ use meridian_engine::events::HarnessEvent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -84,7 +85,7 @@ pub enum RemoteScope {
 }
 
 /// A shim's whole stdin. It holds secrets and is never written to disk.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ShimLaunch {
     pub attempt_id: String,
     pub thread_handle: String,
@@ -133,7 +134,7 @@ pub struct ShimLaunch {
 }
 
 /// The first line of every connection to the daemon.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Opening {
     Shim(ShimHello),
@@ -270,7 +271,7 @@ pub enum LogEvent {
     Unknown(Value),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct ClientHello {
     pub build: String,
     /// Which machine is asked, by the name or ID it is trusted under, when the handle doesn't say. This one without
@@ -286,7 +287,7 @@ pub struct ClientHello {
 
 /// `op` is an operation's name, which `registry.rs` has too. Those that are named otherwise here are from
 /// before it, and an older build knows only that name.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ClientRequest {
     #[serde(alias = "daemon.ping")]
@@ -715,7 +716,7 @@ impl ClientRequest {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SpawnRequest {
     pub task: Task,
     pub from: SpawnFrom,
@@ -790,7 +791,7 @@ pub enum ForkOf {
     Thread(String),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChatStartRequest {
     /// Continue this chat. What else is absent stays as it was, and so does its directory.
     pub resume: Option<String>,
@@ -826,7 +827,7 @@ pub enum TerminalInfo {
 }
 
 /// The one attempt a client may start. The environment is the client's own to make, with `env` below it.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChatLaunch {
     pub handle: String,
     pub proc_num: u32,
@@ -853,6 +854,21 @@ pub struct ChatLaunch {
     /// Where neither a plugin nor a server tells of the chat's conversations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<ToFollow>,
+}
+
+/// Its name alone, as many have an environment.
+impl fmt::Debug for ClientRequest {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let request = serde_json::to_value(self).unwrap_or_default();
+        write!(out, "ClientRequest({})", request["op"])
+    }
+}
+
+/// An answer that nobody expected is shown to the person, and this one has the chat's token, its TUI's secret and variables.
+impl fmt::Debug for ChatLaunch {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "ChatLaunch({})", self.handle)
+    }
 }
 
 /// A chat that the client follows itself, in a directory that it makes for this one launch.

@@ -183,6 +183,8 @@ struct Server {
     is_mute: bool,
     /// The person's command.
     is_in_shell: bool,
+    /// What was answered when the tool asked for leave.
+    decision: Value,
 }
 
 static SERVER: Mutex<Server> = Mutex::new(Server {
@@ -191,6 +193,7 @@ static SERVER: Mutex<Server> = Mutex::new(Server {
     next: Value::Null,
     is_mute: false,
     is_in_shell: false,
+    decision: Value::Null,
 });
 
 impl Server {
@@ -454,9 +457,36 @@ fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value)
             return (204, Value::Null);
         }
         ("POST", ["wait"]) => return (204, Value::Null),
+        ("POST", ["permission", "per_tool", "reply"]) => {
+            server.decision = body["decision"].clone();
+            return (204, Value::Null);
+        }
         other => panic!("{other:?}"),
     }
     (200, json!({ "data": session }))
+}
+
+/// By the configuration that the server was given. With `asks`, the person's rules have it ask first.
+fn call_tool(body: &Value) -> String {
+    const TOOL: &str = "meridian-next-chat_meridian";
+    if body["asks"] == true {
+        let about = json!({ "id": "per_tool", "sessionID": body["session"], "action": TOOL });
+        lock().tell("permission.asked", about);
+        while lock().decision.is_null() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(lock().decision.take(), "once");
+    }
+    let config = std::env::var("OPENCODE_CONFIG_CONTENT").expect("a configuration");
+    let config: Value = serde_json::from_str(&config).expect("JSON");
+    let command = &config["mcp"]["servers"]["meridian-next-chat"]["command"];
+    let mut words = command.as_array().unwrap().iter().filter_map(Value::as_str);
+    let mut server = Command::new(words.next().unwrap());
+    let meta = json!({ "ai.opencode/sessionID": body["session"] });
+    let answer = super::call_tool(server.args(words), &json!({ "args": body["args"] }), &meta);
+    let answer: Value = serde_json::from_str(&answer).expect("JSON");
+    let text = answer["result"]["content"][0]["text"].as_str();
+    text.expect("an answer").trim().to_owned()
 }
 
 /// What a person, a model or a fault does, by a request that says so.
@@ -475,8 +505,22 @@ fn test(what: &str, body: &Value) -> Value {
         let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
         return json!(text.trim());
     }
+    if what == "tool" {
+        return json!(call_tool(body));
+    }
     let mut server = lock();
     match what {
+        // The agent of this session begins one.
+        "subagent" => {
+            let parent = body["session"].as_str().unwrap();
+            let id = format!("ses_of_{parent}");
+            let mut session = json!({ "id": id, "parentID": parent, "time": {} });
+            session["waits"] = body["waits"].clone();
+            // It is there before it works.
+            keep(&session);
+            server.run(&mut session);
+            return json!(id);
+        }
         "next" => server.next = body.clone(),
         "end" => server.end(&mut session(), body["how"].as_str().unwrap()),
         // A subagent has finished, or a job.

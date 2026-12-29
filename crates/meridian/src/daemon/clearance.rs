@@ -29,7 +29,7 @@ use std::path::PathBuf;
 use tokio::task::spawn_blocking;
 
 /// A launch that is asked for.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Launching {
     recipe: Recipe,
     texts: Texts,

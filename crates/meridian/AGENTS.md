@@ -441,6 +441,13 @@ to either belongs there too):
 - **What a person runs inside an OpenCode chat, by `!command` or in the built-in terminal, has the chat's token and names no
   conversation**, so Meridian refuses it there (`Daemon::holder`). Don't take the one on the screen: an agent that takes the name out of its
   environment would act as that one.
+- **A subagent of an OpenCode chat acts for the person's conversation that its parents lead to** (`HarnessEvent::SubagentHeld`), by the tool and by its
+  shell. Only OpenCode knows the whole chain, so the shim follows it (`Link::hold_subagent`), and the daemon is told where it ends. In the process's `held`
+  a subagent is an entry of its own with that conversation's thread.
+- **What Meridian sets for a chat's server reaches all that its agent starts**, so the server also has what was there before (`for_itself`), and every
+  launch begins from that (`as_it_was`, in `with_configured`). Never work out the person's value from ours. Limit: an `opencode` that somebody runs inside
+  the chat has the chat's model and starts the tool's server too, whose calls are refused.
+- **Limit: a person who has comments in `OPENCODE_CONFIG_CONTENT` can't open an OpenCode chat**, and is told so. Meridian has to read that to add its tool.
 - **Limit: a chat whose server or shim was killed counts as running until its TUI is quit**, which nothing of Meridian's can do. The
   conversation can be opened again after that.
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal
