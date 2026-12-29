@@ -313,16 +313,21 @@ impl Thread {
         self.answered_there.push(id);
     }
 
+    /// Of its last process, on whichever machine that is.
+    pub fn harness(&self) -> Option<HarnessKind> {
+        let process = &self.state.process;
+        let own = process.recipe().map(|it| it.harness);
+        let said = self.said.as_ref().and_then(|it| it.state.harness);
+        own.or(said).or_else(|| process.remote()?.harness)
+    }
+
     /// What lists show of it that its journal may not have.
     fn unjournaled(&self) -> Unjournaled {
         let said = self.said.as_ref().map(|it| &it.state);
-        let process = &self.state.process;
-        let own = process.recipe().map(|it| it.harness);
-        let there = process.remote().and_then(|it| it.harness);
         Unjournaled {
             status: self.status(self.state.assignments.last()),
             is_waiting: !self.permissions().is_empty(),
-            harness: own.or(said.and_then(|it| it.harness)).or(there),
+            harness: self.harness(),
             model: said
                 .and_then(|it| it.model.clone())
                 .or_else(|| self.state.model.clone()),

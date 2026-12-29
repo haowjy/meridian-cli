@@ -865,6 +865,19 @@ pub enum ChatWord {
     Unknown { offer: String },
 }
 
+/// A spawn's permission request, as text for one line of a terminal each.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AsksPerson {
+    pub spawn: String,
+    pub tool: String,
+    /// How what it is to be used for begins.
+    pub detail: String,
+    /// The command that allows it, and how it declines instead. The chat's own shell is its agent's, which is refused.
+    pub answer: String,
+    /// When it is declined.
+    pub until_ms: u64,
+}
+
 /// What the daemon writes to such a client. A line that either side can't read ends the connection.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "answer", rename_all = "snake_case")]
@@ -885,6 +898,14 @@ pub enum ChatAnswer {
     },
     /// What the client said of this offer is on disk, so it can forget it.
     Settled { offer: String },
+    /// What the person at this chat is asked to permit now, the oldest first. It takes the place of what was said before,
+    /// and holds as long as the connection does. **For the person's eyes alone**: the agent may not answer it, and is
+    /// never told of it. Nobody says that it arrived.
+    Permissions {
+        open: Vec<AsksPerson>,
+        /// How many more there are. They come up as these are over.
+        others: usize,
+    },
     /// The connection ends here, for good.
     Refused { message: String },
 }

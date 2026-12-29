@@ -67,6 +67,10 @@ impl Harness for Claude {
         "claude"
     }
 
+    fn asked_fields(&self) -> &'static [&'static str] {
+        &["input"]
+    }
+
     fn session_variable(&self) -> Option<&'static str> {
         Some("CLAUDE_CODE_SESSION_ID")
     }

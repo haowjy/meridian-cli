@@ -37,6 +37,26 @@ export interface Cli {
 	 * after this one had loaded the conversation: it is "not_arrived" only by a look that would find that.
 	 */
 	find(offer: string): Fate | Promise<Fate>;
+	/**
+	 * Keeps these lines before the person's eyes until it is called again, and none when there are none. They are in no
+	 * conversation, the model never reads them, and nothing takes the keyboard.
+	 */
+	show(lines: Line[]): void;
+}
+
+/** Of what the person is shown. The first of what belongs together stands out. */
+export interface Line {
+	text: string;
+	isFirst: boolean;
+}
+
+/** What a spawn waits for the person to permit. All of it is text for one line. */
+interface AsksPerson {
+	spawn: string;
+	tool: string;
+	detail: string;
+	answer: string;
+	until_ms: number;
 }
 
 /** When it last ended a turn, and in which conversation. */
@@ -103,6 +123,19 @@ export function proofOf(offer: string): string {
 	return `[meridian:${offer}]`;
 }
 
+/** The chat's own shell is its agent's, which may not answer. */
+function linesOf(open: AsksPerson[], others: number): Line[] {
+	const lines = open.flatMap(({ spawn, tool, detail, answer, until_ms }) => {
+		const until = new Date(until_ms).toLocaleTimeString();
+		return [
+			{ text: `[Meridian] ${spawn} asks you to let it use ${tool} ${detail}`, isFirst: true },
+			{ text: `Until ${until}, in another terminal: ${answer}`, isFirst: false },
+		];
+	});
+	if (others > 0) lines.push({ text: `[Meridian] More that wait for you after these: ${others}`, isFirst: true });
+	return lines;
+}
+
 export class Chat {
 	private readonly cli: Cli;
 	private readonly copy = randomCharacters(12);
@@ -120,6 +153,7 @@ export class Chat {
 	private changes = 0;
 	private waiting: Waiting | undefined;
 	private readonly offers = new Map<string, Offer>();
+	private isShowing = false;
 
 	constructor(cli: Cli) {
 		this.cli = cli;
@@ -257,7 +291,14 @@ export class Chat {
 		if (this.turn.is !== "busy") this.turn = { ...this.turn, word: undefined };
 	}
 
+	/** The daemon says again what still counts, as soon as it is there. */
+	private show(lines: Line[]): void {
+		if (this.isShowing || lines.length > 0) this.cli.show(lines);
+		this.isShowing = lines.length > 0;
+	}
+
 	private disconnected(): void {
+		this.show([]);
 		this.changes += 1;
 		this.isAnswering = false;
 		this.unsay();
@@ -304,6 +345,8 @@ export class Chat {
 				if (offer?.is === "settling") this.offers.set(heard.offer, { is: "settled", fate: offer.fate });
 				return;
 			}
+			case "permissions":
+				return this.show(linesOf(heard.open, Number(heard.others)));
 			case "refused":
 				this.stop();
 		}
@@ -311,6 +354,7 @@ export class Chat {
 
 	private connected(): void {
 		this.restart = FIRST_RESTART;
+		this.show([]);
 		this.unsay();
 		for (const [offer, it] of this.offers) {
 			if (it.is === "settling") this.say({ say: it.fate, offer });

@@ -1,13 +1,14 @@
 //! What a machine knows of its spawns on another: each by its own start, in the order in which that machine said it, and
 //! never by a list of what runs there. One of the two is played by hand, as in `one_side.rs`.
 
-use super::LONG;
+use super::chats::{CLAUDE, Chat};
 use super::home::{Home, output_of, text};
 use super::machines::until;
 use super::one_side::{
     Hand, K, NEW, accepted, answer_of, cancelled, ended, error, handle_of, hub, known, real,
     report, running, said, started,
 };
+use super::{DESK, LONG};
 use meridian::limits::Claim;
 use meridian::wire::{
     ClientRequest, ClientResponse, NEVER_STARTED, Status, ThreadList, ThreadState,
@@ -371,4 +372,47 @@ fn a_list_of_this_machine_alone_has_no_notes_about_others() {
     let said = text(&live.stdout) + &text(&live.stderr);
     assert!(!said.contains("Note"), "{said}");
     assert!(laptop.run(&["live"]).contains("Note"));
+}
+
+/// The chat's person is asked as `spawn show` asks them, until that machine is known to have an answer, or the time is up
+/// that it had.
+#[test]
+fn a_chat_shows_its_person_what_a_spawn_on_desk_asks() {
+    let hub = hub();
+    let laptop = real(&hub, "laptop");
+    let desk = Hand::start(&hub, "desk", &laptop);
+    let mut chat = Chat::start(&laptop, &CLAUDE);
+    let session = laptop.show("c1").native_id.unwrap();
+    chat.go_to(&session);
+    chat.follow(&session);
+    let spawns = ["spawn", "--harness", "fake", "--prompt", "asks"];
+    let spawns = [&spawns[..], &["--bg", "--json"], &DESK].concat();
+    let (key, spawn) = std::thread::scope(|scope| {
+        let ran = scope.spawn(|| chat.cli(&session, &spawns));
+        let first = desk.next();
+        let key = first.start();
+        first.answer(accepted());
+        let (ran, _) = ran.join().unwrap();
+        let ran: Value = serde_json::from_str(&ran).unwrap_or_else(|_| panic!("{ran}"));
+        (key, ran["handle"].as_str().unwrap().to_owned())
+    });
+    let opened_ms = |ago: u64| {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+        u64::try_from(now).unwrap() - ago
+    };
+    let mut state = said(2, &["ask-1"]);
+    state.permissions[0].opened_ms = opened_ms(235_000);
+    state.permissions[0].tool = "Bash\u{1b}[2J".to_owned();
+    tell(&desk, &spawn, &key, &state);
+    let told = chat.told();
+    let ask = &told["open"][0];
+    assert_eq!(
+        (&ask["spawn"], &ask["tool"]),
+        (&json!(spawn), &json!("Bash[2J")),
+        "{told}"
+    );
+    // Nothing more comes from there.
+    assert_eq!(chat.told()["open"], json!([]));
+    assert_eq!(laptop.show(&spawn).permissions.len(), 1);
+    chat.exit();
 }

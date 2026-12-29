@@ -3,8 +3,8 @@
 
 use crate::client::{Client, Preferences, program, unexpected};
 use crate::listing;
-use crate::plain::{aside, plain};
 use meridian::limits::Audience;
+use meridian::plain::{aside, plain};
 use meridian::registry::describe as describe_operations;
 use meridian::sandbox::read_for_agent;
 use meridian::transport::{ClientStream, Connection, random_id};

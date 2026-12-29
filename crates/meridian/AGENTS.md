@@ -102,6 +102,10 @@ is said at its head: read that before you change it.
 - **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
   `Harness::may_hold_back`), in every process that has its conversation: another chat can open that, with other limits.
   That a CLI never asks doesn't show this: it may refuse instead.
+- **What only a person may answer is shown to them in their chat, and never told to an agent** (`Daemon::ask_persons`): at the
+  highest conversation above the spawn that a chat with a client shows. It isn't an offer, so it isn't journaled and nobody proves
+  that it arrived. The client gets all that is open each time that this changes (`ChatAnswer::Permissions`), and
+  what it was told holds as long as its connection. On what a request says of itself see `Harness::asked_fields`.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
@@ -283,6 +287,8 @@ What it doesn't hold, and a person has to be told:
   without it. `chat.ts` in the engine's `clients/` decides all of that for every CLI (`cargo xtask check-clients`), and the
   plugin beside it only says what its CLI does. What it submits is a line without content, and the text goes in when the CLI
   stores the row: look at `insert` before you give a text to a CLI any earlier.
+- **What a plugin shows the person** (`Cli.show`) **is in no conversation, stays until it is taken away, and takes no key.** It gets
+  text without control characters and decides nothing but the look and the person's own time of day.
 - **Which row or turn is Meridian's a plugin knows by where it came from, never by its text.** A person may quote our line, and
   such a prompt was once taken for ours and swallowed.
 - **A client says `not_arrived` only after a look that would have found the last write of whoever had the offer.** What a CLI

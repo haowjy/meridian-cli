@@ -1,7 +1,8 @@
 //! What a spawn asks permission for, and who decides: its parent, or else the person.
 //!
 //! **Only an agent that could do the same itself, unasked, decides for another** ([`may_allow`]). Everything
-//! else is for the person, who sees it in `spawn list`, `live`, `spawn show` and `attach`.
+//! else is for the person, who sees it in `spawn list`, `live`, `spawn show` and `attach`, and at once in the chat above it
+//! all ([`Daemon::ask_persons`]). No agent is told of it: it would look for a way around what it may not answer.
 //!
 //! **Nobody owes a request.** An answer or [`super::process`]'s limit ends it, so a notice that may have arrived isn't
 //! given again. The parent is told of each once ([`Told`]): by a message, or by the answer to a `spawn wait`.
@@ -16,13 +17,18 @@ use super::state::{Ask, Fact, ProcessState, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, refused};
-use crate::wire::{ClientResponse, CommandKind, Permission, now_ms, utc};
-use meridian_engine::adapter::may_hold_back;
-use std::collections::BTreeMap;
+use crate::plain::plain_line;
+use crate::wire::{AsksPerson, ChatAnswer, ClientResponse, CommandKind, Permission, now_ms, utc};
+use meridian_engine::adapter::{asked_input, may_hold_back};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 /// Of what one is asked for.
 const LONGEST_DETAIL: usize = 4 << 10;
+/// The same, where a person sees it beside what they type.
+const LONGEST_SHOWN: usize = 200;
+/// How many requests a chat shows at once.
+const MOST_SHOWN: usize = 3;
 
 /// The requests that a thread was told of, across all of its processes and assignments, and by which message. One that
 /// certainly didn't arrive has told it nothing.
@@ -39,6 +45,33 @@ impl Told {
     pub fn take_back(&mut self, by: &str) {
         self.0.retain(|_, it| it.as_deref() != Some(by));
     }
+}
+
+/// A request that a person is asked, and when it opened.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Asking {
+    opened_ms: u64,
+    ask: Ask,
+}
+
+impl Asking {
+    pub fn until_ms(&self) -> u64 {
+        self.opened_ms + ANSWER_LIMIT_MS
+    }
+}
+
+/// One that nobody answered in time may still be there: its shim can be away, or its machine.
+fn is_in_time(it: &Permission) -> bool {
+    now_ms() < it.opened_ms + ANSWER_LIMIT_MS
+}
+
+/// As long as it may be, and what is said where it goes on.
+fn cut(mut text: String, longest: usize, rest: &str) -> String {
+    if text.len() > longest {
+        text.truncate(text.floor_char_boundary(longest));
+        text += rest;
+    }
+    text
 }
 
 /// The answer of whoever decides.
@@ -64,11 +97,8 @@ pub fn text_of(asks: &[(String, Permission)]) -> String {
         },
     ) in asks.iter().map(|(spawn, it)| (spawn, it))
     {
-        let mut detail = detail.to_string();
-        if detail.len() > LONGEST_DETAIL {
-            detail.truncate(detail.floor_char_boundary(LONGEST_DETAIL));
-            detail += &format!("… [cut here. All of it: {program} spawn show {spawn}]");
-        }
+        let rest = format!("… [cut here. All of it: {program} spawn show {spawn}]");
+        let detail = cut(detail.to_string(), LONGEST_DETAIL, &rest);
         let until = utc(opened_ms + ANSWER_LIMIT_MS);
         text += &format!(
             "\n\n## {spawn} asks to use {tool}\n{detail}\n{program} spawn answer {spawn} {id} --allow\n\
@@ -137,6 +167,84 @@ impl Daemon {
         }
     }
 
+    /// What the persons at these conversations are asked now, each request at the highest of them above its spawn: a chat
+    /// that shows it has its person. What the spawn's own parent decides isn't among it.
+    pub fn ask_persons(
+        &self,
+        shown: &BTreeSet<String>,
+        note: &dyn Fn(&str, &io::Error),
+    ) -> BTreeMap<String, Vec<Asking>> {
+        let mut asked: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for spawn in self.in_memory() {
+            let spawn = spawn.borrow();
+            let mut open = spawn.permissions().iter().filter(|it| is_in_time(it));
+            let Some(first) = open.next() else {
+                continue;
+            };
+            let person = self.person_above(&spawn, shown).unwrap_or_else(|error| {
+                note(&spawn.handle, &error);
+                None
+            });
+            let asking = |it: &Permission| Asking {
+                opened_ms: it.opened_ms,
+                ask: ask_of(&spawn.handle, it),
+            };
+            if let Some(person) = person {
+                let asked = asked.entry(person).or_default();
+                asked.extend(std::iter::once(first).chain(open).map(asking));
+            }
+        }
+        asked.values_mut().for_each(|it| it.sort());
+        asked
+    }
+
+    fn person_above(&self, spawn: &Thread, shown: &BTreeSet<String>) -> io::Result<Option<String>> {
+        let Some(parent) = spawn.state.parent.clone() else {
+            return Ok(None);
+        };
+        let mut highest = None;
+        let mut at = Some(parent.clone());
+        while let Some(above) = at {
+            at = self.parent_of(&above)?;
+            if shown.contains(&above) {
+                highest = Some(above);
+            }
+        }
+        match highest.is_some() && self.may_agent_allow(&parent, spawn)? {
+            true => Ok(None),
+            false => Ok(highest),
+        }
+    }
+
+    /// The oldest of these, as the person reads them.
+    pub fn text_for_person(&self, asked: &[Asking]) -> ChatAnswer {
+        let program = Audience::Person.program();
+        let text = |it: &Asking| {
+            let Ask { spawn, id } = &it.ask;
+            let thread = self.threads.borrow().get(spawn).cloned()?;
+            let thread = thread.borrow();
+            let request = thread.permissions().iter().find(|it| it.id == *id)?;
+            let rest = format!("… [cut. All of it: {program} spawn show {spawn}]");
+            let line = |text: &str| cut(plain_line(text), LONGEST_SHOWN, &rest);
+            let detail = match thread.harness() {
+                Some(harness) => asked_input(harness, &request.detail),
+                None => request.detail.to_string(),
+            };
+            let answer = plain_line(&format!("{program} spawn answer {spawn} {id} --allow"));
+            Some(AsksPerson {
+                spawn: plain_line(spawn),
+                tool: line(&request.tool),
+                detail: line(&detail),
+                answer: format!("{answer}    (or --deny \"<why>\")"),
+                until_ms: it.until_ms(),
+            })
+        };
+        ChatAnswer::Permissions {
+            open: asked.iter().take(MOST_SHOWN).filter_map(text).collect(),
+            others: asked.len().saturating_sub(MOST_SHOWN),
+        }
+    }
+
     pub fn decide(
         &self,
         asked: &Asked,
@@ -153,8 +261,7 @@ impl Daemon {
             message,
         } = decision;
         let mut open = spawn.state.process.permissions.iter();
-        // One that nobody answered in time may still be there: its shim can be away, or paused.
-        let is_open = |it: &&Permission| it.id == id && now_ms() < it.opened_ms + ANSWER_LIMIT_MS;
+        let is_open = |it: &&Permission| it.id == id && is_in_time(it);
         let request = open.find(is_open).ok_or_else(|| {
             invalid(format!(
                 "{handle} has no open permission request {id}. One is over once it was answered, or after 4 minutes: \
@@ -194,19 +301,21 @@ impl Daemon {
             }
             let new = self.to_decide(&thread.handle, &spawn)?.into_iter();
             let new = new.map(|it| (spawn.handle.clone(), it));
-            asks.extend(new.filter(|it| !thread.state.told.0.contains_key(&ask_of(it))));
+            asks.extend(
+                new.filter(|(spawn, it)| !thread.state.told.0.contains_key(&ask_of(spawn, it))),
+            );
         }
         Ok(asks)
     }
 }
 
 pub fn asks_of(asks: &[(String, Permission)]) -> Vec<Ask> {
-    asks.iter().map(ask_of).collect()
+    asks.iter().map(|(spawn, it)| ask_of(spawn, it)).collect()
 }
 
-fn ask_of((spawn, it): &(String, Permission)) -> Ask {
+fn ask_of(spawn: &str, it: &Permission) -> Ask {
     Ask {
-        spawn: spawn.clone(),
+        spawn: spawn.to_owned(),
         id: it.id.clone(),
     }
 }

@@ -549,7 +549,9 @@ impl Daemon {
                     allow,
                     message,
                 };
-                self.decide(asked, &thread, decision)
+                let done = self.decide(asked, &thread, decision)?;
+                self.follow_up();
+                Ok(done)
             }
             ClientRequest::Interrupt { handle } => self.interrupt(asked, &handle),
             ClientRequest::Cancel {
