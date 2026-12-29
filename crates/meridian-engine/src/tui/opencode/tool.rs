@@ -5,9 +5,8 @@
 //! person's own and undo their `deny`. So where theirs have OpenCode ask, the shim answers for this one tool ([`grant`]). What
 //! they deny is never asked.
 
-use super::request;
+use super::{CONFIG_VARIABLE, encoded, request};
 use crate::contract::{HttpRequest, text};
-use crate::opencode::{CONFIG_VARIABLE, encoded};
 use serde::Serialize;
 use serde_json::value::{RawValue, to_raw_value};
 use serde_json::{Result, Value, json};
