@@ -1,0 +1,46 @@
+//! As much of `mars build launch-bundle` as a launch reads. An agent's instructions are what the file `agent.md` in the
+//! project's root holds at that moment.
+
+use serde_json::{Value, json};
+use std::path::Path;
+
+pub fn launch_bundle(value: impl Fn(&str) -> Option<String>) -> Value {
+    let (root, harness) = (value("--root").unwrap(), value("--harness").unwrap());
+    let model = value("--model").unwrap_or_default();
+    let told = std::fs::read_to_string(Path::new(&root).join("agent.md")).unwrap();
+    let nothing: [Value; 0] = [];
+    json!({
+        "version": 5,
+        "root": { "kind": "project", "path": root },
+        "agent": value("--agent"),
+        "routing": {
+            "model": model, "model_token": model, "harness": harness, "harness_model": model,
+            "provider_constraint": null, "selection_kind": "fixed", "match_evidence": "passthrough",
+            "harness_model_source": "passthrough", "harness_model_confidence": "unknown",
+            "candidate_slugs": nothing, "catalog_row": null,
+            "route_trace": {
+                "version": 3, "model_attempts": nothing, "selected": null, "outcome": "selected",
+                "scope": {
+                    "mode": "unrestricted", "enabled_harnesses": nothing, "excluded_harnesses": nothing,
+                    "target_source": { "field": "none", "origin": "unset", "path": null },
+                },
+            },
+        },
+        "execution_policy": {
+            "effort": null, "approval": null, "sandbox": null, "autocompact": null, "autocompact_pct": null,
+            "timeout": null, "network": { "mode": null, "allow": nothing, "deny": nothing },
+        },
+        "prompt_surface": { "system_instruction": told, "supplemental_documents": nothing },
+        "scaffold_slots": {
+            "completion_contract": "", "context_prompt": "", "user_prompt_file": "", "context_files": "",
+            "prior_session_context": "", "spawn_metadata": "",
+        },
+        "tools": {
+            "rules": nothing, "capability_natives": {}, "allowed": nothing, "disallowed": nothing, "mcp": nothing,
+        },
+        "skills": { "loaded": nothing, "available": nothing, "missing": nothing },
+        "subagents": nothing,
+        "provenance": {},
+        "warnings": nothing,
+    })
+}

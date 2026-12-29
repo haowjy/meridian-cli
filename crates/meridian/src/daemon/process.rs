@@ -99,6 +99,7 @@ pub struct Start {
     /// Journaled in the same entry, before the start.
     pub facts: Vec<Fact>,
     pub recipe: Recipe,
+    pub instructions_changed: bool,
     pub message: Message,
     pub request: Option<RequestRecord>,
     pub env: Vec<(String, String)>,
@@ -123,8 +124,10 @@ impl Daemon {
     ) -> io::Result<()> {
         let mut recipe = start.recipe;
         recipe.cache_ttl_seconds = cache_lifetime(recipe.harness, &start.env);
-        let launch =
-            self.shim_launch(&thread.borrow(), proc_num, &attempt_id, &recipe, start.env)?;
+        let launch = ShimLaunch {
+            instructions_changed: start.instructions_changed,
+            ..self.shim_launch(&thread.borrow(), proc_num, &attempt_id, &recipe, start.env)?
+        };
         let mut facts = start.facts;
         facts.push(Fact::ProcessStarted {
             proc_num,
@@ -168,6 +171,7 @@ impl Daemon {
             resume: recipe.resume.clone(),
             fork: recipe.fork.clone(),
             system_prompt_file: prompt.map(|hash| thread.input_path(hash)),
+            instructions_changed: false,
             env: child_environment(env, &self.home.root, &self.home.launchers(), token)?,
             shim_key: self.key.shim_key(&thread.handle, proc_num),
             home: self.home.root.clone(),

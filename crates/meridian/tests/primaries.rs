@@ -238,6 +238,7 @@ fn only_the_tui_itself_says_where_it_is() {
         native_id: "session-x".to_owned(),
         shown: true,
         tool_use_id: None,
+        instructions: None,
     };
     let ask = |request: &ClientRequest, from_mcp| {
         let origin = Origin {
@@ -761,19 +762,18 @@ fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
 
     let (mut b, _, place) = start("b");
     b.resume("copy");
-    // Until Codex summarizes, its history still tells of the other one, which Meridian can't know.
-    for told in ["opened_with", "told"] {
+    for how in ["before a summary", "after it"] {
         for codex in [&mut b, &mut a] {
             codex.resume("copy");
             let line = format!("Your task directory is {}\n", plain_path(&place).display());
             let history = history("copy");
             assert!(
-                history[told].as_str().unwrap().contains(&line),
-                "{told}: {history}"
+                history["told"].as_str().unwrap().contains(&line),
+                "{how}: {history}"
             );
             let (spawn, done) = codex.meridian("tool", "copy", &SPAWN);
             assert!(done, "{spawn}");
-            assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&place), "{told}");
+            assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&place), "{how}");
         }
         let asked = b.ask("", "summarize", json!({ "threadId": "copy" }));
         b.answer(&asked);

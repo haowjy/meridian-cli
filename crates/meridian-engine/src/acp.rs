@@ -3,8 +3,8 @@
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text, text_if_any,
-    withdrawn,
+    NewInstructions, Owed, Phase, Preamble, Readiness, SessionMode, Usage, cancelled, failed, text,
+    text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport};
@@ -70,6 +70,7 @@ impl Harness for Acp {
             default_cache_lifetime_secs: None,
             // Of no one program. The protocol's version is checked in the handshake.
             min_version: "0",
+            new_instructions: NewInstructions::Taken,
         }
     }
 

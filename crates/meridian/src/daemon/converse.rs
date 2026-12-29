@@ -9,6 +9,7 @@
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::environment::Environment;
 use super::held::HeldMessage;
+use super::instructions::Renewal;
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
@@ -51,6 +52,8 @@ struct Readied {
     leftovers: ProcessEnd,
     project: Project,
     profile: Option<Profile>,
+    /// [`Daemon::can_renew`].
+    can_be_given: bool,
     env: Vec<(String, String)>,
 }
 
@@ -347,10 +350,15 @@ impl Daemon {
         let env = delivery.env.read().await?;
         let project = project.with_variables(&asked.caller, &env)?;
         let profile = self.profile_again(thread, &project, model, &env);
+        let profile = profile.await?;
+        let program = delivery.takeover.as_ref();
+        let program = program.and_then(|it| it.program.as_ref());
+        let can_be_given = self.can_renew(asked, thread, &project, profile.as_ref(), program, &env);
         Ok(Readied {
             after,
             leftovers,
-            profile: profile.await?,
+            can_be_given: can_be_given.await,
+            profile,
             project,
             env,
         })
@@ -406,6 +414,7 @@ impl Daemon {
             leftovers,
             project,
             profile,
+            can_be_given,
             env,
             ..
         }: Readied,
@@ -429,8 +438,10 @@ impl Daemon {
                 recipe.args = changes.args;
             }
         }
-        let warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
+        let mut warnings = profile.as_ref().map(Profile::warnings).unwrap_or_default();
         change_model(&mut recipe, model, profile, &thread.borrow())?;
+        let renewal = Renewal::of_next(&thread.borrow().state, &recipe, &project, can_be_given);
+        warnings.extend(renewal.warning);
         let attempt = self.next_attempt(&thread);
         let response = ClientResponse::Accepted(Accepted {
             handle: handle.to_owned(),
@@ -444,6 +455,7 @@ impl Daemon {
         let start = Start {
             facts,
             recipe,
+            instructions_changed: renewal.is_due,
             message: delivery.into_message(attempt.2.clone(), asked, note, notice),
             request: asked.record(&response)?,
             env: with_configured(env, project.env_for(caller)),

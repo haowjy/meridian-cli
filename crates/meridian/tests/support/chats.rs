@@ -137,6 +137,7 @@ impl Chat {
             native_id: session.to_owned(),
             shown: true,
             tool_use_id: None,
+            instructions: None,
         };
         let answer = self.ask(session, &shows);
         let is_done = matches!(answer, ClientResponse::ConversationReported { .. });

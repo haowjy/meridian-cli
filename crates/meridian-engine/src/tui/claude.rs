@@ -1,7 +1,7 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
 use super::{CHAT, Instructions, Plugin, Sessions, Tui, TuiRequest, utf8};
-use crate::claude::{CONFIG_VARIABLE, Claude};
+use crate::claude::{CONFIG_VARIABLE, Claude, NOT_THE_FIRST};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -82,6 +82,7 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         model,
         meridian,
         plugin,
+        instructions_changed,
         passed,
         ..
     } = *request;
@@ -107,7 +108,9 @@ fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let ours = ["--mcp-config", &servers, "--settings", &settings];
     let plugin = plugin.into_iter().flat_map(|it| ["--plugin-dir", it]);
     let args = ours.into_iter().chain(plugin);
+    let changed = instructions_changed.then_some(NOT_THE_FIRST);
     let args = args.chain([session, native_id]).chain(model);
+    let args = args.chain(changed.into_iter().flatten());
     let args = args.map(str::to_owned);
     Ok(args.chain(passed.iter().cloned()).collect())
 }

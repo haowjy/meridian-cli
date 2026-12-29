@@ -1,7 +1,10 @@
 //! Codex's TUI, the app-server behind it, and what goes between the two.
 
 use super::{Instructions, Tui, TuiRequest, TuiServerRequest};
-use crate::codex::{Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params};
+use crate::codex::{
+    ADD_TO_HISTORY, Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params,
+    new_instructions,
+};
 use crate::contract::{CliAdapter, text};
 use crate::events::HarnessEvent;
 use serde::Deserialize;
@@ -178,6 +181,8 @@ pub struct TuiLink {
     asked: BTreeMap<String, Asked>,
     /// Requests that wait for what the person's own instructions are, each with ours for it.
     held: BTreeMap<String, (Value, String)>,
+    /// Conversations that are open and have yet to take our new instructions, each with the answer that opened it.
+    telling: BTreeMap<String, (String, Asked)>,
 }
 
 #[derive(Debug)]
@@ -185,6 +190,10 @@ struct Asked {
     /// The person goes to it.
     is_shown: bool,
     told_by: Option<String>,
+    /// Ours, where its history may not have them.
+    changed: Option<String>,
+    /// Its history has ours once it is open.
+    is_told: bool,
 }
 
 /// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
@@ -194,6 +203,8 @@ pub struct Telling {
     pub instructions: Option<String>,
     /// The thread whose instructions they are, unless it is the TUI's own.
     pub told_by: Option<String>,
+    /// The conversation goes on, and may not have these instructions.
+    pub is_changed: bool,
 }
 
 /// A request of the TUI's that opens a conversation. It waits for ours for that one's agent.
@@ -205,7 +216,7 @@ pub struct Opening {
 
 impl Opening {
     /// The conversation whose history it goes on with, its own or a copy. Codex keeps to what that says until it
-    /// summarizes, and only then takes what it was opened with.
+    /// summarizes, and only then takes what it was opened with. So what changed is added to the history.
     pub fn goes_on_with(&self) -> Option<&str> {
         match self.request["method"] == "thread/start" {
             true => None,
@@ -218,8 +229,14 @@ impl Opening {
 #[derive(Debug, Default)]
 pub struct Told {
     pub events: Vec<HarnessEvent>,
-    /// Goes to the server, and the TUI never hears of the message.
-    pub instead: Option<String>,
+    pub instead: Option<Instead>,
+}
+
+/// What takes the place of a message of the app-server's, which the TUI never hears of.
+#[derive(Debug)]
+pub enum Instead {
+    ToServer(String),
+    ToTui(String),
 }
 
 /// What decides whether a message is of interest. Most aren't, and are long.
@@ -254,6 +271,8 @@ impl TuiLink {
         let asked = Asked {
             is_shown: !by_a_tool,
             told_by: telling.told_by,
+            changed: telling.instructions.clone().filter(|_| telling.is_changed),
+            is_told: telling.instructions.is_some(),
         };
         self.asked.insert(id.to_string(), asked);
         let Some(instructions) = telling.instructions else {
@@ -274,12 +293,60 @@ impl TuiLink {
     /// A message of the app-server's. What comes of it goes on record before the TUI hears the message, or a
     /// conversation could act before anyone knows of it.
     pub fn is_told(&mut self, message: &str, all: &mut Conversations) -> Told {
-        let instead = self.release(message);
-        let events = match instead {
-            Some(_) => Vec::new(),
-            None => self.events(message, all),
+        if let Some(request) = self.release(message) {
+            let instead = Some(Instead::ToServer(request));
+            return Told {
+                instead,
+                ..Told::default()
+            };
+        }
+        let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
+            return Told::default();
         };
-        Told { events, instead }
+        match (envelope.id, envelope.method) {
+            (Some(id), None) => self.on_answer(&id, message, all),
+            (None, Some(method)) => Told {
+                events: on_status(&method, message, all).into_iter().collect(),
+                instead: None,
+            },
+            _ => Told::default(),
+        }
+    }
+
+    /// To a request that opens a conversation, or that gave one our new instructions.
+    fn on_answer(&mut self, id: &Value, message: &str, all: &mut Conversations) -> Told {
+        let key = id.to_string();
+        let parsed = || serde_json::from_str::<Value>(message).unwrap_or_default();
+        if let Some((opened, asked)) = self.telling.remove(&key) {
+            // An error is the answer then: the TUI's own request had the same ID.
+            if parsed().get("error").is_some_and(|it| !it.is_null()) {
+                return Told::default();
+            }
+            let reply = serde_json::from_str(&opened).unwrap_or_default();
+            return Told {
+                events: all.open(&reply, asked),
+                instead: Some(Instead::ToTui(opened)),
+            };
+        }
+        let Some(asked) = self.asked.remove(&key) else {
+            return Told::default();
+        };
+        let reply = parsed();
+        if let Some(ours) = &asked.changed
+            && let Some(native_id) = opened(&reply)
+        {
+            let params = new_instructions(native_id, ours);
+            let request = json!({ "id": id, "method": ADD_TO_HISTORY, "params": params });
+            self.telling.insert(key, (message.to_owned(), asked));
+            return Told {
+                events: Vec::new(),
+                instead: Some(Instead::ToServer(request.to_string())),
+            };
+        }
+        Told {
+            events: all.open(&reply, asked),
+            instead: None,
+        }
     }
 
     /// The request that waited for this answer.
@@ -296,52 +363,44 @@ impl TuiLink {
         add_instructions(&mut request["params"], configured, &instructions);
         Some(request.to_string())
     }
+}
 
-    fn events(&mut self, message: &str, all: &mut Conversations) -> Vec<HarnessEvent> {
-        let Ok(envelope) = serde_json::from_str::<Envelope>(message) else {
-            return Vec::new();
-        };
-        match (envelope.id, envelope.method) {
-            (Some(id), None) => {
-                let Some(asked) = self.asked.remove(&id.to_string()) else {
-                    return Vec::new();
-                };
-                let message = serde_json::from_str(message).unwrap_or_default();
-                all.open(&message, asked)
-            }
-            (None, Some(method)) => {
-                let is_status = matches!(
-                    method.as_str(),
-                    "turn/started" | "turn/completed" | "thread/status/changed"
-                );
-                if !is_status {
-                    return Vec::new();
-                }
-                let message: Value = serde_json::from_str(message).unwrap_or_default();
-                let active = match method.as_str() {
-                    "turn/started" => true,
-                    "turn/completed" => false,
-                    _ => text(&message, "/params/status/type") == Some("active"),
-                };
-                let native_id = text(&message, "/params/threadId").unwrap_or_default();
-                all.set_active(native_id, active).into_iter().collect()
-            }
-            _ => Vec::new(),
-        }
+fn on_status(method: &str, message: &str, all: &mut Conversations) -> Option<HarnessEvent> {
+    if !matches!(
+        method,
+        "turn/started" | "turn/completed" | "thread/status/changed"
+    ) {
+        return None;
     }
+    let message: Value = serde_json::from_str(message).unwrap_or_default();
+    let active = match method {
+        "turn/started" => true,
+        "turn/completed" => false,
+        _ => text(&message, "/params/status/type") == Some("active"),
+    };
+    let native_id = text(&message, "/params/threadId").unwrap_or_default();
+    all.set_active(native_id, active)
+}
+
+/// The conversation that this answer opened: not a subagent's, nor one for a title or a side question.
+fn opened(reply: &Value) -> Option<&str> {
+    let thread = &reply["result"]["thread"];
+    let is_subagent = text(thread, "/parentThreadId").is_some();
+    let native_id = text(thread, "/id").or(text(reply, "/result/threadId"));
+    native_id.filter(|_| !is_subagent && thread["ephemeral"] != true)
 }
 
 impl Conversations {
     fn open(&mut self, reply: &Value, asked: Asked) -> Vec<HarnessEvent> {
         let thread = &reply["result"]["thread"];
-        let native_id = text(thread, "/id").or(text(reply, "/result/threadId"));
-        let is_subagent = text(thread, "/parentThreadId").is_some();
-        let Some(native_id) = native_id.filter(|_| !is_subagent && thread["ephemeral"] != true)
-        else {
+        let Some(native_id) = opened(reply).map(str::to_owned) else {
             return Vec::new();
         };
-        let native_id = native_id.to_owned();
         let told_by = asked.told_by;
+        let held = asked.is_told.then(|| HarnessEvent::InstructionsHeld {
+            native_id: native_id.clone(),
+            told_by: told_by.clone(),
+        });
         let is_new = self.held.insert(native_id.clone());
         let mut events = Vec::new();
         if asked.is_shown && self.shown.as_ref() != Some(&native_id) {
@@ -352,6 +411,7 @@ impl Conversations {
             let native_id = native_id.clone();
             events.push(HarnessEvent::ConversationHeld { native_id, told_by });
         }
+        events.extend(held);
         // While the TUI wasn't connected nobody was told how its executions went.
         if let Some(status) = text(thread, "/status/type") {
             events.extend(self.set_active(&native_id, status == "active"));

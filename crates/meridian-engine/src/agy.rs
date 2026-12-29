@@ -5,8 +5,8 @@ mod sandbox;
 
 use crate::contract::{
     AcpProgram, AdapterStep, CliAdapter, Harness, HarnessCapabilities, HarnessKind, LaunchError,
-    LaunchPlan, LaunchRequest, Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UsersPlace,
-    cancelled, failed, text, text_if_any,
+    LaunchPlan, LaunchRequest, NewInstructions, Owed, Phase, ProjectFile, Readiness, SessionMode,
+    Usage, UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
@@ -62,6 +62,7 @@ impl Harness for Agy {
             closing_check: false,
             default_cache_lifetime_secs: Some(1800),
             min_version: "1.6.5",
+            new_instructions: NewInstructions::Taken,
         }
     }
 

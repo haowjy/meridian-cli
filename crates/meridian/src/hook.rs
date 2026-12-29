@@ -35,11 +35,13 @@ pub async fn run(cli: &str, event: &str) -> io::Result<ExitCode> {
         session_id: native_id,
         shown,
         tool_use_id,
+        instructions,
     } = hook;
     let report = ClientRequest::ReportConversation {
         native_id,
         shown,
         tool_use_id,
+        instructions,
     };
     let (conflicted_with, left) = match client.ask(report).await? {
         ClientResponse::ConversationReported {
