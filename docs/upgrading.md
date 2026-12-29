@@ -2,6 +2,25 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.44.22
+
+### A refused message names who continued the work
+
+- **What changed.** `meridian message` to a session that ended, or is idle and cold, names the
+  sessions that continued its work, with a ready command for each running one. `--json` adds
+  `error.successors`. Nothing is sent to them for you.
+- **What to do.** Nothing. The history index rebuilds itself once per project, on the first command
+  that reads it (about 10 seconds for 2,400 spawns).
+- **Older sessions.** A spawn's `--from`, any `--from` after the first, and a `/clear` in a session
+  that has since ended weren't recorded before this version, so those links are missing for
+  sessions started earlier.
+- **If you use `error.command`.** When exactly one running session continued the work, it now
+  messages that session, as it already did after a `/clear`. The `spawn --from` command it used to
+  hold is in `error.alternative_command`.
+- **Going back.** Older versions read the new session records and use their own index. They ignore
+  the added links.
+
+See [Another session continued the work](messaging.md#another-session-continued-the-work).
 ## 0.45.0
 
 ### A package can choose the agent plain `meridian` starts

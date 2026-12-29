@@ -20,6 +20,12 @@ would bring the version bumps back. A new `mux_terminal` kind is different: this
 reads an unknown kind as no terminal, and the row it rewrites loses the value, so a new
 kind needs a new version or a `kind` this build already accepts.
 
+`session_lineage` has one row per child, kind and parent, for primaries and spawns, from
+`SessionRecord.lineage`. It answers two questions: `lineage_edges` for `session browse`, which shows
+only primaries' forks and `--from`, and `HistorySnapshot.continuations` for `meridian message`, which
+follows all three kinds forward. The origin is recorded on the newer session only. A link to a chat
+in another project is stored but found only from the newer session's project.
+
 ## Removing older namespaces
 
 `history_index_gc.py` removes a namespace older than this build's, run with the lock GC at

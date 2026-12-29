@@ -246,6 +246,7 @@ def _ranked(target: RunTarget, sessions: Iterable[_Session]) -> tuple[Successor,
             entry[0].idle == "cold",
             -entry[1],
             entry[0].hops,
+            -int(entry[0].chat_id[1:]),
         )
     )
     return tuple(successor for successor, _ in described[:MAX_SUCCESSORS])
