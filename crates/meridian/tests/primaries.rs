@@ -803,7 +803,10 @@ fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
     let (mut root, _) = Codex::start(&home, &CODEX);
     root.resume("in-the-root");
     let told = history("in-the-root")["told"].take();
-    assert!(!told.as_str().unwrap().contains("task directory"), "{told}");
+    assert!(
+        !told.as_str().unwrap().contains("Your task directory is"),
+        "{told}"
+    );
     root.chat.exit();
 
     let (mut b, _, place) = start("b");

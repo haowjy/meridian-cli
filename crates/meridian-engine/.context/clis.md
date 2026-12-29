@@ -274,6 +274,8 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **Codex goes by what its history has**, so `thread/inject_items` adds the text there as a developer's message. That is in
   the thread's file once Codex has answered, also if it is killed right then. What came before stays in the cache.
   A person's TUI doesn't show it. Where there is no text any more, a message says that the earlier ones no longer hold.
+  Say outright that what the new text leaves out no longer counts: told that it replaces the old one "wherever they differ",
+  `gpt-5.6-luna` went on with a line that was gone.
 - **OpenCode tells the model by itself**, in a `<system-update>` after the conversation, once the session's entry is another one.
   So the adapter writes that again, or deletes it where there is no text any more: the model then reads that it "no longer
   applies". It is on disk once OpenCode has answered. Deleting one that isn't there answers 204 too.
