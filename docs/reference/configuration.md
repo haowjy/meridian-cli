@@ -250,7 +250,7 @@ strict permission mode may refuse to read them.
 | --- | --- |
 | `sync` (default) | Check what `meridian mars sync` would install. If nothing would change, run nothing. If changes are waiting and no other session is live in the project, run `meridian mars sync` without asking. If another session is live, list the changes, name the open sessions and their cache impact (Antigravity and OpenCode re-send their conversation once on changed skills or agents; Pi and Claude Code keep their cache), and ask `[Y/n]`; `n` or no answer changes nothing. Also reports newer versions from a background check (once a check has finished) without offering to install them |
 | `upgrade` | Check what `meridian mars upgrade` would change. If newer optional versions are available, always ask first: `[Y/s/n]` when pinned sync changes are also waiting (Enter upgrades and syncs, `s` runs `meridian mars sync` only, `n` or no answer changes nothing), or `[Y/n]` when only upgrades are waiting. If only pinned changes are waiting, ask `[Y/n]` only when another session is live in the project, else run `meridian mars sync`. If nothing would change, or the check can't finish, run nothing |
-| `off` | No check, no prompt, and no package sync (except the first-sync / version-change sync below) |
+| `off` | No check, no prompt, and no package sync (except the automatic sync on a fresh clone, after a Meridian upgrade, or after a `spawn.builtin_agents` change, described below) |
 
 ```toml
 # ~/.meridian/config.toml for every project, or meridian.toml for one
@@ -263,13 +263,15 @@ says when to pick each value. The value comes from the project whose `mars.toml`
 [Files and precedence](#files-and-precedence)), so it also holds in that project's subfolders.
 This check and sync step is skipped for spawns, launches an agent makes, `--dry-run`, and launches
 without a terminal (`--no-input` included); `--yes` answers yes to any prompt, and no answer in
-15 seconds means no (changing nothing). Both the `sync` and `upgrade` checks give up after 10
-seconds, print nothing when a package source can't be reached or refuses access (`meridian doctor`
-reports those), and print one line when the versions in `mars.toml` conflict; the `upgrade` check
-also shows one progress line while it runs. In every mode, any launch except `--dry-run`, including
-spawns, still runs `meridian mars sync` once without asking on a fresh clone, after a Meridian
-upgrade, or after a change to `spawn.builtin_agents` (when `<project>/.mars/machine.lock` is
-missing or its host row disagrees).
+15 seconds means no (changing nothing). Both the `sync` and `upgrade` checks give up after 10 seconds and print one line when the versions
+in `mars.toml` conflict. The `upgrade` check is optional: it shows one progress line while it runs
+and prints no error line when a package source can't be reached, refuses access, or times out
+(`meridian doctor` reports those). The `sync` check only contacts a remote when a locked package is
+not yet cached locally; because that package is required, a download failure or 10-second timeout
+prints `mars sync did not finish (...). The launch goes on.` before continuing. In every mode, any
+launch except `--dry-run`, including spawns, still runs `meridian mars sync` once without asking on
+a fresh clone, after a Meridian upgrade, or after a change to `spawn.builtin_agents` (when
+`<project>/.mars/machine.lock` is missing or its recorded Meridian host row disagrees).
 
 ### Ignoring direnv during harness launches
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import select
 import subprocess
 import sys
@@ -31,7 +32,7 @@ from meridian.cli.mars_passthrough import (
 )
 from meridian.lib.config.loader import load_config
 from meridian.lib.config.project_root import resolve_project_root_resolution
-from meridian.lib.core.domain import ACTIVE_SPAWN_STATUSES, is_active_spawn_status
+from meridian.lib.core.domain import is_active_spawn_status
 from meridian.lib.mars_launch import MARS_NOT_FOUND, mars_env, resolve_mars_executable
 from meridian.lib.ops.mars import mars_root_report
 from meridian.lib.ops.runtime import (
@@ -43,9 +44,10 @@ from meridian.lib.platform.atomic import PRIVATE_FILE_MODE, atomic_write_text
 from meridian.lib.platform.launch_gate import LaunchGate
 from meridian.lib.platform.locking import try_lock_file
 from meridian.lib.platform.python_module import module_argv
-from meridian.lib.state.history_index import HistoryIndex, HistoryIndexIncomplete
-from meridian.lib.state.spawn_status import overlay_derived
-from meridian.lib.state.spawn_store import SpawnScan
+from meridian.lib.state.launch_lock import shared_try
+from meridian.lib.state.machine_ids import recent_claim_roots
+from meridian.lib.state.spawn.repository import SpawnStateQuarantined, read_state
+from meridian.lib.state.user_paths import project_lifetime_lock_path
 
 # Ask before syncing pinned changes only when another session is open in this project.
 # Flip to False to ask before every sync even with no other sessions open.
@@ -69,6 +71,9 @@ _MARS_SOURCE_FAILURE = 3
 
 # Maximum open sessions listed individually before summarizing the rest.
 _MAX_NAMED_SESSIONS = 6
+
+# Window during which a brand-new spawn may exist before taking the project lifetime lock.
+_NEW_CLAIM_WINDOW_SECONDS = 120.0
 
 _CACHE_LOSING_HARNESSES = frozenset({"agy", "opencode"})
 _CACHE_KEEPING_HARNESSES = frozenset({"claude", "pi"})
@@ -229,7 +234,7 @@ def _handle_upgrade_mode(root: Path) -> None:
             _run(root, "sync")
         return
 
-    sync_preview = _preview(root, "sync")
+    sync_preview = _preview(root, "sync", quiet_source_failure=True)
     has_pinned_changes = (sync_preview is not None and sync_preview.has_changes) or (
         offers != moves
     )
@@ -295,8 +300,37 @@ def _format_newer_versions(updates: tuple[_OutdatedMove, ...]) -> str:
     return f"{label}: {items}. To upgrade, run `meridian mars upgrade`."
 
 
+def _has_recent_claim(runtime_root: Path) -> bool:
+    try:
+        resolved = runtime_root.resolve()
+        return any(
+            root.resolve() == resolved for root in recent_claim_roots(_NEW_CLAIM_WINDOW_SECONDS)
+        )
+    except OSError:
+        return True
+
+
+def _project_has_no_live_sessions(runtime_root: Path) -> bool:
+    """Fast O(1) check via the project lifetime lock; returns True only when provably empty."""
+
+    lifetime_lock = project_lifetime_lock_path(runtime_root)
+    if not lifetime_lock.exists():
+        return False
+    try:
+        with try_lock_file(lifetime_lock, reentrant=False, read_only_existing=True) as handle:
+            if handle is None:
+                return False
+    except OSError:
+        return False
+    return not _has_recent_claim(runtime_root)
+
+
 def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
-    """Live sessions currently open in *project_root*, without mutating project state."""
+    """Live sessions currently open in *project_root*, without opening or building SQLite.
+
+    Uses the project lifetime lock for an O(1) empty fast path and scans per-spawn
+    ``launch.lock`` files directly, reading ``state.json`` only for exclusively held runners.
+    """
 
     try:
         runtime_root = resolve_runtime_authority_for_read(project_root).runtime_root
@@ -304,26 +338,42 @@ def _open_sessions(project_root: Path) -> tuple[_OpenSession, ...]:
         return ()
     if runtime_root is None or not runtime_root.is_dir():
         return ()
-    # Avoid creating an empty SQLite history index in a fresh project with no spawns yet.
-    if not (runtime_root / "spawns.jsonl").exists() and not (runtime_root / "spawns").exists():
+    spawns_dir = runtime_root / "spawns"
+    if not spawns_dir.is_dir():
         return ()
-    try:
-        with HistoryIndex(runtime_root).snapshot() as snap:
-            scan = SpawnScan.ordered(snap.spawns(status=set(ACTIVE_SPAWN_STATUSES)), ())
-            rows = overlay_derived(runtime_root, scan.records)
-    except (HistoryIndexIncomplete, OSError):
+    if _project_has_no_live_sessions(runtime_root):
         return ()
 
     seen: set[str] = set()
     sessions: list[_OpenSession] = []
-    for row in rows:
-        if not is_active_spawn_status(row.status):
-            continue
-        label = (row.continue_chat_id or row.id).strip()
-        if not label or label in seen:
-            continue
-        seen.add(label)
-        sessions.append(_OpenSession(label=label, harness=(row.harness or "").strip().lower()))
+    try:
+        with os.scandir(spawns_dir) as entries:
+            for entry in entries:
+                if entry.name.startswith(".") or not entry.is_dir():
+                    continue
+                try:
+                    if shared_try(Path(entry.path) / "launch.lock") is not False:
+                        continue
+                    row = read_state(spawns_dir, entry.name, include_prompt=False)
+                except SpawnStateQuarantined as exc:
+                    label = (exc.report.current_chat_id or exc.report.chat_id or entry.name).strip()
+                    if label and label not in seen:
+                        seen.add(label)
+                        sessions.append(_OpenSession(label=label, harness=""))
+                    continue
+                except OSError:
+                    continue
+                if row is None or not is_active_spawn_status(row.status):
+                    continue
+                label = (row.continue_chat_id or row.id).strip()
+                if not label or label in seen:
+                    continue
+                seen.add(label)
+                sessions.append(
+                    _OpenSession(label=label, harness=(row.harness or "").strip().lower())
+                )
+    except OSError:
+        return ()
 
     def _sort_key(session: _OpenSession) -> tuple[int, str, str]:
         if session.harness in _CACHE_LOSING_HARNESSES:
@@ -614,14 +664,21 @@ def _executable() -> str:
 
 
 def _preview(
-    root: Path, subcommand: Literal["sync", "upgrade"], *, progress: str = ""
+    root: Path,
+    subcommand: Literal["sync", "upgrade"],
+    *,
+    progress: str = "",
+    quiet_source_failure: bool | None = None,
 ) -> _Preview | None:
     """What a sync or an upgrade would change, or None when the check did not finish.
 
-    A check stopped by the network says nothing, so an offline launch doesn't nag; a project
-    whose packages can't be resolved says so.
+    When *quiet_source_failure* is True (the default for ``upgrade``), network/source failures and
+    timeouts stay silent so an offline launch doesn't nag. When False (top-level ``sync``), cached
+    packages need no network, so a source failure or timeout means a required package could not be
+    downloaded and is reported before the launch goes on.
     """
 
+    quiet = (subcommand == "upgrade") if quiet_source_failure is None else quiet_source_failure
     try:
         request = parse_mars_passthrough(
             ["--root", root.as_posix(), subcommand, "--diff"],
@@ -630,18 +687,25 @@ def _preview(
         )
         with _progress_line(progress):
             result = execute_mars_passthrough(request, run=_run_unattended)
-        if result.returncode == _MARS_SOURCE_FAILURE:
-            return None
         if result.returncode == 0:
             return _Preview.model_validate_json(result.stdout_text)
+        if quiet and result.returncode == _MARS_SOURCE_FAILURE:
+            return None
         failure = _failure_line(result)
-    except (subprocess.TimeoutExpired, SystemExit):
+    except subprocess.TimeoutExpired:
+        if quiet:
+            return None
+        failure = f"timed out after {_CHECK_TIMEOUT_SECONDS}s"
+    except SystemExit:
         return None
     except ValidationError:
         failure = "Mars's answer was not readable."
     except (ValueError, OSError) as exc:
         failure = str(exc)
-    _say(f"Could not check for Mars package updates: {failure}")
+    if not quiet:
+        _say(f"mars sync did not finish ({failure}). The launch goes on.")
+    else:
+        _say(f"Could not check for Mars package updates: {failure}")
     return None
 
 
