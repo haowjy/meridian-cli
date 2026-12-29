@@ -18,13 +18,15 @@ module chat_delivery {
   // Claude: a row that isn't found may have been hidden by a compaction. Pi: it was never there. Codex: Meridian's client
   // isn't in the CLI but in a program of its own, and the CLI's server answers, shows and saves in steps of their own.
   // OpenCode: such a client too. The server saves, begins the turn and only then answers, and an undo may delete a row.
-  type Cli = Claude | Pi | Codex | OpenCode
+  // agy: such a client too. A message without a text begins the turn, and a hook of agy's gets the text from the client before
+  // the model is asked. It saves that, unless it no longer waited for the hook.
+  type Cli = Claude | Pi | Codex | OpenCode | Agy
 
   // Of one offer, or of the answer to a `spawn wait`. `marked`: those that it says may have arrived before.
   type Text = { n: int, reports: Set[int], marked: Set[int], along: bool, proc: int }
   type Made = { text: Text, isOpen: bool } // no longer open: nobody could tell, and the next client is asked once more
   type Journal = { debts: Debts, made: Set[Made] }
-  type Turn = NoTurn | Theirs | Ours | ByItself // the last of those with a server
+  type Turn = NoTurn | Theirs | Ours | ByItself // the last of those whose client is outside
   // `Waits`: held up until the daemon has answered, for a moment at most.
   type Prompt = NoPrompt | Waits | Queued
   type Chat = { runs: bool, proc: int, shown: int, turn: Turn, prompt: Prompt,
@@ -32,8 +34,8 @@ module chat_delivery {
     queue: Set[Text], // submitted lines, which carry no text
     fresh: Set[(Text, int)], // put into a conversation and not saved yet
     // Of those with a server. `sent`: it has the request and hasn't acted on it.
-    // Of Codex alone. `dropped`: with the prompt that it went along with, by an Esc or a hook. `ended`: the end of that turn
-    // is in the file.
+    // Of Codex and agy. `dropped`: with the prompt that it went along with, by an Esc or a hook, or what agy didn't take from
+    // its own. `ended`: the end of that turn is in the file.
     sent: Set[Text], dropped: Set[Text], ended: Set[Text],
     inbox: Set[Text] } // of OpenCode alone: saved, and in no turn yet
   // The memory of one copy of the client. `held`: the texts that no conversation has yet.
@@ -64,6 +66,8 @@ module chat_delivery {
   pure val newCopy: Client = { mayStart: false, held: Set(), put: Set(), isThere: true, saw: Set(), missed: Set(), unclear: Set(),
     asking: Set(), mayGo: Set() }
   pure def hasServer(t: State): bool = Set(Codex, OpenCode).contains(t.cli)
+  // Its client is a program of its own, and knows what it was given for as long as it runs.
+  pure def isOutside(t: State): bool = hasServer(t) or t.cli == Agy
 
   // ---- the daemon ----
 
@@ -158,6 +162,10 @@ module chat_delivery {
     t.cli == OpenCode implies t.client.asking.union(t.client.put) == Set()
   }
   action saysReady = all { s.up, s.connected, not(s.ready), isReadyNow(s), s' = { ...s, ready: true } }
+  // agy's hook has it, for the conversation on the screen. Whether agy takes it nobody knows yet.
+  pure def hooked(t: State, texts: Set[Text]): State =
+    withChat(withClient(t, c => { ...c, held: c.held.exclude(texts), put: c.put.union(texts) }), c =>
+      { ...c, fresh: c.fresh.union(texts.map(it => (it, c.shown))) })
   // Whoever has the box in use answers the same as one that isn't ready any more.
   pure def comes(t: State, it: Text, isBusy: bool): State = {
     val isWanted = if (it.along) t.chat.prompt == Waits else isReadyNow(t) and not(isBusy)
@@ -169,6 +177,9 @@ module chat_delivery {
       else say(here, it.n, NotArrived)
     else if (t.cli == OpenCode)
       if (isWanted and t.chat.shown == 1) withClient(here, c => { ...c, asking: Set(it) }) else say(here, it.n, NotArrived)
+    // The hook waits for it, and has it now.
+    else if (t.cli == Agy and it.along)
+      if (isWanted and t.chat.shown == 1) hooked(withChat(here, c => { ...c, prompt: Queued }), Set(it)) else say(here, it.n, NotArrived)
     else if ((isWanted and t.chat.shown == 1) or not(keeps(t, CheckWhenItComes)))
       withChat(withClient(here, c => { ...c, held: c.held.union(Set(it)) }), c =>
         { ...c, queue: c.queue.union(Set(it)), prompt: if (it.along and isWanted) Queued else c.prompt })
@@ -180,8 +191,10 @@ module chat_delivery {
   // OpenCode's word for it is its answer, which comes once the turn has begun.
   pure def isAnswered(t: State, it: Text): bool =
     t.cli == OpenCode implies not(t.client.missed.contains(it)) and (it.along or not(t.chat.inbox.contains(it)))
+  // The model may have only a summary in its place.
+  pure def isSummedUp(t: State, it: Text): bool = t.cli == Agy and t.seen.hidden.contains(it.n)
   pure def arrivals(t: State): Set[Text] =
-    t.client.put.filter(it => (isSaved(t, it) and isAnswered(t, it)) or not(keeps(t, SavedIsArrived)))
+    t.client.put.filter(it => (isSaved(t, it) and isAnswered(t, it) and not(isSummedUp(t, it))) or not(keeps(t, SavedIsArrived)))
   action saysArrived(it: Text): bool = all {
     s.up, s.connected, arrivals(s).contains(it),
     s' = say(withClient(s, c => { ...c, put: c.put.exclude(Set(it)) }), it.n, Arrived)
@@ -191,7 +204,7 @@ module chat_delivery {
     val known = t.client.held.union(t.client.put).union(t.client.asking).union(t.coming).union(t.waits)
     val made = t.now.made.filter(m => (not(m.isOpen) or m.text.proc == t.chat.proc) and m.text.proc != 0)
     // Whoever has to look into the conversation can't while another one is shown. A server's client knows what it was given.
-    val isItsOwn = hasServer(t) and keeps(t, AsksAboutAllOfItsOwn)
+    val isItsOwn = isOutside(t) and keeps(t, AsksAboutAllOfItsOwn)
     val askable = if (t.chat.shown == 1 or not(keeps(t, AskOnlyOfShown))) made
       else made.filter(m => isItsOwn and m.isOpen and m.text.proc == t.chat.proc)
     if (keeps(t, AskWhenConnected)) askable.map(m => m.text).exclude(known).filter(it => not(t.said.contains(it.n)))
@@ -202,7 +215,7 @@ module chat_delivery {
     val isInView = keeps(t, LooksAfresh) or it.proc == t.chat.proc
     val isFound = isInView and t.seen.rows.contains((it, t.chat.shown)) and not(t.seen.hidden.contains(it.n))
     // Of what a server's own client was never given it knows that. Another one's may have been shown, and not saved.
-    val isSure = t.cli == Pi or (hasServer(t) and it.proc == t.chat.proc)
+    val isSure = t.cli == Pi or (isOutside(t) and it.proc == t.chat.proc)
     // What it has said once it says again.
     if (t.client.unclear.contains(it)) say(t, it.n, Lost)
     else say(t, it.n, if (isFound) Arrived else if (isSure or not(keeps(t, NotFoundIsUnknown))) NotArrived else Lost)
@@ -225,10 +238,13 @@ module chat_delivery {
 
   // It takes along what is there. Ours that hasn't begun is taken back first.
   pure def pressed(t: State): State = {
-    val back = withdraw(forget(t, t.client.held))
+    val isInTurn = t.chat.turn != NoTurn
+    // The hook of agy asks once the prompt has begun the turn, and is given what was held for a turn of ours.
+    val back = if (t.cli != Agy) withdraw(forget(t, t.client.held)) else if (isInTurn) t else hooked(t, t.client.held)
     val alone = note(withClient(back, c => { ...c, mayStart: false }), x => { ...x, quiet: false })
     val quiet = withChat({ ...alone, ready: false }, c => { ...c, isOld: false })
-    val which = if (t.up and t.connected and t.chat.shown == 1 and t.seen.given.size() < t.most.texts) forPrompt(quiet) else Set()
+    val which = if (t.up and t.connected and t.chat.shown == 1 and t.seen.given.size() < t.most.texts and
+      (t.cli == Agy implies not(isInTurn) and t.client.held == Set())) forPrompt(quiet) else Set()
     if (which == Set()) withChat(quiet, c => { ...c, prompt: Queued })
     else {
       val made = offer(quiet, which, true)
@@ -241,7 +257,7 @@ module chat_delivery {
   }
   action waitsNoLonger = all { s.chat.prompt == Waits, s' = withChat(withdraw(s), c => { ...c, prompt: Queued }) }
   action pullsBack = all {
-    not(hasServer(s)), s.chat.prompt == Queued,
+    not(isOutside(s)), s.chat.prompt == Queued,
     s' = withChat(forget(s, s.client.held.filter(it => it.along)), c =>
       { ...c, prompt: NoPrompt, queue: c.queue.filter(it => not(it.along)) })
   }
@@ -302,7 +318,28 @@ module chat_delivery {
   }
   // A turn that the server begins, such as a goal's.
   action beginsByItself = all {
-    hasServer(s), s.chat.runs, s.chat.turn == NoTurn, s' = withChat(s, c => { ...c, turn: ByItself })
+    isOutside(s), s.chat.runs, s.chat.turn == NoTurn, s.cli == Agy implies s.chat.prompt == NoPrompt,
+    s' = withChat(hooked(s, s.client.held), c => { ...c, turn: ByItself })
+  }
+
+  // ---- what agy does ----
+
+  // The message begins a turn, whether anything is still held for it or not. In a conversation that isn't shown nobody sees that.
+  action messageComesUp(it: Text): bool = all {
+    s.cli == Agy, s.chat.queue.contains(it), s.chat.turn == NoTurn, s.chat.prompt == NoPrompt,
+    val read = withChat(s, c => { ...c, queue: c.queue.exclude(Set(it)) })
+    s' = if (s.chat.shown != 1) read
+      else note(withChat(hooked(read, s.client.held), c => { ...c, turn: Ours }), x =>
+        { ...x, wronged: x.wronged or (x.quiet and s.client.held != Set()) })
+  }
+  // It doesn't wait for its hook any more, or somebody else has asked in its place.
+  action isIgnored(it: Text): bool = all {
+    s.cli == Agy, s.chat.fresh.exists(r => r._1 == it),
+    s' = withChat(s, c => { ...c, fresh: c.fresh.filter(r => r._1 != it), dropped: c.dropped.union(Set(it)) })
+  }
+  // No turn has come for it in time.
+  action givesUp = all {
+    s.cli == Agy, s.client.held != Set(), s' = withClient(forget(s, s.client.held), c => { ...c, mayStart: false })
   }
 
   // ---- what OpenCode's client and server do ----
@@ -345,20 +382,22 @@ module chat_delivery {
     val unclear = if (fate == Lost) Set(it) else Set()
     say(withClient(t, c => { ...c, put: c.put.exclude(Set(it)), unclear: c.unclear.union(unclear) }), it.n, fate)
   }
-  pure def toLookFor(t: State): Set[Text] = if (t.cli == OpenCode) t.client.put.intersect(t.client.missed) else Set()
+  pure def toLookFor(t: State): Set[Text] =
+    if (t.cli == OpenCode) t.client.put.intersect(t.client.missed) else t.client.put.filter(it => isSummedUp(t, it))
   action looksFor(it: Text): bool = all { s.up, s.connected, toLookFor(s).contains(it), s' = lookFor(s, it) }
 
-  // ---- how Codex tells that one isn't there, and what ends ----
+  // ---- how Codex and agy tell that one isn't there, and what ends ----
 
   // By the end of its turn. The file has everything in the order in which it happened.
-  pure def notThere(t: State): Set[Text] = if (t.cli != Codex) Set() else t.client.put.filter(it => or {
+  pure def notThere(t: State): Set[Text] = if (not(Set(Codex, Agy).contains(t.cli))) Set() else t.client.put.filter(it => or {
     t.chat.ended.contains(it) and not(t.client.missed.contains(it)) and not(isSaved(t, it)),
-    not(keeps(t, EndIsInTheFile)) and t.chat.turn == NoTurn and not(t.chat.sent.contains(it)) and not(isSaved(t, it)),
+    not(keeps(t, EndIsInTheFile)) and (t.chat.turn == NoTurn or t.cli == Agy) and not(t.chat.sent.contains(it)) and not(isSaved(t, it)),
     not(keeps(t, NoReplyIsNoProof)) and t.client.missed.contains(it) and t.chat.turn == NoTurn and not(isSaved(t, it))
   })
+  // What agy didn't take it wouldn't take the next time either.
   action saysNotThere(it: Text): bool = all {
-    s.cli == Codex, s.up, s.connected, notThere(s).contains(it),
-    s' = say(withClient(s, c => { ...c, put: c.put.exclude(Set(it)) }), it.n, NotArrived)
+    s.up, s.connected, notThere(s).contains(it),
+    s' = say(withClient(s, c => { ...c, put: c.put.exclude(Set(it)), mayStart: c.mayStart and s.cli != Agy }), it.n, NotArrived)
   }
   // The server is gone, and what it hadn't saved. Its shim, if there is one, looks into the file a last time, and may not be
   // able to read or to find it.
@@ -368,9 +407,10 @@ module chat_delivery {
     else t.client.put.fold(t, (u, it) => say(u, it.n,
       if (isRead and isSaved(t, it)) Arrived else if (t.client.saw.contains(it) or not(isSure)) Lost else NotArrived))
   }
-  // Its server goes on until the daemon has ended it, and may save meanwhile. The same when the shim couldn't end it.
+  // Its server goes on until the daemon has ended it, and may save meanwhile. The same when the shim couldn't end it. agy goes on
+  // until the person ends it.
   action shimDies = all {
-    hasServer(s), s.chat.runs, s.client.isThere,
+    isOutside(s), s.chat.runs, s.client.isThere,
     val told = if (keeps(s, AbsentOnlyForSure) or s.cli != Codex) s else lastLook(s, true)
     val chat = if (s.cli != Codex) s.chat else { ...s.chat, sent: Set(), dropped: s.chat.dropped.union(s.chat.sent) }
     s' = { ...told, client: { ...newCopy, isThere: false }, connected: false, ready: false, coming: Set(),
@@ -386,7 +426,7 @@ module chat_delivery {
     s' = settled(note({ ...made._1, chat: s.chat }, x => { ...x, rows: x.rows.union(Set((made._2, 1))) }), made._2.n, Arrived)
   }
   action lineComesUp(it: Text): bool = all {
-    s.chat.queue.contains(it), not(it.along), s.chat.turn == NoTurn,
+    s.cli != Agy, s.chat.queue.contains(it), not(it.along), s.chat.turn == NoTurn,
     s' = if (not(s.client.held.contains(it))) putIn(s, Set(it))
       else note(withChat(putIn(s, Set(it)), c => { ...c, turn: Ours }), x => { ...x, wronged: x.wronged or x.quiet })
   }
@@ -404,9 +444,9 @@ module chat_delivery {
   action turnEnds = all {
     // Codex ends a turn also when its file couldn't be written.
     s.chat.turn != NoTurn, s.cli == Codex or s.chat.fresh == Set(),
-    // One that began by itself opens nothing that waits for the person, and neither does one of ours of those with a server.
+    // One that began by itself opens nothing that waits for the person, and neither does one of ours of those whose client is outside.
     // After a post without an answer OpenCode's chat starts nothing any more, if that one may have begun a turn.
-    val opens = (s.chat.turn == Theirs or (s.chat.turn == Ours and not(hasServer(s)))) and
+    val opens = (s.chat.turn == Theirs or (s.chat.turn == Ours and not(isOutside(s)))) and
       (s.cli == OpenCode implies s.client.missed.filter(it => not(it.along)) == Set())
     s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: opens or c.mayStart })
   }
@@ -418,28 +458,30 @@ module chat_delivery {
     val chat = withChat(t, c => { ...c, turn: NoTurn, prompt: prompt, isOld: hasServer(t) and prompt == Queued })
     note(withClient(chat, c => { ...c, mayStart: false }), x => { ...x, quiet: true })
   }
-  // Esc, an error, or a "no".
+  // Esc, an error, or a "no". In agy only an error: after the others the report says that the work stays stopped, so there they
+  // end a turn as any other. A prompt that was queued agy sends after an error too, and that one brings the person back.
   action isStopped = all { s.chat.turn != NoTurn, s' = hush(withdraw(forget(s, s.client.held.filter(it => not(it.along))))) }
   action switches = all {
     s.chat.runs, s.chat.prompt != Waits, not(s.other),
-    val left = if (hasServer(s)) withdraw(s) else save(s)
-    s' = withChat({ ...hush(forget(left, s.client.held)), said: Set() }, c => { ...c, shown: 3 - c.shown })
+    val left = if (isOutside(s)) withdraw(s) else save(s)
+    s' = withChat({ ...hush(forget(left, s.client.held)), said: Set() }, c =>
+      { ...c, shown: 3 - c.shown, prompt: if (s.cli == Agy) NoPrompt else c.prompt })
   }
   // The old copy's texts are gone. Pi unloads none while a run is under way.
   action reloads = all {
-    not(hasServer(s)), s.chat.runs, s.cli == Pi implies s.chat.fresh == Set(),
+    not(isOutside(s)), s.chat.runs, s.cli == Pi implies s.chat.fresh == Set(),
     s' = withChat({ ...s, client: newCopy, connected: false, ready: false, coming: Set() }, c =>
       { ...c, prompt: if (c.prompt == Waits) Queued else c.prompt })
   }
-  // In OpenCode it is an undo that takes them away.
+  // In OpenCode it is an undo that takes them away. agy keeps them, and the model may get a summary in their place.
   action compacts = all {
-    Set(Claude, OpenCode).contains(s.cli), s.seen.rows.exists(r => not(s.seen.hidden.contains(r._1.n))),
+    Set(Claude, OpenCode, Agy).contains(s.cli), s.seen.rows.exists(r => not(s.seen.hidden.contains(r._1.n))),
     s' = note(s, x => { ...x, hidden: x.rows.map(r => r._1.n) })
   }
   action killChat = dies(true)
   action dies(isRead: bool): bool = all {
-    s.chat.runs, s.cli == Codex or isRead,
-    val told = if (s.cli == Codex) lastLook(s, isRead) else s
+    s.chat.runs, Set(Codex, Agy).contains(s.cli) or isRead,
+    val told = if (s.cli == Codex) lastLook(s, isRead) else if (s.cli == Agy) lastLook(forget(s, s.client.held), isRead) else s
     s' = { ...told, client: newCopy, connected: false, ready: false, coming: Set(), other: false,
       chat: { ...s.chat, runs: false, turn: NoTurn, prompt: NoPrompt, isOld: false, queue: Set(), fresh: Set(),
         sent: Set(), dropped: Set(), ended: Set(), inbox: Set() } }
@@ -460,15 +502,15 @@ module chat_delivery {
         shown: Set(), mixed: false },
       cli: cli, other: false, without: without, most: most }
   }
-  action init = { nondet cli = Set(Claude, Pi, Codex, OpenCode).oneOf() s' = nothingYet(Set(1, 2), cli, Set(), { texts: 6, procs: 4 }) }
+  action init = { nondet cli = Set(Claude, Pi, Codex, OpenCode, Agy).oneOf() s' = nothingYet(Set(1, 2), cli, Set(), { texts: 6, procs: 4 }) }
   // For TLC, which visits every state.
-  action initSmall = { nondet cli = Set(Claude, Pi, Codex, OpenCode).oneOf() s' = nothingYet(Set(1), cli, Set(), { texts: 3, procs: 2 }) }
+  action initSmall = { nondet cli = Set(Claude, Pi, Codex, OpenCode, Agy).oneOf() s' = nothingYet(Set(1), cli, Set(), { texts: 3, procs: 2 }) }
 
   action goesOn = any {
     { nondet i = s.now.debts.keys().oneOf() becomesReady(i) },
     connects, saysReady, give, seesEnds, startDaemon, wait, prompts, promptBegins, saves, turnEnds,
     all { s.coming != Set(), nondet it = s.coming.oneOf() nondet isBusy = Set(true, false).oneOf() comesIn(it, isBusy) },
-    all { s.chat.queue != Set(), nondet it = s.chat.queue.oneOf() lineComesUp(it) },
+    all { s.chat.queue != Set(), nondet it = s.chat.queue.oneOf() any { lineComesUp(it), messageComesUp(it) } },
     all { arrivals(s) != Set(), nondet it = arrivals(s).oneOf() saysArrived(it) },
     all { asked(s) != Set(), nondet it = asked(s).oneOf() isAsked(it) },
     { nondet shown = Set(1, 2).oneOf() opens(shown) },
@@ -485,6 +527,7 @@ module chat_delivery {
   }
   action goesWrong = any {
     killDaemon, losesConnection, waitsNoLonger, pullsBack, runFails, isStopped, switches, reloads, compacts, killChat, dies(false),
+    givesUp, all { s.chat.fresh != Set(), nondet it = s.chat.fresh.map(r => r._1).oneOf() isIgnored(it) },
     isDropped, beginsByItself, shimDies, otherOpens, otherCloses,
     all { s.client.put != Set(), nondet it = s.client.put.oneOf() missesReply(it) },
     all { s.client.put != Set(), nondet it = s.client.put.oneOf() errsUnclearly(it) }
@@ -532,9 +575,9 @@ module chat_delivery {
     asked(said).fold(said, (u, it) => look(u, it)).now.debts.those(open) == unanswered.map(it => it.reports).flatten()
   }
 
-  // The same while the chat of one with a server goes on with another conversation: whoever has opened this one can be given its
+  // The same while a chat whose client is outside goes on with another conversation: whoever has opened this one can be given its
   // reports.
-  val nothingStaysReservedElsewhere = (hasServer(s) and s.up and s.connected and s.chat.shown == 2 and s.waits == Set()) implies {
+  val nothingStaysReservedElsewhere = (isOutside(s) and s.up and s.connected and s.chat.shown == 2 and s.waits == Set()) implies {
     val at = seeEnds(finished(s))
     val met = at.coming.fold(at, (u, it) => comes(u, it, true))
     val left = met.client.put

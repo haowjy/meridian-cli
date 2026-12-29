@@ -148,6 +148,39 @@
         "Client::give",
         "Client::look_for"
       ]
+    },
+    {
+      "file": "crates/meridian-engine/src/tui/agy/talk.rs",
+      "symbols": [
+        "Talk::show",
+        "Talk::hold",
+        "Talk::give_up",
+        "Talk::called",
+        "Talk::along",
+        "Talk::give",
+        "Talk::watches",
+        "Talk::saw_turn",
+        "Talk::saw_offer",
+        "Talk::end"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/chat/agy/client.rs",
+      "symbols": [
+        "Client::leave",
+        "Client::act",
+        "Client::wake",
+        "Client::answer",
+        "Client::look_at_saved"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/chat/agy/saved.rs",
+      "symbols": [
+        "before",
+        "look",
+        "of_offer"
+      ]
     }
   ],
   "approval": {
@@ -225,9 +258,27 @@
       "crates/meridian/src/shim/opencode/client.rs#Theirs::send": "4d77faebdf1e44b97afd385f5ddff12aad5432d91fd83d9de40d402aac78c6d5",
       "crates/meridian/src/shim/opencode/client.rs#Client::start_to_give": "1e3bb04c95cc6791bdf7d6356d17c5fc357a66f99677d6e67a5d2746005d3357",
       "crates/meridian/src/shim/opencode/client.rs#Client::give": "89b2ecda617723136f3937ba5350d13a9ca6d01b3016473288409c0697716fd6",
-      "crates/meridian/src/shim/opencode/client.rs#Client::look_for": "6288668d5dd4b54edff42e45af3ad1227fb91a69e77746258e7a6116fbc2983a"
+      "crates/meridian/src/shim/opencode/client.rs#Client::look_for": "6288668d5dd4b54edff42e45af3ad1227fb91a69e77746258e7a6116fbc2983a",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::show": "6b8554048fc8f3eb62484e6f74c8bcaa220edcc508f7f3054b195e6f4b16023a",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::hold": "c48de8aa314976148c9a413ca0e479e7cc3c6f69dc00486be2dcabf5de1d7bac",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::give_up": "59ac4bec7072c973e19e46dcb568c04428dfaf52e7f0b808c2ce20e6afcbacf4",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::called": "2e82e3581fa0e4b0ec570bba854f3fa000c9a671df9b7bc298092576f4c0bfdf",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::along": "48116a81723af5a4845b35ff1d9f6518c60178256f159e7ea4bcfe9805e5f415",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::give": "c33acfd70dcd8f239e6b9aa83818c880e20e3ebbc3e92d785f04245f06a3a35b",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::watches": "ef71bf83ea2675d78e3507f4b7f926bc2d437d1fb8e0771d5c9a673c914167ee",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::saw_turn": "78f7f1e74aa91ac0a854e06058fc15590472b3aeba1f0d716ce985b9f636b08d",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::saw_offer": "8a9ac08b8ead1bedec2c900ba21f2e65bbccc0bc9440a7f832777f577ddef10d",
+      "crates/meridian-engine/src/tui/agy/talk.rs#Talk::end": "63bb776cf82738633cc8ed68c0a430ddd6146881f5d3a2f094fac706faeac916",
+      "crates/meridian/src/chat/agy/client.rs#Client::leave": "8be9e1086085bf0cf409f5d4b5183ba91d2f019617fdefbc1f26591c4264b0a3",
+      "crates/meridian/src/chat/agy/client.rs#Client::act": "b13b0a314f53b29d02971fd603062ea9fd3b7e58ddc3fafb7b895e38a48c8107",
+      "crates/meridian/src/chat/agy/client.rs#Client::wake": "d9c729d44e184cea259d95b6d38df6f1e528ca4267a05f17cdab263fd2c60d17",
+      "crates/meridian/src/chat/agy/client.rs#Client::answer": "e29bb448b6cbd2db83efa393449da994b3d7dfd0ef71c35f1130522f8ec646ed",
+      "crates/meridian/src/chat/agy/client.rs#Client::look_at_saved": "5fa2723713dc5daec387875499077a15a4e12876213d0d6912e281369d18c8a0",
+      "crates/meridian/src/chat/agy/saved.rs#before": "da66d1afb82903229d4d75d7ee3efe3bf7ccc74c12b508ce7a19ae165b8484ae",
+      "crates/meridian/src/chat/agy/saved.rs#look": "527f1a92f4b7e47b14ce6631b1fce2182442700faf676bce28197429bbf03b16",
+      "crates/meridian/src/chat/agy/saved.rs#of_offer": "0ac610653c15fa9f9e54e373f81e2e2054135ede9b28ba949a3e13d9c701abd3"
     },
-    "fingerprint": "cf7e6cf23d5c9ae771233c840ac0dc20b3a8e0060f9f399aa44afe6ae63bea03",
-    "specFingerprint": "9ca411c109f86f86013c29de6175467aa872b13fd654089c469bc047f7540bcb"
+    "fingerprint": "791435d2702787c3e7e9bcf94202b96f938d65d5ed128b941468fb859c0a22cc",
+    "specFingerprint": "e0a1a5b1d1bbd4cc8fe2d9cdc173bc6c2658381bbf17731e14f6f11bcaf88412"
   }
 }
