@@ -131,7 +131,7 @@ impl Harness for Codex {
             SessionMode::Fresh => Some(Usage::default()),
             SessionMode::Resume(_) | SessionMode::Fork(_) => None,
         };
-        let session = Session::Own(Box::new(request.clone()), projection(request));
+        let session = Session::Own(Box::new(request.clone()), projection(request).map(Box::new));
         Box::new(CodexAdapter::new(session, Link::New, total))
     }
 
@@ -153,7 +153,7 @@ fn projection(request: &LaunchRequest) -> Option<Projection> {
 /// Whose thread it is.
 enum Session {
     /// Ours, in a process that the engine started.
-    Own(Box<LaunchRequest>, Option<Projection>),
+    Own(Box<LaunchRequest>, Option<Box<Projection>>),
     /// A person's too, who has it open in their TUI. Nothing of theirs may change by us.
     Shared(Shared),
 }

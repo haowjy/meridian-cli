@@ -2,7 +2,7 @@
 //! what they allow is all theirs, and costs nothing.
 
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -23,6 +23,10 @@ struct State {
     issued: usize,
     /// By the number of the call.
     results: BTreeMap<usize, String>,
+    /// All that Claude asked, but for titles.
+    asked: Vec<Value>,
+    /// What it signed in with, each once.
+    keys: BTreeSet<String>,
 }
 
 impl State {
@@ -44,6 +48,8 @@ impl ScriptedModel {
             calls,
             issued: 0,
             results: BTreeMap::new(),
+            asked: Vec::new(),
+            keys: BTreeSet::new(),
         }));
         let shared = Arc::clone(&state);
         // It ends with the test's process.
@@ -56,6 +62,14 @@ impl ScriptedModel {
             }
         });
         Self { url, state }
+    }
+
+    pub fn asked(&self) -> Vec<Value> {
+        self.state.lock().unwrap().asked.clone()
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        self.state.lock().unwrap().keys.iter().cloned().collect()
     }
 
     /// Of each call what the CLI answered. A call that never ran has none.
@@ -88,6 +102,10 @@ fn serve(mut stream: &TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
             };
             if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap();
+            }
+            if ["x-api-key", "authorization"].contains(&name.to_ascii_lowercase().as_str()) {
+                let mut state = state.lock().unwrap();
+                state.keys.insert(value.trim().to_owned());
             }
         }
         let mut body = vec![0; length];
@@ -132,6 +150,9 @@ fn answer(
                 if let Some(parts) = message["content"].as_array() {
                     learn(parts, "tool_use_id", "content", state);
                 }
+            }
+            if has_tools {
+                state.asked.push(asked.clone());
             }
             as_anthropic(state, has_tools)
         }
