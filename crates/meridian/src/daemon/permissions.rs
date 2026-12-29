@@ -9,9 +9,10 @@
 //! **A request goes by its process and its line in that process's log** ([`Permission::id`]). A harness may give its
 //! own ID again.
 
+use super::openings::Opening;
 use super::process::ANSWER_LIMIT_MS;
 use super::requests::{Asked, invalid};
-use super::state::{Ask, Fact, Recipe};
+use super::state::{Ask, Fact, ProcessState, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, refused};
@@ -89,11 +90,20 @@ fn may_allow(parent: &Recipe, spawn: &Thread) -> bool {
 }
 
 impl Daemon {
+    /// Its conversation may be shown by another process than its own last one, and a call may come from one that has
+    /// left it. So each of them must be one that could do it.
     fn may_agent_allow(&self, agent: &str, spawn: &Thread) -> io::Result<bool> {
-        let agent = self.thread(agent)?;
-        let agent = agent.borrow();
-        let recipe = agent.state.process.recipe();
-        Ok(recipe.is_some_and(|it| may_allow(it, spawn)))
+        let may_allow = |process: &ProcessState| {
+            let recipe = process.recipe();
+            recipe.is_some_and(|it| may_allow(it, spawn))
+        };
+        if !may_allow(&self.thread(agent)?.borrow().state.process) {
+            return Ok(false);
+        }
+        let threads = self.threads.borrow();
+        let has_it = |it: &&ProcessState| it.held.iter().any(|it| it.thread == agent);
+        let may_all = |it: &Shared| it.borrow().state.running().filter(has_it).all(may_allow);
+        Ok(threads.values().all(may_all))
     }
 
     /// What an agent is to decide of this spawn's requests: those of its own spawns that it could do itself.
@@ -133,8 +143,9 @@ impl Daemon {
         spawn: &Shared,
         decision: Decision,
     ) -> io::Result<ClientResponse> {
+        // It looks at every thread, so none may be borrowed to change it yet.
+        self.must_decide(asked, &spawn.borrow())?;
         let mut spawn = spawn.borrow_mut();
-        self.must_decide(asked, &spawn)?;
         let Decision {
             handle,
             id,
@@ -168,11 +179,10 @@ impl Daemon {
     pub fn next_asks(
         &self,
         thread: &Thread,
+        opening: &Opening,
         asking: &[Shared],
     ) -> io::Result<Vec<(String, Permission)>> {
-        let proc_num = thread.state.process.proc_num;
-        let is_connected = thread.connections.contains_key(&proc_num);
-        if !is_connected || thread.state.open_assignment().is_none() {
+        if !thread.connections.contains_key(&opening.process.1) {
             return Ok(Vec::new());
         }
         let mut asks = Vec::new();

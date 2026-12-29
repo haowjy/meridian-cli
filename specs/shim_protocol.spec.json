@@ -115,9 +115,9 @@
       "crates/meridian/src/daemon/receipts.rs#Fate": "ca89ae65d9e0b6bd8cce9efbac30192546a12595c1be35ead6b6a279201f601e",
       "crates/meridian/src/daemon/deliver.rs#due": "61e379301e7d553bb527b0e053310fd234975b015842da346ec41802800dff97",
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
-      "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "961571fd798640b3539986103754b10842e27f3dd027d608f6d7b408bee0baf0"
+      "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "66e64894de3b784d53062685c8d878bd45e3b8bc385f938a6c56ca24e26826d6"
     },
-    "fingerprint": "bc3163ae9e3346ee6dc5b08e266a11bb71d291150852418fd9ef27751079c1dd",
+    "fingerprint": "37974ff35baafdb2844efde0e8077ef4ca09dd2a551019ed69a3f64a67ea7c0e",
     "specFingerprint": "fb91aed183cb86bb68f4efad9a7001171a19b8549540e55b4873624231673826"
   }
 }

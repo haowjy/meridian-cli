@@ -1,16 +1,21 @@
 //! What a spawn is given besides its task: its spawns' reports and permission requests, and what was held for it.
 
+#[path = "support/chats.rs"]
+mod chats;
 #[path = "support/home.rs"]
 mod home;
 #[path = "support/spawning.rs"]
 mod spawning;
 
+use chats::{Chat, FAKE};
 use home::{Home, in_runtime, kill};
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    ClientRequest, ClientResponse, Opening, Printed, Status, ThreadState, WaitEnd,
+    ClientRequest, ClientResponse, NewSpawn, Opening, Printed, SpawnFrom, SpawnRequest, Status,
+    Task, ThreadState, WaitEnd,
 };
+use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json as value};
 use spawning::{AGENT, ShimByHand, json, nested, spawn, wait_for};
 use std::path::{Path, PathBuf};
@@ -446,4 +451,63 @@ fn no_unrelated_agent_sees_what_has_not_reached_another() {
     assert_eq!(texts(&holding), is("for its eyes, of my own", ""));
     assert_eq!(texts(&woken), is("for its eyes", ""));
     assert_eq!(texts(&lost), is("", "for its eyes"));
+}
+
+/// Wherever a conversation is shown, its agent decides only what its own process could do unasked, and the one that
+/// shows it.
+#[test]
+fn no_agent_allows_more_by_having_its_conversation_shown_elsewhere() {
+    let home = Home::new();
+    let starts = ClientRequest::Spawn(SpawnRequest {
+        task: Task {
+            prompt: "asks".to_owned(),
+            ..Task::default()
+        },
+        from: SpawnFrom::New(NewSpawn {
+            harness: Some(HarnessKind::Fake),
+            program: Some(AGENT.into()),
+            args: vec!["--permission".to_owned()],
+            cwd: home.work.path().into(),
+            ..NewSpawn::default()
+        }),
+        env: Vec::new(),
+    });
+    // One whose CLI may refuse or ask itself, and so may not allow a spawn anything.
+    let asks_itself = [&FAKE[..], &["--arg", "--permission"]].concat();
+    for (own, other, may_allow) in [
+        (&FAKE[..], None, true),
+        (&FAKE[..], Some(&asks_itself[..]), false),
+        (&asks_itself[..], Some(&FAKE[..]), false),
+    ] {
+        let mut chat = Chat::start(&home, own);
+        let list = home.every_thread();
+        let handles = list.iter().map(|it| home::handle_in(it));
+        let chats = handles.filter_map(|it| it.strip_prefix('c')?.parse::<u32>().ok());
+        let handle = format!("c{}", chats.max().unwrap());
+        let session = home.show(&handle).native_id.unwrap();
+        let spawn = match chat.ask(&session, &starts) {
+            ClientResponse::Accepted(accepted) => accepted.handle,
+            other => panic!("{other:?}"),
+        };
+        let mut chat = match other {
+            None => chat,
+            Some(other) => {
+                chat.exit();
+                let mut chat = Chat::start(&home, other);
+                chat.turn_to(&session);
+                chat
+            }
+        };
+        let state = home.wait_until(&spawn, |it| !it.permissions.is_empty());
+        let allows = ClientRequest::Answer {
+            handle: spawn.clone(),
+            request_id: state.permissions[0].id.clone(),
+            allow: true,
+            message: None,
+        };
+        let answer = chat.ask(&session, &allows);
+        let is_allowed = matches!(answer, ClientResponse::Done);
+        assert_eq!(is_allowed, may_allow, "{other:?}: {answer:?}");
+        chat.exit();
+    }
 }

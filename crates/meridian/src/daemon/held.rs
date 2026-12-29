@@ -11,6 +11,7 @@
 //! handed over is held again. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
 
 use super::deliver::LONGEST;
+use super::openings::{Opening, OpeningKind};
 use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
 use super::{Daemon, Shared};
@@ -167,16 +168,23 @@ impl HeldMessages {
 }
 
 impl Daemon {
-    /// Why nothing is to wake it now: it has nothing to do, its prompt cache is gone, and its conversation is long.
-    pub fn holds_back(&self, thread: &Shared) -> io::Result<Option<HeldBecause>> {
+    /// Why nothing is to wake it now: it has nothing to do, its prompt cache is gone, and its conversation is long. Absent
+    /// is the opening of one that has ended.
+    pub fn holds_back(
+        &self,
+        thread: &Shared,
+        opening: Option<&Opening>,
+    ) -> io::Result<Option<HeldBecause>> {
+        if opening.is_some_and(|it| it.kind == OpeningKind::Busy) {
+            return Ok(None);
+        }
         let config = self.project_of(thread)?.config;
         let thread = thread.borrow();
         let state = &thread.state;
-        let is_over = state.process.ended.is_some();
         let Some(recipe) = state.process.recipe() else {
             return Ok(None);
         };
-        if thread.behind || !is_over && state.idle_since().is_none() {
+        if thread.behind {
             return Ok(None);
         }
         let harness = recipe.harness.name();
@@ -187,24 +195,28 @@ impl Daemon {
         let is_small = state.context_tokens().is_some_and(is_small);
         Ok(match idle.wake {
             WakePolicy::Always => None,
-            WakePolicy::Never => (is_over || is_cold).then_some(HeldBecause::NeverWoken),
+            WakePolicy::Never => (opening.is_none() || is_cold).then_some(HeldBecause::NeverWoken),
             WakePolicy::Warm => (is_cold && !is_small).then_some(HeldBecause::Cold),
         })
     }
 
     /// The IDs and the texts of those that go now. Only once the CLI has all that it was sent before, so that a thread
     /// that couldn't be woken still has them held.
-    pub fn next_held(&self, thread: &Shared) -> io::Result<Option<(Vec<String>, Vec<String>)>> {
+    pub fn next_held(
+        &self,
+        thread: &Shared,
+        opening: &Opening,
+    ) -> io::Result<(Vec<String>, Vec<String>)> {
         let next = {
             let state = &thread.borrow().state;
             match state.has_all() {
                 true => state.held.next(),
-                false => return Ok(None),
+                false => return Ok(Default::default()),
             }
         };
-        if next.0.is_empty() || self.holds_back(thread)?.is_some() {
-            return Ok(None);
+        if next.0.is_empty() || self.holds_back(thread, Some(opening))?.is_some() {
+            return Ok(Default::default());
         }
-        Ok(Some(next))
+        Ok(next)
     }
 }

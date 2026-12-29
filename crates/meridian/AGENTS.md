@@ -60,8 +60,10 @@ is said at its head: read that before you change it.
 ## What a thread is sent
 
 - **`Daemon::next_step` is the one place that decides what a thread is given next, or that its assignment ends**, and its
-  code is the order. What each step puts in the message is in the file of its `Purpose`: `permissions.rs`, `held.rs`,
-  `deliver.rs`. Only `converse.rs`, for what somebody says to it, sends anything else. A new kind of message is a `Step`.
+  code is the order. It begins with the thread's `Opening` (`openings.rs`), which says whether and by which process
+  anything can be given: look for that there, never at the assignment or the process again. What each kind puts in the
+  message is in the file of its `Purpose`: `permissions.rs`, `held.rs`, `deliver.rs`. Only `converse.rs`, for what
+  somebody says to it, sends anything else. A new kind goes into `Given`.
   `State::ending` says for each purpose whether one that was lost fails the assignment.
 - **One function decides whether a message is held and whether what is held goes** (`Daemon::holds_back`). So a thread
   that has just finished an execution, and is warm, gets what is held for it before its assignment ends.
@@ -80,7 +82,8 @@ is said at its head: read that before you change it.
   it answers, and has given them once the client says `Printed`. Whoever ends a command that prints reports calls
   `Reply::confirm`, or they are sent again.
 - **Only an agent that could do a thing itself unasked allows it for its spawn** (`permissions::may_allow`,
-  `Harness::may_hold_back`). A CLI that never asks isn't enough: it may refuse instead.
+  `Harness::may_hold_back`), in every process that has its conversation. Another chat can open that, with other limits.
+  A CLI that never asks isn't enough: it may refuse instead.
 - **A text that gives a command calls the program by `Audience::program`**: `meridian` for an agent of ours, whose `PATH`
   has it by that name, and `meridian-next` for the person, whose `meridian` is the Python one.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does

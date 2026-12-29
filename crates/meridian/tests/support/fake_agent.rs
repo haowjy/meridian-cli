@@ -19,7 +19,8 @@
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
-//! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable.
+//! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable. `ask ID {...}` has a child of its
+//! own ask the daemon for this, in the name of this conversation (`fake_client.rs`).
 //!
 //! Given `--settings` and `--mcp-config`, it runs their hooks and their MCP server as Claude does, and
 //! prints what comes of each as one line of JSON. `move ID` goes to another conversation. `cli [...]` runs
@@ -33,6 +34,8 @@
 
 #[path = "fake_agy.rs"]
 mod fake_agy;
+#[path = "fake_client.rs"]
+mod fake_client;
 #[path = "fake_codex.rs"]
 mod fake_codex;
 
@@ -456,6 +459,13 @@ fn tui(options: &Options) {
         match line.split_once(' ') {
             Some(("exit", code)) => std::process::exit(code.parse().expect("a number")),
             Some(("env", name)) => show(&format!("{name} is {:?}", std::env::var(name).ok())),
+            Some(("ask", asked)) => {
+                let (session, request) = asked.split_once(' ').expect("a session and a request");
+                let program = std::env::current_exe().expect("this program");
+                let mut child = Command::new(program);
+                let asked = child.args(["--ask", session, request]).status();
+                assert!(asked.expect("this program again").success());
+            }
             _ if claude.act(&line) => {}
             _ => show(&format!("got: {line}")),
         }
@@ -506,6 +516,11 @@ fn main() {
     if let Some(url) = options.value("--remote") {
         let secret = options.value("--remote-auth-token-env").expect("one");
         return fake_codex::tui(url, secret, options.value("resume"));
+    }
+    if let [_, option, session, request] = &options.0[..]
+        && option == "--ask"
+    {
+        return fake_client::ask(session, request);
     }
     if options.has("--tui") {
         return tui(&options);

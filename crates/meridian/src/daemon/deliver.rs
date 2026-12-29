@@ -7,6 +7,7 @@
 //!
 //! **No report starts a CLI**, so only a thread with an open assignment is given any.
 
+use super::openings::{Opening, OpeningKind};
 use super::permissions::{self, asks_of};
 use super::receipts::Receipts;
 use super::state::{Debt, Fact, Message, Outcome, State};
@@ -22,6 +23,8 @@ use std::io;
 
 /// In one message.
 const MOST_REPORTS: usize = 32;
+/// That are named as still running.
+const MOST_NAMED: usize = 20;
 /// Of the whole message.
 pub const LONGEST: usize = 64 << 10;
 const CUT: &str = "[Cut here]";
@@ -36,18 +39,28 @@ pub struct Owed {
     pub ready_ms: Option<u64>,
 }
 
-/// What a thread with an open assignment comes to next.
+/// What a thread comes to next.
 enum Step {
-    /// It is told what its spawns ask permission for.
-    Permissions(Vec<(String, Permission)>),
-    /// It is given messages that were held for it: their IDs and texts.
-    Held(Vec<String>, Vec<String>),
-    /// It is given these reports, while it is still owed those that aren't ready.
-    Reports {
-        given: Vec<Debt>,
-        open: Vec<Debt>,
-    },
+    Give(Given),
     End(Outcome, Option<String>),
+}
+
+/// What a thread is given at once, each in its order. For more than one kind there is no message yet.
+#[derive(Default)]
+struct Given {
+    /// What its spawns ask permission for.
+    asks: Vec<(String, Permission)>,
+    /// The messages that were held for it: their IDs and texts.
+    held: (Vec<String>, Vec<String>),
+    reports: Vec<Debt>,
+    /// Those that it is still owed when it has these, as they aren't ready.
+    open: Vec<Debt>,
+}
+
+impl Given {
+    fn is_empty(&self) -> bool {
+        self.asks.is_empty() && self.held.0.is_empty() && self.reports.is_empty()
+    }
 }
 
 /// The reports that one who has been idle since then is given now. Once one was ready before that, it gets all that are;
@@ -192,9 +205,13 @@ fn put_together(parts: &[Part], running: &[String]) -> String {
     let running = match running {
         [] => String::new(),
         running => format!(
-            "\n\nStill running: {}. What you are still owed comes to you by itself: end your turn instead of waiting for it \
+            "\n\nStill running: {}{}. What you are still owed comes to you by itself: end your turn instead of waiting for it \
              or asking how it stands.",
-            running.join(", ")
+            running[..running.len().min(MOST_NAMED)].join(", "),
+            match running.len().saturating_sub(MOST_NAMED) {
+                0 => String::new(),
+                others => format!(" and {others} more"),
+            }
         ),
     };
     let fixed = heading.len() + running.len() + parts.iter().map(Part::length).sum::<usize>();
@@ -320,8 +337,8 @@ impl Daemon {
             }
         }
         for (thread, step) in self.next_steps(&note) {
-            let message = self.message_of(&thread.borrow(), step);
-            if let Some(message) = message {
+            if let Step::Give(given) = step {
+                let message = self.message_of(&thread.borrow(), given);
                 let mut thread = thread.borrow_mut();
                 if let Err(error) = thread.record(vec![Fact::Message(message)]) {
                     note(&thread.handle, &error);
@@ -359,76 +376,91 @@ impl Daemon {
         in_memory: Option<Vec<Owed>>,
         asking: &[Shared],
     ) -> io::Result<Option<Step>> {
-        let (next, ending) = {
-            let it = thread.borrow();
-            let state = &it.state;
-            let process = &state.process;
-            if it.behind || state.open_assignment().is_none() {
-                return Ok(None);
+        let it = thread.borrow();
+        let state = &it.state;
+        if it.behind || state.open_assignment().is_none() {
+            return Ok(None);
+        }
+        let (owed, ending) = match state.process.execution {
+            // Neither is asked for before it has ended.
+            Some(_) => (Vec::new(), None),
+            None => {
+                let owed = self.owed_to(state, in_memory)?;
+                let ending = state.ending(&holds_of(&state.receipts, &owed));
+                (owed, ending)
             }
-            let (owed, ending) = match process.execution {
-                // Neither is asked for before it has ended.
-                Some(_) => (Vec::new(), None),
-                None => {
-                    let owed = self.owed_to(state, in_memory)?;
-                    let ending = state.ending(&holds_of(&state.receipts, &owed));
-                    (owed, ending)
-                }
-            };
-            let ending = ending.map(|(outcome, reason)| Step::End(outcome, reason));
-            let is_there =
-                process.ended.is_none() && process.exit.is_none() && !state.is_closing(process);
-            if !is_there
-                || matches!(
-                    ending,
-                    Some(Step::End(Outcome::Failed | Outcome::Cancelled, _))
-                )
-            {
-                return Ok(ending);
-            }
-            let asks = self.next_asks(&it, asking)?;
-            let next = if !asks.is_empty() {
-                Some(Step::Permissions(asks))
-            } else if let Some((ids, texts)) = self.next_held(thread)? {
-                Some(Step::Held(ids, texts))
-            } else {
-                self.next_reports(&it, owed)
-            };
-            (next, ending)
         };
-        let handle = &thread.borrow().handle;
+        let went_wrong = matches!(ending, Some((Outcome::Failed | Outcome::Cancelled, _)));
+        let given = match Opening::of_spawn(state).filter(|_| !went_wrong) {
+            Some(opening) => self.next_given(thread, &opening, owed, asking)?,
+            None => Given::default(),
+        };
         // Two programs in one conversation write over each other.
-        let next = next.filter(|_| self.conflicts(handle).is_empty());
-        Ok(next.or(ending))
+        Ok(
+            match given.is_empty() || !self.conflicts(&it.handle).is_empty() {
+                true => ending.map(|(outcome, reason)| Step::End(outcome, reason)),
+                false => Some(Step::Give(given)),
+            },
+        )
     }
 
-    /// An open `spawn wait` for one of them gets them instead.
-    fn next_reports(&self, thread: &Thread, owed: Vec<Owed>) -> Option<Step> {
+    /// Of the first kind that there is any of.
+    fn next_given(
+        &self,
+        thread: &Shared,
+        opening: &Opening,
+        owed: Vec<Owed>,
+        asking: &[Shared],
+    ) -> io::Result<Given> {
+        let mut given = Given {
+            asks: self.next_asks(&thread.borrow(), opening, asking)?,
+            ..Given::default()
+        };
+        if given.is_empty() {
+            given.held = self.next_held(thread, opening)?;
+        }
+        if given.is_empty() {
+            (given.reports, given.open) = self.next_reports(&thread.borrow(), opening, owed);
+        }
+        Ok(given)
+    }
+
+    /// Those that go now, and those that aren't ready. An open `spawn wait` for one of them gets them instead.
+    fn next_reports(
+        &self,
+        thread: &Thread,
+        opening: &Opening,
+        owed: Vec<Owed>,
+    ) -> (Vec<Debt>, Vec<Debt>) {
+        let OpeningKind::Idle { since_ms } = opening.kind else {
+            return Default::default();
+        };
         let receipts = &thread.state.receipts;
-        let given = due(receipts, thread.state.idle_since()?, &owed);
+        let given = due(receipts, since_ms, &owed);
         let mut free = owed.iter().filter(|it| receipts.is_free(&it.debt));
-        let is_waited_for = free.any(|it| self.waits.is_waited_for(&thread.handle, &it.debt));
-        if given.is_empty() || is_waited_for {
-            return None;
+        if given.is_empty() || free.any(|it| self.waits.is_waited_for(&thread.handle, &it.debt)) {
+            return Default::default();
         }
         let open = owed.into_iter().filter(|it| it.ready_ms.is_none());
-        let open = open.map(|it| it.debt).collect();
-        Some(Step::Reports { given, open })
+        (given, open.map(|it| it.debt).collect())
     }
 
-    fn message_of(&self, thread: &Thread, step: Step) -> Option<Message> {
+    fn message_of(&self, thread: &Thread, given: Given) -> Message {
         let id = thread.state.next_id();
-        Some(match step {
-            Step::Permissions(asks) => {
-                Message::of_permissions(id, asks_of(&asks), permissions::text_of(&asks))
-            }
-            Step::Held(ids, texts) => Message::of_held(id, ids, texts.join("\n\n")),
-            Step::Reports { given, open } => {
-                let text = self.reports_text(&thread.state.receipts, &given, &open);
-                Message::of_reports(id, given, text)
-            }
-            Step::End(..) => return None,
-        })
+        let Given {
+            asks,
+            held: (ids, texts),
+            reports,
+            open,
+        } = given;
+        if !asks.is_empty() {
+            Message::of_permissions(id, asks_of(&asks), permissions::text_of(&asks))
+        } else if !ids.is_empty() {
+            Message::of_held(id, ids, texts.join("\n\n"))
+        } else {
+            let text = self.reports_text(&thread.state.receipts, &reports, &open);
+            Message::of_reports(id, reports, text)
+        }
     }
 
     fn reports_text(&self, receipts: &Receipts, given: &[Debt], open: &[Debt]) -> String {

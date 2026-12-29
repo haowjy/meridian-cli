@@ -8,6 +8,7 @@
 use super::deliver::LONGEST;
 use super::held::HeldMessage;
 use super::launch::{Profile, check_headless};
+use super::openings::Opening;
 use super::process::Start;
 use super::requests::{Asked, Reader, change_model, invalid, may_control, must_be_takeable};
 use super::settings::Project;
@@ -154,9 +155,10 @@ impl Daemon {
             if is_over {
                 may_wake(asked, &thread.borrow().state, &delivery)?;
             }
+            let opening = Opening::of_spawn(&thread.borrow().state);
             if !delivery.wake
-                && (is_over || !is_closing)
-                && let Some(because) = self.holds_back(&thread)?
+                && (is_over || opening.is_some())
+                && let Some(because) = self.holds_back(&thread, opening.as_ref())?
             {
                 return self.hold(asked, &thread, delivery, because);
             }
