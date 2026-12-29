@@ -7,6 +7,7 @@
 
 pub mod chat;
 mod fork;
+mod proxy;
 mod server;
 
 pub use fork::fork_attempt;
