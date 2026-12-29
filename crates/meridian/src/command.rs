@@ -8,9 +8,9 @@ use meridian::limits::Audience;
 use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
-    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HeldBack,
-    HeldBecause, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest, SpawnView,
-    Status, Task, ThreadState, WaitEnd, duration, refusal,
+    Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HELD_DAYS,
+    HeldBack, HeldBecause, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
+    SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -92,7 +92,8 @@ pub const USAGE: &str = "\
       spawn too. --held sends one that was kept, by the ID that the answer and `spawn show` give. `idle.wake` says
       when a message wakes a spawn by itself.
       A chat that is open gets a message as soon as it has nothing to do, or with its person's next prompt. While
-      it is cold only the prompt brings it. --wake doesn't wait for that. One that isn't open takes none.
+      it is cold only the prompt brings it. --wake doesn't wait for that. After 7 days without either the message
+      has expired: it stays in `spawn show`, and only --held sends it. A chat that isn't open takes none.
   meridian-next spawn cancel <handle> [--give-up]
       End it and every spawn below it, and wait until they are gone. One on a machine that is away is cancelled
       once that is back. --give-up ends it here now. It may run on there: `spawn show` says until when.
@@ -1125,7 +1126,8 @@ fn held_text(held: &HeldBack, json: bool) -> String {
     } = held;
     let in_chat = |when: &str| {
         format!(
-            "Held for {handle} ({id}), which is a person's chat. {when} No report comes for it."
+            "Held for {handle} ({id}), which is a person's chat. {when} \
+             After {HELD_DAYS} days it goes only by --held. No report comes for it."
         )
     };
     let why = match (because, context_tokens) {
@@ -1406,6 +1408,9 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             (false, _) if let Some(why) = &it.refusal => {
                 format!("Its CLI refused this, so it is only kept ({id}, from {from} at {at}: {why}): {text}")
             }
+            _ if it.expired => format!(
+                "Held for {HELD_DAYS} days and not given to it, so it has expired ({id}, from {from} at {at}): {text}"
+            ),
             (false, true) => format!("Held for its next turn ({id}, from {from} at {at}): {text}"),
             (false, false) => format!("Kept, not sent ({id}, from {from} at {at}): {text}"),
         });

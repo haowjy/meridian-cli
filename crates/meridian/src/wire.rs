@@ -929,6 +929,9 @@ pub struct Accepted {
     pub warnings: Vec<String>,
 }
 
+/// How long a message is held for a chat that hasn't been given it. After that only a command sends it.
+pub const HELD_DAYS: u64 = 7;
+
 /// A message that the CLI wasn't given, as that would have woken it. Its text is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeldBack {
@@ -1145,6 +1148,9 @@ pub struct Held {
     pub text: String,
     /// With the next turn that something else begins. Otherwise only when it is asked for by its ID.
     pub goes_along: bool,
+    /// It was held for a chat until its time was over ([`HELD_DAYS`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
     /// A chat was given it, and hasn't said yet what became of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_its_way: bool,

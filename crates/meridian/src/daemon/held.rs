@@ -2,10 +2,10 @@
 //! its prompt cache is gone, so none of them wakes it ([`Daemon::holds_back`]).
 //!
 //! **A spawn refuses such a message**, also while its assignment is open. Nothing sends it but its sender, with `--wake
-//! --held`. Only for a chat are messages held, and go along by themselves ([`Daemon::next_held`]).
+//! --held`. Only for a chat are messages held, and go along by themselves ([`Daemon::next_held`]) for [`HELD_DAYS`].
 //!
 //! What became of each is folded from the thread's journal, as `receipts.rs` does it for reports. One that was never
-//! handed over is held again. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
+//! handed over is held again, still from when it was sent. One that may have arrived isn't sent again, nor is one that the CLI refused; both are listed.
 
 use super::deliver::MOST_IN_CHAT;
 use super::offers::Offers;
@@ -14,7 +14,7 @@ use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
 use super::{Daemon, Shared};
 use crate::config::schema::WakePolicy;
-use crate::wire::{Held, HeldBecause, now_ms, utc};
+use crate::wire::{HELD_DAYS, Held, HeldBecause, now_ms, utc};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -69,13 +69,25 @@ impl HeldMessage {
         }
     }
 
+    /// It would go by itself, however old it is.
+    fn is_waiting(&self) -> bool {
+        self.goes_along && self.carried_by.is_none() && self.refusal.is_none()
+    }
+
+    fn is_expired(&self) -> bool {
+        let age_ms = now_ms().saturating_sub(self.at_ms);
+        self.is_waiting() && age_ms >= HELD_DAYS * 24 * 60 * 60 * 1000
+    }
+
     pub fn state(&self) -> Held {
+        let expired = self.is_expired();
         Held {
             id: self.id.clone(),
             from: self.from.clone(),
             at: utc(self.at_ms),
             text: self.text.clone(),
-            goes_along: self.goes_along,
+            goes_along: self.goes_along && !expired,
+            expired,
             on_its_way: self.carried_by.is_some() && !self.may_have_arrived,
             may_have_arrived: self.may_have_arrived,
             refusal: self.refusal.clone(),
@@ -151,9 +163,8 @@ impl HeldMessages {
 
     /// Those that go by themselves.
     fn waiting(&self) -> impl Iterator<Item = &HeldMessage> {
-        let is_waiting =
-            |it: &&HeldMessage| it.goes_along && it.carried_by.is_none() && it.refusal.is_none();
-        self.all.iter().filter(is_waiting)
+        let all = self.all.iter();
+        all.filter(|it| it.is_waiting() && !it.is_expired())
     }
 
     /// One that can still be sent.

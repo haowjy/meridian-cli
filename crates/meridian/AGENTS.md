@@ -67,7 +67,8 @@ is said at its head: read that before you change it.
   `State::ending` says for each purpose whether one that was lost fails the assignment.
 - **One function decides whether a thread is too cold to be woken** (`Daemon::holds_back`). A spawn then refuses the
   message, also while its assignment is open, and keeps only the text: nothing but `--wake --held` sends that. Only a chat
-  has messages held for it that go by themselves. A cold spawn isn't ended for that: it would lose the reports that it
+  has messages held for it that go by themselves, for `HELD_DAYS`: that they have expired follows from when they were
+  journaled, and isn't journaled itself. A cold spawn isn't ended for that: it would lose the reports that it
   waits for.
 - **A state is made for a reader** (`requests::Reader`), and `Daemon::describe` is the only way to one that is shown.
   Text that hasn't arrived, held or sent, is in it only for those who may read it (`withhold`). `stands` has all of it.

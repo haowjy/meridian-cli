@@ -629,6 +629,100 @@ fn a_message_to_a_cold_chat_waits_for_its_person_unless_it_is_to_wake_it() {
     lead.chat.exit();
 }
 
+/// As if everything that is held for the thread had been sent this long ago. Its daemon is gone.
+fn age(home: &Home, handle: &str, by_ms: u64) {
+    let journal = home.journal(handle);
+    let entries = std::fs::read_to_string(&journal).unwrap();
+    let aged = entries.lines().map(|line| {
+        let mut entry: Value = serde_json::from_str(line).unwrap();
+        let mut facts = entry["facts"].as_array().unwrap().iter();
+        if facts.any(|it| it["type"] == "message.held") {
+            entry["ts_ms"] = json!(entry["ts_ms"].as_u64().unwrap() - by_ms);
+        }
+        format!("{entry}\n")
+    });
+    std::fs::write(&journal, aged.collect::<String>()).unwrap();
+}
+
+/// Its time runs out while no daemon runs. What was on its way then isn't touched.
+#[test]
+fn a_message_that_a_chat_was_not_given_for_seven_days_goes_only_when_it_is_asked_for() {
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let handle = lead.handle.clone();
+    let fates = |home: &Home| {
+        let held = home.show(&handle).held.into_iter();
+        let mut held: Vec<_> = held
+            .map(|it| (it.id, it.expired, it.goes_along, it.may_have_arrived))
+            .collect();
+        held.sort();
+        held
+    };
+    let is = |id: &str, expired, goes_along, may_have_arrived| {
+        (id.to_owned(), expired, goes_along, may_have_arrived)
+    };
+    message(&home, &[&handle, "nobody knows"]);
+    let (id, _) = offer(&lead.prompt());
+    lead.settle("unknown", &id);
+    message(&home, &[&handle, "on its way"]);
+    let (on_its_way, _) = offer(&lead.prompt());
+    message(&home, &[&handle, "waits"]);
+    let spawn = lead.spawn(&home, "the work", &[]);
+    home.end(&spawn);
+
+    let restart = |lead: &mut Lead, by_ms: u64| {
+        home.kill_daemon();
+        assert_eq!(lead.chat.told(), "gone");
+        age(&home, &handle, by_ms);
+        home.show(&handle);
+        let session = lead.session.clone();
+        lead.chat.follow(&session);
+        let told = lead.chat.told();
+        assert_eq!(told["answer"], "ask");
+        assert!(
+            told["offers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(on_its_way))
+        );
+    };
+    restart(&mut lead, 6 * DAY_MS);
+    assert_eq!(fates(&home)[2], is("h3", false, true, false));
+    restart(&mut lead, DAY_MS);
+    assert_eq!(
+        fates(&home),
+        [
+            is("h1", false, true, true),
+            is("h2", false, true, false),
+            is("h3", true, false, false)
+        ]
+    );
+    lead.settle("not_arrived", &on_its_way);
+    assert_eq!(fates(&home)[1], is("h2", true, false, false));
+    let shown = home.run(&["spawn", "show", &handle]);
+    let expired = "Held for 7 days and not given to it, so it has expired (h3, ";
+    assert!(
+        shown.contains(expired) && shown.contains("waits"),
+        "{shown}"
+    );
+
+    // Neither by itself nor with a prompt. A report doesn't expire.
+    lead.ready();
+    let (id, text) = offer(&lead.chat.told());
+    assert!(text.contains("echo: the work") && !text.contains("waits"));
+    lead.settle("arrived", &id);
+    lead.ready();
+    lead.has_nothing_for_a_prompt();
+
+    message(&home, &[&handle, "--wake", "--held", "h3"]);
+    let (id, text) = offer(&lead.prompt());
+    assert!(text.contains("waits") && !text.contains("on its way"));
+    lead.settle("arrived", &id);
+    assert_eq!(fates(&home).len(), 2);
+    lead.chat.exit();
+}
+
 #[test]
 fn a_message_that_no_offer_has_room_for_is_refused() {
     let home = Home::new();
