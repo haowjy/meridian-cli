@@ -9,12 +9,33 @@ use crate::files;
 use crate::limits::refused;
 use crate::platform::{Stamp, stamp};
 use meridian_engine::plain_path;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
+
+/// What of a project's files is otherwise than its owner knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SettingChange {
+    /// With its file.
+    pub name: String,
+    /// Absent where there was none, or it is a whole file. In TOML.
+    pub before: Option<String>,
+    pub now: Option<String>,
+}
+
+impl SettingChange {
+    pub fn of(name: String) -> Self {
+        Self {
+            name,
+            before: None,
+            now: None,
+        }
+    }
+}
 
 const MANIFEST: &str = "mars.toml";
 const LOCAL: &str = "mars.local.toml";
@@ -125,27 +146,36 @@ impl MarsSettings {
     }
 
     /// What of these is otherwise in `known`, by the names that a person finds it by. Empty where all that counts is the same.
-    pub fn changes_since(&self, known: &Self) -> Vec<String> {
+    pub fn changes_since(&self, known: &Self) -> Vec<SettingChange> {
         if self.root != known.root {
             let place = |root: &Path| plain_path(&root.join(MANIFEST)).display().to_string();
-            return vec![match (&known.root, &self.root) {
+            return vec![SettingChange::of(match (&known.root, &self.root) {
                 (Some(old), None) => format!("{} (it is gone)", place(old)),
                 (_, Some(new)) => format!("{} (it is new)", place(new)),
                 (None, None) => unreachable!("they differ"),
-            }];
+            })];
         }
         let nothing = Settings::new();
         let locked = self.locked.as_ref();
         let locked = locked.map(|it| (it, known.locked.as_ref().unwrap_or(&nothing)));
-        let mut changed = BTreeSet::new();
+        let mut changed = BTreeMap::new();
         for (now, known) in [(&self.settings, &known.settings)]
             .into_iter()
             .chain(locked)
         {
-            let names = now.keys().chain(known.keys());
-            changed.extend(names.filter(|it| now.get(*it) != known.get(*it)));
+            for name in now.keys().chain(known.keys()) {
+                let (before, now) = (known.get(name), now.get(name));
+                if before != now {
+                    let change = SettingChange {
+                        name: name.clone(),
+                        before: before.cloned(),
+                        now: now.cloned(),
+                    };
+                    changed.insert(name, change);
+                }
+            }
         }
-        changed.into_iter().cloned().collect()
+        changed.into_values().collect()
     }
 }
 

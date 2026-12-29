@@ -11,6 +11,7 @@
 //! and whoever asked hears what doesn't hold. The policy goes into the journal, so that a daemon that starts later knows it too.
 
 use super::Daemon;
+use super::confirmed::open_env;
 use super::instructions::Renewal;
 use super::launch::Texts;
 use super::requests::Asked;
@@ -35,6 +36,8 @@ pub struct Launching {
     texts: Texts,
     /// Of whoever asks, with the `[env]` of its project.
     env: Vec<(String, String)>,
+    /// Which variables of its project it goes without, for want of an answer.
+    open_env: Option<String>,
     /// Of its project. A CLI finds there what the project gives it to run.
     root: Option<PathBuf>,
     /// Its limits aren't its owner's wish: a limited agent asks for it, or it was started by one.
@@ -123,6 +126,7 @@ impl Launching {
             recipe,
             texts,
             env: with_configured(env.to_vec(), &project.config.effective_config.env),
+            open_env: open_env(project),
             root: project.root.clone(),
             must_hold: caller.is_limited() || was_held,
         }
@@ -290,11 +294,13 @@ impl Daemon {
             recipe,
             texts,
             env,
+            open_env,
             may_lack,
             ..
         } = launching;
         let renewal = Renewal::new(may_lack, &recipe, checked.version.as_deref());
         warnings.splice(..0, renewal.warning);
+        warnings.extend(open_env);
         Ok(Cleared {
             launch: Launch {
                 recipe,

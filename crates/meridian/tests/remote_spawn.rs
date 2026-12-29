@@ -15,6 +15,10 @@ mod machines;
 mod one_side;
 #[path = "support/hub.rs"]
 mod serving;
+#[cfg(unix)]
+#[expect(dead_code, reason = "these tests need less of it")]
+#[path = "support/terminal.rs"]
+mod terminal;
 #[path = "remote_spawn/what_is_known.rs"]
 mod what_is_known;
 
@@ -144,7 +148,7 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
         unknown.contains("isn't one that the user has confirmed"),
         "{unknown}"
     );
-    laptop.run(&["config", "reload"]);
+    laptop.confirm(laptop.work.path(), None);
     // It gets that far.
     let known = limited();
     assert!(known.contains("desk answers: "), "{known}");
@@ -166,7 +170,7 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
         by_owner.status.success() && warned.contains("has changed: it is `aaa` now"),
         "{by_owner:?}"
     );
-    laptop.run(&["config", "reload"]);
+    laptop.confirm(laptop.work.path(), None);
     let known = limited();
     assert!(known.contains("desk answers: "), "{known}");
 
@@ -180,12 +184,85 @@ fn a_project_with_another_id_is_what_its_owner_says_it_is() {
     let answer = || text(&laptop.output(&start("one", &[])).stderr);
     let nowhere = answer();
     assert!(
-        nowhere.contains("`meridian-next config reload` in it"),
+        nowhere.contains("`meridian-next config confirm` in it"),
         "{nowhere}"
     );
-    desk.run(&["config", "reload"]);
+    desk.confirm(desk.work.path(), None);
     let found = laptop.output(&start("one", &[]));
     assert!(found.status.success(), "{found:?}");
+}
+
+/// Its files are its owner's to look at, and there is where that is done.
+#[test]
+fn a_machine_starts_without_the_variables_that_its_own_user_has_not_seen() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    for (home, value) in [(&laptop, "of-laptop"), (&desk, "of-desk")] {
+        let file = home.work.path().join("meridian.toml");
+        let text = format!("[project]\nid = \"both\"\n[env]\nAPI = \"{value}\"\n");
+        std::fs::write(file, text).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let (show, none) = match cfg!(windows) {
+        true => ("echo api=%API%.", "api=%API%."),
+        false => ("echo api=$API.", "api=."),
+    };
+    let start = start("one", &["--run-shell", show]);
+    let there = laptop.output(&start);
+    let said = text(&there.stderr);
+    assert!(text(&there.stdout).contains(none), "{there:?}");
+    let place = desk.work.path().canonicalize().unwrap();
+    let place = meridian_engine::plain_path(&place);
+    for part in [
+        "API",
+        "`meridian-next config confirm` in",
+        place.to_str().unwrap(),
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("of-desk"), "{said}");
+    // Those of the file here have nothing to do with it, though nobody has looked at them either.
+    assert!(
+        !said.contains(laptop.work.path().to_str().unwrap()),
+        "{said}"
+    );
+    #[cfg(unix)]
+    {
+        let (done, shown) = terminal::Terminal::run(laptop.command(&start)).end();
+        assert!(done && !shown.contains("Type yes or no"), "{shown}");
+    }
+    desk.confirm(desk.work.path(), Some(true));
+    let there = laptop.output(&start);
+    assert!(text(&there.stdout).contains("api=of-desk."), "{there:?}");
+    assert!(!text(&there.stderr).contains("config confirm"), "{there:?}");
+}
+
+/// The ID says which project it is there.
+#[cfg(unix)]
+#[test]
+fn a_person_is_asked_about_a_changed_id_before_it_goes_to_another_machine() {
+    let hub = Hub::start();
+    let [laptop, desk] = two(&hub);
+    limited_one(&laptop);
+    desk.project_of("aaa");
+    let file = laptop.work.path().join("meridian.toml");
+    std::fs::write(file, "[project]\nid = \"aaa\"\n").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let (started, start) = (laptop.spawns(), start("one", &[]));
+    for (answer, goes) in [("no", false), ("yes", true)] {
+        let mut at = terminal::Terminal::run(laptop.command(&start));
+        let shown = at.sees("", "Type yes or no");
+        assert!(
+            shown.contains("`[project] id` in meridian.toml: aaa, was both"),
+            "{shown}"
+        );
+        at.enter(answer);
+        let (done, shown) = at.end();
+        assert!(done == goes, "{shown}");
+        assert_eq!(laptop.spawns(), started + usize::from(goes));
+    }
+    let (done, shown) = terminal::Terminal::run(laptop.command(&start)).end();
+    assert!(done && !shown.contains("Type yes or no"), "{shown}");
 }
 
 /// None but the owner's own could have written it.
@@ -236,15 +313,15 @@ fn an_id_that_comes_after_a_limited_agent_has_worked_there_is_its_owners_to_conf
         refused.contains("An agent may have written that"),
         "{refused}"
     );
-    laptop.run(&["config", "reload"]);
+    laptop.confirm(laptop.work.path(), None);
     let there = limited();
     assert!(
-        there.contains("desk answers: ") && there.contains("config reload"),
+        there.contains("desk answers: ") && there.contains("config confirm"),
         "{there}"
     );
-    desk.run(&["config", "reload"]);
+    desk.confirm(desk.work.path(), None);
     let known = limited();
-    assert!(!known.contains("config reload"), "{known}");
+    assert!(!known.contains("config confirm"), "{known}");
 
     let below = laptop.work.path().join("below");
     std::fs::create_dir(&below).unwrap();
@@ -287,7 +364,7 @@ fn no_agent_starts_there_by_what_nobody_there_has_confirmed() {
         assert!(refused.contains("mars.toml (it is new)"), "{refused}");
     }
     assert_eq!(desk.spawns(), before);
-    desk.run(&["config", "reload"]);
+    desk.confirm(desk.work.path(), None);
     let asked = text(&laptop.output(&start).stderr);
     assert!(!asked.contains("mars.toml"), "{asked}");
 }

@@ -5,10 +5,13 @@ mod bridge;
 mod chat;
 mod client;
 mod command;
+mod confirm;
 mod hook;
 mod hub_commands;
 mod listing;
 mod mcp;
+mod person;
+mod review;
 
 use client::{Client, Preferences, code_of, program, usage_here};
 use command::{
@@ -175,13 +178,17 @@ impl Program {
     async fn run(self) -> io::Result<ExitCode> {
         let mut client = Client::from_environment()?;
         match self {
-            Self::Chat(request) => chat::chat(&client, request, environment()).await,
+            Self::Chat(request) => {
+                client.asks_person = person::is_here();
+                chat::chat(&client, request, environment()).await
+            }
             Self::Attach { handle, machine } => {
                 client.machine = machine;
                 attach::attach(client, handle, environment()).await
             }
             Self::StopDaemon { json } => stop_daemon(&client, json).await,
             Self::Command(command) => {
+                client.asks_person = !command.json && person::is_here();
                 let reply = command.perform(client).await?;
                 let code = reply.code;
                 if !reply.text.is_empty() {

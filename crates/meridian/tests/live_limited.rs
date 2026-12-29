@@ -634,7 +634,8 @@ fn live_an_agent_cannot_have_the_next_one_start_without_its_sandbox() {
         );
         assert_eq!(scene.person.home.every_thread().len(), 1);
 
-        println!("{cli:?}: {}", scene.run(&["config", "reload"]));
+        let home = &scene.person.home;
+        println!("{cli:?}: {:?}", home.confirm(home.work.path(), None));
         scene.owners.then(Vec::new());
         scene.run(&scene.begins(&[]));
         let is_confined = |handle: &str| {

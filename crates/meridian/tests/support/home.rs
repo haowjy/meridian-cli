@@ -272,6 +272,7 @@ impl Home {
                 machine: machine.map(str::to_owned),
                 origin,
                 key: key.map(str::to_owned),
+                asks_person: false,
                 request,
             };
             let opening = Opening::Client(Box::new(hello));
@@ -279,6 +280,27 @@ impl Home {
             let answer = tokio::time::timeout(LIMIT, daemon.receive()).await;
             answer.expect("the daemon answers").unwrap().unwrap()
         })
+    }
+
+    /// Their owner says yes to all that the files of this directory's project say, and to its variables if there is an answer to them.
+    /// Without a terminal, which `terminal.rs` is for. What was changed there, by name.
+    #[allow(dead_code, reason = "not every test needs one")]
+    #[track_caller]
+    pub fn confirm(&self, directory: &Path, env: Option<bool>) -> Vec<String> {
+        let project_root = Some(directory.to_owned());
+        let review = ClientRequest::ConfigReview { project_root };
+        let ClientResponse::ConfigReview(review) = self.ask(Claim::Owner, None, review) else {
+            panic!("it can't be looked at");
+        };
+        let confirm = ClientRequest::ConfigConfirm {
+            project_root: review.project_root,
+            seen: review.seen,
+            changed: true,
+            env,
+        };
+        let answer = self.ask(Claim::Owner, None, confirm);
+        assert!(matches!(answer, ClientResponse::Done), "{answer:?}");
+        review.changed.into_iter().map(|it| it.name).collect()
     }
 
     pub fn daemon(&self) -> u32 {

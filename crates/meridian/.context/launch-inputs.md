@@ -11,14 +11,16 @@ There are three ways to hold one. Take the first that fits:
 
 1. **The sandbox keeps the file as it is** (`Harness::project_files`, `UNTRACKED` in `config/load.rs`, git's own list in `sandbox.rs`).
    For what no agent has a reason to change.
-2. **Its owner confirms each change** (`daemon/confirmed.rs`, one record of all of that for each project), from when a limited agent
-   that may write there is first started. Before that nothing is kept or compared. For what an agent does change
-   for its owner, in a file they both work on.
+2. **Its owner confirms each change** (`daemon/confirmed.rs`, one record and one command, `config confirm`). For what an agent does change
+   for its owner, in a file they both work on. What says which project it is, or what an agent is held to, is known from when a limited agent
+   that may write there is first started, and a change of it is refused; before that nothing is kept or compared. What runs a program (`[env]`)
+   waits for a first yes in every project, since a clone brings it too, and until then a start goes without it.
 3. **Only the user can set it** (`UserOnly` and `UserAndLocal` in `config/schema.rs`). For what no project has to say.
 
 | Input | What it can change of a later launch | What holds it |
 |---|---|---|
 | `meridian.toml`: `project.id` | which project it is on another machine, and so which directory there a grant means | its owner confirms it. Starts on this machine don't wait for that |
+| `meridian.toml`: `[env]` | any program that a CLI or its tools run, and where they connect | its owner confirms it, in every project |
 | `meridian.toml`: the rest | see `JUDGED` | see `JUDGED` |
 | `meridian.local.toml` | environment, directories, everything | kept by the sandbox, and ignored whole where git tracks it |
 | `mars.toml`: `[agents]`, `[models]`, `[settings]`, any table that `mars_settings.rs` doesn't know | an agent's sandbox, tools, network and instructions, and which CLI runs it | its owner confirms it |
@@ -48,8 +50,8 @@ Its request names no program, no arguments and no environment: what it starts ge
 server keeps of its person's variables (`BEFORE_MERIDIAN_NEXT`, `limits.rs`) is in that environment as well, so an agent's word for it counts for
 nothing either. The name of the agent it
 wants is a plain name, never a path, and that profile only narrows what the caller has. Files that it names are read as the agent could read
-them (`read_for_agent`). `config reload` from an agent reads the settings again and confirms nothing (`is_owner`), and tells it what its
-owner still has to confirm.
+them (`read_for_agent`). `config.review` and `config.confirm` are the owner's alone (`OWNER_CONFIRMS` in `registry.rs`). `config reload` confirms nothing for
+anybody, and names what is still to be confirmed.
 
 ## What is accepted
 

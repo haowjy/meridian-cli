@@ -121,6 +121,11 @@ const fn internal(
 
 const PERSON_STARTS_CHATS: CallerPolicy = CallerPolicy::Owner("only a person may start a chat");
 
+const OWNER_CONFIRMS: CallerPolicy = CallerPolicy::Owner(
+    "only the user, at a terminal of their own, looks at what a project's files say and confirms it. Ask them to run \
+     `meridian-next config confirm` there",
+);
+
 const OWNER_DECIDES_ON_HUBS: CallerPolicy = CallerPolicy::Owner(
     "only this machine's owner, at a shell, says which hub it is in, whom it trusts and whether it takes new work. An \
      agent may run `meridian hub status` and `meridian hub list`",
@@ -133,9 +138,14 @@ pub static OPERATIONS: &[OperationSpec] = &[
     asked_for_by("daemon stop", "daemon.stop", "daemon_stop", &["stopping"])
         .by(CallerPolicy::Owner("only a person may stop the daemon"))
         .repeatable(),
-    asked_for_by("spawn", "spawn.create", "spawn", &["accepted"])
-        .by(CallerPolicy::MaySpawn)
-        .by_the_log(),
+    asked_for_by(
+        "spawn",
+        "spawn.create",
+        "spawn",
+        &["accepted", "unconfirmed"],
+    )
+    .by(CallerPolicy::MaySpawn)
+    .by_the_log(),
     asked_for_by("spawn show", "spawn.show", "show", &["thread"])
         .remotely(RemoteScope::Read)
         .repeatable()
@@ -161,7 +171,7 @@ pub static OPERATIONS: &[OperationSpec] = &[
         "message",
         "thread.message",
         "message",
-        &["accepted", "held"],
+        &["accepted", "held", "unconfirmed"],
     )
     .remotely(RemoteScope::Note)
     .by_the_log(),
@@ -183,7 +193,13 @@ pub static OPERATIONS: &[OperationSpec] = &[
     internal("thread.list_summary", "thread.list_summary", &["threads"])
         .remotely(RemoteScope::Read)
         .repeatable(),
-    asked_for_by("chat", "chat.start", "chat_start", &["chat_launch"]).by(PERSON_STARTS_CHATS),
+    asked_for_by(
+        "chat",
+        "chat.start",
+        "chat_start",
+        &["chat_launch", "unconfirmed"],
+    )
+    .by(PERSON_STARTS_CHATS),
     internal("chat.started", "chat_started", &["done"])
         .by(PERSON_STARTS_CHATS)
         .repeatable(),
@@ -219,6 +235,22 @@ pub static OPERATIONS: &[OperationSpec] = &[
     .by(CallerPolicy::OwnerToForce(
         "only a person may have other threads start anew",
     ))
+    .repeatable(),
+    asked_for_by(
+        "config confirm",
+        "config.review",
+        "config.review",
+        &["config_review"],
+    )
+    .by(OWNER_CONFIRMS)
+    .repeatable(),
+    asked_for_by(
+        "config confirm",
+        "config.confirm",
+        "config.confirm",
+        &["done"],
+    )
+    .by(OWNER_CONFIRMS)
     .repeatable(),
     asked_for_by(
         "config show",
@@ -494,6 +526,8 @@ mod tests {
             {"op": "work.list", "done": true},
             {"op": "standing.show", "work": "x"},
             {"op": "config.reload", "force": true},
+            {"op": "config.review", "project_root": "/"},
+            {"op": "config.confirm", "project_root": "/", "seen": "x", "changed": true, "env": true},
             {"op": "config.show", "all": true},
             {"op": "config.get", "key": "x"},
             {"op": "schema.show", "op_name": "x"},

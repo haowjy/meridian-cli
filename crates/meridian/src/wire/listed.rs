@@ -2,6 +2,8 @@
 //! is one that scripts read.
 
 use super::{ChatReports, HubPresence, HubProblem, RemoteScope};
+use crate::config::load::EnvStanding;
+use crate::mars_settings::SettingChange;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -199,12 +201,47 @@ pub struct ConfigReloaded {
     pub changed: BTreeMap<String, Vec<String>>,
     pub warnings: Vec<ConfigNotice>,
     pub forced: Option<ForcedRebuild>,
-    /// What an agent could have written in the project, and counts from now on, since its owner has asked for this.
-    #[serde(default)]
-    pub confirmed: Vec<String>,
-    /// The same where it doesn't count yet: this was a dry run, or no person asked.
+    /// What an agent or a clone could have written in the project, by name. It counts once its owner has confirmed it.
     #[serde(default)]
     pub unconfirmed: Vec<String>,
+}
+
+/// What a project's files say that counts only once its owner has confirmed it. **It has values, which may be secret**: only its owner
+/// is given one, and shows it nowhere but at their terminal.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectReview {
+    /// Or the directory, in no project.
+    pub project_root: PathBuf,
+    /// Goes back with the answer: it is about this and nothing later.
+    pub seen: String,
+    /// What a sandboxed agent may have changed since it first worked there.
+    pub changed: Vec<SettingChange>,
+    /// Absent where there is nothing to say of it.
+    pub env: Option<EnvReview>,
+}
+
+/// `[env]` in the project's `meridian.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EnvReview {
+    pub standing: EnvStanding,
+    pub variables: Vec<EnvVariable>,
+    /// Those that the last answer was about too, and that are there no more.
+    pub gone: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EnvVariable {
+    pub name: String,
+    pub value: String,
+    /// Since the last answer. Absent also where there was none.
+    pub change: Option<EnvChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvChange {
+    New,
+    Changed,
 }
 
 /// Which threads `config reload --force` has start by the new configuration next time.

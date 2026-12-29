@@ -34,6 +34,8 @@ pub enum ConfigScope {
     Project,
     /// Not from the committed `meridian.toml`.
     UserAndLocal,
+    /// From there only as its owner has agreed to it (`daemon/confirmed.rs`). It is read into [`Merged::project_env`] until then.
+    Agreed,
 }
 
 /// What a higher layer does to a lower one's value. The user's value always replaces the default.
@@ -208,7 +210,7 @@ const fn not(key: &'static str) -> Alias {
 }
 
 use ApplyTier::{Live, NextSpawn, Restart};
-use ConfigScope::{Project, UserAndLocal, UserOnly};
+use ConfigScope::{Agreed, Project, UserAndLocal, UserOnly};
 use MergeOp::{MergeByKey, Min, Strictest, Union};
 use ReadBy::{Client, Daemon, Launch};
 use ValueKind::{Bool, Choice, FlooredCount, Id, Integer, PathList, RawText, Text, TextList};
@@ -348,7 +350,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("state.retention_days", DAYS, number(30), UserOnly, Live, Daemon).aliases(&[same("retention_days")]),
     key("state.adhoc_retention_days", DAYS, number(30), UserOnly, Live, Daemon),
     key("environment.ignore_direnv", Bool, FALSE, UserOnly, Restart, Launch).env("MERIDIAN_IGNORE_DIRENV"),
-    key("env.<name>", RawText, UNSET, UserAndLocal, Restart, Launch).merged(MergeByKey).secret(Secrecy::Value),
+    key("env.<name>", RawText, UNSET, Agreed, Restart, Launch).merged(MergeByKey).secret(Secrecy::Value),
     key("context.<name>.source", Choice(&["local", "git"]), UNSET, Project, Restart, Launch).merged(MergeByKey),
     key("context.<name>.path", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
     key("context.<name>.archive", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
@@ -859,6 +861,8 @@ pub struct Merged {
     /// Where each came from: all that had a say for `min`, `union` and `strictest`, else the last.
     pub provenance: BTreeMap<String, Vec<FileSource>>,
     pub warnings: Vec<ConfigWarning>,
+    /// `[env]` of the project's `meridian.toml`, which is in none of the others.
+    pub project_env: BTreeMap<String, String>,
 }
 
 type KeyPath = Vec<String>;
@@ -882,8 +886,14 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         .collect();
 
     let mut settings = defaults();
+    let mut project_env = BTreeMap::new();
     for (source, values) in &read {
         for (path, (meta, value)) in values {
+            if meta.scope == Agreed && source.layer == Layer::Project {
+                let text = value.as_str().expect("a variable is text");
+                project_env.insert(path[1].clone(), text.to_owned());
+                continue;
+            }
             if source.layer != Layer::User && leads_outside(path, value, &read, places) {
                 let message =
                     "leads outside the project, which only your own config may do; ignored";
@@ -939,6 +949,7 @@ pub fn merge(layers: &[LayerInput], places: &Places) -> Result<Merged, Vec<Confi
         values,
         provenance,
         warnings: reader.warnings,
+        project_env,
     })
 }
 
@@ -1303,7 +1314,12 @@ impl Reader<'_> {
             self.warn("ignored_user_only", written, source, message);
             return None;
         }
-        if meta.scope == UserAndLocal && !matches!(layer, Layer::User | Layer::Local) {
+        let may_be_here = match meta.scope {
+            UserAndLocal => matches!(layer, Layer::User | Layer::Local),
+            Agreed => layer != Layer::Request,
+            UserOnly | Project => true,
+        };
+        if !may_be_here {
             let message = "is read only from meridian.local.toml and your own config.toml; ignored here, since an agent can \
                            change this file. Move it to one of those";
             let code = match path[0].as_str() {

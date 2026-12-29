@@ -154,21 +154,12 @@ pub struct ShimOf {
 impl Opening {
     /// A request to this machine.
     pub fn client(origin: Origin, key: Option<String>, request: ClientRequest) -> Self {
-        Self::client_of(None, origin, key, request)
-    }
-
-    pub fn client_of(
-        machine: Option<String>,
-        origin: Origin,
-        key: Option<String>,
-        request: ClientRequest,
-    ) -> Self {
-        let build = BUILD.to_owned();
         Self::Client(Box::new(ClientHello {
-            build,
-            machine,
+            build: BUILD.to_owned(),
+            machine: None,
             origin,
             key,
+            asks_person: false,
             request,
         }))
     }
@@ -282,6 +273,9 @@ pub struct ClientHello {
     pub origin: Origin,
     /// Repeating a request with its key gives the first attempt's answer and does nothing more.
     pub key: Option<String>,
+    /// A person sits before this program, and it can ask them what has to be confirmed before something starts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_person: bool,
     pub request: ClientRequest,
 }
 
@@ -468,6 +462,25 @@ pub enum ClientRequest {
         force: bool,
         #[serde(default)]
         dry_run: bool,
+    },
+    /// What of this project counts only once its owner has confirmed it, and what they have said of its `[env]`.
+    #[serde(rename = "config.review")]
+    ConfigReview {
+        #[serde(default)]
+        project_root: Option<PathBuf>,
+    },
+    /// The owner's answer to what they were shown. Refused when the files say something else by now.
+    #[serde(rename = "config.confirm")]
+    ConfigConfirm {
+        project_root: PathBuf,
+        /// See [`ProjectReview::seen`].
+        seen: String,
+        /// All of [`ProjectReview::changed`] is right.
+        #[serde(default)]
+        changed: bool,
+        /// Whether its `[env]` is to count. Absent to leave that as it is.
+        #[serde(default)]
+        env: Option<bool>,
     },
     #[serde(rename = "config.show")]
     ConfigShow {
@@ -670,6 +683,8 @@ impl ClientRequest {
             Self::WorkList { .. } => "work.list",
             Self::Standing { .. } => "standing.show",
             Self::ConfigReload { .. } => "config.reload",
+            Self::ConfigReview { .. } => "config.review",
+            Self::ConfigConfirm { .. } => "config.confirm",
             Self::ConfigShow { .. } => "config.show",
             Self::ConfigGet { .. } => "config.get",
             Self::Schema { .. } => "schema.show",
@@ -1074,6 +1089,9 @@ pub enum ClientResponse {
     Work(WorkList),
     Standing(StandingOrders),
     ConfigReloaded(ConfigReloaded),
+    ConfigReview(ProjectReview),
+    /// Nothing was started: whoever asked has a person to ask first ([`ClientHello::asks_person`]). Then it asks for the same again.
+    Unconfirmed(ProjectReview),
     ConfigShown(ConfigShown),
     ConfigSetting(ConfigSetting),
     Schemas(OperationSchemas),

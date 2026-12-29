@@ -70,6 +70,8 @@ pub struct Asked {
     pub begun: Option<String>,
     /// The ID of the other machine that is to run the new spawn.
     pub runs_on: Option<String>,
+    /// See [`ClientHello::asks_person`].
+    pub asks_person: bool,
     forced: bool,
     key: Option<String>,
     input_hash: String,
@@ -195,6 +197,7 @@ impl Daemon {
             target: target.transpose()?,
             begun,
             runs_on,
+            asks_person: hello.asks_person,
             forced: hello.request.is_forced(),
             key: hello.key.clone(),
             input_hash,
@@ -469,6 +472,9 @@ impl Daemon {
                 "{handle} runs on {name}. Ask from the machine that started it, or from {name}"
             )));
         }
+        if let Some(review) = self.review_before(asked, &request) {
+            return Ok(ClientResponse::Unconfirmed(review));
+        }
         match request {
             ClientRequest::ChatStart(request) => self.chat(asked, request).await,
             ClientRequest::ChatStarted { handle, .. } => {
@@ -640,6 +646,19 @@ impl Daemon {
             } => {
                 self.reload_configuration(asked, project_root, force, dry_run)
                     .await
+            }
+            ClientRequest::ConfigReview { project_root } => {
+                let review = self.review_project(project_root)?;
+                Ok(ClientResponse::ConfigReview(review))
+            }
+            ClientRequest::ConfigConfirm {
+                project_root,
+                seen,
+                changed,
+                env,
+            } => {
+                self.confirm_project(&project_root, &seen, changed, env)?;
+                Ok(ClientResponse::Done)
             }
             ClientRequest::ConfigShow { project_root, all } => {
                 let shown = self.show_configuration(&asked.caller, project_root, all)?;

@@ -350,6 +350,27 @@ fn a_policy_has_the_network_and_the_places_of_the_profile_alone() {
     );
 }
 
+/// What it writes there itself counts for nobody, and what its user has said yes to counts for it too.
+#[cfg(unix)]
+#[test]
+fn a_projects_variables_are_a_limited_agents_only_once_its_user_has_seen_them() {
+    let its = WithCodex::new();
+    let work = its.person.home.work.path();
+    std::fs::write(work.join("meridian.toml"), "[env]\nOWN = 'planted'\n").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let said = its.by_limited(&HELPER);
+    assert!(said.contains("`meridian-next config confirm`"), "{said}");
+    assert!(!said.contains("planted"), "{said}");
+    its.person.home.confirm(work, Some(true));
+    its.by_limited(&HELPER);
+    let seen = its.seen();
+    let begins: Vec<_> = seen
+        .iter()
+        .map(|it| it.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(begins, ["[]", "[planted]"]);
+}
+
 /// What it may write there is a project's ID too.
 #[cfg(unix)]
 #[test]
@@ -368,11 +389,11 @@ fn the_id_of_each_project_that_it_works_in_is_kept_from_before() {
     let kept = its.person.home.state().join("confirmed.json");
     let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
     for (name, id) in ids {
-        let known = &kept[around.join(name).to_str().unwrap()];
+        let known = &kept["projects"][around.join(name).to_str().unwrap()];
         assert_eq!(known["id"], json!(id), "{kept}");
     }
     // It was started from here, but can write nothing here.
-    assert_eq!(kept.as_object().unwrap().len(), 2, "{kept}");
+    assert_eq!(kept["projects"].as_object().unwrap().len(), 2, "{kept}");
 }
 
 /// Whoever was started there, and what is there by then asks nothing.
@@ -446,18 +467,18 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
         for refusal in refusals {
             assert!(refusal.contains(names), "{refusal}");
             assert!(
-                refusal.contains("`meridian-next config reload`"),
+                refusal.contains("`meridian-next config confirm`"),
                 "{refusal}"
             );
         }
         for not_confirming in [
-            home.run(&["config", "reload", "--dry-run"]),
+            home.run(&["config", "reload"]),
             home.as_limited(&["config", "reload"], &[]),
         ] {
             assert!(not_confirming.contains(names), "{not_confirming}");
         }
         home.refusal(&start);
-        let confirmed = home.run(&["config", "reload"]);
+        let confirmed = home.confirm(work, None).join(", ");
         assert!(confirmed.contains(names), "{confirmed}");
     };
     let limited = |sandbox: &str| {
@@ -468,7 +489,7 @@ fn a_change_to_what_mars_goes_by_starts_nobody_until_its_owner_confirms_it() {
     let asks_nothing = || {
         starts();
         let reloaded = home.run(&["config", "reload"]);
-        assert!(!reloaded.contains("may have written"), "{reloaded}");
+        assert!(!reloaded.contains("counts only once"), "{reloaded}");
     };
     // None that starts here could write it and do no more. One that only reads can't write it either.
     for before in [None, Some("read-only")] {
@@ -574,13 +595,13 @@ fn what_a_session_of_the_released_meridian_may_have_written_is_its_owners_to_con
             "{refusal}"
         );
     }
-    let confirmed = home.run(&["config", "reload"]);
+    let confirmed = home.confirm(work, None).join(", ");
     for name in ["mars.toml", "`[project] id` in meridian.toml"] {
         assert!(confirmed.contains(name), "{confirmed}");
     }
     home.run(&start);
     let limited = home.as_limited(&start, &[]);
-    assert!(!limited.contains("config reload"), "{limited}");
+    assert!(!limited.contains("config confirm"), "{limited}");
 }
 
 /// Mars reads for a while, and an agent may put its own file there for just that long.
@@ -647,11 +668,7 @@ fn in_a_worktree_what_mars_goes_by_is_that_of_the_main_checkout() {
     std::fs::write(work.join("mars.toml"), overlay).unwrap();
     let (started, said) = its.by_owner(&start);
     assert!(!started && said.contains("mars.toml (it is new)"), "{said}");
-    person::said({
-        let mut confirm = its.person.command(&["config", "reload"]);
-        confirm.current_dir(tree);
-        confirm
-    });
+    its.person.home.confirm(Path::new(tree), None);
     assert!(its.by_owner(&start).0);
 }
 

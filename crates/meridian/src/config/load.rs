@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
-    Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
+    Places, ProjectIdentity, ReadBy, key_meta, merge, render_key, with_variables,
 };
 use crate::files;
 use crate::git::{Kind, Linked, PROJECT_FILE, bytes, root_around, tracks};
@@ -140,6 +141,32 @@ pub struct CompiledConfig {
     pub warnings: Vec<ConfigWarning>,
     /// `None` outside any project.
     pub project_identity: Option<ProjectIdentity>,
+    pub project_env: ProjectEnv,
+}
+
+/// `[env]` of the project's `meridian.toml`, which an agent or a clone may have written. **As it is read it is in no other field**:
+/// only [`CompiledConfig::count_project_env`] puts it there.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectEnv {
+    pub variables: BTreeMap<String, String>,
+    pub standing: EnvStanding,
+}
+
+/// What the project's owner has said of exactly these variables.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EnvStanding {
+    #[default]
+    Unanswered,
+    Declined,
+    Counts,
+}
+
+impl ProjectEnv {
+    /// Its owner has still to look at them.
+    pub fn is_open(&self) -> bool {
+        !self.variables.is_empty() && self.standing == EnvStanding::Unanswered
+    }
 }
 
 /// What a newer reading changed.
@@ -154,6 +181,31 @@ impl CompiledConfig {
     /// As if there were no file.
     pub fn defaults() -> Self {
         compile(&[], None, 0).expect("the defaults are valid")
+    }
+
+    /// Have the project's own variables count, before the user's and behind those of its `meridian.local.toml`.
+    pub fn count_project_env(&mut self) {
+        self.project_env.standing = EnvStanding::Counts;
+        for (name, value) in &self.project_env.variables {
+            let key = render_key(&["env".to_owned(), name.clone()]);
+            let is_local = |it: &FileSource| it.layer == Layer::Local;
+            if self
+                .provenance
+                .get(&key)
+                .is_some_and(|it| it.iter().any(is_local))
+            {
+                continue;
+            }
+            let source = FileSource {
+                layer: Layer::Project,
+                path: None,
+            };
+            self.provenance.insert(key.clone(), vec![source]);
+            self.values.insert(key, value.as_str().into());
+            self.effective_config
+                .env
+                .insert(name.clone(), value.clone());
+        }
     }
 
     /// With the `MERIDIAN_*` variables that whoever asks has set. Only for the one request: the daemon keeps
@@ -355,6 +407,7 @@ fn compile(
         values,
         provenance,
         warnings,
+        project_env,
     } = merge(layers, &places)?;
     let user = layers
         .iter()
@@ -371,5 +424,9 @@ fn compile(
         provenance,
         warnings,
         project_identity,
+        project_env: ProjectEnv {
+            variables: project_env,
+            ..ProjectEnv::default()
+        },
     })
 }

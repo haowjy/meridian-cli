@@ -1,5 +1,6 @@
 //! Asking the daemon, for the command line, the hooks and the MCP server.
 
+use crate::review::before_start;
 use meridian::config::load::{CompiledConfig, load, resolve_project_root};
 use meridian::config::schema::{OutputFormat, ReadBy};
 use meridian::image::Image;
@@ -7,7 +8,8 @@ use meridian::limits::{Audience, Claim, Origin};
 use meridian::registry::lookup;
 use meridian::transport::{ClientStream, Connection, Home, error, random_id};
 use meridian::wire::{
-    ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState, refusal,
+    BUILD, ClientHello, ClientRequest, ClientResponse, Opening, Refusal, SpawnFrom, ThreadState,
+    refusal,
 };
 use std::io;
 use std::sync::Arc;
@@ -18,6 +20,8 @@ pub struct Client {
     pub origin: Origin,
     /// `--machine`: which one is asked.
     pub machine: Option<String>,
+    /// A person is at the terminal, and this program can ask them something before what they start does.
+    pub asks_person: bool,
 }
 
 /// The daemon's word for it, where the daemon said it.
@@ -88,6 +92,7 @@ impl Client {
         Ok(Self {
             origin,
             machine: None,
+            asks_person: false,
         })
     }
 
@@ -102,9 +107,36 @@ impl Client {
         is_elsewhere && !is_repeatable && !is_new
     }
 
+    /// The answer to one request. What has to be confirmed before that, its person is asked first.
+    pub async fn ask(&self, request: ClientRequest) -> io::Result<ClientResponse> {
+        loop {
+            match self.ask_surely(request.clone()).await? {
+                // What has changed meanwhile, the next look shows.
+                ClientResponse::Unconfirmed(review) => _ = self.keep(before_start(review)?).await?,
+                answer => return Ok(answer),
+            }
+        }
+    }
+
+    /// Have an answer of its person's kept, by this machine also where what starts is to run on another one. Whether the files still said
+    /// what was shown.
+    pub async fn keep(&self, answer: ClientRequest) -> io::Result<bool> {
+        let here = Self {
+            origin: self.origin.clone(),
+            machine: None,
+            asks_person: self.asks_person,
+        };
+        match here.ask_surely(answer).await {
+            Ok(ClientResponse::Done) => Ok(true),
+            Ok(other) => Err(unexpected(&other)),
+            Err(why) if code_of(&why) == "changed_meanwhile" => Ok(false),
+            Err(why) => Err(why),
+        }
+    }
+
     /// The answer to one request. When the daemon or the other machine goes away the next one is asked the same again,
     /// where that is safe.
-    pub async fn ask(&self, mut request: ClientRequest) -> io::Result<ClientResponse> {
+    async fn ask_surely(&self, mut request: ClientRequest) -> io::Result<ClientResponse> {
         let key = random_id()?;
         let asks_once = self.asks_once(&mut request);
         // An upgrade or a crash takes one more; a daemon that keeps dying is a failure to report.
@@ -157,7 +189,14 @@ impl Client {
         request: ClientRequest,
         key: Option<String>,
     ) -> io::Result<Connection<ClientStream>> {
-        let opening = Opening::client_of(self.machine.clone(), self.origin.clone(), key, request);
+        let opening = Opening::Client(Box::new(ClientHello {
+            build: BUILD.to_owned(),
+            machine: self.machine.clone(),
+            origin: self.origin.clone(),
+            key,
+            asks_person: self.asks_person,
+            request,
+        }));
         let home = Home::from_environment()?;
         let mut daemon = home.connect_or_start(&Image::own(&home)?.path).await?;
         match daemon.send(&opening).await {

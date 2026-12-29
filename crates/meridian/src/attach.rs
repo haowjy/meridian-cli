@@ -80,6 +80,9 @@ pub async fn attach(
                         Ok(ClientResponse::Accepted(accepted)) => {
                             let shown = view.state.as_ref().map(|it| it.assignment.clone());
                             before = shown.filter(|it| *it != accepted.assignment);
+                            for warning in &accepted.warnings {
+                                view.note(&format!("warning: {warning}"))?;
+                            }
                         }
                         Ok(_) => {}
                         Err(error) => view.note(&error.to_string())?,
