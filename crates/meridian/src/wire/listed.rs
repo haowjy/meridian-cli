@@ -1,7 +1,7 @@
 //! Answers that list things or say how Meridian is set up. `--json` prints them as they are, so a name here
 //! is one that scripts read.
 
-use super::{HubPresence, HubProblem, RemoteScope};
+use super::{ChatReports, HubPresence, HubProblem, RemoteScope};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,7 +64,11 @@ impl ThreadSummary {
             &mut self.parent,
             &mut self.forked_from,
         ];
-        std::iter::once(&mut self.handle).chain(others.into_iter().flatten())
+        let reports = self.chat_reports.iter_mut();
+        let reports = reports.flat_map(|it| it.ready.iter_mut().chain(&mut it.on_their_way));
+        std::iter::once(&mut self.handle)
+            .chain(others.into_iter().flatten())
+            .chain(reports.map(|it| &mut it.handle))
     }
 }
 
@@ -86,6 +90,9 @@ pub struct ThreadSummary {
     /// Whoever asks was given a report of it before, and nobody can tell whether that arrived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_not_have_arrived: bool,
+    /// Of a chat that this machine runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reports: Option<ChatReports>,
     pub idle: Option<IdleSummary>,
     pub harness: Option<String>,
     pub agent: Option<String>,

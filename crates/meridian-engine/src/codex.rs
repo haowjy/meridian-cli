@@ -98,7 +98,6 @@ impl Harness for Codex {
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
             tui_has_server: true,
-            tui_takes_instructions: true,
             closing_check: true,
             default_cache_lifetime_secs: Some(1800),
             min_version: "0.179.0",

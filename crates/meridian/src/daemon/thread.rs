@@ -912,7 +912,9 @@ impl Thread {
         }
         // They are no part of an earlier assignment.
         let is_last = found.map(|it| &it.id) == state.assignments.last().map(|it| &it.id);
-        let held = state.held.listed().filter(|_| is_last);
+        let on_their_way = state.held.in_offers(&state.offers);
+        let held = state.held.listed().chain(on_their_way);
+        let held = held.filter(|_| is_last);
         let mut held: Vec<_> = held.map(HeldMessage::state).collect();
         for message in &mut held {
             message.text = room.fit(&message.text, &self.journal_path());
@@ -952,6 +954,7 @@ impl Thread {
             held,
             may_not_have_arrived: false,
             uncertain_reports: state.receipts.uncertain().map(Awaited::from).collect(),
+            chat_reports: None,
             leftovers: ended.map_or(Vec::new(), |it| it.leftovers.clone()),
             leftovers_may_be_incomplete: ended.is_some_and(|it| it.leftovers_may_be_incomplete),
             cursor: self.cursor(),

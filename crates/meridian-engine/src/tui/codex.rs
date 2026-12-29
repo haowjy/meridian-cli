@@ -1,12 +1,35 @@
 //! Codex's TUI, the app-server behind it, and what goes between the two.
 
-use super::{TuiRequest, TuiServerRequest};
-use crate::codex::{INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params};
-use crate::contract::text;
+use super::{Instructions, Tui, TuiRequest, TuiServerRequest};
+use crate::codex::{Codex, INSTRUCTIONS, NO_LOGIN_SHELL, add_instructions, config_params};
+use crate::contract::{CliAdapter, text};
 use crate::events::HarnessEvent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Its server names a new session.
+impl Tui for Codex {
+    fn args(&self, request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+        args(request)
+    }
+
+    fn instructions(&self) -> Option<Instructions> {
+        Some(Instructions::ByServer)
+    }
+
+    fn headless_args(&self, passed: &[String]) -> Vec<String> {
+        headless_args(passed)
+    }
+
+    fn attach(&self, native_id: &str) -> Option<Box<dyn CliAdapter>> {
+        Some(crate::codex::attach(native_id))
+    }
+
+    fn server_port(&self, line: &str) -> Option<u16> {
+        server_port(line)
+    }
+}
 
 /// `codex app-server` for a TUI. Its token isn't among these: every user of the machine can read them.
 pub(super) fn server_args(request: &TuiServerRequest, left_out: &str) -> Vec<String> {
@@ -37,7 +60,7 @@ pub(super) fn server_args(request: &TuiServerRequest, left_out: &str) -> Vec<Str
 }
 
 /// `  listening on: ws://127.0.0.1:38741`
-pub(super) fn server_port(line: &str) -> Option<u16> {
+fn server_port(line: &str) -> Option<u16> {
     let (_, port) = line.split_once("listening on: ws://127.0.0.1:")?;
     port.trim_end().parse().ok()
 }
@@ -87,7 +110,7 @@ fn restricts(passed: &[String]) -> bool {
 
 /// What of a TUI's arguments the app-server of a headless run takes too, or can be told as a setting. The rest are for
 /// the screen, or for the TUI's first thread.
-pub(super) fn headless_args(passed: &[String]) -> Vec<String> {
+fn headless_args(passed: &[String]) -> Vec<String> {
     let setting = |it: &str| ["-c".to_owned(), it.to_owned()];
     let mut kept = Vec::new();
     let mut args = passed.iter().take_while(|arg| *arg != "--");
@@ -114,8 +137,7 @@ pub(super) fn headless_args(passed: &[String]) -> Vec<String> {
     kept
 }
 
-/// The person's own arguments go after these.
-pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
+fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let is_remote = |arg: &String| arg.starts_with("--remote");
     if request.passed.iter().any(is_remote) {
         return Err(

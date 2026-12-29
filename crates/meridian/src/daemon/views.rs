@@ -223,6 +223,7 @@ fn summarize(row: ThreadRow, ttl_ms: u64, now: u64) -> ThreadSummary {
         idle,
         waiting_permission: row.waiting_permission,
         may_not_have_arrived: false,
+        chat_reports: None,
         harness: row.harness,
         agent: row.agent,
         model: row.model,

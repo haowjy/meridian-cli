@@ -1,8 +1,9 @@
 //! The engine's fake CLI: it takes `FakeLine`s and prints `HarnessEvent`s. Each message gets one
 //! execution, `echo: <text>`, and one that joins adds to it. It ends when stdin closes.
 //!
-//! `--hold-ms N` keeps each execution open that long, using no CPU. `--alloc-mb N` holds that much
-//! memory. `--permission` asks in the middle of each execution. `--background-ms N` runs work of its own
+//! `--hold-ms N` keeps each execution open that long, using no CPU, and `--hold-until FILE` until this file is there,
+//! which it then deletes. `--alloc-mb N` holds that much
+//! memory. `--permission` asks in the middle of each execution, `--ask-after-ms N` that long after it began. `--background-ms N` runs work of its own
 //! after the first execution, then says so in one of its own. `--lose-messages` never says that it read
 //! one, and `--save-nothing` that it wrote one down. `--interrupt-ms N` takes that long to stop when it is interrupted, and `--linger-ms N` keeps it
 //! running that long after stdin closes.
@@ -18,7 +19,10 @@
 //! command that outlives this and does nothing for that long, which is this program with `--sleep-ms N`.
 //!
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
-//! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable.
+//! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable. `ask ID {...}` has a child of its
+//! own ask the daemon for this, in the name of this conversation (`fake_client.rs`). `follow ID` starts one that stays, as
+//! Meridian's plugin does, and `bridge` the one that the plugin itself starts. `say {...}` is what the last of these says, `leave` ends all of them, and `client: ` stands before what
+//! any of them is told.
 //!
 //! Given `--settings` and `--mcp-config`, it runs their hooks and their MCP server as Claude does, and
 //! prints what comes of each as one line of JSON. `move ID` goes to another conversation. `cli [...]` runs
@@ -32,6 +36,8 @@
 
 #[path = "fake_agy.rs"]
 mod fake_agy;
+#[path = "fake_client.rs"]
+mod fake_client;
 #[path = "fake_codex.rs"]
 mod fake_codex;
 
@@ -136,6 +142,7 @@ impl Agent {
         say(&text);
         let mut asking = self.options.has("--permission").then(|| "ask-1".to_owned());
         if let Some(id) = asking.clone() {
+            std::thread::sleep(self.options.duration("--ask-after-ms"));
             emit(&HarnessEvent::PermissionOpened {
                 id,
                 tool: "Write".to_owned(),
@@ -183,10 +190,15 @@ impl Agent {
             say(&filling);
             text += &filling;
         }
-        let end = Instant::now() + self.options.duration("--hold-ms");
+        let mut end = Instant::now() + self.options.duration("--hold-ms");
+        let gate = self.options.value("--hold-until");
         loop {
             let until = asking.is_none().then_some(end);
             let part = match self.next(until)? {
+                None if gate.is_some_and(|it| std::fs::remove_file(it).is_err()) => {
+                    end = Instant::now() + Duration::from_millis(10);
+                    continue;
+                }
                 None => break,
                 Some(FakeLine::Answer { allow, .. }) => {
                     let id = asking.take().unwrap_or_default();
@@ -436,19 +448,67 @@ impl Claude {
     }
 }
 
+fn client(session: &str) -> ChildStdin {
+    let mut command = Command::new(std::env::current_exe().expect("this program"));
+    command.args(["--follow", session]);
+    follow(command, "")
+}
+
+/// As Meridian's plugin starts it. Says which process it is.
+fn bridge() -> ChildStdin {
+    let mut command = Command::new("meridian");
+    command.arg("chat-bridge");
+    follow(command, "client: ")
+}
+
+/// What a child that stays with this chat is told by, for as long as this is kept.
+fn follow(mut command: Command, before: &'static str) -> ChildStdin {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut client = command.spawn().expect("a client");
+    if !before.is_empty() {
+        show(&format!("started {}", client.id()));
+    }
+    let lines = BufReader::new(client.stdout.take().expect("it is piped")).lines();
+    let words = client.stdin.take().expect("it is piped");
+    std::thread::spawn(move || {
+        let lines = lines.map_while(Result::ok);
+        lines.for_each(|line| show(&format!("{before}{line}")));
+        let _ = client.wait();
+        if !before.is_empty() {
+            show(&format!("{before}\"gone\""));
+        }
+    });
+    words
+}
+
 fn tui(options: &Options) {
     let mut claude = Claude::new(options);
     #[cfg(unix)]
     show_signals();
     show(&format!(
-        "READY {} {:?}",
+        "READY {} {}",
         std::process::id(),
-        &options.0[1..]
+        json!(options.0[1..])
     ));
+    let mut clients = Vec::new();
     for line in stdin().lines().map_while(Result::ok) {
         match line.split_once(' ') {
+            Some(("follow", session)) => clients.push(client(session)),
+            None if line == "bridge" => clients.push(bridge()),
+            Some(("say", word)) => {
+                let client = clients.last_mut().expect("one that follows");
+                writeln!(client, "{word}").expect("the client reads this");
+            }
+            None if line == "leave" => clients.clear(),
             Some(("exit", code)) => std::process::exit(code.parse().expect("a number")),
             Some(("env", name)) => show(&format!("{name} is {:?}", std::env::var(name).ok())),
+            Some(("ask", asked)) => {
+                let (session, request) = asked.split_once(' ').expect("a session and a request");
+                let program = std::env::current_exe().expect("this program");
+                let mut child = Command::new(program);
+                let asked = child.args(["--ask", session, request]).status();
+                assert!(asked.expect("this program again").success());
+            }
             _ if claude.act(&line) => {}
             _ => show(&format!("got: {line}")),
         }
@@ -499,6 +559,16 @@ fn main() {
     if let Some(url) = options.value("--remote") {
         let secret = options.value("--remote-auth-token-env").expect("one");
         return fake_codex::tui(url, secret, options.value("resume"));
+    }
+    if let [_, option, session, request] = &options.0[..]
+        && option == "--ask"
+    {
+        return fake_client::ask(session, request);
+    }
+    if let [_, option, session] = &options.0[..]
+        && option == "--follow"
+    {
+        return fake_client::follow(session);
     }
     if options.has("--tui") {
         return tui(&options);

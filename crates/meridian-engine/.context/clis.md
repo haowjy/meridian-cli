@@ -27,6 +27,28 @@ crate's `AGENTS.md`.
   configured one in another. A fork is given its parent's. Nobody tells Meridian of a `/model` in the TUI, so a fork of
   such a chat runs on the model that the chat began with, and its cache is cold.
 
+### A mod in a person's Claude
+
+What `clients/claude/register.ts` rests on, 2.1.358:
+
+- **The hooks on `session.append` run before a row is stored, one row after another**, and a request waits for the rows
+  made so far. So a hook there decides what a conversation contains, also of a prompt that was queued before `/clear`.
+- **A permission that is refused ends the turn as an answer does** (`turn.complete`, `answer`): only the last row, by the
+  door `note`, tells it from one. The same for an edit, a question, a plan and in auto mode.
+- **`/clear` raises `session.end` and no new `session.start`**, and the module's variables stay. A reload starts them anew.
+- **On `/resume` the `SessionStart` hook runs before `$.session.id()` is the new one's**, so what follows from the hook comes too early for the module.
+- **A person's keys and pastes raise `prompt.edit`, and `prompt.change` only what that didn't carry**: a recalled prompt, a
+  clear, a fill. Whoever wants to know that the box was touched hooks both.
+- **A row's `origin` says who wrote it**: `composer` for the person, `{ kind: "plugin", name }` for a plugin's submit, whose text Claude
+  wraps, and `{ kind: "plugin", event }` for what hooks added. **A turn's prompt is stored right before its `turn.start`**, also of a queued one,
+  and `turn.start` itself says nothing of where it came from.
+- **`$.session.messages()` leaves out what hooks added to a prompt; `{ as: "api" }` has it**, as text in the user's place.
+- **`$` can't be passed on or kept in an object**: a module in which it is anything but the beginning of a call isn't loaded.
+- **Claude writes its types into the directory of a mod** (`.claude-plugin/types`, `tsconfig.json`), which doesn't make it
+  load the mod again.
+- **A prompt sent during a turn joins it at the next step** as a `queued_command` row, and what a hook added to it is stored
+  beside it.
+
 ## Codex
 
 - **Only a message's own item, by its `clientId`, says that it joined or started.** The reply to `turn/start` or
@@ -100,8 +122,34 @@ crate's `AGENTS.md`.
 - **A Pi fork's cache is cold on OpenAI's models**, where Pi's cache key is the session's ID. Asked for `gpt-5.4`, Pi
   runs `openai/gpt-5.4`, and a host knows only the name that was asked for. So a fork on Pi's own default model gets no
   warning, though that may be one of OpenAI's: only `get_state` names it.
+- **A replaced `bash` tool drops `PI_SESSION_ID`.** Pi sets it in its own tool alone, so Meridian's extension puts it into
+  Pi's environment, where every shell finds it.
 - **Pi has no permissions of its own**, so a policy that asks needs an extension that does. It runs with `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
+
+### An extension in a person's Pi
+
+What `clients/pi/meridian-next.ts` rests on, 1.12.0:
+
+- **`--session` finds a session in every project, and asks to fork one of another directory. `--session-id` opens one of
+  this directory or begins it**, with a warning. So a new chat names no session, and Pi's own name for it is reported by the
+  hook. Pi saves a session once it has a message, and one that a `sessionDir` in its settings puts elsewhere isn't found by
+  `is_session_saved`: `--session-id` then opens it all the same.
+- **`isIdle()` is false from the call of `sendMessage` on**, before its first `await`. So nothing fits between a look at the
+  empty box and a submit in the same block. While handlers of `agent_settled` run Pi puts a submit off, and then runs it even in a
+  session that was left.
+- **`before_agent_start` is the last moment before a run's messages are made.** What it returns becomes an entry of its own behind
+  the first, and `abort()` there ends the run before a request. No event says that the preparation failed.
+- **At `context` all of a run's messages are entries, and each entry is on disk**, written in the same call.
+- **`getEntries()` is what this copy loaded and added.** What another process saved since is only in the file (`getSessionFile()`), which
+  Pi makes with the first reply.
+- **A prompt during a run is queued into it** and raises no `before_agent_start`, so nothing can go along with it.
+- **`/new`, `/resume`, `/fork` and `/reload` end each extension and load it again.** Its `ctx` throws from then on.
+- **An extension that can't be loaded keeps Pi from starting.** What one throws later is shown in one line, and Pi goes on.
+- **Each request to the model has the instructions of `--append-system-prompt <file>` once**, also after `--session` and in a
+  headless fork. They belong to the program and not to the session. Pi lists the file by its path under `[Context]` as it starts, and
+  that list pushes what stood in the terminal before out of sight.
+- **A menu of Pi's own is invisible to an extension**: the box reads as empty, and a turn can start behind it.
 
 ## Antigravity (`agy`)
 

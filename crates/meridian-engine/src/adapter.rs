@@ -11,9 +11,9 @@ pub use crate::sandbox::{
     NetworkPolicy, Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
 };
 pub use crate::tui::{
-    ClaudeHook, Conversations, Telling, ToolCaller, TuiLink, TuiPlan, TuiRequest, TuiServer,
+    Conversations, Telling, ToolCaller, TuiHook, TuiLink, TuiPlan, TuiRequest, TuiServer,
     TuiServerRequest, caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server,
-    read_claude_hook, tui_server_port,
+    read_tui_hook, takes_new_session_id, tui_plugin, tui_server_port, tui_takes_instructions,
 };
 
 use crate::contract::{CliAdapter, Harness, ProjectFile};
@@ -46,6 +46,10 @@ register! {
 }
 
 impl HarnessKind {
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|it| it.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         self.harness().name()
     }

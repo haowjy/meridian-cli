@@ -292,6 +292,11 @@ pub enum ClientRequest {
         #[serde(default)]
         tool_use_id: Option<String>,
     },
+    /// This program stays with the chat, as [`ReportConversation`](Self::ReportConversation)'s does with its TUI. After
+    /// the answer both sides write lines on this connection: it writes [`ChatWord`]s and gets [`ChatAnswer`]s. A newer one
+    /// of the same process takes its place.
+    #[serde(rename = "chat.follow")]
+    ChatFollow,
     /// What the server behind a TUI is to open a conversation with, which goes on there. Answered with
     /// [`ClientResponse::ChatInstructions`].
     #[serde(rename = "chat.instructions")]
@@ -586,6 +591,7 @@ impl ClientRequest {
             Self::ChatStarted { .. } => "chat_started",
             Self::ChatExited { .. } => "chat_exited",
             Self::ReportConversation { .. } => "report_conversation",
+            Self::ChatFollow => "chat.follow",
             Self::ChatInstructions { .. } => "chat.instructions",
             Self::Show { .. } => "show",
             Self::Wait { .. } => "wait",
@@ -783,6 +789,72 @@ pub struct Cursor {
     pub line: u64,
 }
 
+/// What the client in a person's chat says. `id` is unique for good.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "say", rename_all = "snake_case")]
+pub enum ChatWord {
+    /// A turn may be started in this conversation, from now until this client says `Prompt` or is given something.
+    Ready {
+        id: String,
+        native_id: String,
+        /// When the last turn ended.
+        since_ms: u64,
+        /// How long the conversation is. Absent when the CLI doesn't tell, which counts as long.
+        #[serde(default)]
+        context_tokens: Option<u64>,
+    },
+    /// The last turn has ended. `Ready` follows once the person isn't at the box.
+    Rests {
+        native_id: String,
+        since_ms: u64,
+        #[serde(default)]
+        context_tokens: Option<u64>,
+    },
+    /// Only the person's next prompt starts a turn in this conversation: it has had none since it is on the screen, or
+    /// the last one was interrupted, failed or was refused something. Until this client says something else.
+    Waits {
+        id: String,
+        native_id: String,
+        /// When the last turn ended, of one that this client has seen.
+        #[serde(default)]
+        since_ms: Option<u64>,
+        #[serde(default)]
+        context_tokens: Option<u64>,
+    },
+    /// The person's prompt is going out in this conversation, and takes along what is given now. Answered at once.
+    Prompt { id: String, native_id: String },
+    /// The CLI has saved it.
+    Arrived { offer: String },
+    /// It didn't arrive, and it is certain that it won't.
+    NotArrived { offer: String },
+    /// It may have arrived, and this client can't find out any more.
+    Unknown { offer: String },
+}
+
+/// What the daemon writes to such a client. A line that either side can't read ends the connection.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub enum ChatAnswer {
+    /// `to` is the word that it answers. `text` is all that the chat is given.
+    Offer {
+        to: String,
+        offer: String,
+        text: String,
+    },
+    /// Nothing goes along with this prompt, or that conversation isn't the one that the chat shows.
+    Nothing { to: String },
+    /// What became of these offers to this conversation, which is shown? Only while it is, is that to be answered: whenever
+    /// it comes back this is asked again.
+    Ask {
+        native_id: String,
+        offers: Vec<String>,
+    },
+    /// What the client said of this offer is on disk, so it can forget it.
+    Settled { offer: String },
+    /// The connection ends here, for good.
+    Refused { message: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientResponse {
@@ -827,6 +899,9 @@ pub enum ClientResponse {
     ConversationReported {
         handle: String,
         conflicted_with: Vec<String>,
+        /// The conversation that this TUI has just left, if its agent is still owed anything there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<LeftBehind>,
     },
     ChatInstructions {
         /// Holds them. Absent when its agent is told nothing of ours.
@@ -906,16 +981,21 @@ pub struct Accepted {
     pub warnings: Vec<String>,
 }
 
-/// A message that was kept and not given to the CLI, which it would have woken.
+/// How long a message is held for a chat that hasn't been given it. After that only a command sends it.
+pub const HELD_DAYS: u64 = 7;
+
+/// A message that the CLI wasn't given, as that would have woken it. Its text is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct HeldBack {
     pub handle: String,
     /// With `held`, it sends the message after all.
     pub held: String,
-    /// The spawn has ended, so nothing may ever begin another turn of it: the message goes only when it is asked for by
-    /// its ID.
+    /// It goes only when it is asked for by its ID, whatever else wakes the spawn. So it is for every spawn.
     pub refused: bool,
     pub because: HeldBecause,
+    /// It goes along by itself until then ([`HELD_DAYS`]). Absent if it never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     /// How long its conversation is, if that is known.
     pub context_tokens: Option<u64>,
 }
@@ -927,6 +1007,12 @@ pub enum HeldBecause {
     Cold,
     /// `idle.wake` is `never` for it.
     NeverWoken,
+    /// It is on a chat's screen, and gets the message as soon as that has nothing to do, or with the person's prompt.
+    InChat,
+    /// The same, but nothing in that chat says now when that is.
+    NoClient,
+    /// It is on a chat's screen, and only the person's next prompt brings it, however the message was sent.
+    WaitsForPerson,
 }
 
 /// One assignment of a spawn, whose report somebody waits for.
@@ -994,9 +1080,13 @@ pub struct ThreadState {
     /// Whoever asks was given this report before, and nobody can tell whether it arrived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_not_have_arrived: bool,
-    /// Reports that it was sent twice, and nobody can tell whether it has them. They aren't sent again.
+    /// Reports that it was sent, and nobody can tell whether it has them. They aren't sent again: they were sent twice, or
+    /// Meridian's plugin in the chat is still looking for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertain_reports: Vec<Awaited>,
+    /// Of a chat's conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reports: Option<ChatReports>,
     /// Commands that outlived the CLI and may still change files.
     pub leftovers: Vec<LeftoverProcess>,
     pub leftovers_may_be_incomplete: bool,
@@ -1044,7 +1134,9 @@ impl ThreadState {
         let one = [&mut self.parent, &mut self.moved_to, &mut self.forked_from];
         let last = self.last_message.as_mut().map(|it| &mut it.from);
         let there = self.runs_on.as_mut().and_then(|it| it.handle.as_mut());
-        let uncertain = self.uncertain_reports.iter_mut();
+        let of_chat = self.chat_reports.iter_mut();
+        let of_chat = of_chat.flat_map(|it| it.ready.iter_mut().chain(&mut it.on_their_way));
+        let uncertain = self.uncertain_reports.iter_mut().chain(of_chat);
         let held = self.held.iter_mut().map(|it| &mut it.from);
         let undelivered = self.undelivered.iter_mut().map(|it| &mut it.from);
         std::iter::once(&mut self.handle)
@@ -1112,8 +1204,14 @@ pub struct Held {
     pub from: String,
     pub at: String,
     pub text: String,
-    /// With the next turn that something else begins. Otherwise only when it is asked for by its ID.
+    /// It goes by itself, with the person's next prompt at the latest. Otherwise only when it is asked for by its ID.
     pub goes_along: bool,
+    /// It was held for a chat until its time was over ([`HELD_DAYS`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
+    /// A chat was given it, and hasn't said yet what became of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_its_way: bool,
     /// Nobody can tell whether it was read. It isn't sent again by itself.
     pub may_have_arrived: bool,
     /// Why the CLI wouldn't take it. It isn't sent again by itself.
@@ -1122,6 +1220,44 @@ pub struct Held {
     /// Whoever this is said to may have it sent now, by its ID.
     #[serde(default)]
     pub may_wake: bool,
+}
+
+/// A conversation that a chat has gone on from, whose spawns' reports come there and nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LeftBehind {
+    pub handle: String,
+    /// The spawns whose reports are there.
+    pub ready: Vec<String>,
+    /// Those that still work.
+    pub running: Vec<String>,
+}
+
+/// Why nothing can start a turn in a chat's conversation now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldUp {
+    /// No chat shows it.
+    NotOpen,
+    /// Two programs have it open, and what one of them were given the other wouldn't know. It takes no messages either.
+    OpenTwice,
+    /// Meridian's plugin isn't there in the chat that shows it. A message is kept until it is.
+    NoClient,
+    /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
+    /// it something, it failed, or it has had none since it was opened.
+    WaitsForPerson,
+}
+
+/// The reports of its spawns that a chat's agent hasn't had.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ChatReports {
+    /// Something in the chat gives it these by itself, at the latest with the person's next prompt. Otherwise its agent has
+    /// to ask.
+    pub come_by_themselves: bool,
+    /// Why none starts a turn now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_up: Option<HeldUp>,
+    pub ready: Vec<Awaited>,
+    pub on_their_way: Vec<Awaited>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

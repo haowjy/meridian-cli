@@ -35,6 +35,10 @@ module shim_delivery {
   pure def notArrived(d: Debt): Debt =
     if (not(open(d))) d else { ...d, sent: d.sent - 1,
       delivery: if (d.sent <= 1) NotSent else UnknownOnce }
+  // Nobody could tell of one that it was in, and now it is proved. It may be on its way again.
+  pure def notLost(d: Debt): Debt =
+    if (isOver(d)) d else { ...d, sent: d.sent - 1,
+      delivery: if (open(d)) d.delivery else if (d.sent <= 1) NotSent else UnknownOnce }
   pure def settle(ds: Debts, which: Set[int], fate: Fate): Debts = ds.change(which, d => match fate {
     | Arrived => arrived(d)
     | NotArrived => notArrived(d)

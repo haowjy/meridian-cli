@@ -3,24 +3,43 @@
 //! **Only an agent that could do the same itself, unasked, decides for another** ([`may_allow`]). Everything
 //! else is for the person, who sees it in `spawn list`, `live`, `spawn show` and `attach`.
 //!
-//! **Nobody owes a request.** An answer or [`super::process`]'s limit ends it, so a notice that was lost isn't given
-//! again. The parent is told of each once: by a message, or by the answer to a `spawn wait`.
+//! **Nobody owes a request.** An answer or [`super::process`]'s limit ends it, so a notice that may have arrived isn't
+//! given again. The parent is told of each once ([`Told`]): by a message, or by the answer to a `spawn wait`.
 //!
 //! **A request goes by its process and its line in that process's log** ([`Permission::id`]). A harness may give its
 //! own ID again.
 
+use super::openings::{Opening, Taker};
 use super::process::ANSWER_LIMIT_MS;
 use super::requests::{Asked, invalid};
-use super::state::{Ask, Fact, Recipe};
+use super::state::{Ask, Fact, ProcessState, Recipe};
 use super::thread::Thread;
 use super::{Daemon, Shared};
 use crate::limits::{Audience, refused};
 use crate::wire::{ClientResponse, CommandKind, Permission, now_ms, utc};
 use meridian_engine::adapter::may_hold_back;
+use std::collections::BTreeMap;
 use std::io;
 
 /// Of what one is asked for.
 const LONGEST_DETAIL: usize = 4 << 10;
+
+/// The requests that a thread was told of, across all of its processes and assignments, and by which message. One that
+/// certainly didn't arrive has told it nothing.
+#[derive(Debug, Default)]
+pub struct Told(BTreeMap<Ask, Option<String>>);
+
+impl Told {
+    /// Without a message, it is certain that it knows.
+    pub fn tell(&mut self, by: Option<&str>, asks: Vec<Ask>) {
+        let asks = asks.into_iter().map(|it| (it, by.map(str::to_owned)));
+        self.0.extend(asks);
+    }
+
+    pub fn take_back(&mut self, by: &str) {
+        self.0.retain(|_, it| it.as_deref() != Some(by));
+    }
+}
 
 /// The answer of whoever decides.
 pub struct Decision {
@@ -71,11 +90,20 @@ fn may_allow(parent: &Recipe, spawn: &Thread) -> bool {
 }
 
 impl Daemon {
+    /// Its conversation may be shown by another process than its own last one, and a call may come from one that has
+    /// left it. So each of them must be one that could do it.
     fn may_agent_allow(&self, agent: &str, spawn: &Thread) -> io::Result<bool> {
-        let agent = self.thread(agent)?;
-        let agent = agent.borrow();
-        let recipe = agent.state.process.recipe();
-        Ok(recipe.is_some_and(|it| may_allow(it, spawn)))
+        let may_allow = |process: &ProcessState| {
+            let recipe = process.recipe();
+            recipe.is_some_and(|it| may_allow(it, spawn))
+        };
+        if !may_allow(&self.thread(agent)?.borrow().state.process) {
+            return Ok(false);
+        }
+        let threads = self.threads.borrow();
+        let has_it = |it: &&ProcessState| it.held.iter().any(|it| it.thread == agent);
+        let may_all = |it: &Shared| it.borrow().state.running().filter(has_it).all(may_allow);
+        Ok(threads.values().all(may_all))
     }
 
     /// What an agent is to decide of this spawn's requests: those of its own spawns that it could do itself.
@@ -115,8 +143,9 @@ impl Daemon {
         spawn: &Shared,
         decision: Decision,
     ) -> io::Result<ClientResponse> {
+        // It looks at every thread, so none may be borrowed to change it yet.
+        self.must_decide(asked, &spawn.borrow())?;
         let mut spawn = spawn.borrow_mut();
-        self.must_decide(asked, &spawn)?;
         let Decision {
             handle,
             id,
@@ -146,18 +175,17 @@ impl Daemon {
     /// What a thread that works on something is to be told that its spawns ask for. One that is busy reads it in its
     /// running execution, and an idle one begins another. `asking` are the threads with an open request.
     ///
-    /// Only while its shim is there, so that nothing waits on the way: the request may be over before that is back.
+    /// A spawn only while its shim is there, so that nothing waits on the way: the request may be over before that is
+    /// back.
     pub fn next_asks(
         &self,
         thread: &Thread,
+        opening: &Opening,
         asking: &[Shared],
     ) -> io::Result<Vec<(String, Permission)>> {
-        let proc_num = thread.state.process.proc_num;
-        let assignment = thread.state.open_assignment();
-        let assignment = assignment.filter(|_| thread.connections.contains_key(&proc_num));
-        let Some(assignment) = assignment else {
+        if opening.taker == Taker::Spawn && !thread.connections.contains_key(&opening.process.1) {
             return Ok(Vec::new());
-        };
+        }
         let mut asks = Vec::new();
         for spawn in asking {
             let spawn = spawn.borrow();
@@ -165,17 +193,20 @@ impl Daemon {
                 continue;
             }
             let new = self.to_decide(&thread.handle, &spawn)?.into_iter();
-            let new = new.filter(|it| !assignment.is_told_of(&spawn.handle, &it.id));
-            asks.extend(new.map(|it| (spawn.handle.clone(), it)));
+            let new = new.map(|it| (spawn.handle.clone(), it));
+            asks.extend(new.filter(|it| !thread.state.told.0.contains_key(&ask_of(it))));
         }
         Ok(asks)
     }
 }
 
 pub fn asks_of(asks: &[(String, Permission)]) -> Vec<Ask> {
-    let asks = asks.iter().map(|(spawn, it)| Ask {
+    asks.iter().map(ask_of).collect()
+}
+
+fn ask_of((spawn, it): &(String, Permission)) -> Ask {
+    Ask {
         spawn: spawn.clone(),
         id: it.id.clone(),
-    });
-    asks.collect()
+    }
 }

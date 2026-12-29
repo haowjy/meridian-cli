@@ -1,17 +1,20 @@
 //! Chats through the command line: a fake TUI that has a terminal to itself, with `meridian-next` and the
 //! daemon killed beside it.
 
+#[path = "support/chats.rs"]
+mod chats;
 #[path = "support/home.rs"]
 mod home;
 
+use chats::{CLAUDE, Chat, PI};
 use home::{Home, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
 use meridian_engine::plain_path;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Lines, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::Stdio;
 
 const TUI: [&str; 7] = [
     "chat",
@@ -41,7 +44,6 @@ fn a_chat_outlives_what_runs_beside_it_and_can_be_continued() {
     assert!(begun.assignment.is_empty() && begun.native_id.is_some() && !begun.ended);
     for args in [
         &["--continue", "c1"][..],
-        &["message", "c1", "hello"],
         &["spawn", "cancel", "c1"],
         &["spawn", "wait", "c1"],
     ] {
@@ -122,79 +124,6 @@ fn a_tui_that_cannot_start_ends_its_chat_at_once() {
     let state = home.end("c2");
     assert_eq!(state.status, Status::Failed);
     assert!(state.reason.unwrap().contains("no-such-program"));
-}
-
-/// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
-struct Chat {
-    next: Child,
-    stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
-}
-
-const CLAUDE: [&str; 6] = [
-    "--harness",
-    "claude",
-    "--program",
-    env!("CARGO_BIN_EXE_fake_agent"),
-    "--arg",
-    "--tui",
-];
-
-impl Chat {
-    fn start(home: &Home, args: &[&str]) -> Self {
-        let mut command = home.command(args);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut next = command.spawn().unwrap();
-        let mut lines = BufReader::new(next.stdout.take().unwrap()).lines();
-        let first = lines.next().unwrap().unwrap();
-        assert!(first.starts_with("READY"), "{first}");
-        let stdin = next.stdin.take().unwrap();
-        Self { next, stdin, lines }
-    }
-
-    fn enter(&mut self, line: &str) {
-        writeln!(self.stdin, "{line}").unwrap();
-    }
-
-    fn line(&mut self) -> String {
-        self.lines.next().unwrap().unwrap()
-    }
-
-    fn json(&mut self) -> Value {
-        serde_json::from_str(&self.line()).unwrap()
-    }
-
-    /// Returns what the hook answered.
-    fn go_to(&mut self, session: &str) -> Value {
-        self.enter(&format!("move {session}"));
-        self.json()["moved"].take()
-    }
-
-    /// Meridian's output, and whether it did what it was asked.
-    fn cli(&mut self, session: &str, args: &[&str]) -> (String, bool) {
-        self.enter(&format!("cli-as {session} {}", json!(args)));
-        let ran = self.json();
-        (ran["ran"].as_str().unwrap().to_owned(), ran["code"] == 0)
-    }
-
-    /// The same of its tool. `how` is `tool` or `bare-tool`.
-    fn tool(&mut self, how: &str, args: &[&str]) -> (String, bool) {
-        self.enter(&format!("{how} {}", json!({ "args": args })));
-        self.tool_answer()
-    }
-
-    fn tool_answer(&mut self) -> (String, bool) {
-        let answer = self.json();
-        let result = &answer["result"];
-        let text = result["content"][0]["text"].as_str();
-        let text = text.unwrap_or_else(|| panic!("{answer}"));
-        (text.to_owned(), result["isError"] == false)
-    }
-
-    fn exit(mut self) {
-        self.enter("exit 0");
-        assert!(self.next.wait().unwrap().success());
-    }
 }
 
 /// Without a `--program`, which the tool refuses.
@@ -305,25 +234,27 @@ fn only_the_tui_itself_says_where_it_is() {
     let line = chat.line();
     let token = line.split('"').nth(1).unwrap();
     // This program isn't the TUI's child, and neither is a harness inside it.
-    let report = |from_mcp| {
+    let shows = ClientRequest::ReportConversation {
+        native_id: "session-x".to_owned(),
+        shown: true,
+        tool_use_id: None,
+    };
+    let ask = |request: &ClientRequest, from_mcp| {
         let origin = Origin {
             claim: Claim::Token(token.to_owned()),
             conversations: Vec::new(),
             tool_use_id: None,
             from_mcp,
         };
-        let request = ClientRequest::ReportConversation {
-            native_id: "session-x".to_owned(),
-            shown: true,
-            tool_use_id: None,
-        };
-        match home.ask_as(origin, None, request) {
+        match home.ask_as(origin, None, request.clone()) {
             ClientResponse::Error { message, .. } => message,
             other => panic!("{other:?}"),
         }
     };
-    assert!(report(false).contains("doesn't come from the chat's own TUI"));
-    assert!(report(true).contains("through the meridian MCP tool"));
+    for request in [shows, ClientRequest::ChatFollow] {
+        assert!(ask(&request, false).contains("doesn't come from the chat's own TUI"));
+        assert!(ask(&request, true).contains("through the meridian MCP tool"));
+    }
 
     // A nested TUI inherits the token, and has the same hooks.
     let settings = {
@@ -348,6 +279,94 @@ fn only_the_tui_itself_says_where_it_is() {
     assert!(refused.contains("does not hold"), "{refused}");
     assert!(home.show("c1").conflicted_with.is_empty() && !home.show("c1").ended);
     chat.exit();
+}
+
+/// Every file of Meridian's plugins that is written out, and what is in it.
+fn plugins(home: &Home) -> Vec<(std::path::PathBuf, String)> {
+    let mut directories = vec![home.root.path().join("clients")];
+    let mut files = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => directories.push(path),
+                false => files.push((path.clone(), std::fs::read_to_string(path).unwrap())),
+            }
+        }
+    }
+    files
+}
+
+/// A chat keeps those that it was started with for as long as it runs, whichever daemon comes.
+#[test]
+fn a_chat_has_meridians_plugin_which_is_written_out_whole_and_without_secrets() {
+    let home = Home::new();
+    let chat = Chat::start(&home, &CLAUDE);
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    let written = plugins(&home);
+    let manifest = written
+        .iter()
+        .find(|(path, _)| path.ends_with(".claude-plugin/plugin.json"));
+    let plugin = manifest.unwrap().0.ancestors().nth(2).unwrap();
+    // macOS' temporary directory is behind a link.
+    let plugin = plugin.canonicalize().unwrap();
+    let plugin = serde_json::to_string(&plugin).unwrap();
+    assert!(
+        journal.contains(&format!("\"--plugin-dir\",{plugin}")),
+        "{journal}"
+    );
+    let program = serde_json::to_string(home.program.to_str().unwrap()).unwrap();
+    assert!(written.iter().any(|(_, text)| text.contains(&program)));
+    for (path, text) in &written {
+        assert!(!text.contains("c1.1."), "a token is in {}", path.display());
+        assert_ne!(path.extension(), Some("tmp".as_ref()));
+    }
+    home.kill_daemon();
+    home.show("c1");
+    assert_eq!(plugins(&home), written);
+    // The next one finds them there.
+    Chat::start(&home, &CLAUDE).exit();
+    assert_eq!(plugins(&home), written);
+    chat.exit();
+    home.end("c1");
+    home.end("c2");
+    home.kill_daemon();
+    home.show("c1");
+    assert_eq!(plugins(&home), []);
+}
+
+/// The first conversation that it shows is the chat's own, and which of Pi's options opens that again depends on whether
+/// Pi has saved it.
+#[test]
+fn pi_names_its_conversation_itself() {
+    let home = Home::new();
+    let sessions = home.work.path().join("sessions");
+    let given = |chat: &Chat| -> Vec<String> { serde_json::from_str(&chat.given).unwrap() };
+    let mut chat = Chat::start(&home, &PI);
+    let args = given(&chat);
+    let extension = args.iter().position(|it| it == "--extension").unwrap() + 1;
+    assert!(std::path::Path::new(&args[extension]).is_file(), "{args:?}");
+    assert!(
+        !args.iter().any(|it| it.starts_with("--session")),
+        "{args:?}"
+    );
+    assert_eq!(home.show("c1").native_id, None);
+    chat.turn_to("pi-a");
+    assert_eq!(native_id(&home, "c1"), "pi-a");
+    chat.turn_to("pi-b");
+    assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+    chat.exit();
+    for (is_saved, option) in [(false, "--session-id"), (true, "--session")] {
+        if is_saved {
+            std::fs::create_dir_all(sessions.join("--work--")).unwrap();
+            std::fs::write(sessions.join("--work--").join("2026-01-01_pi-a.jsonl"), "").unwrap();
+        }
+        let mut command = home.command(&["--continue", "c1"]);
+        command.env("PI_CODING_AGENT_DIR", home.work.path());
+        let chat = Chat::start_with(command);
+        assert!(given(&chat).windows(2).any(|it| it == [option, "pi-a"]));
+        chat.exit();
+    }
 }
 
 #[test]
@@ -389,8 +408,20 @@ fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     assert_eq!(home.show("c1").status, Status::Running, "in the second");
     third.exit();
     assert!(home.show("c2").ended);
-    let again = Chat::start(&home, &["--continue", "c2"]);
+    let mut again = Chat::start(&home, &["--continue", "c2"]);
     assert_eq!(native_id(&home, "c2"), "session-b");
+    home.end("p1");
+    let left = again.go_to("session-d");
+    let left = left["systemMessage"].as_str().unwrap();
+    assert!(
+        left.contains("that you left (c2) don't come here. Ready: p1. /resume"),
+        "{left}"
+    );
+    assert_eq!(
+        again.go_to("session-b"),
+        Value::Null,
+        "nothing is left there"
+    );
     again.exit();
     second.exit();
     assert_eq!(home.show("c1").exit_code, Some(0));

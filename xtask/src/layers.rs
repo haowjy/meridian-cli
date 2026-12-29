@@ -68,6 +68,7 @@ pub const RULES: Rules = Rules {
         "crates/meridian-engine/src/sandbox.rs",
         "crates/meridian-engine/src/tui/claude.rs",
         "crates/meridian-engine/src/tui/codex.rs",
+        "crates/meridian-engine/src/tui/pi.rs",
         "crates/meridian/src/config/schema.rs",
         "crates/meridian/src/daemon/peers.rs",
         "crates/meridian/src/daemon/state.rs",
@@ -132,7 +133,7 @@ pub const RULES: Rules = Rules {
                 ("command line", &["main"]),
                 (
                     "terminal, hooks and tool",
-                    &["attach", "chat", "hook", "hub_commands", "mcp"],
+                    &["attach", "bridge", "chat", "hook", "hub_commands", "mcp"],
                 ),
                 ("commands", &["command", "listing"]),
                 ("asking the daemon", &["client"]),

@@ -2,6 +2,7 @@
 //! their shims' logs. All of it runs on one thread, so what has no `await` in it can't interleave.
 
 mod callers;
+mod chats;
 mod context;
 mod converse;
 mod courier;
@@ -19,9 +20,12 @@ mod index;
 mod launch;
 mod link;
 mod live;
+pub mod offers;
+mod openings;
 mod peers;
 mod permissions;
 mod place;
+mod plugins;
 mod process;
 pub mod receipts;
 mod remote;
@@ -46,6 +50,7 @@ use crate::transport::{
     Connection, DaemonKey, HOME_VARIABLE, Home, Listener, error, replace_private,
 };
 use crate::wire::{ClientRequest, ClientResponse, Opening, Refusal};
+use chats::Chats;
 use forward::Route;
 use guests::{Guests, MOST_STARTING_FOR_ALL};
 use heard::Others;
@@ -73,8 +78,9 @@ type Shared = Rc<RefCell<Thread>>;
 /// Of everything under `state/`, and of where the daemon's key is. A daemon refuses a home with a higher one, so raise it
 /// for whatever an earlier build would get wrong. In 1 the key was `run/key`. In 2 no journal said what a thread is owed or
 /// was given, and a build of then takes one that does for damaged. In 3 a CLI started where its agent worked, and a
-/// build of then knows nothing of a task directory.
-const STATE_VERSION: u32 = 4;
+/// build of then knows nothing of a task directory. In 4 no chat was offered anything, and a build of then would never
+/// settle an offer.
+const STATE_VERSION: u32 = 5;
 
 /// Of a thread outside of any project.
 const PROJECT: &str = "default";
@@ -101,6 +107,7 @@ struct Daemon {
     /// Something [`follow_up`](Self::follow_up) should have written couldn't be.
     unwritten: Cell<bool>,
     waits: Waits,
+    chats: Chats,
     stop: Notify,
     link: Link,
     guests: Guests,
@@ -219,6 +226,7 @@ fn hold(home: Home, _lock: ShimLock, supervised: bool) -> io::Result<Left> {
         reading: Mutex::default(),
         unwritten: Cell::new(false),
         waits: Waits::default(),
+        chats: Chats::default(),
         stop: Notify::new(),
         link: Link::new()?,
         guests: Guests::default(),
@@ -330,6 +338,7 @@ impl Daemon {
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
+                ClientRequest::ChatFollow => self.follow_chat(&hello.origin, connection).await,
                 ClientRequest::ChatInstructions { native_id } => {
                     let told = self.chat_instructions(&hello.origin, &native_id).await;
                     let answer = told.unwrap_or_else(|error| refusal(&error));
@@ -423,8 +432,10 @@ impl Daemon {
     /// Reads only the journals of threads that a killed or stopped daemon left open. What their logs
     /// have gained since is read once clients are answered.
     fn recover(self: &Rc<Self>) -> io::Result<()> {
+        let mut may_have_chats = false;
         for found in self.index.open_threads()? {
             if let Err(error) = self.load(&found) {
+                may_have_chats = true;
                 daemon_log!("{error}");
             }
         }
@@ -459,6 +470,7 @@ impl Daemon {
                 spawn_local(self.clone().deliver_report(thread.clone(), assignment));
             }
             for (proc_num, is_tui, has_server) in running {
+                may_have_chats |= is_tui;
                 if is_tui {
                     thread.borrow_mut().behind |= has_server;
                     spawn_local(self.clone().supervise_chat(thread.clone(), proc_num, None));
@@ -467,6 +479,9 @@ impl Daemon {
                     spawn_local(self.clone().supervise(thread.clone(), proc_num, None));
                 }
             }
+        }
+        if !may_have_chats && let Err(error) = plugins::delete_all(&self.home) {
+            daemon_log!("can't delete the plugins of chats that have ended: {error}");
         }
         self.follow_up();
         self.forget_closed();
@@ -528,6 +543,25 @@ impl Daemon {
         }
         open_in.sort();
         open_in
+    }
+
+    /// The chat that has this conversation on its screen, by its thread and process.
+    fn shown_in(&self, handle: &str) -> Option<chats::Process> {
+        let threads = self.threads.borrow();
+        threads.values().find_map(|thread| {
+            let thread = thread.borrow();
+            let shows = |it: &&ProcessState| {
+                let shown = it.shown.as_ref().map(|it| &it.thread);
+                it.is_tui() && shown.unwrap_or(&thread.handle) == handle
+            };
+            let process = thread.state.running().find(shows)?;
+            Some((thread.handle.clone(), process.proc_num))
+        })
+    }
+
+    /// Whether two programs have it open, which then write over each other.
+    fn is_shared(&self, handle: &str) -> bool {
+        self.open_in(handle).len() > 1
     }
 
     /// The thread whose TUI has gone on elsewhere while this conversation still works in it.

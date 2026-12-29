@@ -197,6 +197,9 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
+    internal("chat.follow", "chat.follow", &["done"])
+        .by(CallerPolicy::ChatTui)
+        .repeatable(),
     internal(
         "chat.instructions",
         "chat.instructions",
@@ -473,6 +476,7 @@ mod tests {
             {"op": "chat_started", "handle": "c1", "proc_num": 1},
             {"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": 0},
             {"op": "report_conversation", "native_id": "x", "shown": true},
+            {"op": "chat.follow"},
             {"op": "chat.instructions", "native_id": "x"},
             {"op": "show", "handle": "p1"},
             {"op": "wait", "handle": "p1", "assignment": "x"},

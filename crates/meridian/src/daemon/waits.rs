@@ -182,7 +182,10 @@ impl Daemon {
             if answer.gives {
                 facts.push(match is_printed {
                     true => Fact::ReportsConfirmed { id },
-                    false => Fact::ReportsLost { id },
+                    false => Fact::ReportsLost {
+                        id,
+                        never_arrived: false,
+                    },
                 });
             }
             if is_printed && !answer.asks.is_empty() {
@@ -285,7 +288,14 @@ impl Daemon {
             if gives {
                 let id = claim.intent.clone();
                 let record = asked.record_as(serde_json::to_value(Given { reason })?);
-                caller.record_request(vec![Fact::ReportsGiven { id, debts }], record)?;
+                caller.record_request(
+                    vec![Fact::ReportsGiven {
+                        id,
+                        debts,
+                        offer: None,
+                    }],
+                    record,
+                )?;
             }
         }
         let mut response = answer_with(reason, states, left)?;
