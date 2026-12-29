@@ -6,6 +6,45 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-29
+
+### Upgrade notes
+- If a package in your project names the agent to start in, plain `meridian` now starts it. To keep starting with no agent, run `meridian config set primary.agent ""`. See [the default agent](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#a-package-can-choose-the-agent-plain-meridian-starts).
+- Upgrade everyone on a project before you commit `agent = ""` to its `meridian.toml`, or add a package that requires Mars 0.56.2. Meridian 0.44 stops with an error on both. See [the default agent](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#a-package-can-choose-the-agent-plain-meridian-starts).
+- A script that links a folder of its own has to write the dot: `meridian init --link .mytool`. If you ran `--link claude,codex` on an older version, run `meridian mars unlink .claude,codex` before you upgrade. See [link names](https://github.com/haowjy/meridian-cli/blob/main/docs/upgrading.md#--link-checks-the-names-you-give-it).
+
+### Added
+- `meridian init --link claude,codex,pi` links several harnesses at once, and so does `meridian bootstrap --link`. Spaces and repeating the flag still work. `meridian mars link` and `meridian mars unlink` take lists too.
+- `primary.agent = ""` in any config file, or an empty `MERIDIAN_AGENT`, starts `meridian` with no agent.
+- `meridian config get` and `config show`, `--dry-run` and the launch say where the default agent came from.
+- `meridian init --json` has `default_agent`: the agent your settings or packages name, and where that choice comes from.
+
+### Changed
+- Plain `meridian` asks your project's packages for the default agent at each launch. A fresh clone, a package added with `meridian mars add` and an upgrade that names a new agent all work without editing `meridian.toml`. An agent you set yourself still wins.
+- `meridian init --add` no longer writes the package's agent into `meridian.toml`. It prints which agent `meridian` will start.
+- `meridian init --link` and `meridian bootstrap --link` refuse a name without a dot that Mars doesn't know, such as `cluade`, and write nothing. They used to create a `.cluade/` folder.
+- To set up a folder that doesn't exist yet, put the path first or write `./`: `meridian init newrepo --link claude`.
+- `MERIDIAN_AGENT` is a setting, like `primary.agent`. `--fork` keeps the session's agent whatever the variable says; use `--fork-fresh REF -a NAME` to change it.
+- The first `meridian init --link` with Claude on a new machine can take a few seconds longer, because it now writes Claude's agent files itself.
+- Meridian installs Mars 0.56.5.
+
+### Deprecated
+- `primary_agent` in `meridian init --json` goes away in 0.46. Read `default_agent` instead.
+
+### Fixed
+- A launch no longer hangs on a package source that never answers. After 60 seconds of silence it goes on and says which source failed.
+- Starting `meridian` at a terminal syncs a project whose agent files were deleted, or that links a new harness. It used to take those for up to date.
+- The first Claude session after `meridian init --link claude` can start subagents. It couldn't until you ran `meridian mars sync`.
+- `meridian init --link claude --link NAME` no longer sets up a folder called `NAME`.
+- A new project linked to Claude no longer gets warnings about `min_mars_version` or Meridian's own `session-miner` agent.
+
+## [0.44.22] - 2026-12-29
+
+### Fixed
+- A launch that has to sync your Mars packages first now says so, instead of showing a blank screen while it waits for a slow or dead package source.
+- When a project's first sync fails, the launch says that the sync failed and why. It used to say it was using agents from an earlier sync, or only that the agent was not found.
+- A spawn whose sync failed no longer runs the same sync again before it starts.
+
 ## [0.44.21] - 2026-12-29
 
 ### Fixed

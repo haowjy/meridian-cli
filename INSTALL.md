@@ -56,20 +56,18 @@ meridian --help
 In the user's project root, run:
 
 ```bash
-meridian init --link .claude
+meridian init --link claude,codex
 ```
 
-This creates `.meridian/` with baseline Meridian runtime config and delegates
-package target wiring to Mars. Mars compiles package content into `.mars/` and
-links harness-native content into `.claude/` so Claude Code can discover the
-installed skills/tooling it needs.
-Under the hood this is a convenience wrapper:
-- if `mars.toml` is missing, it runs `meridian mars init --link .claude`
-- if `mars.toml` already exists, it runs `meridian mars link .claude`
+Name every harness the user has, separated by commas: `claude`, `codex`, `opencode`, `pi`, `agy`.
+Meridian runs only the harnesses a project links. An unknown name stops the command before it
+writes anything.
 
-For other tools, use `--link <target>` (for example `--link .pi`) instead or in addition.
+This writes `meridian.toml` and `mars.toml`, and Mars copies the installed agents and skills into
+each harness's own directory (`.claude/`, `.codex/`), where the harness finds them. Run it again
+any time to link another harness.
 
-If the user doesn't use Claude Code or any tool that reads from a dot-directory, omit `--link`:
+To give the project its Meridian identity without linking anything, omit `--link`:
 
 ```bash
 meridian init

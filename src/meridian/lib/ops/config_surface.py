@@ -5,7 +5,7 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.config.dynamic_sections import DynamicConfigSections
-from meridian.lib.config.loader import ConfigValueSource, load_config_with_sources
+from meridian.lib.config.loader import LoadedConfig, load_config_with_sources
 from meridian.lib.config.models import MeridianConfig
 from meridian.lib.config.project_config_state import (
     ProjectConfigState,
@@ -114,12 +114,18 @@ class ConfigSurface(BaseModel):
     project_root: Path
     project_config: ProjectConfigState
     user_config_path: Path | None
-    resolved_config: MeridianConfig
-    resolved_dynamic_config: DynamicConfigSections
-    config_sources: tuple[ConfigValueSource, ...]
+    loaded: LoadedConfig
     workspace: ConfigSurfaceWorkspace
     workspace_findings: tuple[WorkspaceFinding, ...] = ()
     warning: str | None = None
+
+    @property
+    def resolved_config(self) -> MeridianConfig:
+        return self.loaded.config
+
+    @property
+    def resolved_dynamic_config(self) -> DynamicConfigSections:
+        return self.loaded.dynamic
 
 
 def build_config_surface(project_root: Path | RuntimeAuthoritySnapshot) -> ConfigSurface:
@@ -153,9 +159,7 @@ def build_config_surface(project_root: Path | RuntimeAuthoritySnapshot) -> Confi
             project_paths=project_config_paths,
         ),
         user_config_path=user_config_path,
-        resolved_config=loaded.config,
-        resolved_dynamic_config=loaded.dynamic,
-        config_sources=loaded.sources,
+        loaded=loaded,
         workspace=ConfigSurfaceWorkspace.from_snapshot(workspace_snapshot),
         workspace_findings=workspace_snapshot.findings,
         warning=warning,

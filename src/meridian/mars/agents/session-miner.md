@@ -2,7 +2,10 @@
 # Standalone bundled copy of meridian-base's agents/session-miner.md +
 # skills/session-miner-skill/SKILL.md: keep them in sync. A bare meridian-cli install has
 # no meridian-base skills or model aliases, so this copy stays self-contained and omits
-# `models`, `effort`, and `skills`. Name no tools or commands that only Meridian has.
+# `models`, `effort`, and `skills`. It also omits the `bash(git ...)` denies: `sandbox: read-only`
+# covers them in a Claude or Codex spawn, and Claude can't apply them natively, so every new
+# project's first `init` would warn.
+# Name no tools or commands that only Meridian has.
 name: session-miner
 description: "Spawn to find where earlier sessions discuss a question. Pass the question and any session, spawn or work refs. Returns the human's words from each passage, quoted, with a cursor that opens it, so you read around them yourself. Read-only: the quotes come in its report, and it writes no files."
 mode: subagent
@@ -20,9 +23,6 @@ tools:
   worktree: deny
   remote_trigger: deny
   schedule_wakeup: deny
-  'bash(git checkout:*)': deny
-  'bash(git switch:*)': deny
-  'bash(git stash:*)': deny
   ask_user: deny
 sandbox: read-only
 approval: never

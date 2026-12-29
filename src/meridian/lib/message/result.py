@@ -8,10 +8,17 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Literal, Self, cast
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from meridian.lib.core.delivery import DeliveryKind
+from meridian.lib.core.refs import is_chat_id, is_spawn_id
+from meridian.lib.inbox.fields import shown
+from meridian.lib.state.session_fold import LineageKind
+from meridian.lib.utils.json_shapes import json_object
 
 # The closed list: only ``maybe_delivered`` means the message may have arrived. Another
 # kind asserts that nothing was sent, so a script may send again.
@@ -36,6 +43,98 @@ ERROR_KINDS: Final = frozenset(
 )
 
 
+MAX_SUCCESSORS: Final = 20
+MAX_SUCCESSOR_HOPS: Final = 16
+_SUCCESSORS_IN_TEXT: Final = 5
+
+type SuccessorStatus = Literal["running", "idle", "succeeded", "failed", "cancelled", "unknown"]
+
+
+class Successor(BaseModel):
+    """A session that carried on the addressed session's work.
+
+    Another machine's answer carries these, so the model is what lets one in: IDs by shape,
+    names without control characters, everything else from a closed set.
+    """
+
+    model_config = ConfigDict(frozen=True, strict=True)
+
+    chat_id: str
+    spawn_id: str | None = None
+    kind: Literal["primary", "spawn"]
+    relation: LineageKind
+    """How it came from the addressed session. Over several hops: ``fork`` when any was one, else
+    ``from`` when any was, else ``moved``."""
+    hops: int = Field(ge=1, le=MAX_SUCCESSOR_HOPS)
+    live: bool
+    status: SuccessorStatus
+    idle: Literal["warm", "cold"] | None = None
+    agent: str | None = None
+    work: str | None = None
+    claimed: bool = False
+    """Its ID is machine-wide (``Retry.claimed``)."""
+    command: str | None = None
+    """Sends the saved text to it. Written by the sender's machine, never read from another."""
+
+    @field_validator("agent", "work")
+    @classmethod
+    def _printable(cls, value: str | None) -> str | None:
+        return shown(value).strip() or None if value is not None else None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if not is_chat_id(self.chat_id) or not (
+            self.spawn_id is None or is_spawn_id(self.spawn_id)
+        ):
+            raise ValueError("not a session ID")
+        if self.live != (self.status in ("running", "idle")):
+            raise ValueError("a live session is running or idle")
+        if self.idle is not None and self.status != "idle":
+            raise ValueError("only an idle session's cache is warm or cold")
+        return self
+
+    @property
+    def state(self) -> str:
+        if not self.live:
+            return "ended" if self.status == "unknown" else f"ended ({self.status})"
+        return f"{self.status} ({self.idle})" if self.idle is not None else self.status
+
+
+def read_successors(value: object) -> tuple[Successor, ...]:
+    """The successors in another machine's answer; an entry that isn't one is left out."""
+
+    found: dict[str, Successor] = {}
+    for item in cast("list[object]", value)[:MAX_SUCCESSORS] if isinstance(value, list) else ():
+        entry = json_object(item)
+        if entry is None:
+            continue
+        try:
+            successor = Successor.model_validate({**entry, "command": None})
+        except ValidationError:
+            continue
+        found.setdefault(successor.chat_id, successor)
+    return tuple(found.values())
+
+
+def also_continued(source: str, successors: Sequence[Successor], *, machine: str | None) -> str:
+    """The note of a message that woke *source* although its work also went on elsewhere.
+    *machine* is this one's name when the reader is on another."""
+
+    named = [
+        (f"{machine}/{entry.chat_id}" if machine is not None and entry.claimed else entry.chat_id)
+        + f" ({', '.join(filter(None, (entry.state, entry.agent, _work(entry))))})"
+        for entry in successors[:_SUCCESSORS_IN_TEXT]
+    ]
+    more = len(successors) - len(named)
+    return f"Note: work from {source} also continued in {', '.join(named)}" + (
+        f" and {more} more." if more else "."
+    )
+
+
+def _work(successor: Successor) -> str | None:
+    return f"work: {successor.work}" if successor.work is not None else None
+
+
 @dataclass(frozen=True)
 class Receiver:
     """What is known of the receiver, filled in as far as the address resolved."""
@@ -58,6 +157,8 @@ class Delivered:
     wait_command: str | None = None
     """How to wait for the answer of a spawn that this message, or one sent at the same time,
     woke."""
+    successors: tuple[Successor, ...] = ()
+    """The live sessions the work of the spawn this message woke had also moved on to."""
 
 
 @dataclass(frozen=True)
@@ -81,11 +182,21 @@ class Recovery:
     wake_command: str | None = None
     alternative: str | None = None
     """The other way to use the text, when the recommended one may not be what the sender
-    wants: ``spawn --from`` after a ``/clear``, ``spawn --continue`` past the cache, or
-    ``--continue`` after ``no_route``."""
+    wants: the addressed session's own when the recommended one goes to its successor,
+    ``spawn --continue`` past the cache, or ``--continue`` after ``no_route``."""
     refused: frozenset[str] = frozenset()
     """The commands above that the sender may not run. The text output leaves them out;
     ``--json`` keeps every field, because scripts read them."""
+    successors: tuple[Successor, ...] = ()
+    """Each live one with its ``command``."""
+
+    @property
+    def redirect(self) -> str | None:
+        """The command that reaches the one live successor. With several, the choice is the
+        sender's, so ``command`` never makes it."""
+
+        live = [entry for entry in self.successors if entry.live]
+        return live[0].command if len(live) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -97,18 +208,17 @@ class Retry:
     may give, or the sender may start nothing."""
     project: str | None = None
     wake: str | None = None
-    moved_to: str | None = None
-    """The chat the running session moved to (``/clear``), which a message reaches."""
     resend: str | None = None
     """The running session whose socket stayed unreachable (``no_route``)."""
     primary: bool = False
     """Whether ``resume`` continues a primary session (``meridian --continue``)."""
     cache_expired: bool = False
     """``resume``'s prompt cache has cooled since it finished, so ``--from`` comes first."""
-    # Of ``resume``, ``wake``, ``moved_to`` and ``resend``, the machine-wide IDs: they find
+    # Of ``resume``, ``wake`` and ``resend``, the machine-wide IDs: they find
     # their project from anywhere on their machine, so their commands carry no ``-C``. Decided
     # where the session lives; the sender's machine has no claims for it.
     claimed: tuple[str, ...] = ()
+    successors: tuple[Successor, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -160,6 +270,8 @@ def result_json(result: MessageResult) -> dict[str, object]:
             payload["woken"] = True
         if result.wait_command is not None:
             payload["wait_command"] = result.wait_command
+        if result.successors:
+            payload["successors"] = _successors_json(result.successors)
     elif isinstance(result, Filed):
         payload["delivery"] = "inbox"
         payload["message"] = result.message
@@ -173,24 +285,47 @@ def result_json(result: MessageResult) -> dict[str, object]:
                 error["wake_command"] = result.recovery.wake_command
             if result.recovery.alternative is not None:
                 error["alternative_command"] = result.recovery.alternative
+            if result.recovery.successors:
+                error["successors"] = _successors_json(result.recovery.successors)
         if result.retry is not None:
-            error["retry"] = {
+            # A build older than `successors` reads only this one, the running session itself.
+            moved = next(
+                (
+                    entry
+                    for entry in result.retry.successors
+                    if entry.live and entry.relation == "moved"
+                ),
+                None,
+            )
+            retry: dict[str, object] = {
                 "source": result.retry.source,
                 "resume": result.retry.resume,
                 "resume_refused": result.retry.resume_refused,
                 "project": result.retry.project,
                 "wake": result.retry.wake,
-                "moved_to": result.retry.moved_to,
+                "moved_to": moved.chat_id if moved is not None else None,
                 "resend": result.retry.resend,
                 "primary": result.retry.primary,
                 "cache_expired": result.retry.cache_expired,
-                "claimed": list(result.retry.claimed),
+                "claimed": [
+                    *result.retry.claimed,
+                    *([moved.chat_id] if moved is not None and moved.claimed else []),
+                ],
                 # Tells a sender on another machine that this build starts a finished spawn
                 # again with a message. An older build holds the message and sends no such key.
                 "wakes_finished": True,
             }
+            if result.retry.successors:
+                retry["successors"] = [
+                    entry.model_dump(exclude={"command"}) for entry in result.retry.successors
+                ]
+            error["retry"] = retry
         payload["error"] = error
     return payload
+
+
+def _successors_json(successors: Sequence[Successor]) -> list[dict[str, object]]:
+    return [entry.model_dump(exclude={"claimed"}) for entry in successors]
 
 
 def print_startup_error(text: str, kind: str = "usage") -> None:
@@ -232,30 +367,67 @@ def print_result(result: MessageResult, *, json_mode: bool) -> int:
 
 
 def _print_recovery(recovery: Recovery) -> None:
+    chosen = any(entry.command is not None for entry in recovery.successors)
+    # One successor's command is the recommended one below; several each get their own line.
+    listed = chosen and recovery.redirect is None
+    if recovery.successors:
+        _print_successors(recovery, commands=listed)
     offers = [
         (label, command)
         for label, command in (
-            ("Or:", recovery.command),
+            (
+                "Or start fresh:"
+                if listed and recovery.command.startswith("meridian spawn --from ")
+                else "Or:",
+                recovery.command,
+            ),
             ("Or:", recovery.alternative),
             ("Or deliver anyway:", recovery.wake_command),
         )
         if command is not None and command not in recovery.refused
     ]
     if not offers:
-        if recovery.saved_path is not None:
+        if recovery.saved_path is not None and not listed:
             print(f"The text is saved in {recovery.saved_path}", file=sys.stderr)
         return
-    first = (
-        "Use the saved text:"
-        if recovery.saved_path is not None
-        else "To try again, replace <message> with the text:"
-    )
-    for label, command in ((first, offers[0][1]), *offers[1:]):
+    if not listed:
+        first = (
+            "Use the saved text:"
+            if recovery.saved_path is not None
+            else "To try again, replace <message> with the text:"
+        )
+        offers[0] = (first, offers[0][1])
+    for label, command in offers:
         print(f"{label}\n  {command}", file=sys.stderr)
+
+
+def _print_successors(recovery: Recovery, *, commands: bool) -> None:
+    live = any(entry.live for entry in recovery.successors)
+    heading = "Continued in" if live else "Work later continued in (all ended)"
+    if commands and recovery.saved_path is None:
+        heading += " (replace <message> with the text)"
+    print(f"{heading}:", file=sys.stderr)
+    entries = recovery.successors[:_SUCCESSORS_IN_TEXT]
+    rows = [
+        (entry.chat_id, entry.state, entry.agent or "", _work(entry) or "", f"({entry.relation})")
+        for entry in entries
+    ]
+    widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
+    for entry, row in zip(entries, rows, strict=True):
+        cells = [cell.ljust(width) for cell, width in zip(row, widths, strict=True) if width]
+        print(f"  {'  '.join(cells).rstrip()}", file=sys.stderr)
+        if commands and entry.command is not None:
+            print(f"    {entry.command}", file=sys.stderr)
+    if more := len(recovery.successors) - len(entries):
+        # A full list may have been cut where the sessions are.
+        at_least = " or" if len(recovery.successors) == MAX_SUCCESSORS else ""
+        print(f"  +{more}{at_least} more (see `--json`)", file=sys.stderr)
 
 
 __all__ = [
     "ERROR_KINDS",
+    "MAX_SUCCESSORS",
+    "MAX_SUCCESSOR_HOPS",
     "Delivered",
     "Failed",
     "Filed",
@@ -263,9 +435,13 @@ __all__ = [
     "Receiver",
     "Recovery",
     "Retry",
+    "Successor",
+    "SuccessorStatus",
+    "also_continued",
     "delivery_kind",
     "error_kind",
     "print_result",
     "print_startup_error",
+    "read_successors",
     "result_json",
 ]

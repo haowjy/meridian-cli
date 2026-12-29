@@ -1,9 +1,8 @@
-from typing import Literal
-
 from pydantic import BaseModel, ConfigDict
 
 from meridian.lib.ops.runtime import resolve_roots_for_read
 from meridian.lib.state.history_index import HistoryIndex
+from meridian.lib.state.session_fold import LineageKind
 
 
 class SessionLineageInput(BaseModel):
@@ -15,7 +14,7 @@ class SessionLineageInput(BaseModel):
 class SessionLineageEdge(BaseModel):
     child_chat_id: str
     parent_chat_id: str
-    kind: Literal["fork", "from"]
+    kind: LineageKind
 
 
 class SessionLineageOutput(BaseModel):
@@ -28,10 +27,10 @@ def session_lineage_sync(payload: SessionLineageInput) -> SessionLineageOutput:
     return SessionLineageOutput(
         edges=tuple(
             SessionLineageEdge(
-                child_chat_id=child,
-                parent_chat_id=parent,
-                kind="fork" if kind == "forked" else "from",
+                child_chat_id=edge.child,
+                parent_chat_id=edge.parent,
+                kind=edge.kind,
             )
-            for child, kind, parent in edges
+            for edge in edges
         ),
     )

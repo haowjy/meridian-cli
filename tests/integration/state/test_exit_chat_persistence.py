@@ -38,6 +38,7 @@ def test_verified_exit_publishes_only_with_native_proof_on_creation_and_reuse(tm
         "claude",
         store,
         spawn_id="p1",
+        operation=None,
         native_exists=transcript.is_file,
     )
 
@@ -91,6 +92,7 @@ def test_observed_chat_is_protected_by_its_live_run_not_a_copied_lease(tmp_path:
             str(tmp_path / "native"),
             "current",
             spawn_id="p1",
+            operation=None,
         )
         assert not session_store.is_session_lease_owner_alive(runtime, current)
         assert session_identity.live_observer_for_chat(runtime, current) == "p1"

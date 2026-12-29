@@ -116,11 +116,12 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
         # A machine-wide ID names its own project, and with its machine in front, its machine.
         # `--from` keeps --machine and -C: they start the new spawn in the source's project,
         # where its bare ID resolves.
-        if ref is not None and ref in retry.claimed:
+        if ref is not None and ref in claimed:
             named = f"{machine}/{ref}" if machine is not None else ref
             return command_for_reader(shlex.join([named if a == ref else a for a in argv]))
         return command_for_reader(shlex.join(argv), project=project, machine=machine)
 
+    claimed = {*retry.claimed, *(s.chat_id for s in retry.successors if s.claimed)}
     prompt_file = ["--prompt-file", str(path)] if path is not None else []
     prompt = prompt_file or ["--prompt", "<message>"]
     text = prompt_file or ["<message>"]
@@ -152,15 +153,27 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     )
     if retry.resend is not None:
         return Recovery(saved, message(retry.resend), alternative=resume, refused=refused)
-    if retry.moved_to is not None:
-        # The running session the sender meant is in its new chat; `--from` starts another.
-        return Recovery(saved, message(retry.moved_to), alternative=fresh, refused=refused)
     wake = message(retry.wake, "--wake") if retry.wake is not None else None
-    if resume is not None and not retry.cache_expired:
+    # Resuming a session whose work is already running elsewhere would put two on it.
+    carried_on = any(entry.live for entry in retry.successors)
+    if resume is not None and not retry.cache_expired and not carried_on:
         # A sender that may start a spawn but not continue this one still has a use for the text.
-        other = fresh if retry.resume_refused else None
-        return Recovery(saved, resume, wake, alternative=other, refused=refused)
-    return Recovery(saved, fresh, wake, alternative=resume, refused=refused)
+        own = Recovery(saved, resume, wake, alternative=fresh if retry.resume_refused else None)
+    else:
+        own = Recovery(saved, fresh, wake, alternative=resume)
+    own = replace(
+        own,
+        refused=refused,
+        successors=tuple(
+            entry.model_copy(update={"command": message(entry.chat_id)}) if entry.live else entry
+            for entry in retry.successors
+        ),
+    )
+    if own.redirect is None:
+        return own
+    # The addressed session's own command is now the other way, as the sender may run it.
+    offers = [c for c in (own.command, own.alternative) if c is not None and c not in refused]
+    return replace(own, command=own.redirect, alternative=offers[0] if offers else own.command)
 
 
 def _provider(source: ResolvedSessionReference, row: SpawnRecord) -> str | None:
@@ -251,16 +264,6 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
     wake = None
     if row is not None and (cold or wakes):
         wake = (target.chat_id or row.id) if cold else row.id
-    # Still running, but no longer in the chat the sender named: it ran `/clear`.
-    moved_to = (
-        row.current_chat_id
-        if row is not None
-        and not cold
-        and not no_route
-        and is_active_spawn_status(row.status)
-        and not target.is_live(row)
-        else None
-    )
     return replace(
         failure,
         retry=Retry(
@@ -271,14 +274,13 @@ def plan_retry(failure: Failed, target: RunTarget, row: SpawnRecord | None) -> F
             if project is not None and (remote or project_is_named())
             else None,
             wake=wake,
-            moved_to=moved_to,
             resend=resend,
             primary=primary,
             cache_expired=cache_expired,
             claimed=tuple(
                 dict.fromkeys(
                     ref
-                    for ref in (resume, wake, moved_to, resend)
+                    for ref in (resume, wake, resend)
                     if ref is not None
                     and (claim := claim_root(ref)) is not None
                     and same_runtime_root(claim, target.runtime_root)

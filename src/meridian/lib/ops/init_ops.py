@@ -2,86 +2,69 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, Self, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.core.types import HarnessId, normalize_mars_target_name
+from meridian.lib.config.loader import load_config_with_sources
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import command_for_reader
-
-_KNOWN_LINK_NAMES = frozenset({*(harness.value for harness in HarnessId), "grok", "agents"})
-
-
-def _is_path_like_target(value: str) -> bool:
-    name = value.rstrip("/")
-    if name.startswith(".") and "/" not in name and name not in {".", ".."}:
-        return False  # `.claude/`, as a shell completes it
-    return "/" in value or value in {".", ".."} or value.startswith("~")
+from meridian.lib.ops.default_agent import DefaultAgent, default_agent, package_label
+from meridian.lib.ops.mars import PackageAgent, mars_package_agent
 
 
-def split_init_link_and_path(
-    path: str | None,
-    link: list[str] | None,
-) -> tuple[str | None, list[str] | None]:
-    """Give back the trailing positional path swallowed by greedy ``init --link``.
+class InitDefaultAgent(DefaultAgent):
+    """What plain ``meridian`` starts here, and the packages' choice when a setting beats it."""
 
-    Scripts pass ``meridian init --link .claude ./repo`` or ``--link .claude repo``.
-    Because ``--link`` uses ``consume_multiple``, Cyclopts attaches that trailing path
-    to ``link`` when no explicit ``path`` preceded it. When more than one value was
-    collected and the last one is path-like or names an existing non-dotted directory
-    that isn't a known harness/target name, treat it as ``path``.
-    """
-    if path is None and link is not None and len(link) > 1:
-        last = link[-1]
-        if _is_path_like_target(last) or (
-            bool(last.strip())
-            and not last.startswith(".")
-            and last.lower() not in _KNOWN_LINK_NAMES
-            and Path(last).is_dir()
-        ):
-            return last, link[:-1]
-    return path, link
+    overridden: PackageAgent | None = None
+
+    def describe(self) -> str:
+        line = super().describe()
+        if self.overridden is None:
+            return line
+        package = package_label(self.overridden.source)
+        if self.overridden.agent == self.agent:
+            return f"{line}; also the default of {package}"
+        return f"{line}; it beats {self.overridden.agent}, the default of {package}"
 
 
-def validate_link_targets(targets: list[str]) -> None:
-    """Reject empty or path-like ``--link`` values before any project write."""
-    if not targets:
-        raise ValueError(
-            "--link requires at least one target name (for example claude or .claude)."
-        )
-    for target in targets:
-        if not target.strip():
-            raise ValueError("--link target cannot be empty.")
-        if _is_path_like_target(target):
-            raise ValueError(
-                f"Invalid --link target {target!r}: expected a target name "
-                "(for example claude or .claude), not a path."
-            )
+class InitPrimaryAgent(BaseModel):
+    """Deprecated in 0.45, read ``default_agent``: what 0.44's ``init`` did with the agent the
+    added packages named, when it still copied that into ``meridian.toml``."""
 
+    model_config = ConfigDict(frozen=True)
 
-def _empty_content() -> dict[str, list[str]]:
-    return {}
-
-
-@dataclass(frozen=True)
-class InitAddResult:
-    """What ``mars add --json`` declared, and what the project then has installed."""
-
-    declared_targets: list[str]
-    declared_primary_agent: str | None
-    content: dict[str, list[str]] = field(default_factory=_empty_content)
-    diagnostics: list[str] = field(default_factory=lambda: [])
-
-
-@dataclass(frozen=True)
-class PrimaryAgentAction:
-    action: str  # "none", "set", "already_set", "differs"
+    # ``set``: `meridian` starts it because the packages say so (nothing is written now).
+    # ``already_set``: a setting names it too. ``differs``: `meridian` starts ``current``.
+    action: Literal["none", "set", "already_set", "differs"] = "none"
     agent: str | None = None
     current: str | None = None
     message: str | None = None
+
+    @classmethod
+    def of(cls, declared: str | None, default: DefaultAgent, project_root: Path) -> Self:
+        if declared is None:
+            return cls()
+        if default.agent == declared:
+            return cls(
+                action="set" if default.source == "package" else "already_set", agent=declared
+            )
+        current = default.agent or ""  # a string, as 0.44 always gave here
+        set_default = command_for_reader(
+            f"meridian config set primary.agent {declared}", project=project_root
+        )
+        return cls(
+            action="differs",
+            agent=declared,
+            current=current,
+            message=(
+                f"Package recommends '{declared}' as primary agent. "
+                f"Current primary is {repr(current) if current else 'none'}. "
+                f"Run `meridian -a {declared}` to try it, or `{set_default}` "
+                "to change your default."
+            ),
+        )
 
 
 class InitResult(BaseModel):
@@ -96,7 +79,8 @@ class InitResult(BaseModel):
     packages_requested: list[str]
     targets_linked: list[str]
     content: dict[str, list[str]]
-    primary_agent: PrimaryAgentAction | None = None
+    default_agent: InitDefaultAgent
+    primary_agent: InitPrimaryAgent
     note: str | None = None
     diagnostics: list[str] = []
     next_step: str = "Run `meridian` to start."
@@ -114,10 +98,7 @@ class InitResult(BaseModel):
         if self.content:
             parts = [f"{len(items)} {kind}" for kind, items in self.content.items()]
             lines.append(f"  Content:    {', '.join(parts)}")
-        if self.primary_agent and self.primary_agent.action == "set":
-            lines.append(f"  Primary:    {self.primary_agent.agent} (set in meridian.toml)")
-        elif self.primary_agent and self.primary_agent.action == "differs":
-            lines.append(f"  Primary:    {self.primary_agent.message}")
+        lines.append(f"  Primary:    {self.default_agent.describe()}")
         lines.append("")
         lines.append(f"{self.next_step}")
         return "\n".join(lines)
@@ -186,93 +167,25 @@ def _installed_content(project_root: Path, *, executable: str) -> dict[str, list
     return content
 
 
-def run_mars_add_json(
-    project_root: Path,
-    sources: list[str],
-    *,
-    executable: str,
-) -> InitAddResult:
-
-    parsed, diagnostics = _run_mars_json(project_root, "add", sources, executable=executable)
-    content = _installed_content(project_root, executable=executable)
-    declared_targets: list[str] = parsed.get("declared_targets", [])
-    declared_primary_agent: str | None = parsed.get("declared_primary_agent")
-    return InitAddResult(
-        declared_targets=declared_targets,
-        declared_primary_agent=declared_primary_agent,
-        content=content,
-        diagnostics=diagnostics,
-    )
+def _init_default_agent(project_root: Path) -> InitDefaultAgent:
+    default = default_agent(load_config_with_sources(project_root), project_root)
+    overridden = None
+    if default.source not in ("package", "builtin"):
+        answer = mars_package_agent(project_root)
+        overridden = answer if isinstance(answer, PackageAgent) else None
+    return InitDefaultAgent(**default.model_dump(), overridden=overridden)
 
 
-def maybe_set_primary_agent(
-    project_root: Path,
-    declared_primary_agent: str | None,
-) -> PrimaryAgentAction:
-
-    if not declared_primary_agent:
-        return PrimaryAgentAction(action="none")
-
-    config_path = project_root / "meridian.toml"
-    if not config_path.is_file():
-        return PrimaryAgentAction(action="none")
-
-    content = config_path.read_text(encoding="utf-8")
-
-    import tomlkit
-
-    doc_map = cast("dict[str, Any]", tomlkit.parse(content))
-    primary_table_raw: Any = doc_map.get("primary")
-    primary_table: dict[str, Any] | None = (
-        cast("dict[str, Any]", primary_table_raw) if isinstance(primary_table_raw, dict) else None
-    )
-    if primary_table is not None:
-        current_agent_raw: Any = primary_table.get("agent")
-        if isinstance(current_agent_raw, str) and current_agent_raw.strip():
-            if current_agent_raw == declared_primary_agent:
-                return PrimaryAgentAction(action="already_set", agent=declared_primary_agent)
-            set_default = command_for_reader(
-                f"meridian config set primary.agent {declared_primary_agent}", project=project_root
-            )
-            return PrimaryAgentAction(
-                action="differs",
-                agent=declared_primary_agent,
-                current=current_agent_raw,
-                message=(
-                    f"Package recommends '{declared_primary_agent}' as primary agent. "
-                    f"Current primary is '{current_agent_raw}'. "
-                    f"Run `meridian -a {declared_primary_agent}` to try it, "
-                    f"or `{set_default}` "
-                    f"to change your default."
-                ),
-            )
-
-    from meridian.lib.config.loader import OPTION_CATALOG
-    from meridian.lib.config.preserving_edit import set_scalar_option
-    from meridian.lib.platform.atomic import atomic_write_text
-
-    option = OPTION_CATALOG.resolve_key("primary.agent")
-    edit_result = set_scalar_option(content, option=option, value=declared_primary_agent)
-    atomic_write_text(config_path, edit_result.text)
-    return PrimaryAgentAction(action="set", agent=declared_primary_agent)
-
-
-def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) -> bool:
-    """Ensure ``[settings.native_agents]`` exists in ``mars.toml`` when ``.claude`` is linked.
+def _scaffold_claude_native_agents(project_root: Path) -> None:
+    """Ensure ``[settings.native_agents]`` exists in ``mars.toml``, for a linked ``.claude``.
 
     Leaves an existing ``[settings.native_agents]`` (or ``native-agents``) alone. Rewrites a
     legacy ``[settings.meridian.agent_copy]`` into ``[settings.native_agents]``, keeping its
     ``harnesses`` and dropping the emptied old table. Otherwise writes ``harnesses = ["claude"]``.
-    Returns True only when ``mars.toml`` was updated.
     """
     import tomlkit
 
-    normalized = {normalize_mars_target_name(target) for target in targets}
-    if "claude" not in normalized:
-        return False
     mars_toml = project_root / "mars.toml"
-    if not mars_toml.is_file():
-        return False
 
     # Round-trip edit so we preserve comments/formatting and never corrupt valid TOML.
     # A raw string append would break documents that already define an inline `settings = { ... }`.
@@ -293,7 +206,7 @@ def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) 
     if isinstance(settings.get("native_agents"), dict) or isinstance(
         settings.get("native-agents"), dict
     ):
-        return False
+        return
 
     # A standard table cannot nest inside an inline table; match the parent's shape.
     native_agents: dict[str, Any] = cast(
@@ -316,70 +229,57 @@ def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) 
     else:
         native_agents["harnesses"] = ["claude"]
 
+    # Mars warns on every sync while the table has no stated floor.
+    settings.setdefault("min_mars_version", "0.50.0")
     settings["native_agents"] = native_agents
 
     from meridian.lib.platform.atomic import atomic_write_text
 
     content: str = tomlkit.dumps(doc)  # pyright: ignore[reportUnknownMemberType]  # tomlkit's dumps return is incompletely typed.
     atomic_write_text(mars_toml, content)
-    return True
 
 
 def run_init_flow(
     *,
     project_root: Path,
     add_sources: list[str],
-    link_targets: list[str] | None = None,
+    link_targets: list[str],
     output_format: str = "text",
 ) -> InitResult | dict[str, Any]:
 
     from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
 
-    if link_targets is not None:
-        validate_link_targets(link_targets)
-
     executable = resolve_mars_executable()
     if executable is None:
         sys.stderr.write(f"error: {MARS_NOT_FOUND}\n")
         raise SystemExit(1)
 
-    diagnostics: list[str] = []
-    # Before meridian.toml, so a directory Mars refuses (home) is left as it was. A no-op
-    # where the project already exists.
-    _, init_diagnostics = _run_mars_json(project_root, "init", [], executable=executable)
-    diagnostics.extend(init_diagnostics)
+    # First, so a directory (home) or a link name Mars refuses leaves nothing behind.
+    init_payload, diagnostics = _run_mars_json(
+        project_root,
+        "init",
+        [f"--link={target}" for target in link_targets],
+        executable=executable,
+    )
+    targets_linked: list[str] = init_payload["links"]
 
     config_result = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
+    if ".claude" in targets_linked:
+        _scaffold_claude_native_agents(project_root)
 
-    add_result: InitAddResult | None = None
-    if add_sources:
-        add_result = run_mars_add_json(project_root, add_sources, executable=executable)
-        diagnostics.extend(add_result.diagnostics)
+    # The sync that writes those native agents, and Meridian's own bundle, which `mars init`
+    # can't take.
+    sync_payload, sync_diagnostics = _run_mars_json(
+        project_root, "add" if add_sources else "sync", add_sources, executable=executable
+    )
+    diagnostics.extend(sync_diagnostics)
+    content = _installed_content(project_root, executable=executable) if add_sources else {}
 
-    declared_targets = add_result.declared_targets if add_result else []
-    targets: list[str] = link_targets if link_targets is not None else declared_targets
-
-    targets_linked: list[str] = []
-    for target in targets:
-        payload, link_diagnostics = _run_mars_json(
-            project_root, "link", [target], executable=executable
-        )
-        diagnostics.extend(link_diagnostics)
-        linked = payload.get("target")
-        name = linked if isinstance(linked, str) and linked else target
-        if name not in targets_linked:
-            targets_linked.append(name)
-
-    maybe_scaffold_claude_native_agents(project_root, targets_linked)
-
-    declared_primary_agent = add_result.declared_primary_agent if add_result else None
-    primary_action = maybe_set_primary_agent(project_root, declared_primary_agent)
-    # Every link is a whole sync, so each one repeats the project's standing warnings.
+    # Both syncs report the project's standing warnings.
     diagnostics = list(dict.fromkeys(diagnostics))
 
-    content: dict[str, list[str]] = add_result.content if add_result else {}
-
+    default = _init_default_agent(project_root)
     result = InitResult(
         project_root=project_root.as_posix(),
         config_created=config_result.created,
@@ -387,13 +287,16 @@ def run_init_flow(
         packages_requested=add_sources,
         targets_linked=targets_linked,
         content=content,
-        primary_agent=primary_action,
+        default_agent=default,
+        primary_agent=InitPrimaryAgent.of(
+            sync_payload.get("declared_primary_agent"), default, project_root
+        ),
         note=config_result.note,
         diagnostics=diagnostics,
     )
 
     if output_format == "json":
-        return result.model_dump()
+        return result.model_dump(mode="json")
     for line in diagnostics:
         print(line, file=sys.stderr)
     return result

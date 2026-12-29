@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,6 +80,7 @@ from meridian.lib.launch.session_links import (
 from meridian.lib.launch.workspace_projection import (
     project_workspace_roots,
 )
+from meridian.lib.ops.default_agent import DefaultAgent
 from meridian.lib.ops.mars import MarsAgentInventory
 from meridian.lib.platform import IS_POSIX
 from meridian.lib.state import work_repository
@@ -379,14 +380,16 @@ class TaskContextInputs:
 
 
 def _config_overrides(config: MeridianConfig | None, *, primary: bool) -> RuntimeOverrides:
-    """The config layer: a primary takes the ``[primary]`` table, a spawn only the rearm budget."""
+    """The config layer: a primary takes the ``[primary]`` table, a spawn only the rearm budget.
+
+    ``primary.agent`` comes through ``SurfacePolicyInput.default_agent``, with the packages'.
+    """
 
     if config is None:
         return RuntimeOverrides()
     if not primary:
         return RuntimeOverrides(resident_rearm_budget=config.resident_rearm_budget)
     return RuntimeOverrides(
-        agent=config.primary.agent,
         effort=config.primary.effort,
         sandbox=config.primary.sandbox,
         approval=config.primary.approval,
@@ -910,6 +913,7 @@ def compile_prepared_policy_surface(
     project_root: Path,
     harness_registry: HarnessRegistry,
     catalog: CatalogSession,
+    default_agent: Callable[[], DefaultAgent],
     mars_agents: MarsAgentInventory | None,
     dry_run: bool = False,
 ) -> PreparedPolicySurface:
@@ -956,6 +960,7 @@ def compile_prepared_policy_surface(
                 config_overrides=config_overrides,
                 config=config,
                 harness_registry=harness_registry,
+                default_agent=default_agent,
                 models_readonly=dry_run,
                 requested_skills=request.skills,
                 network_overrides=request.network_overrides,
