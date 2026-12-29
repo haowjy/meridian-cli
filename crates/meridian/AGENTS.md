@@ -165,6 +165,15 @@ is said at its head: read that before you change it.
 
 ## Chats
 
+- **Meridian's plugin in a person's CLI may never cost the person anything**: their prompt waits less than 500 ms for it,
+  their draft is left alone, no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on
+  without it. `clients/chat.ts` decides all of that for every CLI (`cargo xtask check-clients`), and the plugin beside it
+  only says what its CLI does. What it submits is a line without content, and the text goes in when the CLI stores the
+  row: look at `insert` before you give a text to a CLI any earlier.
+- **The plugins are arguments of each launch, and nothing is installed** (`daemon/plugins.rs`), so a conversation that is
+  resumed without Meridian runs nothing of ours. A written-out directory never changes.
+- **A plugin reaches the daemon through `meridian-next chat-bridge`** (`bridge.rs`), its own child and so the TUI's, by
+  which the daemon knows it (`Daemon::own_tui`). The token is in its environment alone.
 - **A chat has no assignment, and its TUI no shim** (`State::is_chat`): `meridian-next` starts it and relays nothing
   (`chat.rs`). Codex's TUI is a client of a server, and that server has the shim (`shim/server.rs`).
 - **A TUI moves between conversations, and its process stays the thread's that started it.** That thread's journal

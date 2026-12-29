@@ -31,6 +31,7 @@ pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
         native_id,
         model,
         meridian,
+        plugins,
         passed,
         ..
     } = *request;
@@ -50,9 +51,19 @@ pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     } else {
         "--session-id"
     };
+    let plugin = plugins.join("claude");
+    let plugin = plugin.to_str().map(str::to_owned);
+    let plugin = plugin.ok_or("Meridian's home has a path that isn't UTF-8")?;
     let model = model.into_iter().flat_map(|model| ["--model", model]);
     // The first takes every argument up to the next option.
-    let ours = ["--mcp-config", &servers, "--settings", &settings];
+    let ours = [
+        "--mcp-config",
+        &servers,
+        "--settings",
+        &settings,
+        "--plugin-dir",
+        &plugin,
+    ];
     let args = ours.into_iter().chain([session, native_id]).chain(model);
     let args = args.map(str::to_owned);
     Ok(args.chain(passed.iter().cloned()).collect())

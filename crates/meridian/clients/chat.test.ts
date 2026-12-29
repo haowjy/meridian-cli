@@ -170,6 +170,21 @@ withClock("a prompt waits its limit once, and not at all for what doesn't answer
 	assert.equal(stand.chat.insert("c1.b", "A"), undefined);
 });
 
+withClock("what goes along with a prompt that is pulled back is taken back once nothing runs", async () => {
+	const stand = await ready();
+	stand.isRunning = true;
+	const along = stand.chat.prompt("A");
+	stand.offer(stand.last("prompt")!.id, "c1.a");
+	assert.equal(await along, "c1.a");
+	await pass(20_000);
+	assert.equal(stand.last("not_arrived"), undefined);
+	const first = stand.last("ready");
+	stand.end();
+	await pass(3_000);
+	assert.equal(stand.last("not_arrived")!.offer, "c1.a");
+	assert.notEqual(stand.last("ready"), first);
+});
+
 withClock("a prompt goes out at once when its bridge ends", async () => {
 	const stand = await ready();
 	const waits = stand.chat.prompt("A");

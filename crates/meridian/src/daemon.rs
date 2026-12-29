@@ -25,6 +25,7 @@ mod openings;
 mod peers;
 mod permissions;
 mod place;
+mod plugins;
 mod process;
 pub mod receipts;
 mod remote;
@@ -425,8 +426,10 @@ impl Daemon {
     /// Reads only the journals of threads that a killed or stopped daemon left open. What their logs
     /// have gained since is read once clients are answered.
     fn recover(self: &Rc<Self>) -> io::Result<()> {
+        let mut may_have_chats = false;
         for found in self.index.open_threads()? {
             if let Err(error) = self.load(&found) {
+                may_have_chats = true;
                 daemon_log!("{error}");
             }
         }
@@ -461,6 +464,7 @@ impl Daemon {
                 spawn_local(self.clone().deliver_report(thread.clone(), assignment));
             }
             for (proc_num, is_tui, has_server) in running {
+                may_have_chats |= is_tui;
                 if is_tui {
                     thread.borrow_mut().behind |= has_server;
                     spawn_local(self.clone().supervise_chat(thread.clone(), proc_num, None));
@@ -469,6 +473,9 @@ impl Daemon {
                     spawn_local(self.clone().supervise(thread.clone(), proc_num, None));
                 }
             }
+        }
+        if !may_have_chats && let Err(error) = plugins::delete_all(&self.home) {
+            daemon_log!("can't delete the plugins of chats that have ended: {error}");
         }
         self.follow_up();
         self.forget_closed();

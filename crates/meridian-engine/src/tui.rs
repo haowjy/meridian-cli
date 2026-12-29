@@ -13,7 +13,7 @@ use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
 use serde_json::Value;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Whether a CLI with this program's environment can resume the session. Claude saves one only once it has
 /// a message, and until then its ID is free to begin one with.
@@ -83,6 +83,8 @@ pub struct TuiRequest<'a> {
     pub model: Option<&'a str>,
     /// The program that its hooks and its MCP server run.
     pub meridian: &'a str,
+    /// Meridian's plugins, each in the directory with its CLI's name.
+    pub plugins: &'a Path,
     /// Its server, once that listens.
     pub server: Option<TuiServer<'a>>,
     /// The person's own arguments.

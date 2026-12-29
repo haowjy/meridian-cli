@@ -10,6 +10,7 @@ use super::launch::{
 };
 use super::live::Look;
 use super::permissions::Decision;
+use super::plugins;
 use super::process::{SERVER_ENDED, Start, tui_attempt};
 use super::remote::Via;
 use super::room::Room;
@@ -1101,12 +1102,14 @@ impl Daemon {
         });
         let mut passed = instructions.transpose()?.unwrap_or_default();
         passed.extend_from_slice(&recipe.args);
+        let plugins = plugins::directory(&self.home, meridian)?;
         let plan = plan_tui(&TuiRequest {
             kind: recipe.harness,
             native_id,
             is_resume: recipe.resume.is_some(),
             model: recipe.model_there(),
             meridian,
+            plugins: &plugins,
             server,
             passed: &passed,
         });

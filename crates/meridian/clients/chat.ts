@@ -6,8 +6,8 @@
 // stopped answering. What is given is submitted as a line without content: the text is only here until the CLI stores
 // the row, so that it can be taken back by forgetting it.
 
-/** The longest that a person's prompt is held up. */
-export const PROMPT_LIMIT = 500;
+/** With this a prompt is held up for less than 500 ms in all. */
+export const PROMPT_LIMIT = 450;
 /** How long after a turn, and after the last touch of the box, a turn may be started. */
 const AFTER_TURN = 2_000;
 const AFTER_TOUCH = 10_000;
@@ -189,6 +189,15 @@ export class Chat {
 		return text;
 	}
 
+	/** Whether the turn that begins with this is to go on. */
+	isWanted(id: string, native_id: string): boolean {
+		return this.offers.get(id)?.native_id === native_id && this.offers.get(id)?.fate === undefined;
+	}
+
+	isInserted(id: string): boolean {
+		return this.inserted().includes(id);
+	}
+
 	/** Those that the CLI has been given, and of which nobody knows yet whether it saved them. */
 	inserted(): string[] {
 		const open = [...this.offers].filter(([, it]) => it.fate === undefined && it.text === undefined);
@@ -339,8 +348,10 @@ export class Chat {
 			// The CLI can't say it just now.
 		}
 		if (this.rest !== rest || this.ready !== undefined) return;
-		const isBusy = [...this.offers.values()].some((it) => it.fate === undefined);
-		if (!isFree || isBusy) return this.lookSoon(LOOK_AGAIN);
+		if (!isFree) return this.lookSoon(LOOK_AGAIN);
+		// Nothing is queued any more, so the prompt that it went along with was pulled back.
+		this.forget();
+		if (this.inserted().length > 0) return this.lookSoon(LOOK_AGAIN);
 		this.ready = this.word();
 		this.say({ say: "ready", id: this.ready, ...rest });
 	}

@@ -279,6 +279,58 @@ fn only_the_tui_itself_says_where_it_is() {
     chat.exit();
 }
 
+/// Every file that Meridian's plugins are, and what is in them.
+fn plugins(home: &Home) -> Vec<(std::path::PathBuf, String)> {
+    let mut directories = vec![home.root.path().join("clients")];
+    let mut files = Vec::new();
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => directories.push(path),
+                false => files.push((path.clone(), std::fs::read_to_string(path).unwrap())),
+            }
+        }
+    }
+    files
+}
+
+/// A chat keeps those that it was started with for as long as it runs, whichever daemon comes.
+#[test]
+fn a_chat_has_meridians_plugin_which_is_written_out_whole_and_without_secrets() {
+    let home = Home::new();
+    let chat = Chat::start(&home, &CLAUDE);
+    let journal = std::fs::read_to_string(home.journal("c1")).unwrap();
+    let written = plugins(&home);
+    let manifest = written
+        .iter()
+        .find(|(path, _)| path.ends_with(".claude-plugin/plugin.json"));
+    let plugin = manifest.unwrap().0.ancestors().nth(2).unwrap();
+    let plugin = serde_json::to_string(plugin).unwrap();
+    assert!(
+        journal.contains(&format!("\"--plugin-dir\",{plugin}")),
+        "{journal}"
+    );
+    let program = serde_json::to_string(home.program.to_str().unwrap()).unwrap();
+    assert!(written.iter().any(|(_, text)| text.contains(&program)));
+    for (path, text) in &written {
+        assert!(!text.contains("c1.1."), "a token is in {}", path.display());
+        assert_ne!(path.extension(), Some("tmp".as_ref()));
+    }
+    home.kill_daemon();
+    home.show("c1");
+    assert_eq!(plugins(&home), written);
+    // The next one finds them there.
+    Chat::start(&home, &CLAUDE).exit();
+    assert_eq!(plugins(&home), written);
+    chat.exit();
+    home.end("c1");
+    home.end("c2");
+    home.kill_daemon();
+    home.show("c1");
+    assert_eq!(plugins(&home), []);
+}
+
 #[test]
 fn a_chat_that_was_left_can_be_opened_again_and_two_in_one_are_told() {
     let home = Home::new();

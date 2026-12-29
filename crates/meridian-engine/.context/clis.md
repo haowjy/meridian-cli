@@ -27,6 +27,21 @@ crate's `AGENTS.md`.
   configured one in another. A fork is given its parent's. Nobody tells Meridian of a `/model` in the TUI, so a fork of
   such a chat runs on the model that the chat began with, and its cache is cold.
 
+### A mod in a person's Claude
+
+What `crates/meridian/clients/claude/register.ts` rests on, 2.1.358:
+
+- **The hooks on `session.append` run before a row is stored, one row after another**, and a request waits for the rows
+  made so far. So a hook there decides what a conversation contains, also of a prompt that was queued before `/clear`.
+- **A permission that is refused ends the turn as an answer does** (`turn.complete`, `answer`): only the last row, by the
+  door `note`, tells it from one. The same for an edit, a question, a plan and in auto mode.
+- **`/clear` raises `session.end` and no new `session.start`**, and the module's variables stay. A reload starts them anew.
+- **`$` can't be passed on or kept in an object**: a module in which it is anything but the beginning of a call isn't loaded.
+- **Claude writes its types into the directory of a mod** (`.claude-plugin/types`, `tsconfig.json`), which doesn't make it
+  load the mod again.
+- **A prompt sent during a turn joins it at the next step** as a `queued_command` row, and what a hook added to it is stored
+  beside it.
+
 ## Codex
 
 - **Only a message's own item, by its `clientId`, says that it joined or started.** The reply to `turn/start` or
