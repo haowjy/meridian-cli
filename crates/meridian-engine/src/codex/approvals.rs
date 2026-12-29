@@ -68,4 +68,19 @@ impl Approval {
             Self::Elicitation => json!({ "action": "decline" }),
         }
     }
+
+    /// Whether the person refuses something with this answer. Codex ends the turn as completed after some of these.
+    pub(crate) fn is_no(self, answer: &Value) -> bool {
+        let result = &answer["result"];
+        let is_empty = |it: &Value| it.as_object().is_none_or(Map::is_empty);
+        match self {
+            Self::Command | Self::FileChange => {
+                let decision = text(result, "/decision");
+                matches!(decision, Some("decline" | "cancel")) || result["decision"].is_null()
+            }
+            Self::Permissions => is_empty(&result["permissions"]),
+            Self::Questions => is_empty(&result["answers"]),
+            Self::Elicitation => text(result, "/action") != Some("accept"),
+        }
+    }
 }
