@@ -3,6 +3,7 @@
 //! Claude loads no others but managed ones (`--setting-sources ""`). It would join the lists of all, and take a key that we don't
 //! know from any. What the user has to keep all the same is `users.rs`'s and `carried.rs`'s.
 
+use super::users::{PLUGINS, SCRUB};
 use crate::contract::{LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MountPoints,
@@ -283,14 +284,15 @@ pub(super) fn managed_openings(settings: &Value) -> Vec<Opening> {
         opened.push((Axis::ExtraRoots, "autoMemoryEnabled".into()));
         unasked.push("autoMemoryEnabled".into());
     }
-    for event in ["PreToolUse", "PermissionRequest"] {
-        if is_there(&settings["hooks"][event]) {
-            let key = format!("hooks.{event}");
+    let hooks = ["PreToolUse", "PermissionRequest"].map(|it| ("hooks", it));
+    for (group, name) in hooks.into_iter().chain([("env", PLUGINS)]) {
+        if is_there(&settings[group][name]) {
+            let key = format!("{group}.{name}");
             opened.extend([Axis::ExtraRoots, Axis::Approvals].map(|axis| (axis, key.clone())));
             unasked.push(key);
         }
     }
-    for name in SHELL_FILES {
+    for name in SHELL_FILES.into_iter().chain([SCRUB]) {
         if is_there(&settings["env"][name]) {
             opened.push((Axis::Sandbox, format!("env.{name}")));
         }

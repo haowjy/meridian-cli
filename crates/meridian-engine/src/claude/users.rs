@@ -34,21 +34,43 @@ const PROVIDERS: [&str; 6] = [
     "CLAUDE_CODE_USE_GATEWAY",
 ];
 
+/// Leads to plugins, which Claude loads though it loads no settings. Their hooks run outside of the sandbox and may approve
+/// anything.
+pub(super) const PLUGINS: &str = "CLAUDE_CODE_PLUGIN_DIRS";
+
+/// With it a command writes wherever the user may, whatever the settings say of the sandbox.
+pub(super) const SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+
+/// None of these may reach a Claude with a policy from anywhere.
+pub(super) const OPENERS: [&str; 2] = [PLUGINS, SCRUB];
+
 /// What Claude runs for a command, and what is loaded into it. Whatever is in one of these runs before the sandbox is there, so
-/// it is what the host gives, also where a file of the user's changes after we read it.
-const RUNNERS: [&str; 11] = [
-    "PATH",
-    "SHELL",
-    "CLAUDE_CODE_SHELL",
-    "CLAUDE_CODE_SHELL_PREFIX",
-    "CLAUDE_CODE_USE_POWERSHELL_TOOL",
-    "SHELLOPTS",
-    "LD_PRELOAD",
-    "LD_AUDIT",
-    "LD_LIBRARY_PATH",
-    "DYLD_INSERT_LIBRARIES",
-    "DYLD_LIBRARY_PATH",
+/// it is always what the host gives, also where a file of the user's changes after we read it. Beside each what does the same
+/// as none, for a host that has none.
+const RUNNERS: [(&str, &str); 16] = [
+    ("PATH", "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
+    ("SHELL", ""),
+    ("CLAUDE_CODE_SHELL", ""),
+    (PREFIX, ""),
+    ("CLAUDE_CODE_USE_POWERSHELL_TOOL", ""),
+    // A bash that is given `SHELLOPTS=xtrace` runs what stands in it. `SHELLOPTS` itself can't be set to nothing: a script would
+    // hand its own options on to all that it calls.
+    ("PS4", "+ "),
+    ("LD_PRELOAD", ""),
+    ("LD_AUDIT", ""),
+    ("LD_LIBRARY_PATH", ""),
+    // With a locale of its own, glibc loads a library for its characters.
+    ("GCONV_PATH", ""),
+    ("LOCPATH", ""),
+    ("DYLD_INSERT_LIBRARIES", ""),
+    ("DYLD_LIBRARY_PATH", ""),
+    ("DYLD_FRAMEWORK_PATH", ""),
+    ("DYLD_VERSIONED_LIBRARY_PATH", ""),
+    ("DYLD_VERSIONED_FRAMEWORK_PATH", ""),
 ];
+
+/// A program that Claude puts before each command.
+const PREFIX: &str = "CLAUDE_CODE_SHELL_PREFIX";
 
 const MANAGED: &str = "the managed";
 
@@ -149,16 +171,25 @@ pub(super) fn read_setup(
     }
     // Claude takes the variables of its state even where it loads no settings, and whatever runs outside of the sandbox gets
     // them. Ours win, so each is what it would be without.
+    let given = |name: &str, none: &str| match (files.variable)(name) {
+        Some(value) => json!(value.display().to_string()),
+        None => json!(none),
+    };
     let names = state["env"].as_object().into_iter().flatten();
     let names = names.map(|(name, _)| name.as_str());
-    let names = names.filter(|it| !signs_in(it));
-    for name in names.chain(RUNNERS) {
-        let value = (files.variable)(name).unwrap_or_default();
-        settings["env"][name] = json!(value.display().to_string());
+    let names = names.filter(|it| !signs_in(it)).map(|it| (it, ""));
+    for (name, none) in names.chain(RUNNERS) {
+        settings["env"][name] = given(name, none);
     }
-    for name in SHELL_FILES {
+    for name in SHELL_FILES.into_iter().chain(OPENERS) {
         settings["env"][name] = json!("");
     }
+    // Here zsh looks for its files, and in `/` if it is told of nothing.
+    let home = files.home.display().to_string();
+    settings["env"]["HOME"] = given("HOME", &home);
+    let elsewhere = (files.variable)("ZDOTDIR");
+    let elsewhere = elsewhere.filter(|it| !policy.is_writable(&(files.real)(it)));
+    settings["env"]["ZDOTDIR"] = json!(elsewhere.map_or(home, |it| it.display().to_string()));
 
     let forbidden = settings["permissions"]["deny"].as_array();
     let forbidden = forbidden.into_iter().flatten().filter_map(Value::as_str);
@@ -179,7 +210,7 @@ pub(super) fn read_setup(
         prompt: catalog.prompt(),
         subagents_prompt: catalog.for_subagents(request.system),
         sign_in: signing.variables,
-        notes: signing.note.into_iter().chain(catalog.notes).collect(),
+        notes: signing.notes.into_iter().chain(catalog.notes).collect(),
     });
     Ok(setup)
 }
@@ -312,8 +343,8 @@ struct SignIn {
     /// For the CLI's environment.
     variables: Vec<(String, String)>,
     opened: Vec<Opening>,
-    /// For the person: what a helper no longer gets.
-    note: Option<String>,
+    /// For the person: what no longer reaches a helper or a command.
+    notes: Vec<String>,
 }
 
 fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
@@ -344,7 +375,7 @@ fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
         helpers: Vec::new(),
         variables: Vec::new(),
         opened: Vec::new(),
-        note: None,
+        notes: Vec::new(),
     };
     // An agent may have written what such a command reads.
     let mut runs = |what: String| {
@@ -368,6 +399,15 @@ fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
             "`{name}` is set, and that provider may sign in by a command that its own files name"
         ));
     }
+    let is_dropped = |(whose, name, value): &(&str, &str, String)| {
+        *name == PREFIX && *whose != MANAGED && *value != given(name)
+    };
+    if let Some((whose, ..)) = variables().find(is_dropped) {
+        found.notes.push(format!(
+            "`{PREFIX}` in {whose} Claude settings isn't used for an agent with limits. If you want it, set it in the environment \
+             that Meridian gives the agent"
+        ));
+    }
     let mut left_out = BTreeSet::new();
     for (whose, name, value) in variables() {
         if signs_in(name) {
@@ -380,7 +420,7 @@ fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
     }
     if let Some((helper, _)) = found.helpers.first().filter(|_| !left_out.is_empty()) {
         let names = left_out.into_iter().collect::<Vec<_>>().join(", ");
-        found.note = Some(format!(
+        found.notes.push(format!(
             "The command in `{helper}`, which signs in to Claude, runs without what `env` in the Claude settings says of {names}: \
              an agent with limits doesn't get that. If the command needs it, set it in the environment that Meridian gives the \
              agent"

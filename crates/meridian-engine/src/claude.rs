@@ -116,6 +116,9 @@ impl Harness for Claude {
         args.extend(limits.iter().flat_map(|(it, _)| it.args.clone()));
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
         if let Some((sandbox, sign_in)) = limits {
+            let opens = |(name, _): &(OsString, _)| users::OPENERS.iter().any(|it| name == it);
+            plan.env.retain(|it| !opens(it));
+            plan.env_remove.extend(users::OPENERS.map(OsString::from));
             plan.enforcement = Some(sandbox.report);
             plan.mount_points = sandbox.mount_points;
             let sign_in = sign_in

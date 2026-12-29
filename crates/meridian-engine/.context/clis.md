@@ -291,11 +291,22 @@ and hand it over (`Carried`):
 - **`env` in Claude's state is applied all the same**: in `.config.json` in the account directory if that is there and not empty, else in
   `.claude.json`. Ours wins, so our `env` gives each of those variables the value that it would have without, but for those that sign
   in.
-- **Some variables run a file before the sandbox is there**: `BASH_ENV`, `ZDOTDIR`, `CLAUDE_CODE_SHELL`, `SHELL`, `PATH`, `SHELLOPTS` with `PS4`,
-  `LD_PRELOAD` and `LD_AUDIT` all did. So `RUNNERS` and `SHELL_FILES` are in our `env` whatever was found, with what the host
-  gives or with nothing, and a later change to Claude's state doesn't matter. **What still gets through** is an exported
-  function of bash (`BASH_FUNC_name%%`) that is added there between our reading and the start: its name can be any. So a host never
-  gives an agent write access to that file.
+- **Two variables open the sandbox of a Claude that loads no settings** (`OPENERS`): `CLAUDE_CODE_PLUGIN_DIRS` loads plugins, whose hooks run
+  outside and approve anything, and with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` a command writes wherever the user may. They are
+  taken out of the environment, and our `env` empties them. They were found by giving Claude 2.1.358 every name in its binary that looked like a
+  variable of its own, with a directory, a program, a file of settings and `1`. A new version may have more, so do that again.
+- **Some variables run a file before the sandbox is there**: `BASH_ENV`, `ZDOTDIR`, `HOME`, `CLAUDE_CODE_SHELL`, `SHELL`, `PATH`, `SHELLOPTS` with `PS4`,
+  `LD_PRELOAD`, `LD_AUDIT`, and `GCONV_PATH` with `LOCPATH` all did. So `RUNNERS`, `SHELL_FILES` and those two directories are in our `env` whatever was
+  found, with what the host gives, and a later change to Claude's state doesn't matter.
+- **Empty isn't always the same as none**, and an ordinary shell has to stay as it is (`live_sandbox_leaves_the_shell_as_it_is`). With an empty
+  `ZDOTDIR` zsh looks for its files in `/`, so it is the home directory. A bash that is given any `SHELLOPTS` hands its own `set -e` and `-u`
+  on to every script that it calls, so that one is set only where Claude's state has it, and `PS4`, which holds what would run, always. What
+  still differs: zsh's `set -x` begins its lines with bash's `+ `.
+- **`BASH_ENV` and `ENV` are lost to a person who has them**, and so is a `ZDOTDIR` where an agent may write. What Bash reads from
+  `~/.bashrc` and the like stays.
+- **What still gets through** is an exported function of bash (`BASH_FUNC_name%%`) that is added to Claude's state between our reading and the start: its
+  name can be any. So a host never gives an agent write access to that file.
+- **A `CLAUDE_CODE_SHELL_PREFIX` in the user's settings isn't used**, and the notes say so. The host's own is.
 - **The instructions** go into the system prompt through `initialize`, on standard input: an argument is too short for some, and
   everybody on the machine can read it. `appendSystemPrompt` there replaces the flag of that name, so the host's own text goes the same way.
   Claude records the prompt with the conversation, and a resume or a fork keeps the first word for word: the provider's cache
@@ -333,7 +344,7 @@ ends the launch with `sandbox_unsafe`.
 #### What else a setting opens
 
 - **Managed settings, an administrator's, are above ours, so what they open is reported**: a list as above, a `sandbox` value that isn't ours, one that we
-  don't know, an approving hook, memory, `BASH_ENV`, and an allow rule for a tool that the policy doesn't settle. Under `Confirm`
+  don't know, an approving hook, memory, `BASH_ENV`, one of `OPENERS`, and an allow rule for a tool that the policy doesn't settle. Under `Confirm`
   the same for `Approvals`, where every allow rule but one for reading counts. `managed-settings.json` and the files in
   `managed-settings.d` were tried on Linux.
 - **The adapter asks the running Claude for them again** (`get_settings`, whose `policySettings` is all of them together) before the
@@ -343,7 +354,7 @@ ends the launch with `sandbox_unsafe`.
   server's settings should be in there, and nobody has seen that. **It holds for the moment of the start:** the server's may
   come later, and Claude takes up any changed settings while it runs. So override what can be overridden.
 - **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy**, neither from the host's environment nor from `extra_env`, whatever
-  the CLI. The file that they name would run outside of the sandbox.
+  the CLI. The file that they name would run outside of the sandbox. Claude gets a `ZDOTDIR` back by our `env` if no agent may write there.
 - **Nobody looked at** plugins that managed settings turn on, Windows' registry, `policyHelper`, or whether `SendMessage` reaches the user's other sessions.
 
 ### Codex's sandbox
