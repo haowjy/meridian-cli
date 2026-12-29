@@ -310,8 +310,8 @@ impl Daemon {
             let mut recipe = recipe.ok_or_else(|| invalid("no recipe"))?;
             let granted = state.granted.as_ref().ok_or_else(|| invalid("no limits"))?;
             check_headless(config, recipe.harness)?;
-            (recipe.cwd, recipe.limits) =
-                caller.waking_limits(granted, &recipe.cwd, note, config.spawn.max_depth)?;
+            recipe.limits =
+                caller.waking_limits(granted, &recipe.places, note, config.spawn.max_depth)?;
             recipe.resume = Some(native_id);
             recipe.follow_model(state.model.clone());
             recipe

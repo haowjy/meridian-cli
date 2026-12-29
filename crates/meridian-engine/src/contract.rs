@@ -117,6 +117,9 @@ pub struct HarnessCapabilities {
     /// Whether a TUI is a client of a server that Meridian has to run beside it. The server then names
     /// each new conversation itself, and what it says tells where the TUI is.
     pub tui_has_server: bool,
+    /// Whether a TUI's agent can be given instructions without taking a setting of the person's away: as an argument, or by
+    /// [`crate::adapter::TuiLink::open`].
+    pub tui_takes_instructions: bool,
     /// Whether an assignment's report is checked against the request once, before it ends.
     pub closing_check: bool,
     /// An estimate, for when the launch says nothing. Absent where there is none for the CLI.

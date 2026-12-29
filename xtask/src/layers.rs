@@ -140,6 +140,7 @@ pub const RULES: Rules = Rules {
                     "callers, this machine and the running file",
                     &["image", "limits", "machine"],
                 ),
+                ("where an agent works", &["places"]),
                 ("connections and the home", &["transport"]),
                 ("text for a terminal", &["plain"]),
                 ("shim lock and detaching", &["lib"]),

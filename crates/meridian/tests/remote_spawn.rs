@@ -124,8 +124,12 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
     assert!(shown.contains("Ran on desk as desk/p2"), "{shown}");
     desk.wait_for("p2", "report.taken");
     // It works in the same place of the project there.
-    let place = desk.show("p2").cwd.unwrap();
+    let place = desk.show("p2").task_dir.unwrap();
     assert_eq!(place, desk.work.path().canonicalize().unwrap());
+    // An earlier build there starts the CLI in what has this name, and refuses a start without it.
+    let sent = laptop.said("p1");
+    let sent = sent.split_once("\"spawn\":").unwrap().1;
+    assert!(sent.contains("\"cwd\":\"\""), "{sent}");
 
     // Only desk goes on with it.
     let expected = "On desk: meridian-next spawn --continue p2";
@@ -140,10 +144,10 @@ fn a_person_starts_a_spawn_on_another_machine_and_gets_its_report() {
 
     // Any directory there, by its path.
     let elsewhere = desk.root.path().canonicalize().unwrap();
-    let place = ["--cwd", elsewhere.to_str().unwrap()];
+    let place = ["--task-dir", elsewhere.to_str().unwrap()];
     laptop.run(&[&start("two", &[])[..], &place].concat());
-    assert_eq!(desk.show("p3").cwd.unwrap(), elsewhere);
-    let nowhere = ["--cwd", "/no/such/place"];
+    assert_eq!(desk.show("p3").task_dir.unwrap(), elsewhere);
+    let nowhere = ["--task-dir", "/no/such/place"];
     let (_, message) = laptop.error(&[&start("x", &[])[..], &nowhere].concat());
     let expected = "p3 never started: desk answers: ";
     assert!(
@@ -265,17 +269,8 @@ impl Home {
             format!("[project]\nid = \"{id}\"\n"),
         )
         .unwrap();
-        self.run(&[
-            "spawn",
-            "--harness",
-            "fake",
-            "--program",
-            AGENT,
-            "--prompt",
-            "zero",
-            "--cwd",
-            directory.to_str().unwrap(),
-        ]);
+        let zero = ["spawn", "--harness", "fake", "--program", AGENT];
+        self.run_in(&directory, &[&zero[..], &["--prompt", "zero"]].concat());
         directory
     }
 
@@ -283,7 +278,7 @@ impl Home {
     fn places_of(&self, handles: &[&str]) -> Vec<PathBuf> {
         handles
             .iter()
-            .map(|it| self.show(it).cwd.unwrap())
+            .map(|it| self.show(it).task_dir.unwrap())
             .collect()
     }
 }
@@ -324,11 +319,10 @@ fn an_agent_stays_in_the_project_that_it_was_started_in_there_and_back() {
         "--prompt",
         "one",
     ];
-    args.extend(["--cwd", here.to_str().unwrap()]);
     for it in [&to_desk, &list] {
         args.extend(["--arg", "--run-meridian", "--arg", it]);
     }
-    laptop.run(&args);
+    laptop.run_in(&here, &args);
     // p4 here is p3 there, and p4 there is p5 here again.
     assert_eq!(laptop.places_of(&["p3", "p5"]), [&*here, &*here]);
     assert_eq!(desk.places_of(&["p3"]), [&*there]);

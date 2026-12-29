@@ -91,7 +91,7 @@ impl Daemon {
             [] => Err(refused_as(
                 "project_unknown",
                 "Meridian doesn't know where this project is on this machine, as nothing was started in it here yet. Only \
-                 a person can say where, with --cwd and the absolute path of its directory here: an agent asks its own. \
+                 a person can say where, with --task-dir and the absolute path of its directory here: an agent asks its own. \
                  After that it is known, if the meridian.toml there has the same `project.id`",
             )),
             _ => {
@@ -101,7 +101,7 @@ impl Daemon {
                     .collect();
                 let message = format!(
                     "this project is in several places on this machine: {}. Only a person can say which one is \
-                     meant, with --cwd: an agent asks its own",
+                     meant, with --task-dir: an agent asks its own",
                     roots.join(", ")
                 );
                 Err(refused_as("project_ambiguous", message))

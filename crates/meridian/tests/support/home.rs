@@ -69,22 +69,34 @@ impl Home {
 
     #[track_caller]
     pub fn output(&self, args: &[&str]) -> Output {
+        self.output_in(self.work.path(), args)
+    }
+
+    #[track_caller]
+    fn output_in(&self, directory: &Path, args: &[&str]) -> Output {
         // In a closure the panic would name this line.
-        match self.output_within(args) {
+        match self.output_within(directory, args) {
             Ok(output) => output,
             Err(hung) => panic!("{args:?} hangs: {hung:?}"),
         }
     }
 
-    fn output_within(&self, args: &[&str]) -> Result<Output, Option<Output>> {
+    fn output_within(&self, directory: &Path, args: &[&str]) -> Result<Output, Option<Output>> {
         let mut command = self.command(args);
+        command.current_dir(directory);
         let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
         within_limit(command.spawn().unwrap())
     }
 
     #[track_caller]
     pub fn run(&self, args: &[&str]) -> String {
-        let output = self.output(args);
+        self.run_in(self.work.path(), args)
+    }
+
+    /// `run` from another directory than `work`.
+    #[track_caller]
+    pub fn run_in(&self, directory: &Path, args: &[&str]) -> String {
+        let output = self.output_in(directory, args);
         let (answer, problem) = (text(&output.stdout), text(&output.stderr));
         assert!(output.status.success(), "{args:?}: {problem}{answer}");
         answer
@@ -225,18 +237,19 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        let work = self.work.path();
         // A living shim, even one only just starting, would start the daemon again.
         for thread in self.every_thread() {
             let handle = handle_in(&thread);
             // One that another machine runs isn't waited for.
             // A panic here, after a test that failed, would end the other tests too.
-            let gave_up = self.output_within(&["spawn", "cancel", &handle, "--give-up"]);
+            let gave_up = self.output_within(work, &["spawn", "cancel", &handle, "--give-up"]);
             if gave_up.is_ok_and(|it| !it.status.success()) {
-                let _ = self.output_within(&["spawn", "cancel", &handle]);
+                let _ = self.output_within(work, &["spawn", "cancel", &handle]);
             }
             // Can't be cancelled, but ends soon after its TUI, which has lost its stdin.
             for _ in 0..100 {
-                let shown = self.output_within(&["spawn", "show", &handle, "--json"]);
+                let shown = self.output_within(work, &["spawn", "show", &handle, "--json"]);
                 let shown = shown.map_or(String::new(), |it| text(&it.stdout));
                 if !handle.starts_with('c') || !shown.contains(r#""ended":false"#) {
                     break;
@@ -244,7 +257,7 @@ impl Drop for Home {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        let _ = self.output_within(&["daemon", "stop"]);
+        let _ = self.output_within(work, &["daemon", "stop"]);
     }
 }
 

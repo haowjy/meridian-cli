@@ -83,6 +83,7 @@ impl Harness for Claude {
             needs_whole_session_id: true,
             late_results_follow_the_screen: true,
             tui_has_server: false,
+            tui_takes_instructions: true,
             closing_check: false,
             // An hour on some accounts. The shorter one is never wrong about a warm cache.
             default_cache_lifetime_secs: Some(300),

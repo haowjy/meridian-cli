@@ -98,6 +98,7 @@ impl Harness for Codex {
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
             tui_has_server: true,
+            tui_takes_instructions: true,
             closing_check: true,
             default_cache_lifetime_secs: Some(1800),
             min_version: "0.179.0",
@@ -144,6 +145,24 @@ impl Harness for Codex {
 /// Commands run in the environment that Codex is given. The files that a login shell reads put their own directories
 /// first on `PATH`, and `meridian` would be another build's.
 pub(crate) const NO_LOGIN_SHELL: [&str; 2] = ["-c", "allow_login_shell=false"];
+
+/// In what `config/read` answers with, below `config`.
+pub(crate) const INSTRUCTIONS: &str = "/developer_instructions";
+
+pub(crate) fn config_params(cwd: &Value) -> Value {
+    json!({ "cwd": cwd, "excludeOrigins": true, "includeLayers": true })
+}
+
+/// Put ours into the request that opens a thread, after the person's own, whose place they would take. A request may bring
+/// those itself, and else they are as `configured`. A thread that goes on needs them too: its history has them only until
+/// Codex summarizes it, and then writes down anew what the thread was opened with.
+pub(crate) fn add_instructions(params: &mut Value, configured: Option<&str>, ours: &str) {
+    let given = text(params, "/developerInstructions");
+    let given = given.or_else(|| text(params, "/config/developer_instructions"));
+    let own = given.or(configured).filter(|it| !it.trim().is_empty());
+    let all = own.map_or_else(|| ours.to_owned(), |own| format!("{own}\n\n{ours}"));
+    params["developerInstructions"] = json!(all);
+}
 
 fn projection(request: &LaunchRequest) -> Option<Projection> {
     let policy = request.sandbox.as_ref()?;
@@ -230,6 +249,8 @@ struct CodexAdapter {
     phase: Phase,
     owed: Owed,
     hand_back: HandBack,
+    /// The person's own instructions, by their configuration.
+    configured: Option<String>,
 }
 
 /// Before the end, a thread that ran under a policy gets permissions that a bare Codex has too.
@@ -370,6 +391,7 @@ impl CodexAdapter {
             phase: Phase::default(),
             owed: Owed::default(),
             hand_back: HandBack::Idle,
+            configured: None,
         }
     }
 
@@ -417,6 +439,10 @@ impl CodexAdapter {
                     Session::Own(_, Some(_)) => {
                         self.call(REQUIREMENTS, "configRequirements/read", json!({}), out);
                     }
+                    Session::Own(request, None) if request.system_prompt.is_some() => {
+                        let params = config_params(&json!(request.cwd));
+                        self.call(CONFIG, "config/read", params, out);
+                    }
                     Session::Own(..) => self.find_thread(Map::new(), out),
                     Session::Shared(_) => self.subscribe(out),
                 }
@@ -456,21 +482,23 @@ impl CodexAdapter {
         if let Err(why) = sandbox.check_requirements(&requirements["network"]) {
             return self.give_up("sandbox_unsafe", &why, out);
         }
-        let params = json!({
-            "cwd": request.cwd, "excludeOrigins": true, "includeLayers": true,
-        });
+        let params = config_params(&json!(request.cwd));
         self.call(CONFIG, "config/read", params, out);
     }
 
-    /// What a policy needs to know of the user's configuration, before a thread is there.
+    /// What a policy and our instructions need to know of the user's configuration, before a thread is there.
     fn on_config(&mut self, result: &Value, out: &mut AdapterStep) {
-        let Session::Own(_, Some(sandbox)) = &self.session else {
+        let Session::Own(_, sandbox) = &self.session else {
             return;
         };
         let servers = &result["config"]["mcp_servers"];
         if !result["config"].is_object() || !(servers.is_null() || servers.is_object()) {
             return self.give_up("protocol_changed", "config/read without config", out);
         }
+        self.configured = text(&result["config"], INSTRUCTIONS).map(str::to_owned);
+        let Some(sandbox) = sandbox else {
+            return self.find_thread(Map::new(), out);
+        };
         if sandbox.needs_own_profile() {
             let Some(layers) = result["layers"].as_array() else {
                 return self.give_up("protocol_changed", "config/read without layers", out);
@@ -551,14 +579,11 @@ impl CodexAdapter {
         if !config.is_empty() {
             params["config"] = json!(config);
         }
+        if let Some(ours) = &request.system_prompt {
+            add_instructions(&mut params, self.configured.as_deref(), ours);
+        }
         let method = match &request.mode {
-            SessionMode::Fresh => {
-                // Codex takes no notice of it in a thread that has a history.
-                if let Some(prompt) = &request.system_prompt {
-                    params["developerInstructions"] = json!(prompt);
-                }
-                "thread/start"
-            }
+            SessionMode::Fresh => "thread/start",
             SessionMode::Resume(_) => "thread/resume",
             SessionMode::Fork(_) => "thread/fork",
         };

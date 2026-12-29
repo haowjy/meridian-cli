@@ -585,7 +585,7 @@ fn a_repeated_request_does_nothing_more() {
                 harness: Some(HarnessKind::Fake),
                 program: Some(AGENT.into()),
                 system_prompt: Some("Be brief.".to_owned()),
-                cwd: home.work.path().into(),
+                caller_dir: Some(home.work.path().into()),
                 ..NewSpawn::default()
             }),
             env: vec![("PATH".to_owned(), String::new())],
@@ -1111,7 +1111,7 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     assert_eq!(env, format!("echo: one\n{names}"));
 
     let elsewhere = home.root.path().to_str().unwrap();
-    let outside = [&spawn("x", &[])[..], &["--cwd", elsewhere]].concat();
+    let outside = [&spawn("x", &[])[..], &["--task-dir", elsewhere]].concat();
     let outside = home.report("one", &["--run-meridian", &json(&outside)]);
     let expected = "outside this session's workspace";
     assert!(outside.contains(expected), "{outside}");
@@ -1129,6 +1129,105 @@ fn an_agents_own_spawns_stay_within_its_limits() {
     let third = home.end("p7");
     assert_eq!(third.parent.as_deref(), Some("p6"));
     assert!(third.report.contains("deepest level"), "{third:?}");
+}
+
+/// A checkout with a linked worktree beside it, and another repository.
+#[cfg(unix)]
+fn three_trees(home: &Home) -> [PathBuf; 3] {
+    let work = home.work.path().canonicalize().unwrap();
+    let [main, tree, other] = ["main", "tree", "other"].map(|it| work.join(it));
+    for repository in [&main, &other] {
+        std::fs::create_dir_all(repository).unwrap();
+        git(repository, &["init", "-q"]);
+        git(repository, &["commit", "-qm", "x", "--allow-empty"]);
+    }
+    git(&main, &["worktree", "add", "-q", "../tree"]);
+    [main, tree, other]
+}
+
+#[cfg(unix)]
+fn git(directory: &Path, args: &[&str]) {
+    let who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid"];
+    let mut git = std::process::Command::new("git");
+    let done = git.args(who).args(args).current_dir(directory).status();
+    assert!(done.unwrap().success(), "{args:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cli_starts_in_the_project_wherever_its_agent_works() {
+    let home = Home::new();
+    let [main, tree, other] = three_trees(&home);
+    std::fs::write(tree.join("AGENTS.md"), "Say please.").unwrap();
+    let places = |handle: &str| {
+        let state = home.end(handle);
+        assert_eq!(state.status, Status::Ok, "{state:?}");
+        assert_eq!(state.project_root.as_ref(), Some(&main), "{handle}");
+        assert_eq!(state.cwd.as_ref(), Some(&main), "{handle}");
+        (state.task_dir.unwrap(), state.report)
+    };
+    let recipe = |handle: &str| {
+        let mut threads = home.every_thread().into_iter();
+        let thread = threads.find(|it| it.ends_with(handle)).unwrap();
+        let journal = std::fs::read_to_string(thread.join("journal.jsonl")).unwrap();
+        let told = journal.rsplit_once("\"system_prompt\":\"").unwrap().1;
+        let hash = told.split('"').next().unwrap().to_owned();
+        let inputs = thread.join("../../inputs");
+        (std::fs::read_to_string(inputs.join(&hash)).unwrap(), hash)
+    };
+
+    // It says nothing of where, and its own shell stands in the main checkout.
+    let child = nested("two", &["--run-shell", "pwd"]);
+    let agent = ["--run-shell", "pwd", "--run-meridian", &child];
+    home.run_in(&tree, &spawn("one", &agent));
+    let (place, report) = places("p1");
+    assert_eq!(place, tree);
+    assert!(report.contains(main.to_str().unwrap()), "{report}");
+    assert_eq!(places("p2").0, tree);
+    let (told, hash) = recipe("p1");
+    for part in [
+        format!("Your task directory is {}\n", tree.display()),
+        format!("They start in {}\n", main.display()),
+        "`AGENTS.md` or `CLAUDE.md`".to_owned(),
+    ] {
+        assert!(told.contains(&part), "{told}");
+    }
+    assert!(!told.contains("Say please."), "{told}");
+
+    // Who goes on with it, or forks it, stands somewhere else.
+    for how in ["--continue", "--fork"] {
+        let handle = home.run_in(&other, &["spawn", "--bg", how, "p1", "--prompt", "x"]);
+        let handle = &*handle;
+        assert_eq!(places(handle).0, tree, "{handle}");
+        assert_eq!(recipe(handle).1, hash, "{handle} would lose its cache");
+    }
+
+    let there = ["--task-dir", "../other"];
+    let last = home.run_in(&main, &[&spawn("last", &[])[..], &there].concat());
+    assert_eq!(places(&last).0, other);
+    let shown = home.run_in(&main, &["spawn", "show", &last]);
+    for (label, place) in [("Works in", &other), ("Its CLI starts in", &main)] {
+        let line = shown.lines().find(|it| it.contains(label));
+        let line = line.unwrap_or_else(|| panic!("no {label}: {shown}"));
+        assert!(line.contains(place.to_str().unwrap()), "{line}");
+    }
+
+    std::fs::write(main.join("file"), "").unwrap();
+    for (name, why) in [
+        ("main/file", "isn't a directory"),
+        ("main/gone", "can't be found"),
+    ] {
+        let refusal = home.refusal(&[
+            "spawn",
+            "--harness",
+            "fake",
+            "--prompt",
+            "x",
+            "--task-dir",
+            name,
+        ]);
+        assert!(refusal.contains(why) && refusal.contains(name), "{refusal}");
+    }
 }
 
 /// By its parents alone the daemon knows it for an agent's, and would otherwise take it for the person.
@@ -1187,6 +1286,38 @@ fn a_session_of_python_meridian_is_held_to_its_limits() {
     }
 }
 
+/// Its commands can run anywhere, also in another project.
+#[test]
+fn a_session_of_python_meridian_starts_spawns_where_it_was_told_that_it_works() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let [project, other] = ["project", "other"].map(|it| work.join(it));
+    let task = project.join("task");
+    for directory in [&project.join(".git"), &other.join(".git"), &task] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let run = |project: &Path, task: &Path| {
+        let mut command = home.command(&spawn("one", &[]));
+        command.env("_MERIDIAN_CALLER_BOUNDARY", python_boundary().to_string());
+        command.env("MERIDIAN_SPAWN_ID", "p7");
+        command.env("MERIDIAN_PROJECT_DIR", project);
+        command.env("MERIDIAN_TASK_DIR", task);
+        let output = command.current_dir(&other).output().unwrap();
+        text(&output.stdout) + &text(&output.stderr)
+    };
+    assert_eq!(run(&project, &task), "p1");
+    let begun = home.end("p1");
+    assert_eq!(begun.project_root.as_ref(), Some(&project));
+    assert_eq!(begun.task_dir.as_ref(), Some(&task));
+    assert_eq!(begun.cwd.as_ref(), Some(&project));
+
+    let gone = project.join("gone");
+    for refused in [run(&project, &gone), run(&gone, &task)] {
+        assert!(refused.contains("gone can't be found"), "{refused}");
+    }
+    assert!(!home.journal("p2").exists());
+}
+
 #[test]
 fn a_session_of_python_meridian_inside_a_spawn_is_held_to_both_limits() {
     let home = Home::new();
@@ -1239,18 +1370,16 @@ fn a_link_leads_no_spawn_out_of_its_workspace() {
     let home = Home::new();
     let directory = home.work.path().join("sub");
     std::fs::create_dir(&directory).unwrap();
-    let new = [&spawn("one", &[])[..], &["--cwd", "sub"]].concat();
+    let new = [&spawn("one", &[])[..], &["--task-dir", "sub"]].concat();
     home.run(&new);
     home.end("p1");
     std::fs::remove_dir(&directory).unwrap();
     symlink("/", &directory).unwrap();
     let again = ["spawn", "--bg", "--continue", "p1", "--prompt", "two"];
-    for args in [&new[..], &again] {
+    for (args, why) in [(&new[..], "outside"), (&again, "leads somewhere else")] {
         let answer = home.report("two", &["--run-meridian", &json(args)]);
-        assert!(answer.contains("outside"), "{answer}");
+        assert!(answer.contains(why), "{answer}");
     }
-    let refusal = home.refusal(&again);
-    assert!(refusal.contains("outside"), "{refusal}");
     assert_eq!(home.count("p1", "process.started"), 1);
 }
 

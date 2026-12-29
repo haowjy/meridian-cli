@@ -143,13 +143,10 @@ impl Daemon {
         self.configuration(None)
     }
 
-    /// The project that a caller is in, who names a directory. **An agent is in the one that its own thread began in**, by
-    /// the journal: what is in a directory it can change, and with that which project the directory seems to be in.
+    /// The project that a caller is in, who names a directory.
     pub fn project_for(&self, asked: &Asked, directory: &Path) -> io::Result<Project> {
-        match self.calling_thread(asked) {
-            Some(thread) => self.project_of(&thread),
-            None => self.project_at(directory),
-        }
+        let own = self.base(asked)?.project;
+        own.map_or_else(|| self.project_at(directory), Ok)
     }
 
     /// The project of a directory, with its configuration as the files have it now. For whoever asks, that is

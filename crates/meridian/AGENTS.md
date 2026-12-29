@@ -87,6 +87,38 @@ is said at its head: read that before you change it.
 - **Whether a thread is cold comes from `State::cold_at`**, never from `is_warm_or_live`: a process that runs and does
   nothing keeps no cache warm. Every execution's end writes `idle.marked`, at the time of the log's line.
 
+## Where an agent works, and where its CLI starts
+
+- **A thread records three paths**: `project_root`, absent outside of any project; `task_dir`, where its agent works; and
+  `cwd`, where its CLI's process starts. In a project `cwd` is the root, for a linked worktree the main checkout. There
+  the CLIs find what Mars lays, and no worktree or other repository gets its hooks run by being a start directory.
+- **Ask which of the two a new piece of code means.** Limits, lists, and what a spawn gets by default go by `task_dir`.
+  Only what the CLI itself looks up goes by `cwd`: its skills, hooks, trust and saved sessions.
+- **`choose_cwd` in `places.rs` alone picks `cwd`, once, for a new thread.** Whatever goes on with a thread or forks it takes
+  the thread's own `Places`: most CLIs find a session only from the directory it began in. Threads from before `cwd` and
+  `task_dir` were two have one directory for both, and stay there.
+- **An agent's own shell stands in `cwd`, so its directory never says where the agent works.** A request carries it as
+  `caller_dir`. `Daemon::base` says which project an agent is in and where what it starts works by default, and
+  `Daemon::placed` adds what the request names. The project never follows from `--task-dir`. The one exception is a start
+  from another machine that names a directory, as nothing else says there which project is meant.
+- **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
+  Claude it is the process, which tells it once for all of its conversations. For a Codex chat it is the conversation's own
+  thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
+  may be refused where the agent works.
+- **Who tells a Codex conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
+  request goes on with: the thread that has it, or else the TUI's own. The places are checked as for `--continue`. The log
+  says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
+  what Codex answers: by then the agent has its text.
+- **Limit: a conversation that no thread has goes by the TUI that opens it first**, for its text and its children. If its
+  history tells of another directory, as with a copy made by `codex fork` or the chat of another Meridian home, its agent
+  goes by that until Codex summarizes, and its children don't. Meridian can't know that.
+- **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
+  never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
+  looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.
+- **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
+  gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
+  has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
+
 ## Forks
 
 - **New and forked spawns begin on one path** (`Daemon::begin`). A fork differs in what it is given (`daemon/fork.rs`):
@@ -124,7 +156,7 @@ is said at its head: read that before you change it.
 - **A message from an agent is marked with its sender** (`Caller::introduction`). Nothing else tells an agent that it
   isn't its user speaking.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
-  (`Daemon::project_for`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
+  (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
   the project's files for everyone, and so do `[timeouts]`; an agent's `[context]` and `[env]` come from the user's
   alone.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
