@@ -646,8 +646,7 @@ def try_mars_agent_inventory(
                 else:
                     sync_error = (
                         f"This project has not been synced with Mars yet, and '{outcome.command}' "
-                        f"failed, so this launch runs without synced package agents: "
-                        f"{outcome.error}"
+                        f"failed, so the agents its packages provide are missing: {outcome.error}"
                     )
                 return inventory.model_copy(update={"sync_error": sync_error})
             elif outcome.ran:
