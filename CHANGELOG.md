@@ -6,6 +6,20 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.7] - 2026-12-29
+
+### Added
+- An agent can be refused, or asked about, only some calls of an MCP tool: `"mcp(github/create_pull_request(repo:acme-private*))": deny`. Claude Code 2.1.352 or later applies it; other harnesses can't. `meridian spawn --dry-run` says when the rule isn't enforced, or when your Claude Code's version can't be read. See [Deny an MCP call by its parameter](https://github.com/haowjy/meridian-cli/blob/main/docs/reference/agent-profile.md#deny-an-mcp-call-by-its-parameter).
+- `*` works inside an MCP name: `mcp(github): allow` with `mcp(github/delete_*): deny` gives an agent the server without its `delete_` tools.
+
+### Changed
+- MCP names in `tools` have one form, with `_` for every character except letters, digits, `_` and `-`: `mcp(claude.ai Gmail)` and `mcp(claude_ai_Gmail)` are the same rule. Meridian now installs Mars 0.56.13.
+
+### Fixed
+- A rule on an MCP server or tool with a dot, colon or space in its name reaches Claude Code and OpenCode. A deny of `mcp(claude.ai Gmail)` did nothing.
+- Meridian checks the version of the Claude Code it is about to start. With a version manager that picks the version by folder (mise, asdf, volta), it could check another one.
+- The launch report says that a spawn refuses an `ask` rule on Claude Code, because a spawn has no one to ask.
+
 ## [0.45.6] - 2026-12-29
 
 ### Added
