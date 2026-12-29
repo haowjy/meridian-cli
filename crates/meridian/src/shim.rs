@@ -62,8 +62,11 @@ pub fn run() -> io::Result<()> {
     if launch.tui_server {
         return in_runtime(server::serve(launch, log));
     }
-    let (plan, engine) = match prepare(&launch, session_mode(&launch)) {
-        Ok(prepared) => prepared,
+    let (plan, engine) = match plan(&launch) {
+        Ok((request, plan)) => {
+            let engine = Engine::new(&request, plan.cache_lifetime_secs);
+            (plan, engine)
+        }
         Err(error) => {
             log.append(vec![LogEvent::Harness(HarnessEvent::HarnessExited {
                 code: None,
@@ -158,7 +161,7 @@ fn session_mode(launch: &ShimLaunch) -> SessionMode {
     }
 }
 
-fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> {
+fn request(launch: &ShimLaunch) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
     // Its record is `procs/<n>.pid` in there.
     let thread_directory = launch.record_path.ancestors().nth(2);
@@ -171,7 +174,7 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
         instructions_changed: launch.instructions_changed,
         own_dir: thread_directory.map(|it| it.join("instructions")),
         cli_path: launch.program.clone(),
-        ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
+        ..LaunchRequest::new(launch.harness, session_mode(launch), launch.cwd.clone())
     };
     if request.task_dir.is_some() {
         let environment = environment(launch.env.clone(), |_| false);
@@ -183,11 +186,11 @@ fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> 
     Ok(request)
 }
 
-fn prepare(launch: &ShimLaunch, mode: SessionMode) -> io::Result<(LaunchPlan, Engine)> {
-    let request = request(launch, mode)?;
+/// The one place where a shim plans a CLI's start. A fork that is made apart has two, and each is planned here.
+fn plan(launch: &ShimLaunch) -> io::Result<(LaunchRequest, LaunchPlan)> {
+    let request = request(launch)?;
     let plan = plan_launch(&request).map_err(io::Error::other)?;
-    let engine = Engine::new(&request, plan.cache_lifetime_secs);
-    Ok((plan, engine))
+    Ok((request, plan))
 }
 
 struct Log {
@@ -575,11 +578,9 @@ impl Shim {
         }
         let opened = forked.and_then(|native_id| {
             self.launch.resume = Some(native_id);
-            let request = request(&self.launch, session_mode(&self.launch));
-            let request = request.map_err(|error| error.to_string())?;
-            self.plan = plan_launch(&request).map_err(|error| error.to_string())?;
-            let lifetime = self.plan.cache_lifetime_secs;
-            self.engine.go_on_with(&request, lifetime);
+            let (request, plan) = plan(&self.launch).map_err(|error| error.to_string())?;
+            self.engine.go_on_with(&request, plan.cache_lifetime_secs);
+            self.plan = plan;
             Ok(())
         });
         match opened {
