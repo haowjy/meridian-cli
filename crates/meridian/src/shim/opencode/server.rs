@@ -10,7 +10,9 @@ use hyper::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderVal
 use hyper::{Request, Response, StatusCode, client};
 use hyper_util::rt::TokioIo;
 use meridian_engine::adapter::HttpRequest;
-use meridian_engine::adapter::opencode_tui::{Said, USER, ask_for_plugins, is_ready};
+use meridian_engine::adapter::opencode_tui::{
+    Said, USER, ask_for_events, ask_for_plugins, is_ready,
+};
 use serde_json::Value;
 use std::io;
 use std::net::Ipv4Addr;
@@ -74,6 +76,23 @@ impl Server {
         // Until the answer is over. If it breaks off, whoever reads the answer hears of it.
         spawn_local(connection.with_upgrades());
         sender.send_request(request).await.map_err(other)
+    }
+
+    /// All that happens there, as it happens.
+    pub async fn events(&self) -> io::Result<Incoming> {
+        let ask = ask_for_events();
+        let request = Request::builder()
+            .method(ask.method.as_str())
+            .uri(ask.path)
+            .header(AUTHORIZATION, self.authorization.clone())
+            .body(Full::new(Bytes::new()));
+        let response = self.send(request.map_err(other)?).await?;
+        match response.status() {
+            StatusCode::OK => Ok(response.into_body()),
+            status => Err(io::Error::other(format!(
+                "OpenCode tells of no events (HTTP {status})"
+            ))),
+        }
     }
 
     /// Something of our own.

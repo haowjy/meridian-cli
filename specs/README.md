@@ -101,9 +101,10 @@ get a line that is filled later. Codex takes the text with the request that star
 and saves it, in three steps between which anything may end. OpenCode saves it, begins the turn and only then answers.
 
 **OpenCode takes a turn in beside another**, so the client has a gate (`GateKeepsApart`): it asks whether something is in the way, gives that
-up when a request of the person's comes, and lets theirs wait while a post is on its way. A turn that the server begins by itself in
+up when a request of the person's comes, and lets theirs wait while a post is on its way that may begin a turn. Theirs pass in the order in which they
+came: an Esc ends the hold of the prompt before it (`LaterEndsTheHold`), or a report would go to a turn that the person has stopped. A turn that the server begins by itself in
 that moment still gets the report, which the model allows (`nothingJoinsAnothersTurn` is about the person's turns there). A post whose
-answer is lost holds nobody up, and may begin its turn at any time after; `mixed` leaves those out.
+answer is lost holds nobody up. One that went along begins nothing; any other may begin its turn at any time after, so then nothing of ours starts there any more; `mixed` leaves those out.
 
 The random search has two reports, six texts and four processes of the CLI, TLC one report, three texts and two. Coarser than the code:
 

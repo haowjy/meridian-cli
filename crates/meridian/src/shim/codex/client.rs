@@ -6,7 +6,7 @@
 use crate::shim::chat::{Act, Chat, Given};
 use crate::shim::client::{self, in_words};
 use crate::transport::Home;
-use crate::wire::{AsksPerson, Fate, ShimOf, now_ms, utc};
+use crate::wire::{AsksPerson, Fate, HeldUp, ShimOf, now_ms, utc};
 use meridian_engine::ExitOutcome;
 use meridian_engine::adapter::codex_tui::{Gift, Look, News, Prompt, Seen, Talk};
 use std::cell::RefCell;
@@ -138,7 +138,9 @@ impl Client {
                 News::Waits { native_id } => chat.waits(&native_id),
                 News::Look => self.look.notify_one(),
                 News::Settled { offer, fate } => chat.settle(offer, fate),
-                News::TakesNothing { native_id } => chat.takes_nothing(&native_id),
+                News::TakesNothing { native_id } => {
+                    chat.lacks(&native_id, Some(HeldUp::NotWithThisCli));
+                }
             }
         }
     }

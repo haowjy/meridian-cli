@@ -2,7 +2,9 @@
 //!
 //! The TUI sends each line typed at it, `{"method", "path", "body", "headers"}`, as a request with its password, or with
 //! `"headers"` for all that says who asks, and prints each answer with its status as it comes. It prints the events of its own
-//! stream too, and opens that again whenever it ends.
+//! stream too, but for very long ones, and opens that again whenever it ends. With `"breaks"` it leaves its connection after so
+//! many milliseconds and prints nothing. Three words are for a second TUI that shares the server, and no requests: `join` has it
+//! come, and the first one reads no more events, until `leave` has that go.
 //!
 //! The server keeps its sessions in Meridian's home, as OpenCode keeps them: what is in the inbox, and what the model has got.
 //! While a session's file says `waits`, it answers nothing about it. A turn begins with what comes, takes in whatever comes
@@ -15,6 +17,7 @@ use std::io::{BufRead, BufReader, Read, Write, stdin, stdout};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -49,6 +52,27 @@ fn read(stream: &TcpStream) -> (String, String, Value) {
     (first, headers, body)
 }
 
+/// Prints what one stream of events brings. The first one stops there at `join`, and goes at `leave`.
+fn print_events(stream: TcpStream, is_first: bool, connected: &Sender<()>) {
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        while is_first && IS_JOINED.load(Ordering::Relaxed) {
+            if HAS_LEFT.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if let Some(event) = line.strip_prefix("data: ")
+            && event.len() < 1 << 20
+        {
+            let _ = writeln!(stdout(), "{{\"event\":{event}}}");
+            let _ = connected.send(());
+        }
+    }
+}
+
+static IS_JOINED: AtomicBool = AtomicBool::new(false);
+static HAS_LEFT: AtomicBool = AtomicBool::new(false);
+
 /// Sends a request, and returns its connection.
 fn request(address: &str, method: &str, path: &str, headers: &Value, body: &Value) -> TcpStream {
     let headers = headers.as_object().unwrap().iter();
@@ -78,26 +102,36 @@ pub fn tui(url: &str, session: Option<&str>) {
     let session = session.unwrap_or("new");
     let _ = writeln!(stdout(), "READY {} {session}", std::process::id());
     let (connected, is_connected) = channel();
+    let listen = {
+        // Or the end of the stream isn't that of the connection.
+        let (address, mut own) = (address.clone(), own.clone());
+        own["Connection"] = json!("close");
+        move || request(&address, "GET", "/api/event", &own, &Value::Null)
+    };
     std::thread::spawn({
-        let (address, own) = (address.clone(), own.clone());
+        let (address, listen, connected) = (address.clone(), listen.clone(), connected.clone());
         move || {
-            // Or the end of the stream isn't that of the connection.
-            let mut own = own;
-            own["Connection"] = json!("close");
-            while TcpStream::connect(&address).is_ok() {
-                let stream = request(&address, "GET", "/api/event", &own, &Value::Null);
-                for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                    if let Some(event) = line.strip_prefix("data: ") {
-                        let _ = writeln!(stdout(), "{{\"event\":{event}}}");
-                        let _ = connected.send(());
-                    }
-                }
+            while TcpStream::connect(&address).is_ok() && !HAS_LEFT.load(Ordering::Relaxed) {
+                print_events(listen(), true, &connected);
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
     });
     is_connected.recv().unwrap();
     for line in stdin().lines().map_while(Result::ok) {
+        match line.as_str() {
+            "join" => {
+                IS_JOINED.store(true, Ordering::Relaxed);
+                let (listen, connected) = (listen.clone(), connected.clone());
+                std::thread::spawn(move || print_events(listen(), false, &connected));
+                continue;
+            }
+            "leave" => {
+                HAS_LEFT.store(true, Ordering::Relaxed);
+                continue;
+            }
+            _ => {}
+        }
         if let Some(code) = line.strip_prefix("exit ") {
             std::process::exit(code.parse().expect("a number"));
         }
@@ -106,6 +140,10 @@ pub fn tui(url: &str, session: Option<&str>) {
         let headers = ask.get("headers").unwrap_or(&own);
         let (method, path) = (text("method"), text("path"));
         let stream = request(&address, method, path, headers, &ask["body"]);
+        if let Some(after) = ask["breaks"].as_u64() {
+            std::thread::sleep(Duration::from_millis(after));
+            continue;
+        }
         std::thread::spawn(move || {
             let (first, _, body) = read(&stream);
             let status = first.split(' ').nth(1).unwrap();
@@ -119,12 +157,18 @@ struct Server {
     active: BTreeSet<String>,
     /// What to do with the next post.
     next: Value,
+    /// It has no events for anybody.
+    is_mute: bool,
+    /// The person's command.
+    is_in_shell: bool,
 }
 
 static SERVER: Mutex<Server> = Mutex::new(Server {
     streams: Vec::new(),
     active: BTreeSet::new(),
     next: Value::Null,
+    is_mute: false,
+    is_in_shell: false,
 });
 
 impl Server {
@@ -201,10 +245,11 @@ pub fn server() {
             let (method, path) = (parts.next().unwrap(), parts.next().unwrap());
             let is_known = headers.contains(&authorization);
             assert!(is_known || path.contains("ticket="), "{first}{headers}");
-            if path == "/api/event" {
+            if path == "/api/event" && !lock().is_mute {
                 return follow(stream);
             }
             let (status, body) = match path {
+                "/api/event" => (503, json!({ "message": "not now" })),
                 // Its models come with them.
                 "/api/plugin" if began.elapsed() < Duration::from_millis(200) => {
                     (200, json!({ "data": [] }))
@@ -301,6 +346,13 @@ fn answer(method: &str, path: &str, body: &Value, number: usize) -> (u16, Value)
     };
     if id.is_some_and(|id| kept(id).is_none()) {
         return no_session;
+    }
+    if (method, parts.get(1..)) == ("POST", Some(&["shell"])) {
+        lock().is_in_shell = true;
+        while lock().is_in_shell {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        return (204, Value::Null);
     }
     let mut server = lock();
     let mut session = match id {
@@ -413,9 +465,12 @@ fn test(what: &str, body: &Value) -> Value {
             server.run(&mut session);
         }
         "cut" => {
+            server.is_mute = body["is_mute"] == true;
             server.tell("test.cut", Value::Null);
             server.streams.clear();
         }
+        "speak" => server.is_mute = false,
+        "exit_shell" => server.is_in_shell = false,
         "ask" => {
             let data = json!({ "id": "per_1", "sessionID": body["session"] });
             server.tell("permission.asked", data);

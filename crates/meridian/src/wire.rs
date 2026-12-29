@@ -880,7 +880,7 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
-        /// What this client can't do with this CLI in this conversation, until the chat is closed: `NotWithThisCli`.
+        /// If it is something else that keeps ours away: `NotWithThisCli`, `RequestOpen` or `OnlyWithPrompts`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<HeldUp>,
     },
@@ -1357,6 +1357,24 @@ pub enum HeldUp {
     /// This version of its CLI, or how it is set up, takes nothing of ours, or it
     /// failed with a prompt that had something of ours. So for this conversation until the chat is closed.
     NotWithThisCli,
+    /// Something that its person asked for there runs without an answer yet, such as a shell command. What is there for it comes
+    /// once that is done, or goes along with their next prompt.
+    RequestOpen,
+    /// Its CLI's server didn't say in time what became of a report, and may still begin a turn with it. So reports and
+    /// messages only go along with its person's prompts, until the chat is opened again.
+    OnlyWithPrompts,
+}
+
+impl HeldUp {
+    /// It is idle, and its person's next prompt brings what is there for it.
+    pub fn is_idle(self) -> bool {
+        self.is_for_a_prompt() || self == Self::RequestOpen
+    }
+
+    /// Nothing else brings it.
+    pub fn is_for_a_prompt(self) -> bool {
+        matches!(self, Self::WaitsForPerson | Self::OnlyWithPrompts)
+    }
 }
 
 /// The reports of its spawns that a chat's agent hasn't had.

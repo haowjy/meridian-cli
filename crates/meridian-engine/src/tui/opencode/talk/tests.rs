@@ -9,16 +9,14 @@ const THERE: &str = "ses_there";
 
 struct World {
     talk: Talk,
-    stream: u64,
 }
 
 impl World {
     /// The person has had a turn here, which has ended.
     fn new() -> Self {
         let mut talk = Talk::default();
-        let stream = talk.connected();
         assert!(talk.show(HERE));
-        let mut world = Self { talk, stream };
+        let mut world = Self { talk };
         assert_eq!(world.news(), [shown(HERE)]);
         world.prompt(HERE, "msg_first");
         assert_eq!(world.turn_of("msg_first"), [began(), wrote()]);
@@ -56,7 +54,7 @@ impl World {
             data["sessionID"] = json!(HERE);
         }
         let event = json!({ "id": "evt_1", "type": kind, "data": data });
-        self.talk.on_event(self.stream, &event.to_string())
+        self.talk.on_event(&event.to_string())
     }
 
     fn deliver(&mut self, id: &str) -> Vec<News> {
@@ -199,52 +197,40 @@ fn only_a_plain_prompt_takes_something_along() {
 fn a_gap_counts_as_a_boundary() {
     let mut world = World::new();
     world.prompt(HERE, "msg_1");
-    world.talk.disconnected(world.stream);
+    world.talk.missed();
     assert_eq!(world.news(), [waits()]);
-    world.stream = world.talk.connected();
     assert_eq!(world.turn_of("msg_1"), [began()]);
     world.prompt(HERE, "msg_2");
     assert_eq!(world.deliver("msg_2"), [wrote()]);
 }
 
-#[test]
-fn of_two_streams_the_chat_hears_the_older() {
-    let mut world = World::new();
-    let first = world.stream;
-    let second = world.talk.connected();
-    world.stream = second;
-    world.begin();
-    assert_eq!(world.end("succeeded"), []);
-    world.talk.disconnected(second);
-    assert_eq!(world.news(), []);
-    world.stream = world.talk.connected();
-    world.talk.disconnected(first);
-    assert_eq!(world.news(), [waits()]);
-    world.prompt(HERE, "msg_1");
-    assert_eq!(world.turn_of("msg_1"), [began(), wrote()]);
-}
-
-#[test]
-fn after_a_post_without_an_answer_no_prompt_opens_the_chat() {
-    let mut world = World::new();
-    world.talk.lost_one();
-    assert_eq!(world.news(), [waits()]);
-    world.prompt(HERE, "msg_1");
-    assert_eq!(world.turn_of("msg_1"), [began()]);
-}
-
-#[test]
-fn what_takes_nothing_does_so_again_when_the_person_comes_back() {
-    let mut world = World::new();
-    world.talk.takes_nothing(HERE);
+fn lacks(lack: Option<Lack>) -> News {
     let native_id = HERE.to_owned();
-    let nothing = || News::TakesNothing {
-        native_id: native_id.clone(),
-    };
-    assert_eq!(world.news(), [nothing()]);
+    News::Lacks { native_id, lack }
+}
+
+#[test]
+fn what_can_not_be_done_is_said_again_when_the_person_comes_back() {
+    let mut world = World::new();
+    world.talk.is_asked(HERE, true);
+    assert_eq!(world.news(), [lacks(Some(Lack::IsAsked))]);
+    world.talk.lost_one();
+    let starts_nothing = || lacks(Some(Lack::StartsNothing));
+    assert_eq!(world.news(), [waits(), starts_nothing()]);
+    world.talk.is_asked(HERE, false);
+    world.talk.is_asked(HERE, false);
+    assert_eq!(world.news(), [starts_nothing()]);
+    // It is of the server, so of every conversation.
     world.talk.show(THERE);
+    let elsewhere = News::Lacks {
+        native_id: THERE.to_owned(),
+        lack: Some(Lack::StartsNothing),
+    };
+    assert_eq!(world.news(), [shown(THERE), elsewhere]);
     world.talk.show(HERE);
-    assert_eq!(world.news(), [shown(THERE), shown(HERE), nothing()]);
+    world.talk.takes_nothing(HERE);
+    let nothing = lacks(Some(Lack::TakesNothing));
+    assert_eq!(world.news(), [shown(HERE), starts_nothing(), nothing]);
 }
 
 #[test]
@@ -271,10 +257,13 @@ fn what_runs_is_said_once_and_asked_for_after_a_gap() {
     let mut world = World::new();
     let started = "session.execution.started";
     assert_eq!(world.hear(started, json!({})), Some(active(HERE, true)));
-    world.talk.disconnected(world.stream);
-    world.stream = world.talk.connected();
+    let known = |is_known| HarnessEvent::ActivityKnown { is_known };
+    assert_eq!(world.talk.missed(), Some(known(false)));
+    assert_eq!(world.talk.missed(), None);
     let now = json!({ THERE: { "type": "running" } });
-    let changed = world.talk.on_active(world.stream, &now);
-    assert_eq!(changed, [active(HERE, false), active(THERE, true)]);
-    assert_eq!(world.talk.on_active(world.stream, &now), []);
+    let now = now.as_object().unwrap();
+    let changed = world.talk.on_active(now);
+    let changes = [active(HERE, false), active(THERE, true), known(true)];
+    assert_eq!(changed, changes);
+    assert_eq!(world.talk.on_active(now), []);
 }

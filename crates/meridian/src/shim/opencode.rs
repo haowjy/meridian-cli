@@ -24,6 +24,7 @@ use super::proxy::Asker;
 use super::server::Record;
 use crate::transport::{error, hash};
 use crate::wire::LogEvent;
+use client::Theirs;
 use events::Events;
 use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Body, Bytes, Incoming};
@@ -156,13 +157,10 @@ impl Link {
         }
         let named = conversation(method.as_str(), &path);
         // Until it is answered, or the TUI doesn't wait for that any more.
-        let _theirs = named.map(|native_id| self.client.came(native_id));
+        let theirs = named.map(|native_id| self.client.came(native_id));
         let telling = match from_tui(method.as_str(), &path) {
             FromTui::Pass => {
-                if let Some(native_id) = named {
-                    self.client.pass_gate(native_id).await;
-                }
-                let response = self.forward(request).await?;
+                let response = self.pass(theirs.as_ref(), request).await?;
                 let is_followed =
                     is_event_stream(method.as_str(), &path) && response.status() == StatusCode::OK;
                 return Ok(response.map(|body| match body {
@@ -173,17 +171,20 @@ impl Link {
                 }));
             }
             FromTui::Use { native_id, asks } => {
-                return self.pass_to(native_id, asks, request).await;
+                let theirs = theirs.expect("it names a conversation");
+                return self.pass_to(native_id, asks, theirs, request).await;
             }
             FromTui::Begin => self.telling.clone(),
             // Asked before it is made, or one would be left behind that nobody was told of.
             FromTui::Copy(of) => {
-                self.client.pass_gate(of).await;
+                if let Some(theirs) = &theirs {
+                    theirs.turn().await;
+                }
                 self.daemon.telling(of).await?
             }
         };
         let is_new = !path.ends_with("/fork");
-        let response = self.forward(request).await?;
+        let response = self.pass(theirs.as_ref(), request).await?;
         if response.status() != StatusCode::OK {
             return Ok(response);
         }
@@ -205,34 +206,46 @@ impl Link {
         Ok(Response::from_parts(head, whole(body)))
     }
 
+    /// `theirs`: if it names a conversation.
+    async fn pass(
+        &self,
+        theirs: Option<&Theirs>,
+        request: Request<Incoming>,
+    ) -> io::Result<Answer> {
+        match theirs {
+            Some(theirs) => {
+                theirs.turn().await;
+                theirs.send(self.forward(request)).await
+            }
+            None => self.forward(request).await,
+        }
+    }
+
     /// Something that the person wants of this conversation.
     async fn pass_to(
         &self,
         native_id: &str,
         asks: Asks,
+        theirs: Theirs,
         request: Request<Incoming>,
     ) -> io::Result<Answer> {
         // Of one that isn't there OpenCode says so itself.
         let is_there = self.enter(native_id).await?;
-        let is_sent = matches!(asks, Asks::Prompt | Asks::Command);
-        if is_there && is_sent {
+        theirs.turn().await;
+        if is_there && asks.is_for_a_turn() {
             self.show(native_id, None);
         }
-        let response = if let Asks::Prompt | Asks::Answer = asks {
+        if let Asks::Prompt | Asks::Answer = asks {
             let (head, body) = request.into_parts();
             let body = body.collect().await.map_err(other)?.to_bytes();
             let says = serde_json::from_slice(&body).unwrap_or_default();
-            self.client.hold(native_id, asks, &says).await;
+            theirs.hold(asks, &says).await;
             let request = Request::from_parts(head, Full::new(body));
-            self.forward(request).await?
+            theirs.send(self.forward(request)).await
         } else {
-            self.client.hold(native_id, asks, &Value::Null).await;
-            self.forward(request).await?
-        };
-        if is_sent && !response.status().is_success() {
-            self.client.refused(native_id);
+            theirs.hold(asks, &Value::Null).await;
+            theirs.send(self.forward(request)).await
         }
-        Ok(response)
     }
 
     fn session(&self, native_id: &str) -> Rc<OnceCell<bool>> {
@@ -295,10 +308,13 @@ impl Link {
     }
 
     /// Only of those that are Meridian's, so of no subagent's.
-    fn log_active(&self, event: HarnessEvent) {
-        if let HarnessEvent::ConversationActive { native_id, .. } = &event
-            && self.session(native_id).get() == Some(&false)
-        {
+    fn log_what_runs(&self, events: impl IntoIterator<Item = HarnessEvent>) {
+        for event in events {
+            if let HarnessEvent::ConversationActive { native_id, .. } = &event
+                && self.session(native_id).get() != Some(&false)
+            {
+                continue;
+            }
             self.log(event);
         }
     }

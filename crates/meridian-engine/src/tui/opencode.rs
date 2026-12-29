@@ -17,7 +17,7 @@ pub use gate::{
     Gate, Gift, Posted, Room, ask_for_active, ask_for_inbox, ask_for_message, give, is_there,
     posted,
 };
-pub use talk::{News, Talk};
+pub use talk::{Lack, News, Talk};
 
 /// Whose password it is, for the server and for its TUI.
 pub const USER: &str = "opencode";
@@ -125,6 +125,12 @@ pub enum Asks {
     Other,
 }
 
+impl Asks {
+    pub fn is_for_a_turn(self) -> bool {
+        matches!(self, Self::Prompt | Self::Command)
+    }
+}
+
 /// The conversation that a request names, unless it only reads there, and what comes after the name.
 fn named<'a>(method: &str, path: &'a str) -> Option<(&'a str, Option<&'a str>)> {
     let below = path.strip_prefix("/api/session/");
@@ -168,9 +174,16 @@ pub fn from_tui<'a>(method: &str, path: &'a str) -> FromTui<'a> {
     FromTui::Use { native_id, asks }
 }
 
-/// Whether this is a TUI's stream of all that happens in the server.
+/// The stream of all that happens in the server.
+const EVENTS: &str = "/api/event";
+
+/// Whether a TUI asks for it.
 pub fn is_event_stream(method: &str, path: &str) -> bool {
-    (method, path) == ("GET", "/api/event")
+    (method, path) == ("GET", EVENTS)
+}
+
+pub fn ask_for_events() -> HttpRequest {
+    ask_server(EVENTS)
 }
 
 /// The directory of a tab, which the TUI names in most of its requests.

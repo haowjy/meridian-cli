@@ -6,118 +6,155 @@ fn free() -> Room {
     Room::by_active(HERE, Said::Done(&json!({})))
 }
 
-/// Every order of what the person sends and what Meridian does, three requests and two offers deep. Never are both on their
-/// way, a request is held only while an offer is, and the gate is as new once all is answered.
+/// Every order of what the person sends and what Meridian does, three requests and two offers deep. The first and the last of
+/// the requests are prompts.
 #[test]
-fn the_two_are_never_on_their_way_together() {
-    /// `theirs`: whether each has been passed on. `ours`: the offer, and whether it was sent.
+fn the_persons_requests_pass_in_order_and_no_turn_of_ours_begins_beside_them() {
     #[derive(Debug, Clone, Default)]
     struct World {
-        steps: Vec<&'static str>,
-        theirs: Vec<bool>,
-        ours: Option<bool>,
-        came: usize,
+        gate: Gate,
+        steps: Vec<String>,
+        came: u64,
+        /// Those with OpenCode, in the order in which they got there.
+        sent: Vec<u64>,
+        answered: Vec<u64>,
+        open: Vec<u64>,
         given: usize,
-    }
-    fn replay(world: &World) -> Gate {
-        let mut gate = Gate::default();
-        let mut given = 0;
-        for step in &world.steps {
-            let offer = |given: usize| format!("o{given}");
-            match *step {
-                "came" => gate.came(),
-                "answered" => gate.answered(),
-                "ask" => {
-                    given += 1;
-                    assert!(gate.ask(&offer(given), false));
-                }
-                "post" => assert!(gate.post(&offer(given))),
-                "late" => assert!(!gate.post(&offer(given))),
-                "over" => gate.is_over(&offer(given)),
-                _ => {}
-            }
-        }
-        gate
+        /// The offer that is on its way, whether it was sent, and the prompt that it goes along with.
+        ours: Option<(String, bool, Option<u64>)>,
     }
     let mut open = vec![World::default()];
     let mut seen = 0;
     while let Some(world) = open.pop() {
         seen += 1;
-        let gate = replay(&world);
-        assert_eq!(gate.is_shut(), world.ours == Some(true), "{world:?}");
-        assert!(
-            world.ours != Some(true) || !world.theirs.contains(&true),
-            "{world:?}"
-        );
-        if world.theirs.is_empty() && world.ours.is_none() {
-            assert!(replay(&world).ask("new", false), "{world:?}");
-        }
-        let mut then = |step: &'static str, change: &dyn Fn(&mut World)| {
+        let at_opencode = world.sent.iter().any(|it| !world.answered.contains(it));
+        let is_begun_by_us = matches!(&world.ours, Some((_, true, None)));
+        assert_eq!(world.gate.is_shut(), is_begun_by_us, "{world:?}");
+        assert!(!(is_begun_by_us && at_opencode), "{world:?}");
+        assert!(world.sent.is_sorted(), "{world:?}");
+        let mut then = |step: String, change: &dyn Fn(&mut World)| {
             let mut next = world.clone();
             next.steps.push(step);
             change(&mut next);
             open.push(next);
         };
         if world.came < 3 {
-            then("came", &|it| {
-                it.came += 1;
-                it.theirs.push(false);
-            });
+            then("came".into(), &|it| it.came = it.gate.came());
         }
-        if let Some(at) = world.theirs.iter().position(|is_passed| !is_passed)
-            && !gate.is_shut()
-        {
-            then("pass", &|it| it.theirs[at] = true);
+        for number in 1..=world.came {
+            let is_sent = world.sent.contains(&number);
+            let is_answered = world.answered.contains(&number);
+            let is_held = world.gate.is_held(number);
+            assert!(!is_held || number == world.came, "{world:?}");
+            if !is_sent && !is_answered && world.gate.may_pass(number) {
+                for earlier in 1..number {
+                    let is_done = [&world.answered, &world.open];
+                    assert!(is_done.iter().any(|it| it.contains(&earlier)), "{world:?}");
+                }
+                match is_held {
+                    true => then(format!("let go {number}"), &|it| it.gate.let_go(number)),
+                    false => then(format!("send {number}"), &|it| {
+                        it.gate.sent(number);
+                        it.sent.push(number);
+                    }),
+                }
+                if !is_held && number != 2 && world.came == number {
+                    then(format!("hold {number}"), &|it| it.gate.hold(number));
+                }
+            }
+            // Also one that never got to OpenCode.
+            if !is_answered {
+                then(format!("answered {number}"), &|it| {
+                    it.gate.answered(number);
+                    it.answered.push(number);
+                });
+            }
+            if is_sent && !is_answered && !world.open.contains(&number) {
+                then(format!("open {number}"), &|it| {
+                    it.gate.leave_open(number);
+                    it.open.push(number);
+                });
+            }
         }
-        if let Some(at) = world.theirs.iter().position(|is_passed| *is_passed) {
-            then("answered", &|it| {
-                it.theirs.remove(at);
-            });
-        }
-        match world.ours {
+        match &world.ours {
             None if world.given < 2 => {
-                if replay(&world).ask("probe", false) {
-                    then("ask", &|it| {
-                        it.given += 1;
-                        it.ours = Some(false);
-                    });
+                let offer = format!("o{}", world.given);
+                for along in [None, Some(world.came)] {
+                    let may = world.gate.clone().ask(&offer, along);
+                    let is_free = match along {
+                        None => (1..=world.came).all(|it| world.answered.contains(&it)),
+                        Some(prompt) => world.gate.is_held(prompt),
+                    };
+                    assert_eq!(may, is_free, "{along:?} {world:?}");
+                    if may {
+                        then(format!("ask {along:?}"), &|it| {
+                            assert!(it.gate.ask(&offer, along));
+                            it.given += 1;
+                            it.ours = Some((offer.clone(), false, along));
+                        });
+                    }
                 }
             }
             None => {}
-            Some(false) => {
-                let may = replay(&world).post(&format!("o{}", world.given));
-                then(if may { "post" } else { "late" }, &|it| {
-                    it.ours = may.then_some(true);
+            Some((offer, false, along)) => {
+                let may = world.gate.clone().post(offer);
+                let is_held = along.is_none_or(|it| world.gate.is_held(it));
+                assert!(!may || is_held, "{world:?}");
+                then(format!("post {may}"), &|it| {
+                    it.gate.post(offer);
+                    it.ours = may.then(|| (offer.clone(), true, *along));
                 });
             }
-            Some(true) => then("over", &|it| it.ours = None),
+            Some((offer, true, _)) => then("over".into(), &|it| {
+                it.gate.is_over(offer);
+                it.ours = None;
+            }),
         }
+        // Long runs say nothing new.
+        open.retain(|it| it.steps.len() < 12);
     }
     assert!(seen > 500, "{seen}");
 }
 
 #[test]
-fn with_a_prompt_goes_what_that_one_was_to_take_and_nothing_else() {
+fn whatever_comes_after_a_held_prompt_sends_it_on_with_nothing() {
     let mut gate = Gate::default();
-    gate.came();
-    assert!(!gate.ask("a", false));
-    assert!(gate.ask("a", true) && gate.post("a") && gate.is_shut());
-    gate.is_over("a");
-    gate.came();
-    assert!(!gate.ask("b", true), "another request is there");
-    gate.answered();
-    assert!(gate.ask("b", true));
-    gate.came();
-    assert!(!gate.post("b"), "another came meanwhile");
+    let prompt = gate.came();
+    gate.hold(prompt);
+    assert!(gate.ask("a", Some(prompt)));
+    let esc = gate.came();
+    assert!(!gate.is_held(prompt) && !gate.post("a"));
+    assert!(gate.may_pass(prompt) && !gate.may_pass(esc));
+    gate.hold(prompt);
+    assert!(!gate.is_held(prompt), "another is behind it");
+    gate.sent(prompt);
+    assert!(!gate.may_pass(esc));
+    gate.answered(prompt);
+    assert!(gate.may_pass(esc));
+}
+
+#[test]
+fn a_shell_command_keeps_only_turns_of_ours_away() {
+    let mut gate = Gate::default();
+    let shell = gate.came();
+    gate.sent(shell);
+    gate.leave_open(shell);
+    assert!(gate.has_open() && !gate.ask("a", None));
+    let prompt = gate.came();
+    assert!(gate.may_pass(prompt));
+    gate.hold(prompt);
+    assert!(gate.ask("a", Some(prompt)) && gate.post("a") && !gate.is_shut());
+    gate.answered(shell);
+    assert!(!gate.has_open());
 }
 
 #[test]
 fn an_offer_that_was_withdrawn_says_nothing_of_the_next() {
     let mut gate = Gate::default();
-    assert!(gate.ask("a", false));
-    gate.came();
-    gate.answered();
-    assert!(gate.ask("b", false));
+    assert!(gate.ask("a", None));
+    let first = gate.came();
+    gate.answered(first);
+    assert!(gate.ask("b", None));
     assert!(!gate.post("a"));
     gate.is_over("a");
     assert!(gate.post("b"));

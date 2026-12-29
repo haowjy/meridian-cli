@@ -1,14 +1,17 @@
-//! What goes on in the conversations of a person's OpenCode, by what its TUI asks for and by the TUI's own stream of events:
-//! where the person is, whether a turn runs there, and whether they have stopped it.
+//! What goes on in the conversations of a person's OpenCode, by what its TUI asks for and by a stream of events that is
+//! Meridian's own: where the person is, whether a turn runs there, and whether they have stopped it.
 //!
-//! **Both pass through the shim one after the other**, so there is one order, and one clock that counts it.
+//! **An event may come later than a request that was made after it**, as it does for the TUI: OpenCode tells up to 70 ms after the
+//! fact. So no event says that something may be given now, which goes by requests and their answers ([`super::Gate`]). What the
+//! two have to do with each other goes by IDs and by the clock that counts requests: a prompt is noted before OpenCode has it,
+//! so whatever tells of it comes later.
 //!
 //! **Only a prompt that came after the last boundary brings the person back** ([`Talk::draw_boundary`]). OpenCode names it
 //! by the ID that the TUI gave it when a turn takes it in. What has no ID, such as a command, brings nobody back.
 
 use super::{Asks, text};
 use crate::events::HarnessEvent;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// For the chat's client. **Each names its conversation**: what comes late for another than the one that the person is in changes
@@ -29,8 +32,23 @@ pub enum News {
     },
     /// Only the person goes on.
     Waits { native_id: String },
-    /// Nothing of ours may go to it any more.
-    TakesNothing { native_id: String },
+    /// What can't be done there, besides waiting for the person. None: nothing any more.
+    Lacks {
+        native_id: String,
+        lack: Option<Lack>,
+    },
+}
+
+/// The first that applies is said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Lack {
+    /// Nothing of ours may go to it any more, for as long as the server lives.
+    TakesNothing,
+    /// A post had no answer, so OpenCode may begin a turn with it at any time. No turn of ours starts any more, in any
+    /// conversation, for as long as the server lives.
+    StartsNothing,
+    /// Something that the person asked for there has no answer yet, and no turn of ours starts before that.
+    IsAsked,
 }
 
 #[derive(Debug, Default)]
@@ -41,15 +59,15 @@ pub struct Talk {
     boundary: u64,
     /// The person's prompts that no turn has taken in, each by when it came.
     prompts: BTreeMap<String, u64>,
-    /// A post had no answer, so OpenCode may begin a turn with it at any time. No turn of ours starts any more, as long as this
-    /// server lives.
+    /// [`Lack::StartsNothing`].
     is_unsure: bool,
-    /// They have shown that they take nothing of ours.
+    /// [`Lack::TakesNothing`].
     refused: BTreeSet<String>,
-    /// In the order in which they were opened. The chat hears of the first alone, or it would hear all twice.
-    streams: Vec<u64>,
-    opened: u64,
+    /// [`Lack::IsAsked`].
+    asked: BTreeSet<String>,
     active: BTreeSet<String>,
+    /// The stream has broken off, and OpenCode hasn't said since then what runs.
+    is_in_the_dark: bool,
     context_tokens: BTreeMap<String, u64>,
     news: Vec<News>,
 }
@@ -68,8 +86,8 @@ impl Talk {
         self.shown = Some(native_id.to_owned());
         let shown = || native_id.to_owned();
         self.news.push(News::Shown { native_id: shown() });
-        if self.refused.contains(native_id) {
-            self.news.push(News::TakesNothing { native_id: shown() });
+        if self.lack(native_id).is_some() {
+            self.say_lack(native_id);
         }
         true
     }
@@ -128,51 +146,71 @@ impl Talk {
         self.news.push(News::Waits { native_id });
     }
 
-    /// For as long as the server lives.
+    fn lack(&self, native_id: &str) -> Option<Lack> {
+        let lacks = [
+            (self.refused.contains(native_id), Lack::TakesNothing),
+            (self.is_unsure, Lack::StartsNothing),
+            (self.asked.contains(native_id), Lack::IsAsked),
+        ];
+        lacks
+            .into_iter()
+            .find_map(|(is_so, it)| is_so.then_some(it))
+    }
+
+    fn say_lack(&mut self, native_id: &str) {
+        self.news.push(News::Lacks {
+            native_id: native_id.to_owned(),
+            lack: self.lack(native_id),
+        });
+    }
+
     pub fn takes_nothing(&mut self, native_id: &str) {
         self.refused.insert(native_id.to_owned());
-        let native_id = native_id.to_owned();
-        self.news.push(News::TakesNothing { native_id });
+        self.say_lack(native_id);
     }
 
-    /// A post has no answer.
-    pub fn lost_one(&mut self) {
-        self.is_unsure = true;
-        self.stop();
-    }
-
-    /// A TUI has a stream of events. Returns its number.
-    pub fn connected(&mut self) -> u64 {
-        self.opened += 1;
-        self.streams.push(self.opened);
-        self.opened
-    }
-
-    pub fn disconnected(&mut self, number: u64) {
-        let was_heard = self.is_heard(number);
-        self.streams.retain(|it| *it != number);
-        if was_heard {
-            self.stop();
+    /// Whether something that the person asked for there has been without an answer for long.
+    pub fn is_asked(&mut self, native_id: &str, is_asked: bool) {
+        let has_changed = match is_asked {
+            true => self.asked.insert(native_id.to_owned()),
+            false => self.asked.remove(native_id),
+        };
+        if has_changed {
+            self.say_lack(native_id);
         }
     }
 
-    fn is_heard(&self, number: u64) -> bool {
-        self.streams.first() == Some(&number)
+    /// A post that may begin a turn has no answer.
+    pub fn lost_one(&mut self) {
+        self.is_unsure = true;
+        self.stop();
+        if let Some(shown) = self.shown.clone() {
+            self.say_lack(&shown);
+        }
     }
 
-    /// The conversations in which a turn runs, by what OpenCode says once the stream is open. What changed before that nobody
-    /// has heard.
-    pub fn on_active(&mut self, number: u64, active: &Value) -> Vec<HarnessEvent> {
-        let Some(active) = active.as_object().filter(|_| self.is_heard(number)) else {
-            return Vec::new();
-        };
+    /// The stream has broken off. What happens until [`Self::on_active`] nobody hears.
+    pub fn missed(&mut self) -> Option<HarnessEvent> {
+        self.stop();
+        let was_known = !std::mem::replace(&mut self.is_in_the_dark, true);
+        was_known.then_some(HarnessEvent::ActivityKnown { is_known: false })
+    }
+
+    /// The conversations in which a turn runs, by what OpenCode says once the stream is open. **What the stream has told since it
+    /// was opened comes after this**: it leaves nothing out from there on, so whether the answer is older or newer than some of
+    /// it, the last word is right.
+    pub fn on_active(&mut self, active: &Map<String, Value>) -> Vec<HarnessEvent> {
         let known = self.active.iter().chain(active.keys());
         let known: BTreeSet<_> = known.cloned().collect();
         let set = known.into_iter().filter_map(|native_id| {
             let is_active = active.contains_key(&native_id);
             self.set_active(&native_id, is_active)
         });
-        set.collect()
+        let mut said: Vec<_> = set.collect();
+        if std::mem::take(&mut self.is_in_the_dark) {
+            said.push(HarnessEvent::ActivityKnown { is_known: true });
+        }
+        said
     }
 
     fn set_active(&mut self, native_id: &str, active: bool) -> Option<HarnessEvent> {
@@ -184,14 +222,14 @@ impl Talk {
         is_new.then_some(HarnessEvent::ConversationActive { native_id, active })
     }
 
-    /// An event of a TUI's stream, before the TUI has it. Most are of no use here and aren't read. Returns what goes into the log.
-    pub fn on_event(&mut self, number: u64, event: &str) -> Option<HarnessEvent> {
+    /// An event of the stream. Most are of no use here and aren't read. Returns what goes into the log.
+    pub fn on_event(&mut self, event: &str) -> Option<HarnessEvent> {
         const USED: [&str; 3] = [
             "\"session.execution.",
             "\"session.inbox.delivered\"",
             "\"session.step.ended\"",
         ];
-        if !self.is_heard(number) || !USED.iter().any(|it| event.contains(it)) {
+        if !USED.iter().any(|it| event.contains(it)) {
             return None;
         }
         let event = serde_json::from_str::<Value>(event).unwrap_or_default();
@@ -227,7 +265,7 @@ impl Talk {
             "session.inbox.delivered" => {
                 let id = text(data, "/inboxID").unwrap_or_default();
                 let came = self.prompts.remove(id);
-                if came.is_some_and(|at| at > self.boundary) && is_shown && !self.is_unsure {
+                if came.is_some_and(|at| at > self.boundary) && is_shown {
                     self.news.push(News::Wrote { native_id: to() });
                 }
                 None

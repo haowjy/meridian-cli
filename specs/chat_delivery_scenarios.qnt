@@ -280,7 +280,25 @@ module chat_delivery_scenarios {
     posted(Set()).then(itBegins).then(turnEnds).then(killChat).then(compacts).then(seesEnds).then(opens(1)).then(connects)
       .then(isAsked(text(1))).then(prompts).then(offered(2)).expect(text(2).marked == Set(1) and safety)
 
+  // Its answer is lost, and it begins no turn. So the next report still comes by itself.
+  run opencodeOwesAnAnswerForWhatWentAlongTest =
+    begin(OpenCode, Set()).then(connects).then(becomesReady(1)).then(prompts).then(offered(1)).then(asksForRoom(text(1)))
+      .then(posts(text(1))).then(missesReply(text(1))).then(waitsNoLonger).then(promptBegins).then(savesPost(text(1)))
+      .then(looksFor(text(1))).expect(delivery == Consumed).then(turnEnds).expect(isReadyNow(s) and safety)
+
+  // A prompt waits for the daemon's answer in a turn that runs, and an Esc comes behind it.
+  action stoppedWhileHeld(without: Set[Rule]): bool =
+    begin(OpenCode, without).then(connects).then(prompts).then(promptBegins).then(becomesReady(1)).then(prompts)
+      .expect(s.chat.prompt == Waits).then(isStopped).then(offered(1))
+  run opencodeStopsAPromptThatIsHeldTest =
+    stoppedWhileHeld(Set()).expect(delivery == NotSent).then(promptBegins).then(turnEnds)
+      .expect(not(isReadyNow(s)) and safety)
+
   // ---- OpenCode: each rule ----
+
+  run withoutLaterEndsTheHoldTest =
+    stoppedWhileHeld(Set(LaterEndsTheHold)).then(asksForRoom(text(1))).then(posts(text(1)))
+      .expect(not(nothingStartsUnwanted))
 
   run withoutGateKeepsApartTest =
     allowed(Set(GateKeepsApart)).then(prompts).then(promptBegins).then(posts(text(1))).then(itBegins)

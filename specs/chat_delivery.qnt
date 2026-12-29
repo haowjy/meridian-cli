@@ -14,7 +14,7 @@ module chat_delivery {
     | StartsOnlyAlone | EndIsInTheFile | NoReplyIsNoProof | TakenInOpens | AsksAboutAllOfItsOwn
     | OldPromptOpensNothing | AbsentOnlyForSure | UnclearIsUnknown
     // Of OpenCode alone, whose server takes a turn in beside another.
-    | GateKeepsApart
+    | GateKeepsApart | LaterEndsTheHold
   // Claude: a row that isn't found may have been hidden by a compaction. Pi: it was never there. Codex: Meridian's client
   // isn't in the CLI but in a program of its own, and the CLI's server answers, shows and saves in steps of their own.
   // OpenCode: such a client too. The server saves, begins the turn and only then answers, and an undo may delete a row.
@@ -285,7 +285,8 @@ module chat_delivery {
   }
   action missesReply(it: Text): bool = all {
     hasServer(s), s.client.put.contains(it), s.chat.sent.union(s.chat.inbox).contains(it), not(s.client.missed.contains(it)),
-    s' = withClient(s, c => { ...c, missed: c.missed.union(Set(it)), mayStart: false })
+    val isHarmless = s.cli == OpenCode and it.along
+    s' = withClient(s, c => { ...c, missed: c.missed.union(Set(it)), mayStart: isHarmless and c.mayStart })
   }
   // An error that doesn't say whether it was taken in, and it still may be. The client looks once and leaves it at that.
   action errsUnclearly(it: Text): bool = all {
@@ -319,8 +320,7 @@ module chat_delivery {
   action posts(it: Text): bool = all {
     s.client.mayGo.contains(it),
     val out = withClient(s, c => { ...c, asking: Set(), mayGo: Set(), put: c.put.union(Set(it)) })
-    s' = note(withChat(out, c => { ...c, sent: c.sent.union(Set(it)) }), x =>
-      { ...x, wronged: x.wronged or (not(it.along) and x.quiet) })
+    s' = note(withChat(out, c => { ...c, sent: c.sent.union(Set(it)) }), x => { ...x, wronged: x.wronged or x.quiet })
   }
   pure def savePost(t: State, which: Set[Text]): State =
     note(withChat(t, c => { ...c, sent: c.sent.exclude(which), inbox: c.inbox.union(which) }), x =>
@@ -405,14 +405,19 @@ module chat_delivery {
     // Codex ends a turn also when its file couldn't be written.
     s.chat.turn != NoTurn, s.cli == Codex or s.chat.fresh == Set(),
     // One that began by itself opens nothing that waits for the person, and neither does one of ours of those with a server.
-    // After a post without an answer OpenCode's chat starts nothing any more.
+    // After a post without an answer OpenCode's chat starts nothing any more, if that one may have begun a turn.
     val opens = (s.chat.turn == Theirs or (s.chat.turn == Ours and not(hasServer(s)))) and
-      (s.cli == OpenCode implies s.client.missed == Set())
+      (s.cli == OpenCode implies s.client.missed.filter(it => not(it.along)) == Set())
     s' = withClient(withChat(s, c => { ...c, turn: NoTurn }), c => { ...c, mayStart: opens or c.mayStart })
   }
-  // From here on nothing of ours may start a turn, until the person's next prompt.
-  pure def hush(t: State): State =
-    note(withClient(withChat(t, c => { ...c, turn: NoTurn, isOld: hasServer(t) and c.prompt == Queued }), c => { ...c, mayStart: false }), x => { ...x, quiet: true })
+  // From here on nothing of ours may start a turn, until the person's next prompt. OpenCode gets the person's requests in the
+  // order in which they came, so a prompt that is held up goes on before this, with nothing.
+  pure def hush(t: State): State = {
+    val isLetGo = t.cli == OpenCode and t.chat.prompt == Waits and keeps(t, LaterEndsTheHold)
+    val prompt = if (isLetGo) Queued else t.chat.prompt
+    val chat = withChat(t, c => { ...c, turn: NoTurn, prompt: prompt, isOld: hasServer(t) and prompt == Queued })
+    note(withClient(chat, c => { ...c, mayStart: false }), x => { ...x, quiet: true })
+  }
   // Esc, an error, or a "no".
   action isStopped = all { s.chat.turn != NoTurn, s' = hush(withdraw(forget(s, s.client.held.filter(it => not(it.along))))) }
   action switches = all {

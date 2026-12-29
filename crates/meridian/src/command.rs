@@ -1268,7 +1268,7 @@ pub fn describe(state: &ThreadState) -> String {
     let status = json!(state.status);
     let held_up = state.chat_reports.as_ref().and_then(|it| it.held_up);
     let status = match held_up {
-        Some(HeldUp::WaitsForPerson) => "idle".to_owned(),
+        Some(why) if why.is_idle() => "idle".to_owned(),
         _ => status.as_str().unwrap_or_default().replace('_', " "),
     };
     let mut text = format!("{} {status}", state.handle);
@@ -1476,6 +1476,12 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             None | Some(HeldUp::NotOpen) => None,
             Some(HeldUp::WaitsForPerson) => Some(
                 "It is idle and waits for its person: reports and messages come with their next prompt",
+            ),
+            Some(HeldUp::RequestOpen) => Some(
+                "Something that its person asked for there is still running, such as a shell command: reports and messages come once that is done, or with their next prompt",
+            ),
+            Some(HeldUp::OnlyWithPrompts) => Some(
+                "It gets reports and messages only with its person's prompts: its CLI didn't say in time what became of one, and may still start a turn with it. Close it and continue it, and they come by themselves again",
             ),
             Some(HeldUp::NotWithThisCli) => Some(
                 "It gets no reports or messages by itself: its CLI didn't take them, or cuts them by its configuration. Close it and continue it to try again",

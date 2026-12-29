@@ -12,70 +12,146 @@ use serde_json::{Value, json};
 pub(super) const OURS: &str = "msg_chat_";
 
 /// Of one conversation.
-#[derive(Debug, Default)]
+///
+/// **What the person sends passes in the order in which it came.** Each request waits until the one before it was answered, or
+/// is [`Stage::Open`]. **Any later one ends the hold of a prompt**, so an Esc finds the turn that it is to stop.
+#[derive(Debug, Clone, Default)]
 pub struct Gate {
-    /// The person's requests, whatever they do. One that waits here is among them.
-    unanswered: usize,
+    /// The person's requests without an answer, whatever they do, as they came.
+    theirs: Vec<(u64, Stage)>,
+    last: u64,
     ours: Ours,
 }
 
-/// The offer that is on its way.
-#[derive(Debug, Default)]
+/// Of a request of the person's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Not with OpenCode yet.
+    Here,
+    /// A prompt that waits here for something to go along with it.
+    Held,
+    Sent,
+    /// Sent so long ago that what came later no longer waits for its answer: a shell command has it only at its end.
+    Open,
+}
+
+/// The offer that is on its way. `along`: the held prompt that it goes along with. Without one it starts a turn.
+#[derive(Debug, Clone, Default)]
 enum Ours {
     #[default]
     None,
     /// OpenCode is asked whether something is in the way.
-    Asking(String),
+    Asking { offer: String, along: Option<u64> },
     /// It was sent, and nobody knows what became of it.
-    Posting(String),
+    Posting { offer: String, along: Option<u64> },
 }
 
 impl Gate {
-    /// A request of the person's has come. What was only being asked for isn't sent any more.
-    pub fn came(&mut self) {
-        self.unanswered += 1;
-        self.withdraw();
+    /// A request of the person's has come. What was only being asked for isn't sent any more. Returns its number.
+    pub fn came(&mut self) -> u64 {
+        self.let_go(self.last);
+        if let Ours::Asking { .. } = self.ours {
+            self.ours = Ours::None;
+        }
+        self.last += 1;
+        self.theirs.push((self.last, Stage::Here));
+        self.last
     }
 
-    /// Whether the person's requests have to wait.
+    /// Whether it is this one's turn.
+    pub fn may_pass(&self, number: u64) -> bool {
+        let mut earlier = self.theirs.iter().take_while(|it| it.0 != number);
+        !self.is_shut() && earlier.all(|it| it.1 == Stage::Open)
+    }
+
+    /// Whether the person's requests have to wait for one of ours, as that may begin a turn.
     pub fn is_shut(&self) -> bool {
-        matches!(self.ours, Ours::Posting(_))
+        matches!(self.ours, Ours::Posting { along: None, .. })
     }
 
-    pub fn answered(&mut self) {
-        self.unanswered -= 1;
+    /// It is this one's turn, and it is a prompt. Only the last can be held.
+    pub fn hold(&mut self, number: u64) {
+        if self.last == number {
+            self.set(number, Stage::Held);
+        }
     }
 
-    /// Whether OpenCode may be asked. `along`: with the one prompt that is there, which hasn't been passed on.
-    pub fn ask(&mut self, offer: &str, along: bool) -> bool {
-        let may = matches!(self.ours, Ours::None) && self.unanswered == usize::from(along);
+    pub fn is_held(&self, number: u64) -> bool {
+        self.theirs.contains(&(number, Stage::Held))
+    }
+
+    /// It goes on, with what was sent to go along or without.
+    pub fn let_go(&mut self, number: u64) {
+        if self.is_held(number) {
+            self.set(number, Stage::Here);
+        }
+        self.withdraw(number);
+    }
+
+    pub fn sent(&mut self, number: u64) {
+        self.set(number, Stage::Sent);
+    }
+
+    pub fn leave_open(&mut self, number: u64) {
+        self.set(number, Stage::Open);
+    }
+
+    fn set(&mut self, number: u64, stage: Stage) {
+        if let Some(it) = self.theirs.iter_mut().find(|it| it.0 == number) {
+            it.1 = stage;
+        }
+    }
+
+    /// Or the TUI doesn't wait for it any more.
+    pub fn answered(&mut self, number: u64) {
+        self.theirs.retain(|it| it.0 != number);
+        self.withdraw(number);
+    }
+
+    pub fn has_open(&self) -> bool {
+        self.theirs.iter().any(|it| it.1 == Stage::Open)
+    }
+
+    /// Whether OpenCode may be asked. `along`: the prompt that it is to go along with.
+    pub fn ask(&mut self, offer: &str, along: Option<u64>) -> bool {
+        let may = matches!(self.ours, Ours::None)
+            && match along {
+                Some(prompt) => self.is_held(prompt),
+                None => self.theirs.is_empty(),
+            };
         if may {
-            self.ours = Ours::Asking(offer.to_owned());
+            let offer = offer.to_owned();
+            self.ours = Ours::Asking { offer, along };
         }
         may
     }
 
     /// Whether it goes to OpenCode, which it then has to in the same step.
     pub fn post(&mut self, offer: &str) -> bool {
-        let may = matches!(&self.ours, Ours::Asking(asking) if asking == offer);
-        if may {
-            self.ours = Ours::Posting(offer.to_owned());
+        match &self.ours {
+            Ours::Asking { offer: ours, along } if ours == offer => {
+                let (offer, along) = (offer.to_owned(), *along);
+                self.ours = Ours::Posting { offer, along };
+                true
+            }
+            _ => false,
         }
-        may
     }
 
     /// OpenCode has answered, or nobody waits for that any more, or nothing was sent.
     pub fn is_over(&mut self, offer: &str) {
-        if let Ours::Asking(ours) | Ours::Posting(ours) = &self.ours
+        if let Ours::Asking { offer: ours, .. } | Ours::Posting { offer: ours, .. } = &self.ours
             && ours == offer
         {
             self.ours = Ours::None;
         }
     }
 
-    /// Unless it was sent already.
-    fn withdraw(&mut self) {
-        if let Ours::Asking(_) = self.ours {
+    /// What was to go along with this one, unless it was sent already.
+    fn withdraw(&mut self, prompt: u64) {
+        if let Ours::Asking { along, .. } = self.ours
+            && along == Some(prompt)
+        {
             self.ours = Ours::None;
         }
     }

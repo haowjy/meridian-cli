@@ -335,6 +335,7 @@ impl Server {
                 let client = opencode::Client::start(home, shim, server.clone(), directory);
                 let link = opencode::Link::new(server, &secret, telling, daemon, record, client)?;
                 let link = Rc::new(link);
+                link.listen().await?;
                 if let Some(native_id) = &self.launch.resume {
                     link.resume(native_id, self.launch.model.as_deref()).await?;
                 }

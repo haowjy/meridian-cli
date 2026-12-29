@@ -69,6 +69,12 @@ impl OpenCode {
         (status, answer["body"].take())
     }
 
+    /// Doesn't wait for its answer.
+    fn send(&mut self, path: &str, body: Value) {
+        let ask = json!({ "method": "POST", "path": path, "body": body });
+        self.chat.enter(&ask.to_string());
+    }
+
     /// Has to succeed.
     fn done(&mut self, path: &str, body: Value) -> Value {
         let ask = json!({ "method": "POST", "path": path, "body": body });
@@ -301,6 +307,20 @@ impl<'a> Lead<'a> {
         self.test("end", json!({ "how": how }));
     }
 
+    fn path(&self, rest: &str) -> String {
+        format!("/api/session/{}/{rest}", self.session)
+    }
+
+    fn prompt(&mut self) {
+        self.chat.prompt(&self.session);
+    }
+
+    /// Whether a turn runs in it.
+    fn works(&self) -> bool {
+        let session = session(self.home, &self.session);
+        session["time"]["busy"] != session["time"]["idle"]
+    }
+
     fn post(&mut self, rest: &str) -> String {
         let path = format!("/api/session/{}/{rest}", self.session);
         let ask = json!({ "method": "POST", "path": path, "body": {} });
@@ -454,7 +474,7 @@ fn after_a_post_without_an_answer_nothing_starts_by_itself() {
         let mut lead = Lead::new(&home);
         lead.test("next", next);
         lead.spawn("one");
-        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        wait_for(|| lead.held_up() == Some(HeldUp::OnlyWithPrompts));
         lead.wait_settled();
         assert_eq!(lead.given().len(), usize::from(arrived));
         lead.end("succeeded");
@@ -464,6 +484,12 @@ fn after_a_post_without_an_answer_nothing_starts_by_itself() {
         lead.spawn("two");
         std::thread::sleep(Duration::from_millis(3000));
         assert_eq!(lead.given().len(), 1);
+        for command in [&["live"][..], &["spawn", "show", "c1"]] {
+            wait_for(|| {
+                let said = home.run(command);
+                said.contains("only with its person's prompts")
+            });
+        }
         lead.turn();
         assert_eq!(lead.given().len(), 2);
         lead.wait_settled();
@@ -516,6 +542,192 @@ fn what_opencode_took_without_a_daemon_the_next_one_hears_of() {
     lead.wait_settled();
     lead.turn();
     assert_eq!(lead.given().len(), 1);
+    lead.chat.exit();
+}
+
+/// The daemon is there and doesn't answer, until this is dropped.
+#[cfg(unix)]
+struct Silence(String);
+
+#[cfg(unix)]
+impl Silence {
+    fn of(home: &Home) -> Self {
+        let silence = Self(home.daemon().to_string());
+        silence.signal("-STOP");
+        silence
+    }
+
+    fn signal(&self, name: &str) {
+        let mut kill = std::process::Command::new("kill");
+        assert!(kill.args([name, &self.0]).status().unwrap().success());
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Silence {
+    fn drop(&mut self) {
+        self.signal("-CONT");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_esc_stops_the_prompt_that_was_held_before_it() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.prompt();
+    lead.spawn("the work");
+    let silence = Silence::of(&home);
+    let (prompt, esc) = (lead.path("prompt"), lead.path("interrupt"));
+    lead.chat.send(&prompt, json!({ "id": "msg_held" }));
+    std::thread::sleep(Duration::from_millis(80));
+    lead.chat.send(&esc, json!({}));
+    let answers = [(); 2].map(|()| lead.chat.answer()["status"].take());
+    assert_eq!(answers, ["200", "204"]);
+    assert!(!lead.works(), "the prompt came after the Esc");
+    drop(silence);
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    std::thread::sleep(Duration::from_millis(500));
+    let kinds: Vec<_> = lead.items().into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, ["user", "user", "user"]);
+    assert!(!lead.works());
+    lead.turn();
+    assert_eq!(lead.given().len(), 1);
+    lead.chat.exit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prompt_that_is_lost_while_it_is_held_leaves_the_chat_waiting() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let silence = Silence::of(&home);
+    let body = json!({ "id": "msg_lost" });
+    let ask = json!({ "method": "POST", "path": lead.path("prompt"), "body": body, "breaks": 120 });
+    lead.chat.chat.enter(&ask.to_string());
+    std::thread::sleep(Duration::from_millis(400));
+    drop(silence);
+    home.run(&["message", "c1", "hello"]);
+    wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+    assert!(lead.is_idle());
+    assert_eq!(lead.items().len(), 1, "it never got to OpenCode");
+    lead.turn();
+    assert!(lead.given()[0].contains("hello"));
+    lead.chat.exit();
+}
+
+/// The first one reads no more, and a long prompt fills all that lies between it and the server.
+#[test]
+fn a_tui_that_reads_nothing_hides_nothing_from_meridian() {
+    for begins in [false, true] {
+        let home = Home::new();
+        let mut lead = Lead::new(&home);
+        if !begins {
+            lead.prompt();
+        }
+        let other = lead.chat.begin(json!({}));
+        lead.chat.prompt(&other);
+        home.wait_until("c1", |it| it.moved_to.is_some());
+        lead.chat.chat.enter("join");
+        lead.chat.event("server.connected");
+        let long = json!({ "id": "msg_long", "text": "x".repeat(20 << 20) });
+        lead.chat
+            .done(&format!("/api/session/{other}/prompt"), long);
+        for _ in 0..45 {
+            lead.test("ask", json!({}));
+        }
+        match begins {
+            true => drop(lead.test("begin", json!({}))),
+            false => lead.end("succeeded"),
+        }
+        lead.chat.chat.enter("leave");
+        std::thread::sleep(Duration::from_millis(500));
+        let again = ["--continue", "c1"];
+        if begins {
+            let refused = home.refusal(&again);
+            assert!(refused.contains("still has an execution"), "{refused}");
+        } else {
+            Lead::again(&home, lead.session.clone()).chat.exit();
+        }
+        lead.chat.exit();
+    }
+}
+
+#[test]
+fn nobody_opens_a_conversation_while_meridian_does_not_know_what_runs() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.prompt();
+    let other = lead.chat.begin(json!({}));
+    lead.chat.turn(&other);
+    home.wait_until("c1", |it| it.moved_to.is_some());
+    lead.test("cut", json!({ "is_mute": true }));
+    lead.end("succeeded");
+    let again = ["--continue", "c1"];
+    wait_for(|| home.refusal(&again).contains("lost sight"));
+    lead.test("speak", json!({}));
+    wait_for(|| {
+        let log = std::fs::read_to_string(home.log("c1")).unwrap();
+        log.contains(r#""is_known":true"#)
+    });
+    Lead::again(&home, lead.session.clone()).chat.exit();
+    lead.chat.exit();
+}
+
+/// OpenCode saves the report and never says so.
+#[test]
+fn a_report_holds_no_prompt_up_for_long_and_none_after_it() {
+    const LIMIT: Duration = Duration::from_millis(900);
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    for count in 1..3 {
+        lead.prompt();
+        lead.spawn(&format!("work {count}"));
+        assert_eq!(lead.post("interrupt"), "204");
+        wait_for(|| lead.held_up() == Some(HeldUp::WaitsForPerson));
+        lead.test("next", json!({ "is_silent": true }));
+        for _ in 0..2 {
+            let began = Instant::now();
+            lead.prompt();
+            assert!(began.elapsed() < LIMIT, "{:?}", began.elapsed());
+        }
+        assert_eq!(lead.given().len(), count);
+        // It began no turn, so nothing has to stay away.
+        lead.wait_settled();
+        lead.end("succeeded");
+    }
+    lead.spawn("the last");
+    lead.wait_given(3);
+    assert!(!lead.given().iter().any(|it| is_marked(it)));
+    lead.chat.exit();
+}
+
+#[test]
+fn a_shell_command_that_goes_on_keeps_reports_away_and_says_so() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    let shell = lead.path("shell");
+    lead.chat.send(&shell, json!({ "command": "sleep 100" }));
+    lead.spawn("one");
+    wait_for(|| lead.held_up() == Some(HeldUp::RequestOpen));
+    for said in [home.run(&["live"]), home.run(&["spawn", "show", "c1"])] {
+        assert!(said.contains("asked for"), "{said}");
+    }
+    let offers = || home.count("c1", "reports.given");
+    let before = offers();
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(offers(), before, "it was offered again");
+    assert_eq!(lead.given().len(), 0);
+    // A prompt takes it along.
+    lead.turn();
+    assert_eq!(lead.given().len(), 1);
+    lead.spawn("two");
+    wait_for(|| lead.held_up() == Some(HeldUp::RequestOpen));
+    lead.chat.send("/test/exit_shell", json!({}));
+    for _ in 0..2 {
+        lead.chat.answer();
+    }
+    lead.wait_given(2);
     lead.chat.exit();
 }
 

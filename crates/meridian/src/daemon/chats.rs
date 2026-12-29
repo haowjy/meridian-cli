@@ -59,6 +59,7 @@ enum Turn {
     /// Only the person's prompt, in this conversation.
     Waits {
         native_id: String,
+        why: HeldUp,
     },
     Ready(Ready),
 }
@@ -67,8 +68,8 @@ struct Client {
     number: u64,
     answers: UnboundedSender<ChatAnswer>,
     turn: Turn,
-    /// What can't be done with its CLI in this conversation.
-    lacks: Option<(String, HeldUp)>,
+    /// The conversation to which its CLI takes nothing, whatever goes on there.
+    refuses: Option<String>,
     /// The conversation on its screen, whose thread this keeps in memory.
     shows: Option<(Conversation, Shared)>,
     /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them. Those of its
@@ -142,9 +143,9 @@ impl Chats {
                 .shows(handle)
                 .is_some_and(|shown| shown.native_id == *it)
         };
-        match (&client.lacks, &client.turn) {
-            (Some((native_id, why)), _) if is_shown(native_id) => Some(*why),
-            (_, Turn::Waits { native_id }) if is_shown(native_id) => Some(HeldUp::WaitsForPerson),
+        match (&client.refuses, &client.turn) {
+            (Some(native_id), _) if is_shown(native_id) => Some(HeldUp::NotWithThisCli),
+            (_, Turn::Waits { native_id, why }) if is_shown(native_id) => Some(*why),
             _ => None,
         }
     }
@@ -273,7 +274,7 @@ impl Daemon {
             those.map(Awaited::from).collect()
         };
         Ok(Some(ChatReports {
-            come_by_themselves: matches!(held_up, None | Some(HeldUp::WaitsForPerson)),
+            come_by_themselves: held_up.is_none_or(HeldUp::is_idle),
             held_up,
             ready: those(&|it| {
                 receipts.is_free(it) && receipts.keeps_open(it) && !in_question.contains(it)
@@ -323,7 +324,7 @@ impl Daemon {
             number,
             answers: sender,
             turn: Turn::Works,
-            lacks: None,
+            refuses: None,
             shows: None,
             knows: BTreeSet::new(),
             asked: BTreeSet::new(),
@@ -456,8 +457,9 @@ impl Daemon {
                 context_tokens,
                 why,
             } => {
+                let why = why.unwrap_or(HeldUp::WaitsForPerson);
                 if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
-                    client.lacks = why.map(|why| (native_id.clone(), why));
+                    client.refuses = (why == HeldUp::NotWithThisCli).then(|| native_id.clone());
                 }
                 let Some(thread) = self.on_screen(process, &native_id) else {
                     return self.answer_chat(process, ChatAnswer::Nothing { to: id });
@@ -465,7 +467,7 @@ impl Daemon {
                 if let Some(since_ms) = since_ms {
                     self.mark_idle(process, &thread, since_ms.min(now_ms()), context_tokens);
                 }
-                self.set_turn(process, Turn::Waits { native_id });
+                self.set_turn(process, Turn::Waits { native_id, why });
                 None
             }
             ChatWord::Prompt { id, native_id } => {
