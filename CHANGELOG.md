@@ -6,6 +6,19 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.6] - 2026-12-29
+
+### Added
+- `*` works inside an MCP name in an agent's `tools`: `mcp(github): allow` with `mcp(github/delete_*): deny` gives an agent the server without its `delete_` tools. See [scopes and tool names](https://github.com/haowjy/mars-agents/blob/main/docs/config/agent-profiles.md#ask-scopes-and-tool-names).
+
+### Changed
+- An MCP name with parentheses, such as `mcp(github/delete_*(repo:x))`, is an error. It was accepted and never applied as written.
+
+### Fixed
+- After you pull a teammate's `mars.lock`, `meridian mars sync` installs the versions it names. Before, it kept the old version and called your installed files local edits. Meridian now installs Mars 0.56.12.
+- An update or removal of a hook or MCP server no longer deletes a git-ignored file you keep in its installed directory. An update leaves the file there; a removal moves the whole directory to `.mars/conflicts/` and says where.
+- `meridian mars repair` rebuilds a corrupt `.mars/machine.lock`.
+
 ## [0.45.5] - 2026-12-29
 
 ### Added
