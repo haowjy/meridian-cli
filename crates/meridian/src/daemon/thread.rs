@@ -34,8 +34,8 @@ pub type TakeVisit<'a> = dyn Fn(&Thread, u32, Visit) -> io::Result<Vec<Fact>> + 
 /// A TUI is in a conversation.
 pub struct Visit {
     pub native_id: String,
-    /// The conversation that it is a copy of, where its harness says so.
-    pub forked_from: Option<String>,
+    /// The thread whose instructions it was opened with, unless they are this TUI's own.
+    pub told_by: Option<String>,
     /// It is on the screen.
     pub shown: bool,
 }
@@ -537,24 +537,18 @@ impl Thread {
             if let Ok(line) = line {
                 read.line = line.line;
                 match line.event {
-                    LogEvent::Harness(HarnessEvent::ConversationHeld {
-                        native_id,
-                        forked_from,
-                    }) => {
+                    LogEvent::Harness(HarnessEvent::ConversationHeld { native_id, told_by }) => {
                         let visited = Visit {
                             native_id,
-                            forked_from,
+                            told_by,
                             shown: false,
                         };
                         kept = visit(self, proc_num, visited)?;
                     }
-                    LogEvent::Harness(HarnessEvent::ConversationShown {
-                        native_id,
-                        forked_from,
-                    }) => {
+                    LogEvent::Harness(HarnessEvent::ConversationShown { native_id, told_by }) => {
                         let visited = Visit {
                             native_id,
-                            forked_from,
+                            told_by,
                             shown: true,
                         };
                         kept = visit(self, proc_num, visited)?;

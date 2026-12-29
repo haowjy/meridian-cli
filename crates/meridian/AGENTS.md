@@ -103,9 +103,15 @@ is said at its head: read that before you change it.
   from another machine that names a directory, as nothing else says there which project is meant.
 - **Whoever told an agent where it works says where its children go, and `Daemon::told_by` alone says who that is.** For
   Claude it is the process, which tells it once for all of its conversations. For a Codex chat it is the conversation's own
-  thread, whichever TUI shows it: its history keeps what it was told first, so the proxy asks for that same text before a
-  conversation goes on there (`chat.instructions`), and a copy made in a TUI takes its parent's recipe
-  (`Recipe::of_copy`). Limits are always the process's, so a child may be refused where the agent works.
+  thread, whichever TUI shows it, as its history keeps what it was told first. Limits are always the process's, so a child
+  may be refused where the agent works.
+- **Who tells a Codex conversation is decided once, before it opens** (`Daemon::chat_instructions`), from the ID that the
+  request goes on with: the thread that has it, or else the TUI's own. The places are checked as for `--continue`. The log
+  says the decision with the conversation (`told_by`), and `Daemon::visit` records that thread's recipe. Decide nothing by
+  what Codex answers: by then the agent has its text.
+- **Limit: a conversation that no thread has goes by the TUI that opens it first**, for its text and its children. If its
+  history tells of another directory, as with a copy made by `codex fork` or the chat of another Meridian home, its agent
+  goes by that until Codex summarizes, and its children don't. Meridian can't know that.
 - **`places.rs` alone looks at such a directory.** A saved one that is gone, or that now leads somewhere else, is refused:
   never follow it, as the agent was told of the old one. So a path stays a `Place`, saved or named just now, until it is
   looked at for the last time. Don't take the bare path out before that, and don't look at one that the request doesn't use.

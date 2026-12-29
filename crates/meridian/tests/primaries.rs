@@ -509,13 +509,24 @@ impl Codex {
     }
 
     fn answer(&mut self, id: &Value) -> Value {
+        self.reply(id)["result"].take()
+    }
+
+    fn reply(&mut self, id: &Value) -> Value {
         loop {
             if let Some(at) = self.early.iter().position(|it| it["id"] == *id) {
-                return self.early.remove(at)["result"].take();
+                return self.early.remove(at);
             }
             let answer = self.chat.json();
             self.early.push(answer);
         }
+    }
+
+    #[cfg(unix)]
+    fn refused(&mut self, id: &Value) -> String {
+        let reply = self.reply(id);
+        let why = reply["error"]["message"].as_str();
+        why.unwrap_or_else(|| panic!("{reply}")).to_owned()
     }
 
     /// A new conversation. `id` is how the request's own ID begins.
@@ -698,6 +709,98 @@ fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
     assert_eq!(resumed, copy);
     goes_by(&mut again, copy, &a);
     again.chat.exit();
+}
+
+/// `codex fork` makes one without Meridian.
+#[test]
+fn a_codex_copy_made_outside_goes_by_the_tui_that_opens_it_first() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let start = |name: &str| {
+        let place = work.join(name);
+        std::fs::create_dir(&place).unwrap();
+        let named = ["--task-dir", place.to_str().unwrap()];
+        let (codex, id) = Codex::start(&home, &[&CODEX[..], &named].concat());
+        (codex, id, place)
+    };
+    let (mut a, of_a, _) = start("a");
+    let file = |id: &str| home.root.path().join(format!("{id}.history"));
+    let history =
+        |id: &str| -> Value { serde_json::from_slice(&std::fs::read(file(id)).unwrap()).unwrap() };
+    let mut copied = history(&of_a);
+    copied["forked_from"] = json!(of_a);
+    std::fs::write(file("copy"), copied.to_string()).unwrap();
+
+    let (mut b, _, place) = start("b");
+    b.resume("copy");
+    // Until Codex summarizes, its history still tells of the other one, which Meridian can't know.
+    for told in ["opened_with", "told"] {
+        for codex in [&mut b, &mut a] {
+            codex.resume("copy");
+            let line = format!("Your task directory is {}\n", plain_path(&place).display());
+            let history = history("copy");
+            assert!(
+                history[told].as_str().unwrap().contains(&line),
+                "{told}: {history}"
+            );
+            let (spawn, done) = codex.meridian("tool", "copy", &SPAWN);
+            assert!(done, "{spawn}");
+            assert_eq!(home.show(&spawn).task_dir.as_ref(), Some(&place), "{told}");
+        }
+        let asked = b.ask("", "summarize", json!({ "threadId": "copy" }));
+        b.answer(&asked);
+    }
+    a.chat.exit();
+    b.chat.exit();
+}
+
+/// Windows lets only an administrator make a link.
+#[cfg(unix)]
+#[test]
+fn a_codex_conversation_whose_directory_moved_is_not_opened() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let sub = work.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let there = [&CODEX[..], &["--task-dir", "sub"]].concat();
+    let (first, of_sub) = Codex::start(&home, &there);
+    first.chat.exit();
+    let (mut codex, _) = Codex::start(&home, &CODEX);
+    std::fs::rename(&sub, work.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&work, &sub).unwrap();
+    for method in ["thread/resume", "thread/fork"] {
+        let asked = codex.ask("", method, json!({ "threadId": of_sub }));
+        let why = codex.refused(&asked);
+        assert!(why.contains("leads somewhere else now"), "{method}: {why}");
+    }
+    std::fs::remove_file(&sub).unwrap();
+    std::fs::rename(work.join("moved"), &sub).unwrap();
+    codex.resume(&of_sub);
+    codex.chat.exit();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_daemon_that_does_not_answer_keeps_no_codex_tui_waiting() {
+    let home = Home::new();
+    let (first, a) = Codex::start(&home, &CODEX);
+    first.chat.exit();
+    let (mut codex, _) = Codex::start(&home, &CODEX);
+    let daemon = home.daemon().to_string();
+    let signal = |name: &str| {
+        let mut kill = std::process::Command::new("kill");
+        assert!(kill.args([name, &daemon]).status().unwrap().success());
+    };
+    signal("-STOP");
+    let asked = codex.ask("", "thread/resume", json!({ "threadId": a }));
+    // What needs no daemon goes on meanwhile.
+    codex.open("", json!({}));
+    let is_answered = codex.early.iter().any(|it| it["id"] == asked);
+    let why = codex.refused(&asked);
+    signal("-CONT");
+    assert!(!is_answered && why.contains("didn't answer"), "{why}");
+    codex.resume(&a);
+    codex.chat.exit();
 }
 
 #[test]

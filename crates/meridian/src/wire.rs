@@ -831,6 +831,8 @@ pub enum ClientResponse {
     ChatInstructions {
         /// Holds them. Absent when its agent is told nothing of ours.
         file: Option<PathBuf>,
+        /// The thread that they are of, unless it is the TUI's own.
+        told_by: Option<String>,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {
@@ -1172,6 +1174,14 @@ pub fn refused_as(code: &str, message: impl Into<String>) -> std::io::Error {
 
 /// Of what [`ClientResponse::Error`] holds. An older daemon gives no code.
 pub fn refusal(message: String, code: Option<String>) -> std::io::Error {
+    // It names every operation that it does know.
+    if message.starts_with("unknown variant") {
+        return refused_as(
+            "unknown_operation",
+            "the Meridian daemon that runs is older than this program and doesn't know what it is asked. Restart it: \
+             `meridian-next daemon stop`, and the next command starts the new one",
+        );
+    }
     let code = code.unwrap_or_else(|| "failed".to_owned());
     std::io::Error::other(Refusal { code, message })
 }

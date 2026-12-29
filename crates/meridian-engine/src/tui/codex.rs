@@ -153,9 +153,25 @@ pub struct Conversations {
 /// One connection of a TUI's, with its requests for a thread that aren't answered yet.
 #[derive(Debug, Default)]
 pub struct TuiLink {
-    asked: BTreeMap<String, bool>,
+    asked: BTreeMap<String, Asked>,
     /// Requests that wait for what the person's own instructions are, each with ours for it.
     held: BTreeMap<String, (Value, String)>,
+}
+
+#[derive(Debug)]
+struct Asked {
+    /// The person goes to it.
+    is_shown: bool,
+    told_by: Option<String>,
+}
+
+/// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
+#[derive(Debug, Clone, Default)]
+pub struct Telling {
+    /// Ours for its agent.
+    pub instructions: Option<String>,
+    /// The thread whose instructions they are, unless it is the TUI's own.
+    pub told_by: Option<String>,
 }
 
 /// A request of the TUI's that opens a conversation. It waits for ours for that one's agent.
@@ -209,12 +225,16 @@ impl TuiLink {
     }
 
     /// What the server gets for it: with instructions of ours, first the question what the person's own are.
-    pub fn open(&mut self, opening: Opening, instructions: Option<String>) -> String {
+    pub fn open(&mut self, opening: Opening, telling: Telling) -> String {
         let Opening { id, request } = opening;
         // Its `create_thread` tool opens one that the person doesn't go to.
         let by_a_tool = id.as_str().is_some_and(|id| id.starts_with("tui-dynamic-"));
-        self.asked.insert(id.to_string(), !by_a_tool);
-        let Some(instructions) = instructions else {
+        let asked = Asked {
+            is_shown: !by_a_tool,
+            told_by: telling.told_by,
+        };
+        self.asked.insert(id.to_string(), asked);
+        let Some(instructions) = telling.instructions else {
             return request.to_string();
         };
         // Under the same ID, so that an error answers the TUI's own request.
@@ -261,11 +281,11 @@ impl TuiLink {
         };
         match (envelope.id, envelope.method) {
             (Some(id), None) => {
-                let Some(is_shown) = self.asked.remove(&id.to_string()) else {
+                let Some(asked) = self.asked.remove(&id.to_string()) else {
                     return Vec::new();
                 };
                 let message = serde_json::from_str(message).unwrap_or_default();
-                all.open(&message, is_shown)
+                all.open(&message, asked)
             }
             (None, Some(method)) => {
                 let is_status = matches!(
@@ -290,7 +310,7 @@ impl TuiLink {
 }
 
 impl Conversations {
-    fn open(&mut self, reply: &Value, is_shown: bool) -> Vec<HarnessEvent> {
+    fn open(&mut self, reply: &Value, asked: Asked) -> Vec<HarnessEvent> {
         let thread = &reply["result"]["thread"];
         let native_id = text(thread, "/id").or(text(reply, "/result/threadId"));
         let is_subagent = text(thread, "/parentThreadId").is_some();
@@ -299,22 +319,16 @@ impl Conversations {
             return Vec::new();
         };
         let native_id = native_id.to_owned();
-        let forked_from = text(thread, "/forkedFromId").map(str::to_owned);
+        let told_by = asked.told_by;
         let is_new = self.held.insert(native_id.clone());
         let mut events = Vec::new();
-        if is_shown && self.shown.as_ref() != Some(&native_id) {
+        if asked.is_shown && self.shown.as_ref() != Some(&native_id) {
             self.shown = Some(native_id.clone());
             let native_id = native_id.clone();
-            events.push(HarnessEvent::ConversationShown {
-                native_id,
-                forked_from,
-            });
+            events.push(HarnessEvent::ConversationShown { native_id, told_by });
         } else if is_new {
             let native_id = native_id.clone();
-            events.push(HarnessEvent::ConversationHeld {
-                native_id,
-                forked_from,
-            });
+            events.push(HarnessEvent::ConversationHeld { native_id, told_by });
         }
         // While the TUI wasn't connected nobody was told how its executions went.
         if let Some(status) = text(thread, "/status/type") {

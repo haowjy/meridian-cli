@@ -248,7 +248,9 @@ impl Daemon {
         Ok((other, recipe.ok_or_else(nobody)?))
     }
 
-    /// For the server behind a TUI, before a conversation goes on there.
+    /// For the server behind a TUI, before a conversation goes on there, itself or as a copy. **This decides whose directories it
+    /// goes by**: the log says so once it is open, and [`Daemon::visit`] keeps to that. One that no thread has goes by this
+    /// TUI, whatever its history may tell.
     pub async fn chat_instructions(
         &self,
         origin: &Origin,
@@ -261,14 +263,18 @@ impl Daemon {
         self.catch_up_chats().await?;
         let (thread, proc_num) = self.token_process(token)?;
         let (_, process) = self.told_by(&thread, proc_num, None)?;
+        let own = thread.borrow().handle.clone();
         let found = self
             .index
             .find_by_native(process.harness.name(), native_id)?;
         let conversation = found.map(|it| it.handle);
         let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
+        recipe.places.must_be_there()?;
+        let teller = teller.borrow();
         let file = recipe.system_prompt_hash;
-        let file = file.map(|hash| teller.borrow().input_path(&hash));
-        Ok(ClientResponse::ChatInstructions { file })
+        let file = file.map(|hash| teller.input_path(&hash));
+        let told_by = conversation.filter(|_| teller.handle != own);
+        Ok(ClientResponse::ChatInstructions { file, told_by })
     }
 
     /// **An agent's is what it was told** (`Daemon::told_by`); only its limits are always its process's. Never the directory
@@ -378,7 +384,7 @@ impl Daemon {
         }
         let visit = Visit {
             native_id: native_id.clone(),
-            forked_from: None,
+            told_by: None,
             shown,
         };
         let visited = self.visit(&thread.borrow(), proc_num, visit);
@@ -409,7 +415,7 @@ impl Daemon {
         proc_num: u32,
         Visit {
             native_id,
-            forked_from,
+            told_by,
             shown,
         }: Visit,
     ) -> io::Result<(String, Vec<Fact>)> {
@@ -423,10 +429,9 @@ impl Daemon {
         let is_shown = process.shown.as_ref().filter(is_it).is_some();
         let harness = recipe.harness.name();
         let known = |id: &str| self.index.find_by_native(harness, id);
-        let copied = forked_from.as_deref().map(known).transpose()?.flatten();
         // Where the harness names it, the first conversation to show is this thread's own.
         let is_own = shown
-            && copied.is_none()
+            && told_by.is_none()
             && thread.state.native_id.is_none()
             && known(&native_id)?.is_none();
         let mut facts = Vec::new();
@@ -442,15 +447,14 @@ impl Daemon {
                     native_id,
                 }
             }
-            // This thread is being changed just now, and has the process's recipe anyway.
-            None => match copied.filter(|it| it.handle != thread.handle) {
+            None => match told_by {
                 None => self.conversation(thread, native_id, recipe)?,
-                Some(copied) => {
-                    let copied = self.thread(&copied.handle)?;
-                    let copied = copied.borrow();
-                    let parent = copied.state.process.recipe().cloned();
-                    let recipe = recipe.of_copy(parent.ok_or_else(gone)?);
-                    self.conversation(&copied, native_id, recipe)?
+                Some(teller) => {
+                    let teller = self.thread(&teller)?;
+                    let teller = teller.borrow();
+                    let told = teller.state.process.recipe().cloned();
+                    let recipe = recipe.of_copy(told.ok_or_else(gone)?);
+                    self.conversation(&teller, native_id, recipe)?
                 }
             },
         };

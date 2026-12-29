@@ -5,7 +5,7 @@ mod claude;
 mod codex;
 
 pub use claude::{ClaudeHook, read_claude_hook};
-pub use codex::{Conversations, TuiLink};
+pub use codex::{Conversations, Telling, TuiLink};
 
 use crate::claude::{CONFIG_VARIABLE, Claude};
 use crate::codex::Codex;

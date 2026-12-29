@@ -159,15 +159,22 @@ impl Server {
                     _ => format!("thread-{}-{number}", std::process::id()),
                 };
                 let opened_with = params["developerInstructions"].clone();
+                let from = match method {
+                    "thread/fork" => json!(thread),
+                    _ => history(thread).map_or(Value::Null, |it| it["forked_from"].clone()),
+                };
                 let history = history(thread).map(|it| it["told"].clone());
                 let told = history.unwrap_or_else(|| opened_with.clone());
-                keep_history(&id, &json!({ "told": told, "opened_with": opened_with }));
+                keep_history(
+                    &id,
+                    &json!({ "told": told, "opened_with": opened_with, "forked_from": from }),
+                );
                 let parent = &params["parent"];
                 json!({ "thread": {
                     "id": id,
                     "ephemeral": params["ephemeral"] == true,
                     "parentThreadId": parent,
-                    "forkedFromId": (method == "thread/fork").then_some(thread),
+                    "forkedFromId": from,
                     "status": { "type": "idle" },
                     "told": params["developerInstructions"],
                 }})

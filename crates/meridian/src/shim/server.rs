@@ -10,10 +10,12 @@
 //!
 //! **The proxy writes down a conversation before the TUI hears of it.** The one thing that it changes is what a
 //! conversation is opened with: it adds Meridian's instructions, as every user of the machine could read them among the
-//! server's arguments (`TuiLink::open`). For a conversation that goes on, the daemon says which, as it may have begun in
-//! another chat (`Daemon::told_by`). The daemon reads that
-//! log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a call can't be
-//! earlier than its conversation. It passes on none of the TUI's headers: one of them turns on compression, and then
+//! server's arguments (`TuiLink::open`). For a conversation that goes on, the daemon says which and whose they are, as it
+//! may have begun in another chat (`Daemon::chat_instructions`). Only that conversation waits for the answer, for
+//! `ASK_LIMIT` at most.
+//!
+//! The daemon reads that log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a
+//! call can't be earlier than its conversation. The proxy passes on none of the TUI's headers: one of them turns on compression, and then
 //! the proxy could read nothing.
 //!
 //! **Every user of the machine can reach the proxy and the server behind it**, so both take only who has the
@@ -28,11 +30,12 @@ use crate::limits::{Claim, Origin, TOKEN_VARIABLE};
 use crate::transport::{Home, error, hash};
 use crate::wire::{
     ClientRequest, ClientResponse, CommandKind, LogEvent, Opening, SERVER_COMMANDS, ShimCommand,
-    ShimLaunch,
+    ShimLaunch, refusal,
 };
+use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::{
-    Conversations, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
+    Conversations, Telling, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
 };
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
@@ -51,7 +54,7 @@ use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::{LocalSet, spawn_local};
-use tokio::time::{Instant, interval, sleep, timeout_at};
+use tokio::time::{Instant, interval, sleep, timeout, timeout_at};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::header::{AUTHORIZATION, ORIGIN};
@@ -63,6 +66,9 @@ use tokio_tungstenite::{accept_hdr_async_with_config, client_async_with_config};
 /// How long the server has to say where it listens. With the time it then gets to end, that is less than the
 /// daemon waits for it, which couldn't say what it printed instead.
 const LISTEN_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long the daemon has to say what a conversation is opened with, its start included. The TUI waits for that.
+const ASK_LIMIT: Duration = Duration::from_secs(10);
 
 /// Until the daemon says that the TUI has ended, or the server ends by itself. Without a daemon it goes on.
 pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
@@ -319,7 +325,18 @@ struct Asker {
 
 impl Asker {
     /// What the agent of a conversation that goes on here is told.
-    async fn instructions(&self, native_id: &str) -> io::Result<Option<String>> {
+    async fn telling(&self, native_id: &str) -> io::Result<Telling> {
+        let late = |_| {
+            let seconds = ASK_LIMIT.as_secs();
+            let problem = format!("the daemon didn't answer in {seconds} seconds. Try again");
+            error(io::ErrorKind::TimedOut, problem)
+        };
+        timeout(ASK_LIMIT, self.ask(native_id))
+            .await
+            .map_err(late)?
+    }
+
+    async fn ask(&self, native_id: &str) -> io::Result<Telling> {
         let origin = Origin {
             claim: Claim::Token(self.token.clone()),
             ..Origin::owner()
@@ -331,10 +348,11 @@ impl Asker {
             .send(&Opening::client_of(None, origin, None, request))
             .await?;
         match daemon.receive().await? {
-            Some(ClientResponse::ChatInstructions { file }) => {
-                file.map(fs::read_to_string).transpose()
-            }
-            Some(ClientResponse::Error { message, .. }) => Err(io::Error::other(message)),
+            Some(ClientResponse::ChatInstructions { file, told_by }) => Ok(Telling {
+                instructions: file.map(fs::read_to_string).transpose()?,
+                told_by,
+            }),
+            Some(ClientResponse::Error { message, code }) => Err(refusal(message, code)),
             _ => Err(io::Error::other("the daemon went away before it answered")),
         }
     }
@@ -410,10 +428,11 @@ impl Link {
         let link = RefCell::new(TuiLink::default());
         let (release, mut released) = mpsc::unbounded_channel();
         let (refuse, mut refused) = mpsc::unbounded_channel();
+        let mut asked = FuturesUnordered::new();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
         let up = async {
             loop {
-                let mut message = tokio::select! {
+                let message = tokio::select! {
                     message = from_tui.next() => match message {
                         Some(message) => message?,
                         None => break,
@@ -422,29 +441,38 @@ impl Link {
                         to_server.send(Message::text::<String>(request)).await?;
                         continue;
                     }
+                    // The TUI's other requests don't wait for it.
+                    Some((opening, telling)) = asked.next() => {
+                        match telling {
+                            Ok(telling) => {
+                                let request = link.borrow_mut().open(opening, telling);
+                                to_server.send(Message::text(request)).await?;
+                            }
+                            // Without that its agent could be told one directory, and its children be given another.
+                            Err(error) => {
+                                let why = format!("Meridian doesn't open this conversation: {error}");
+                                let _ = refuse.send(TuiLink::refuse(&opening, &why));
+                            }
+                        }
+                        continue;
+                    }
                 };
                 let opening = match &message {
                     Message::Text(text) => link.borrow().asks(text),
                     _ => None,
                 };
                 if let Some(opening) = opening {
-                    let instructions = match opening.goes_on_with() {
-                        Some(native_id) => self.daemon.instructions(native_id).await,
-                        None => Ok(self.instructions.clone()),
-                    };
-                    match instructions {
-                        Ok(ours) => {
-                            message = Message::text(link.borrow_mut().open(opening, ours));
-                        }
-                        // Without them its agent would be told one directory, and its children be given another.
-                        Err(error) => {
-                            let why = format!(
-                                "Meridian can't tell what this conversation's agent was told, so it isn't opened: {error}"
-                            );
-                            let _ = refuse.send(TuiLink::refuse(&opening, &why));
-                            continue;
-                        }
-                    }
+                    asked.push(async {
+                        let telling = match opening.goes_on_with() {
+                            Some(native_id) => self.daemon.telling(native_id).await,
+                            None => Ok(Telling {
+                                instructions: self.instructions.clone(),
+                                told_by: None,
+                            }),
+                        };
+                        (opening, telling)
+                    });
+                    continue;
                 }
                 if !is_own(&message) {
                     to_server.send(message).await?;

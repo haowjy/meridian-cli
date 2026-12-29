@@ -88,16 +88,17 @@ pub enum HarnessEvent {
     #[serde(rename = "conversation.held")]
     ConversationHeld {
         native_id: String,
-        /// The conversation that it is a copy of, with all that was said there.
+        /// Who told its agent what it goes by, as the host of the server said when it opened: another thread of the host's.
+        /// Absent for the TUI's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        forked_from: Option<String>,
+        told_by: Option<String>,
     },
     /// The same, and it is on the screen now.
     #[serde(rename = "conversation.shown")]
     ConversationShown {
         native_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        forked_from: Option<String>,
+        told_by: Option<String>,
     },
     /// Whether an execution of it runs there, on the screen or not.
     #[serde(rename = "conversation.active")]
