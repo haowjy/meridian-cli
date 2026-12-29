@@ -3,6 +3,9 @@
 #[path = "process.rs"]
 mod process;
 
+#[allow(unused_imports, reason = "not every test asks")]
+pub use process::alive;
+
 use meridian::config::load::resolve_project_identity;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;

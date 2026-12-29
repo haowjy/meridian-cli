@@ -1,6 +1,7 @@
 //! `meridian-next`: the daemon, the shim, and the clients of both.
 
 mod attach;
+mod bridge;
 mod chat;
 mod client;
 mod command;
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
         ["service", home] => service::run(home.as_ref()).map(|()| ExitCode::SUCCESS),
         ["hook", "claude", event] => in_runtime(hook::claude(event)),
         ["mcp"] => in_runtime(mcp::serve()),
+        ["chat-bridge"] => in_runtime(bridge::run()),
         ["hub", ..] => match Preferences::here()
             .and_then(|it| hub_commands::Command::parse(args[1..].to_vec(), &it))
         {

@@ -17,7 +17,8 @@ use meridian::wire::{
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
 use spawning::{AGENT, wait_for};
-use std::time::Duration;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 fn now_ms() -> u64 {
     let now = std::time::UNIX_EPOCH.elapsed().unwrap();
@@ -407,6 +408,91 @@ fn only_the_newest_client_of_a_chat_counts_and_an_unknown_word_ends_it() {
     assert_eq!(lead.chat.told()["answer"], "refused");
     assert_eq!(lead.chat.told(), "gone");
     lead.chat.exit();
+}
+
+/// Returns the process of the bridge.
+fn bridge(lead: &mut Lead) -> u32 {
+    lead.chat.enter("bridge");
+    let started = lead.chat.line();
+    let pid = started.strip_prefix("started ").unwrap().parse().unwrap();
+    assert_eq!(lead.chat.told(), json!({"bridge": "connected"}));
+    pid
+}
+
+#[track_caller]
+fn ends(pid: u32) {
+    let start = Instant::now();
+    while home::alive(pid) {
+        assert!(start.elapsed() < home::LIMIT, "{pid} won't end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_bridge_finds_the_next_daemon_and_ends_once_it_is_refused() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.chat.enter("leave");
+    let first = bridge(&mut lead);
+    lead.spawn(&home, "the work", &[]);
+    let ready = lead.ready();
+    let told = lead.chat.told();
+    assert_eq!(told["to"], json!(ready));
+    let (id, _) = offer(&told);
+    home.kill_daemon();
+    // It starts the next one itself.
+    assert_eq!(lead.chat.told(), json!({"bridge": "connected"}));
+    assert_eq!(lead.chat.told(), json!({"answer": "ask", "offers": [id]}));
+    lead.settle("arrived", &id);
+    lead.chat.enter("bridge");
+    let started = lead.chat.line();
+    let second = started.strip_prefix("started ").unwrap().parse().unwrap();
+    let told = [lead.chat.told(), lead.chat.told(), lead.chat.told()];
+    assert!(told.contains(&json!("gone")), "{told:?}");
+    assert!(told.iter().any(|it| it["answer"] == "refused"), "{told:?}");
+    ends(first);
+    assert!(home::alive(second));
+    lead.is_heard();
+    lead.chat.exit();
+    ends(second);
+}
+
+/// What it was told last still reaches the daemon.
+#[test]
+fn a_bridge_ends_with_its_input() {
+    let home = Home::new();
+    let mut lead = Lead::new(&home);
+    lead.chat.enter("leave");
+    let pid = bridge(&mut lead);
+    lead.spawn(&home, "the work", &[]);
+    lead.ready();
+    let (id, _) = offer(&lead.chat.told());
+    let last = json!({"say": "arrived", "offer": id});
+    lead.chat.say(last);
+    lead.chat.enter("leave");
+    ends(pid);
+    wait_for(|| home.count(&lead.handle, "reports.confirmed") == 1);
+    while lead.chat.told() != "gone" {}
+    // The CLI is killed.
+    let pid = bridge(&mut lead);
+    home::kill_all(&[lead.chat.tui]);
+    ends(pid);
+    lead.chat.next.wait().unwrap();
+}
+
+/// One of a person's, not in a chat.
+#[test]
+fn a_bridge_outside_of_a_chat_is_refused() {
+    let home = Home::new();
+    let mut command = home.command(&["chat-bridge"]);
+    let command = command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut bridge = command.spawn().unwrap();
+    let input = bridge.stdin.take();
+    let output = home::output_of(bridge);
+    drop(input);
+    let told: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(told["answer"], "refused", "{told}");
+    assert!(output.stderr.is_empty() && output.status.success());
 }
 
 #[test]

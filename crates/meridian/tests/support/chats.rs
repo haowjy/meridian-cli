@@ -12,6 +12,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 /// A chat with a stand-in for Claude that runs the hooks and the MCP server Meridian gives it.
 pub struct Chat {
     pub next: Child,
+    /// The process of the CLI.
+    pub tui: u32,
     pub stdin: ChildStdin,
     pub lines: Lines<BufReader<ChildStdout>>,
     /// What its client was told while something else was read.
@@ -43,11 +45,14 @@ impl Chat {
         let mut next = command.spawn().unwrap();
         let mut lines = BufReader::new(next.stdout.take().unwrap()).lines();
         let first = lines.next().unwrap().unwrap();
-        assert!(first.starts_with("READY"), "{first}");
+        let mut first = first.split(' ');
+        assert_eq!(first.next(), Some("READY"));
+        let tui = first.next().unwrap().parse().unwrap();
         let stdin = next.stdin.take().unwrap();
         let told = VecDeque::new();
         Self {
             next,
+            tui,
             stdin,
             lines,
             told,

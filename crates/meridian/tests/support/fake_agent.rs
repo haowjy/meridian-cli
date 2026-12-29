@@ -21,7 +21,7 @@
 //! `--tui` makes it a program for a person's terminal instead: it answers each line, and says when it
 //! is interrupted or its window changes. `exit N` ends it, and `env X` shows a variable. `ask ID {...}` has a child of its
 //! own ask the daemon for this, in the name of this conversation (`fake_client.rs`). `follow ID` starts one that stays, as
-//! Meridian's plugin does. `say {...}` is what the last of these says, `leave` ends all of them, and `client: ` stands before what
+//! Meridian's plugin does, and `bridge` the one that the plugin itself starts. `say {...}` is what the last of these says, `leave` ends all of them, and `client: ` stands before what
 //! any of them is told.
 //!
 //! Given `--settings` and `--mcp-config`, it runs their hooks and their MCP server as Claude does, and
@@ -448,19 +448,35 @@ impl Claude {
     }
 }
 
-/// What a child that stays with this chat is told by, for as long as this is kept.
-fn follow(session: &str) -> ChildStdin {
+fn client(session: &str) -> ChildStdin {
     let mut command = Command::new(std::env::current_exe().expect("this program"));
-    command
-        .args(["--follow", session])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut client = command.spawn().expect("this program again");
+    command.args(["--follow", session]);
+    follow(command, "")
+}
+
+/// As Meridian's plugin starts it. Says which process it is.
+fn bridge() -> ChildStdin {
+    let mut command = Command::new("meridian");
+    command.arg("chat-bridge");
+    follow(command, "client: ")
+}
+
+/// What a child that stays with this chat is told by, for as long as this is kept.
+fn follow(mut command: Command, before: &'static str) -> ChildStdin {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut client = command.spawn().expect("a client");
+    if !before.is_empty() {
+        show(&format!("started {}", client.id()));
+    }
     let lines = BufReader::new(client.stdout.take().expect("it is piped")).lines();
     let words = client.stdin.take().expect("it is piped");
     std::thread::spawn(move || {
-        lines.map_while(Result::ok).for_each(|line| show(&line));
+        let lines = lines.map_while(Result::ok);
+        lines.for_each(|line| show(&format!("{before}{line}")));
         let _ = client.wait();
+        if !before.is_empty() {
+            show(&format!("{before}\"gone\""));
+        }
     });
     words
 }
@@ -477,7 +493,8 @@ fn tui(options: &Options) {
     let mut clients = Vec::new();
     for line in stdin().lines().map_while(Result::ok) {
         match line.split_once(' ') {
-            Some(("follow", session)) => clients.push(follow(session)),
+            Some(("follow", session)) => clients.push(client(session)),
+            None if line == "bridge" => clients.push(bridge()),
             Some(("say", word)) => {
                 let client = clients.last_mut().expect("one that follows");
                 writeln!(client, "{word}").expect("the client reads this");

@@ -34,7 +34,7 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      # For Quint, which runs through npx.
+      # For Quint, which runs through npx, and for the plugins' tests.
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
@@ -45,6 +45,9 @@ jobs:
 
       - name: Check crate and module boundaries
         run: cargo xtask check-layers
+
+      - name: Test the plugins in other CLIs
+        run: cargo xtask check-clients
 
       - name: Check the guides' links and names
         env:

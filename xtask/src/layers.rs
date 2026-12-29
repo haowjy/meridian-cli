@@ -125,7 +125,7 @@ pub const RULES: Rules = Rules {
                 ("command line", &["main"]),
                 (
                     "terminal, hooks and tool",
-                    &["attach", "chat", "hook", "hub_commands", "mcp"],
+                    &["attach", "bridge", "chat", "hook", "hub_commands", "mcp"],
                 ),
                 ("commands", &["command", "listing"]),
                 ("asking the daemon", &["client"]),

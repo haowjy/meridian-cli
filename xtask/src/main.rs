@@ -1,6 +1,7 @@
 //! The checks that hold the Rust crates, their guides and their models together, and pull
 //! requests to their template.
 
+mod check_clients;
 mod check_context;
 mod check_layers;
 mod check_pr_body;
@@ -18,9 +19,11 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: cargo xtask <command>
 
-  check                               check-layers, check-context, check-specs and check-pr-body
+  check                               check-layers, check-clients, check-context, check-specs and
+                                      check-pr-body
   check-layers [--edges]              the crates' dependencies, purity and module layers
                                       (xtask/src/layers.rs); --edges prints the module graph
+  check-clients                       the tests of Meridian's plugins in other CLIs; needs Node
   check-context [--base <ref>]        the guides' links, and names the branch removed since
                                       <ref>; origin/main if it is there
   check-specs [--all] [--verify]      the Quint models against the code they describe; runs those
@@ -68,6 +71,7 @@ fn run(root: &Path, args: &[&str]) -> Option<u8> {
         ("check", []) => {
             let checks = [
                 "check-layers",
+                "check-clients",
                 "check-context",
                 "check-specs",
                 "check-pr-body",
@@ -75,6 +79,7 @@ fn run(root: &Path, args: &[&str]) -> Option<u8> {
             return checks.iter().filter_map(|it| run(root, &[it])).max();
         }
         ("check-layers", _) if only(&["--edges"]) => check_layers::run(root, has("--edges")),
+        ("check-clients", []) => check_clients::run(root),
         ("check-context", []) => check_context::run(root, None),
         ("check-context", ["--base", base]) => check_context::run(root, Some(base)),
         ("check-specs", _) if only(&["--all", "--verify"]) => {
