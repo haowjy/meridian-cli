@@ -1,8 +1,9 @@
 //! Which CLIs there are, and all that a host needs to drive one or to open its TUI.
 
 pub use crate::contract::{
-    AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpServer, LaunchError, LaunchPlan,
-    LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState, is_version_from,
+    AcpProgram, Connection, HarnessCapabilities, HarnessKind, HttpRequest, HttpServer, LaunchError,
+    LaunchPlan, LaunchRequest, NewInstructions, Readiness, SessionMode, StreamState,
+    is_version_from,
 };
 pub use crate::fake::FakeLine;
 pub use crate::own_files::OwnFiles;
@@ -12,10 +13,13 @@ pub use crate::sandbox::{
 };
 /// What goes between Codex's TUI and its server.
 pub use crate::tui::codex as codex_tui;
+/// The same for OpenCode.
+pub use crate::tui::opencode as opencode_tui;
 pub use crate::tui::{
-    Fate, HookedInstructions, Telling, ToolCaller, TuiHook, TuiPlan, TuiRequest, TuiServer,
-    TuiServerRequest, caller_of_tool, headless_args, is_session_saved, plan_tui, plan_tui_server,
-    read_tui_hook, takes_new_session_id, tui_plugin, tui_server_port, tui_takes_instructions,
+    Fate, HookedInstructions, Telling, ToolCaller, TuiConnection, TuiHook, TuiPlan, TuiRequest,
+    TuiServer, TuiServerPlan, TuiServerRequest, caller_of_tool, headless_args, is_session_saved,
+    plan_tui, plan_tui_server, read_tui_hook, takes_new_session_id, tui_plugin,
+    tui_secret_variable, tui_server_port, tui_takes_instructions,
 };
 
 use crate::contract::{CliAdapter, Harness, ProjectFile};

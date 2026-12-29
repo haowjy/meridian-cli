@@ -9,6 +9,7 @@ pub mod chat;
 mod client;
 mod codex;
 mod fork;
+mod opencode;
 mod proxy;
 mod server;
 

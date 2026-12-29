@@ -827,6 +827,9 @@ pub struct ChatLaunch {
     /// For the TUI alone, when it has a server. It isn't kept either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_secret: Option<String>,
+    /// The variable that has to hold it, where the CLI looks only into one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_secret_variable: Option<String>,
     pub program: PathBuf,
     /// The harness's and the person's. Where a server is to be told of, that is left out on disk too.
     pub args: Vec<String>,

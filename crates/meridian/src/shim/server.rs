@@ -1,4 +1,4 @@
-//! The server behind a person's TUI. What goes between the two is in [`super::proxy`].
+//! The server behind a person's TUI. What goes between the two is in [`super::codex`] and [`super::opencode`].
 //!
 //! **The process ends once both are gone**, the TUI and the server: the daemon closes the server after the TUI, never
 //! before. The server runs what the agent calls, so it gets the person's environment, and the TUI's own record is
@@ -7,27 +7,30 @@
 //! **A server's shim never leaves by itself** (no `ALONE_LIMIT`): the person's TUI would lose its conversation to a
 //! daemon that is away. A TUI that disconnects means nothing either, as it may come back.
 //!
-//! **Every user of the machine can reach the proxy and the server behind it**, so both take only who has the
-//! process's proxy secret. Codex gets its hash as an argument, and the TUI the name of the variable that holds it.
+//! **Every user of the machine can reach the proxy and the server behind it**, so both take only who has a secret. Of the
+//! process's proxy secret, Codex gets the hash as an argument, and the TUI the name of the variable that holds it. OpenCode's
+//! server has a password of its own, which nothing but this program and that server ever has.
 //!
 //! **The proxy secret is not the token, and only the TUI's own environment has it.** The token says who calls, and
 //! what the agent runs has to have it; Codex also writes the server's environment into its shell snapshots. With the
 //! secret, those could drive the person's TUI.
 
-use super::codex::{Client, Link};
 use super::proxy::{Asker, let_in};
-use super::{Complaint, Event, Log, connect, environment, read_complaints};
+use super::{Complaint, Event, Log, client, codex, connect, environment, opencode};
+use super::{read_complaints, read_lines};
 use crate::limits::TOKEN_VARIABLE;
-use crate::transport::{Home, hash};
+use crate::transport::{Home, hash, random_id};
 use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch, ShimOf};
-use meridian_engine::adapter::{Telling, TuiServerRequest, plan_tui_server, tui_server_port};
+use meridian_engine::adapter::{
+    Telling, TuiConnection, TuiServerRequest, plan_tui_server, tui_server_port,
+};
 use meridian_engine::{
     ATTEMPT_VARIABLE, AttemptSpec, DEFAULT_GRACE, EngineError, ExitOutcome, LaunchMode, RunningCli,
     start_cli,
 };
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
 use std::rc::Rc;
@@ -53,10 +56,9 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
         sender,
         complaint: Complaint::default(),
         running: None,
-        secret: None,
-        instructions: None,
-        daemon: None,
-        client: None,
+        stdin: None,
+        before: None,
+        link: None,
         listen_by: None,
         ends_because: None,
     };
@@ -87,18 +89,32 @@ struct Server {
     complaint: Complaint,
     /// Absent before its start, and once it is being ended.
     running: Option<RunningCli>,
-    /// What a TUI must know. Present until the server listens and TUIs are let in.
-    secret: Option<String>,
-    /// Meridian's for the chat's agent, until the server listens.
-    instructions: Option<String>,
+    /// The server ends when this closes, if it has one.
+    stdin: Option<File>,
     /// Present from the start of the server until it listens.
-    daemon: Option<Asker>,
-    /// The chat's, once TUIs are let in.
-    client: Option<Rc<Client>>,
+    before: Option<Before>,
+    /// Once TUIs are let in.
+    link: Option<Link>,
     /// Until it listens.
     listen_by: Option<Instant>,
     /// Why this shim ends it, unless it was told to.
     ends_because: Option<String>,
+}
+
+/// What it takes to let TUIs in.
+struct Before {
+    telling: Telling,
+    daemon: Asker,
+    /// What a TUI must know.
+    secret: String,
+    /// The server's own, if it has one.
+    password: Option<String>,
+}
+
+/// What outlasts the TUI's connections.
+enum Link {
+    Codex(Rc<codex::Client>),
+    OpenCode(Rc<opencode::Link>),
 }
 
 impl Server {
@@ -150,16 +166,10 @@ impl Server {
                         | CommandKind::Interrupt { .. } => {}
                     }
                 }
+                Event::Output(line) => self.look_for_port(&line).await,
                 Event::Complaint(line) => {
-                    let port =
-                        tui_server_port(self.launch.harness, &String::from_utf8_lossy(&line));
+                    self.look_for_port(&String::from_utf8_lossy(&line)).await;
                     self.complaint.add(line);
-                    if let Some(port) = port
-                        && let Err(error) = self.open(port).await
-                    {
-                        self.ends_because = Some(format!("no TUI can be let in: {error}"));
-                        self.end();
-                    }
                 }
                 // It ends with the server, or just before.
                 Event::ComplaintsEnded => self.end(),
@@ -174,7 +184,7 @@ impl Server {
             }
         };
         // First, as the daemon gives up what is open once the server has ended.
-        if let Some(client) = &self.client {
+        if let Some(Link::Codex(client)) = &self.link {
             client.leave(exit.as_ref()).await;
         }
         let exited = LogEvent::ServerExited { error };
@@ -190,26 +200,42 @@ impl Server {
         let variables = self.launch.env.iter().map(|(name, _)| name.as_str());
         let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
         let file = self.launch.system_prompt_file.as_ref();
-        self.instructions = file.map(fs::read_to_string).transpose()?;
+        let telling = Telling {
+            instructions: file.map(fs::read_to_string).transpose()?,
+            name: Some(self.launch.instructions_name.clone()),
+            ..Telling::default()
+        };
         let token = self.launch.env.iter();
         let token = token.into_iter().find(|(name, _)| name == TOKEN_VARIABLE);
         let token = token.ok_or_else(|| io::Error::other("this session has no token"))?;
-        self.daemon = Some(Asker {
+        let daemon = Asker {
             home: Home::open(&self.launch.home)?,
             image: self.launch.daemon_image.clone(),
             token: token.1.clone(),
-        });
+        };
         let secret_hash = hash(&secret);
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
             secret_sha256: &secret_hash,
             meridian,
             variables: &variables,
+            model: self.launch.model.as_deref(),
         });
-        let plan = plan.ok_or_else(|| io::Error::other("this harness's TUI has no server"))?;
-        let env = environment(std::mem::take(&mut self.launch.env), |name| {
+        let plan = plan.map_err(io::Error::other)?;
+        let mut env = environment(std::mem::take(&mut self.launch.env), |name| {
             plan.env_remove.iter().any(|it| *name == **it)
         });
+        let own = plan.env.into_iter();
+        env.extend(own.map(|(name, value)| (name.into(), value.into())));
+        let password = match plan.connection {
+            TuiConnection::WebSocket => None,
+            TuiConnection::Http { password_variable } => {
+                let password = random_id()?;
+                env.push((password_variable.into(), password.clone().into()));
+                Some(password)
+            }
+        };
+        let is_piped = password.is_some();
         let program = self.launch.program.clone();
         let (cli, stdio) = start_cli(AttemptSpec {
             attempt_id: self.launch.attempt_id.clone(),
@@ -221,57 +247,106 @@ impl Server {
             mode: LaunchMode::Contained,
             mount_points: Default::default(),
             own_files: None,
-            stdin_piped: false,
-            stdout_piped: false,
+            stdin_piped: is_piped,
+            stdout_piped: is_piped,
             stderr_piped: true,
         })
         .map_err(io::Error::other)?;
         self.running = Some(cli);
-        self.secret = Some(secret);
+        self.stdin = stdio.stdin;
+        self.before = Some(Before {
+            telling,
+            daemon,
+            secret,
+            password,
+        });
         self.listen_by = Some(Instant::now() + LISTEN_LIMIT);
         let stderr = stdio.stderr.expect("it is piped");
         let sender = self.sender.clone();
         thread::spawn(move || read_complaints(stderr, &sender));
+        if let Some(stdout) = stdio.stdout {
+            let sender = self.sender.clone();
+            thread::spawn(move || {
+                read_lines(stdout, |line| {
+                    let line = String::from_utf8_lossy(&line).into_owned();
+                    sender.blocking_send(Event::Output(line)).is_ok()
+                });
+            });
+        }
         Ok(())
+    }
+
+    async fn look_for_port(&mut self, line: &str) {
+        if self.before.is_some()
+            && let Some(port) = tui_server_port(self.launch.harness, line)
+            && let Err(error) = self.open(port).await
+        {
+            self.ends_because = Some(format!("no TUI can be let in: {error}"));
+            self.end();
+        }
     }
 
     /// The server listens on this port, so TUIs can come.
     async fn open(&mut self, port: u16) -> io::Result<()> {
-        let (Some(secret), Some(daemon)) = (self.secret.take(), self.daemon.take()) else {
+        let Some(before) = self.before.take() else {
             return Ok(());
         };
         self.listen_by = None;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let url = format!("ws://{}", listener.local_addr()?);
+        let home = Home::open(&self.launch.home)?;
         let shim = ShimOf {
             thread_handle: self.launch.thread_handle.clone(),
             proc_num: self.launch.proc_num,
             shim_key: self.launch.shim_key.clone(),
         };
-        let client = Client::start(Home::open(&self.launch.home)?, shim);
-        self.client = Some(client.clone());
         let record = self.record.clone();
-        let link = Rc::new(Link {
-            port,
-            secret,
-            telling: Telling {
-                instructions: self.instructions.take(),
-                name: Some(self.launch.instructions_name.clone()),
-                ..Telling::default()
-            },
+        let Before {
+            telling,
             daemon,
-            record,
-            client,
-        });
-        let connect = move |stream| {
-            let link = link.clone();
-            spawn_local(async move {
-                if let Err(error) = link.pass_on(stream).await {
-                    eprintln!("a TUI's connection broke off: {error}");
+            secret,
+            password,
+        } = before;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let address = listener.local_addr()?;
+        let url = match password {
+            None => {
+                let client = codex::Client::start(home, shim);
+                self.link = Some(Link::Codex(client.clone()));
+                let link = Rc::new(codex::Link {
+                    port,
+                    secret,
+                    telling,
+                    daemon,
+                    record,
+                    client,
+                });
+                let connect = move |stream| {
+                    let link = link.clone();
+                    spawn_local(async move { link.pass_on(stream).await.map_err(broke_off) });
+                };
+                spawn_local(let_in(listener, connect));
+                format!("ws://{address}")
+            }
+            Some(server) => {
+                let passwords = opencode::Passwords {
+                    server,
+                    tui: secret,
+                };
+                // Nothing is given there yet, so it has nothing to do.
+                let client = client::Client::start(home, shim, |_| ());
+                let link = opencode::Link::new(port, &passwords, telling, daemon, record, client)?;
+                let link = Rc::new(link);
+                if let Some(native_id) = &self.launch.resume {
+                    link.resume(native_id, self.launch.model.as_deref()).await?;
                 }
-            });
+                self.link = Some(Link::OpenCode(link.clone()));
+                let connect = move |stream| {
+                    let link = link.clone();
+                    spawn_local(async move { link.serve(stream).await.map_err(broke_off) });
+                };
+                spawn_local(let_in(listener, connect));
+                format!("http://{address}")
+            }
         };
-        spawn_local(let_in(listener, connect));
         let ready = LogEvent::ProxyReady { url };
         self.record.borrow_mut().write(vec![ready]);
         Ok(())
@@ -282,12 +357,22 @@ impl Server {
         let Some(mut cli) = self.running.take() else {
             return;
         };
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            // It has no stdin whose end would tell it.
-            let _ = cli.interrupt();
-            let outcome = cli.end(None, DEFAULT_GRACE);
-            let _ = sender.blocking_send(Event::Ended(outcome));
+        let (sender, stdin) = (self.sender.clone(), self.stdin.take());
+        let link = match &self.link {
+            Some(Link::OpenCode(link)) => Some(link.clone()),
+            _ => None,
+        };
+        spawn_local(async move {
+            if let Some(link) = link {
+                link.bring_to_rest().await;
+            }
+            thread::spawn(move || {
+                if stdin.is_none() {
+                    let _ = cli.interrupt();
+                }
+                let outcome = cli.end(stdin, DEFAULT_GRACE);
+                let _ = sender.blocking_send(Event::Ended(outcome));
+            });
         });
     }
 
@@ -315,6 +400,10 @@ impl Server {
         };
         self.complaint.with(what.clone()).unwrap_or(what)
     }
+}
+
+fn broke_off(error: impl std::fmt::Display) {
+    eprintln!("a TUI's connection broke off: {error}");
 }
 
 #[cfg(test)]
@@ -361,10 +450,9 @@ mod tests {
             sender: sender.clone(),
             complaint: Complaint::default(),
             running: None,
-            secret: None,
-            instructions: None,
-            daemon: None,
-            client: None,
+            stdin: None,
+            before: None,
+            link: None,
             listen_by: None,
             ends_because: None,
         };

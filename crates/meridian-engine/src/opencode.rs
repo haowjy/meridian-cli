@@ -51,9 +51,16 @@ const MESSAGE_PREFIX: &str = "msg_meridian_";
 /// What a finished job tells its conversation begins so.
 const JOB_RESULT: &str = "<background-result";
 
-const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
+pub(crate) const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
 const NO_PROJECT_CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_PROJECT_DISABLE";
-const PASSWORD_VARIABLE: &str = "OPENCODE_PASSWORD";
+pub(crate) const PASSWORD_VARIABLE: &str = "OPENCODE_PASSWORD";
+/// OpenCode sets them in what it runs, which may be the host.
+pub(crate) const NESTED: [&str; 4] = [
+    "OPENCODE",
+    "OPENCODE_SESSION_ID",
+    "OPENCODE_TERMINAL",
+    PASSWORD_VARIABLE,
+];
 
 const AUTO: &str = "experimental.tool.auto";
 
@@ -116,7 +123,7 @@ impl Harness for OpenCode {
             needs_program: false,
             needs_whole_session_id: false,
             late_results_follow_the_screen: false,
-            tui_has_server: false,
+            tui_has_server: true,
             closing_check: true,
             default_cache_lifetime_secs: None,
             min_version: "2.6.7",
@@ -167,14 +174,7 @@ impl Harness for OpenCode {
             plan.env
                 .push((NO_PROJECT_CONFIG_VARIABLE.into(), "true".into()));
         }
-        // OpenCode sets them in what it runs, which may be the host.
-        let nested = [
-            "OPENCODE",
-            "OPENCODE_SESSION_ID",
-            "OPENCODE_TERMINAL",
-            PASSWORD_VARIABLE,
-        ];
-        plan.env_remove.extend(nested.map(OsString::from));
+        plan.env_remove.extend(NESTED.map(OsString::from));
         plan.connection = Connection::Http(HttpServer {
             user: "opencode",
             password_variable: PASSWORD_VARIABLE,
@@ -220,7 +220,7 @@ fn allows_auto(documents: &[Value]) -> Option<&str> {
     })
 }
 
-fn provider_and_model(model: &str) -> Option<(&str, &str)> {
+pub(crate) fn provider_and_model(model: &str) -> Option<(&str, &str)> {
     let (provider, model) = model.split_once('/')?;
     (!provider.is_empty() && !model.is_empty()).then_some((provider, model))
 }
@@ -807,19 +807,12 @@ impl OpenCodeAdapter {
     fn instruct(&mut self, out: &mut AdapterStep) {
         let request = &self.request;
         let is_new = matches!(request.mode, SessionMode::Fresh);
-        let (method, body) = match &request.system_prompt {
-            Some(prompt) if is_new || request.instructions_changed => {
-                ("PUT", Some(json!({ "value": prompt })))
-            }
-            // It answers the same where there is none.
-            None if request.instructions_changed => ("DELETE", None),
-            _ => return self.ready(out),
-        };
-        let path = format!(
-            "/api/experimental/session/{}/instructions/entries/meridian",
-            encoded(&self.session_id)
-        );
-        self.call(INSTRUCTIONS, method, path, body, out);
+        let ours = request.system_prompt.as_deref();
+        if !(request.instructions_changed || is_new && ours.is_some()) {
+            return self.ready(out);
+        }
+        let ask = instructions(&self.session_id, ours, INSTRUCTIONS.into());
+        self.send(vec![ask], out);
     }
 
     fn ready(&mut self, out: &mut AdapterStep) {
@@ -1952,6 +1945,17 @@ fn native_message(id: &str) -> String {
     format!("{MESSAGE_PREFIX}{id}")
 }
 
+/// Put ours into the session, or take away what an earlier process put there. OpenCode answers 204, also where there is none.
+pub(crate) fn instructions(session_id: &str, ours: Option<&str>, id: String) -> HttpRequest {
+    let session_id = encoded(session_id);
+    HttpRequest {
+        id,
+        method: if ours.is_some() { "PUT" } else { "DELETE" }.into(),
+        path: format!("/api/experimental/session/{session_id}/instructions/entries/meridian"),
+        body: ours.map(|ours| json!({ "value": ours })),
+    }
+}
+
 /// Of a session and its subagents.
 fn jobs_path(session_id: &str) -> String {
     let session_id = encoded(session_id);
@@ -1987,7 +1991,7 @@ fn form_answer(fields: &[Value], message: Option<&str>) -> Map<String, Value> {
 }
 
 /// For one segment of a path, or a value in a query.
-fn encoded(text: &str) -> String {
+pub(crate) fn encoded(text: &str) -> String {
     let encode = |byte: u8| match byte {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
             char::from(byte).to_string()
