@@ -237,6 +237,51 @@ rules in `LaunchRequest::own_dir`, and `start_cli` writes them before `agy` star
 
 To see a summary soon, set `AGY_CLI_AUTO_COMPACT_OVERRIDE=40K`. It goes by the token count that the model reports.
 
+### A person's `agy`
+
+A chat rests on much that `agy` documents nowhere. `crates/meridian/tests/live_agy_chat.rs` asks the real one, with a scripted model and
+without an account. Run it after each update of `agy`. As seen with 1.6.5 on Linux and macOS, and 1.6.4 on Windows:
+
+- **`--gemini_dir=<directory>` takes the place of `~/.gemini`**, and `agy` follows links in it. `--add-dir` won't do for a chat: the
+  conversation remembers that directory, so a bare `agy --conversation` would go on with our text, and one that `/clear` begins has it too.
+- **`config/plugins.json` names directories of plugins elsewhere** (`entries`) and other such files (`inherits`), so ours stands beside the
+  person's `config/plugins/` and theirs is inherited. A broken one of theirs is skipped, as without us. On Windows a path may have either
+  separator, but no `/` before the drive.
+- **A plugin has two names.** By the `name` in its `plugin.json` `agy` tells it from others: of two with one name it takes the project's
+  (`.agents/plugins`, `.agents/plugins.json`), else the one whose path comes first in the alphabet, and drops the other without a word. The directory's name
+  is in its server's name, `<directory>_<server>`, and in `config/config.json`, where `plugins.<directory>.enabled` turns it off. Of two servers
+  with one name one is dropped too. `agy plugin list` knows only `config/plugins/`. `agy -p "/plugin list"` knows all of them and which are off, but not
+  where they are; it starts the person's MCP servers, and hangs without a sign-in.
+- **A plugin has its `rules/` and MCP server from the first turn on**, in every conversation of that window and in none
+  of another. A bare `agy` has nothing of it later. The two rule files that ours takes at most are sent whole.
+- **`agy` replaces `config/config.json` and `config/mcp_config.json` by a rename**, which puts a file in the place of the link.
+  Turning a plugin on or off in `/plugin` is the first of these. Installing or uninstalling one happens in `config/plugins/`, which is the person's own.
+  `antigravity-cli/settings.json` it writes through the link: `/model`, `/theme` and "always allow" are kept. So are the
+  permissions for one project, in `config/projects/`.
+- **`agy` moves a person's files when a server of it starts**, so in the TUI, `-p`, `agents` and `models`, but not in `--version`, `plugin list` or
+  `mcp list`. Without `config/.migrated` it renames `rules/`, `skills/`, `plugins/`, `hooks.json` and `mcp_config.json` from
+  `antigravity-cli/` into `config/`, leaves links with whole paths in the old places, and then writes that empty file. It does so in a home with nothing
+  to move too. `agy agents` does it without a turn, a sign-in, a window or the network, in about a second. Each start
+  makes `antigravity-cli/` and an empty `config/mcp_config.json` where there is none, but not always `config/plugins/`. In a home that is set up,
+  `agy agents` also starts the person's MCP servers. What else it has migrated stands in `antigravity-cli/jetski_state.pbtxt` (3, 4, 5 and 11), without
+  a word about which version did it. With one missing there it writes a `config/config.json` anew.
+- **It deletes `antigravity-cli/plugin_data/<name>` at each start for a plugin that isn't installed.** Those of the person's plugins stay in a chat, as
+  it finds them through the link. With `inherits` it doesn't clean there at all.
+- **Its onboarding offers to import a Gemini CLI's extensions.** They land in `config/plugins/`, and only the first
+  `config/import_manifest.json` in the launch.
+- **In the person's `~/.gemini` stay** `antigravity-cli/mcp/meridian-next-chat_meridian/meridian.json`, the description of our tool, and sometimes the
+  empty directory `antigravity-cli/plugin_data/meridian-next-chat/`. `agy` makes both, runs nothing by them, and doesn't tell its model of them.
+- **Only the last `--settings` counts, and a list in it takes the place of the saved one.** So what the person passed, or else saved, goes into
+  ours with the rule `mcp(meridian-next-chat_meridian/*)`. Their `deny` rules stay. A `settings.json` that isn't JSON, as with a
+  comment in it, `agy` ignores whole.
+- **It holds the lock `antigravity-cli/presence/<ID>.lock` for the conversation on its screen**: a new one from its first prompt on, half a second
+  after Enter, and one that goes on or that `/clear`, `/resume` or `/fork` shows at once. The file stays there without the lock.
+- **It says of each MCP call where that comes from** (`_meta`, `caller_of_tool`). In a subagent the root is the conversation on the screen.
+- **A conversation keeps paths into the launch's directory**, of files that a tool wrote or a long output was put in. With that directory gone all of it still opens
+  and runs, and only those paths lead nowhere.
+- **`agy server` and `--server` run conversations in a process that all windows of a home share**, and that finds the person's sign-in in
+  the system's keyring, whatever `HOME` is. Never start one in a test without a dead proxy and a dead session bus.
+
 ## An agent that works elsewhere than its CLI starts
 
 Seen on Linux with real CLIs and a scripted model, each started in a main checkout for an agent that works in a linked

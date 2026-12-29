@@ -42,6 +42,7 @@ pub async fn run(cli: &str, event: &str) -> io::Result<ExitCode> {
         shown,
         tool_use_id,
         instructions,
+        chat: None,
     };
     let (handle, conflicted_with, left, goes_by) = match client.ask(report).await? {
         ClientResponse::ConversationReported {

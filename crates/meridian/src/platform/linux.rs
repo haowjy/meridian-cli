@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Whether systemd keeps this user's services when the user has logged out everywhere. What `loginctl` sets is a file.
@@ -20,6 +21,15 @@ pub fn ends_at_logout() -> Option<(&'static str, &'static str)> {
         "logging out of this machine everywhere ends Meridian's daemon and every agent it runs",
         "To have them go on, and the daemon start with the machine, run: loginctl enable-linger",
     ))
+}
+
+/// The files directly in this directory that a process of this user has open.
+pub fn open_in(pid: u32, directory: &Path) -> io::Result<Vec<PathBuf>> {
+    let directory = directory.canonicalize()?;
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd"))?;
+    // One that is closed meanwhile leads nowhere.
+    let paths = open.filter_map(|it| std::fs::read_link(it.ok()?.path()).ok());
+    Ok(paths.filter(|it| it.parent() == Some(&directory)).collect())
 }
 
 /// The PID namespace that a CLI was started in. Its sandbox may run commands in another.

@@ -142,8 +142,8 @@ pub enum Opening {
     Chat(ShimOf),
 }
 
-/// A shim, as only the daemon and that shim can name it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A shim, as only the daemon and that shim can name it. Also the program that a chat was started by, where that follows it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ShimOf {
     pub thread_handle: String,
     pub proc_num: u32,
@@ -321,6 +321,9 @@ pub enum ClientRequest {
         #[serde(default)]
         #[schemars(with = "Option<String>")]
         instructions: Option<HookedInstructions>,
+        /// The chat that this program follows itself ([`ToFollow`]). Without one it has to be a child of the TUI.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chat: Option<ShimOf>,
     },
     /// This program stays with the chat, as [`ReportConversation`](Self::ReportConversation)'s does with its TUI. After
     /// the answer both sides write lines on this connection: it writes [`ChatWord`]s and gets [`ChatAnswer`]s. A newer one
@@ -847,6 +850,22 @@ pub struct ChatLaunch {
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Where neither a plugin nor a server tells of the chat's conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<ToFollow>,
+}
+
+/// A chat that the client follows itself, in a directory that it makes for this one launch.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ToFollow {
+    /// What it proves with that it is this chat's. It is left out where the answer is kept on disk.
+    pub shim_key: String,
+    pub directory: PathBuf,
+    /// The program for the plugin in it.
+    pub meridian: String,
+    /// The file with those for its agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<PathBuf>,
 }
 
 /// A line of one process's log.

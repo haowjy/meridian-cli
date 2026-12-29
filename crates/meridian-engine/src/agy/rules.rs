@@ -14,21 +14,21 @@ const HEADING: &str = "---\ntrigger: always_on\n---\n";
 const WHOLE: &str = "whole.md";
 
 /// How the agent gets what doesn't fit.
-pub(super) enum Rest<'a> {
+pub(crate) enum Rest<'a> {
     /// In a file of this directory, by its whole path.
     In(&'a Path),
     /// It can read no file that we could lay.
     Lost,
 }
 
-pub(super) struct Rules {
-    /// Each by its path in the conversation's own directory, or by a whole one.
+pub(crate) struct Rules {
+    /// Each by its name in a directory `rules`, or by a whole path.
     pub files: Vec<(PathBuf, String)>,
     /// How many lines the agent never gets.
     pub lost: usize,
 }
 
-pub(super) fn rules(prompt: &str, rest: &Rest) -> Rules {
+pub(crate) fn rules(prompt: &str, rest: &Rest) -> Rules {
     let mut files = Vec::new();
     let mut lost = 0;
     let (first, after) = cut(prompt, FILE);
@@ -59,8 +59,8 @@ pub(super) fn rules(prompt: &str, rest: &Rest) -> Rules {
         rules.push(after.to_owned());
     }
     for (at, rule) in rules.iter().enumerate() {
-        let path = Path::new(".agents/rules").join(format!("{}.md", at + 1));
-        files.push((path, format!("{HEADING}{rule}")));
+        let name = format!("{}.md", at + 1);
+        files.push((name.into(), format!("{HEADING}{rule}")));
     }
     Rules { files, lost }
 }

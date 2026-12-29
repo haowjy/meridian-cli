@@ -32,14 +32,14 @@ use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
     ClientResponse, Cursor, ForkOf, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
-    SpawnRequest, Status, Task, ThreadState,
+    SpawnRequest, Status, Task, ThreadState, ToFollow,
 };
-use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
-    HarnessKind, TuiPlan, TuiRequest, TuiServer, plan_tui, refuses_message, takes_new_session_id,
-    tui_secret_variable,
+    ChatClient, HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui,
+    refuses_message, takes_new_session_id, tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
+use meridian_engine::{LaunchMode, plain_path};
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -1193,15 +1193,19 @@ impl Daemon {
             instructions_changed,
         ));
         warnings.extend(more);
+        let handle = thread.borrow().handle.clone();
+        let (proc_num, attempt_id, _) = self.next_attempt(&thread);
+        let follow = self.to_follow(&thread.borrow(), proc_num, recipe)?;
         let plan = self.plan_chat(
             &thread.borrow(),
             recipe,
             native_id.as_deref(),
             instructions_changed,
-            None,
+            PlannedFor {
+                own_dir: follow.as_ref().map(|it| &*it.directory),
+                server: None,
+            },
         )?;
-        let handle = thread.borrow().handle.clone();
-        let (proc_num, attempt_id, _) = self.next_attempt(&thread);
         let process = ProcessState::new(
             proc_num,
             attempt_id.clone(),
@@ -1223,6 +1227,7 @@ impl Daemon {
             env_remove: plan.env_remove,
             cwd: recipe.places.cwd.clone(),
             warnings,
+            follow,
         };
         // The client starts the TUI, and this machine at most the server behind it.
         let (server, recipe) = match has_server {
@@ -1269,16 +1274,39 @@ impl Daemon {
         Ok(answer)
     }
 
+    fn own_path(&self) -> io::Result<&str> {
+        let path = self.image.path.to_str();
+        path.ok_or_else(|| invalid("this program's path isn't UTF-8"))
+    }
+
+    /// What the client needs to follow this chat, where it has to do so itself.
+    fn to_follow(
+        &self,
+        thread: &Thread,
+        proc_num: u32,
+        recipe: &Recipe,
+    ) -> io::Result<Option<ToFollow>> {
+        if capabilities(recipe.harness).chat_client != ChatClient::Starter {
+            return Ok(None);
+        }
+        let instructions = recipe.system_prompt_hash.as_ref();
+        Ok(Some(ToFollow {
+            shim_key: String::new(),
+            directory: plain_path(&thread.process_file(proc_num, "links")),
+            meridian: self.own_path()?.to_owned(),
+            instructions: instructions.map(|hash| thread.input_path(hash)),
+        }))
+    }
+
     fn plan_chat(
         &self,
         thread: &Thread,
         recipe: &Recipe,
         native_id: Option<&str>,
         instructions_changed: bool,
-        server: Option<TuiServer>,
+        PlannedFor { own_dir, server }: PlannedFor,
     ) -> io::Result<TuiPlan> {
-        let meridian = self.image.path.to_str();
-        let meridian = meridian.ok_or_else(|| invalid("this program's path isn't UTF-8"))?;
+        let meridian = self.own_path()?;
         let instructions = recipe.system_prompt_hash.as_ref();
         let instructions = instructions.map(|hash| thread.input_path(hash));
         let plugin = plugins::directory(&self.home, recipe.harness, meridian)?;
@@ -1289,6 +1317,7 @@ impl Daemon {
             model: recipe.model_there(),
             meridian,
             plugin: plugin.as_deref(),
+            own_dir,
             instructions: instructions.as_deref(),
             instructions_changed,
             has_profile: recipe.agent.is_some(),
@@ -1334,9 +1363,13 @@ impl Daemon {
                             secret_variable: variable.unwrap_or(PROXY_SECRET_VARIABLE),
                         };
                         let native_id = recipe.resume.as_deref();
+                        let on = PlannedFor {
+                            own_dir: None,
+                            server: Some(server),
+                        };
                         launch.args = self
                             // Its server is told that of each conversation.
-                            .plan_chat(&thread, recipe, native_id, false, Some(server))?
+                            .plan_chat(&thread, recipe, native_id, false, on)?
                             .args;
                         let secret = self.key.proxy_secret(&launch.handle, launch.proc_num);
                         launch.proxy_secret = Some(secret);
@@ -1352,6 +1385,9 @@ impl Daemon {
         }
         launch.env = with_configured(Vec::new(), &project.config.effective_config.env);
         launch.token = self.key.token(&launch.handle, launch.proc_num);
+        if let Some(follow) = &mut launch.follow {
+            follow.shim_key = self.key.shim_key(&launch.handle, launch.proc_num);
+        }
         Ok(ClientResponse::ChatLaunch(launch))
     }
 
@@ -1610,6 +1646,12 @@ impl Daemon {
             }
         }
     }
+}
+
+/// What a TUI has beside the recipe, of which each kind has one.
+struct PlannedFor<'a> {
+    own_dir: Option<&'a Path>,
+    server: Option<TuiServer<'a>>,
 }
 
 /// What the person asks for a chat, new or not.
