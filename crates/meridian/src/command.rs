@@ -9,7 +9,7 @@ use meridian::registry::describe as describe_operations;
 use meridian::transport::{ClientStream, Connection, random_id};
 use meridian::wire::{
     Accepted, Awaited, ChatReports, ClientRequest, ClientResponse, Continued, ForkOf, HELD_DAYS,
-    HeldBack, HeldBecause, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
+    HeldBack, HeldBecause, HeldUp, LastMessage, NewSpawn, Printed, RunsOn, SpawnFrom, SpawnRequest,
     SpawnView, Status, Task, ThreadState, WaitEnd, duration, refusal,
 };
 use meridian_engine::adapter::HarnessKind;
@@ -1436,9 +1436,10 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
         ));
     }
     if let Some(ChatReports {
-        come_by_themselves,
+        held_up,
         ready,
         on_their_way,
+        ..
     }) = &state.chat_reports
     {
         for (reports, how) in [(ready, "is ready"), (on_their_way, "is on its way to it")] {
@@ -1447,9 +1448,12 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
                 format!("The report of {handle} {how}: {program} spawn show {handle} --assignment {assignment}")
             }));
         }
-        if !state.ended && !come_by_themselves {
-            lines.push("It gets no reports or messages by itself: Meridian's plugin isn't there in this chat".to_owned());
-        }
+        let why = match held_up {
+            None | Some(HeldUp::NotOpen) => None,
+            Some(HeldUp::OpenTwice) => Some("it is open in two programs at once"),
+            Some(HeldUp::NoClient) => Some("Meridian's plugin isn't there in this chat"),
+        };
+        lines.extend(why.map(|it| format!("It gets no reports or messages by itself: {it}")));
     }
     if let Some(other) = &state.moved_to {
         lines.push(format!("Its program runs on and shows {other} now"));

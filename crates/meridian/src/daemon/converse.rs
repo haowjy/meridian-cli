@@ -6,7 +6,6 @@
 //! the client asks the next one again, environment included, and nothing is lost. One whose client leaves first is
 //! dropped, with nothing journaled.
 
-use super::chats::Process;
 use super::deliver::{LONGEST, MOST_IN_CHAT};
 use super::held::{HeldMessage, expires_ms};
 use super::launch::{Profile, check_headless};
@@ -17,7 +16,7 @@ use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, State};
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused, with_configured};
-use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, now_ms, utc};
+use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, HeldUp, now_ms, utc};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -117,8 +116,8 @@ impl Daemon {
         loop {
             let change = changed.notified();
             // A spawn's conversation may be opened in one meanwhile.
-            if let Some(chat) = self.shown_in(handle) {
-                return self.tell_chat(asked, &thread, delivery, &chat);
+            if self.shown_in(handle).is_some() {
+                return self.tell_chat(asked, &thread, delivery);
             }
             if thread.borrow().state.is_chat() {
                 return Err(invalid(format!(
@@ -219,13 +218,13 @@ impl Daemon {
         asked: &Asked,
         thread: &Shared,
         delivery: Delivery,
-        chat: &Process,
     ) -> io::Result<ClientResponse> {
         let handle = &thread.borrow().handle.clone();
         if delivery.takeover.is_some() {
             self.must_be_free(handle)?;
         }
-        if self.is_shared(handle) {
+        let held_up = self.held_up(&thread.borrow());
+        if held_up == Some(HeldUp::OpenTwice) {
             return Err(self.is_open_twice(handle));
         }
         let mut message = match &delivery.held {
@@ -255,7 +254,7 @@ impl Daemon {
             must_be_takeable(recipe.harness, &message.text)?;
         }
         let because = match self.chats.opening(handle) {
-            _ if !self.chats.has_client(chat) => HeldBecause::NoClient,
+            _ if held_up == Some(HeldUp::NoClient) => HeldBecause::NoClient,
             Some(opening) if !message.at_once => {
                 let holds_back = self.holds_back(thread, Some(&opening))?;
                 holds_back.unwrap_or(HeldBecause::InChat)

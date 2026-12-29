@@ -562,14 +562,17 @@ impl Daemon {
         (given, text)
     }
 
-    /// Those that go now, and those that aren't ready. An open `spawn wait` for one of them gets them instead.
+    /// Those that go now, and those that aren't ready. An open `spawn wait` for one of them gets them instead. One that may
+    /// have arrived isn't among them while a client can still say so.
     fn next_reports(
         &self,
         thread: &Thread,
         opening: &Opening,
-        owed: Vec<Owed>,
+        mut owed: Vec<Owed>,
     ) -> (Vec<Debt>, Vec<Debt>) {
         let receipts = &thread.state.receipts;
+        let in_question = self.in_question(thread);
+        owed.retain(|it| !in_question.contains(&it.debt));
         let is_waited_for = |it: &Owed| self.waits.is_waited_for(&thread.handle, &it.debt);
         let given = match opening.kind {
             OpeningKind::Busy => Vec::new(),

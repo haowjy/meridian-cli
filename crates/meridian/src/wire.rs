@@ -1057,7 +1057,8 @@ pub struct ThreadState {
     /// Whoever asks was given this report before, and nobody can tell whether it arrived.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_not_have_arrived: bool,
-    /// Reports that it was sent twice, and nobody can tell whether it has them. They aren't sent again.
+    /// Reports that it was sent, and nobody can tell whether it has them. They aren't sent again: they were sent twice, or
+    /// Meridian's plugin in the chat is still looking for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertain_reports: Vec<Awaited>,
     /// Of a chat's conversation.
@@ -1198,11 +1199,26 @@ pub struct Held {
     pub may_wake: bool,
 }
 
+/// Why nothing goes by itself into a chat's conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HeldUp {
+    /// No chat shows it.
+    NotOpen,
+    /// Two programs have it open, and what one of them were given the other wouldn't know. It takes no messages either.
+    OpenTwice,
+    /// Meridian's plugin isn't there in the chat that shows it. A message is kept until it is.
+    NoClient,
+}
+
 /// The reports of its spawns that a chat's agent hasn't had.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatReports {
     /// Something in the chat gives it these by itself. Otherwise its agent has to ask.
     pub come_by_themselves: bool,
+    /// Why they don't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_up: Option<HeldUp>,
     pub ready: Vec<Awaited>,
     pub on_their_way: Vec<Awaited>,
 }

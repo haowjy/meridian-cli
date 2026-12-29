@@ -88,9 +88,10 @@ them, and its own tests (`cargo xtask check-clients`) play short orders of event
 the other.
 
 What must hold: only a text that was saved in the conversation that asked consumes a report; no other conversation gets it;
-one that may have arrived is sent again only with a mark, and offered twice at most; nothing of ours starts a turn after Esc,
-a refused permission, a switch or a start, until the person's next prompt; and from every state no report stays
-reserved once everything runs again. For each `Rule` a scenario leaves it out and shows which of these breaks.
+one that may have arrived is sent again only with a mark, offered twice at most, and never while the client that was asked
+about it may still say that it arrived; nothing of ours starts a turn after Esc, a refused permission, a switch or a start,
+until the person's next prompt; and from every state no report stays reserved once everything runs again. For each
+`Rule` a scenario leaves it out and shows which of these breaks.
 
 `isSure` is the difference between the CLIs. In Pi's session a row that isn't found was never there. In Claude's a
 compaction may have hidden it, so there "not found" is "nobody can tell".
@@ -101,8 +102,9 @@ The random search has two reports, six texts and four processes of the CLI, TLC 
 - That the person has the box in use, and that a prompt has waited long enough, can happen at any moment.
 - A second TUI in the same conversation isn't in it: then neither is given anything. What stays of it is that the next one may
   have loaded the conversation before the last one's rows were saved (`LooksAfresh`).
-- A question about an offer is answered at once. That one is still on its way when the person goes to another conversation isn't
-  in it: it names its conversation, and `clients/chat.ts` answers only while that is shown.
+- A question about an offer is there as soon as the client is, and answered at any time after. That one is still on its way
+  when the person goes to another conversation isn't in it: it names its conversation, and `clients/chat.ts`
+  answers only while that is shown.
 - Held messages and permission requests aren't either. They go with an offer as its reports do, and none is sent again
   when its fate is unknown.
 - That an agent interrupts its own `spawn wait` is one that ends without `Printed`.

@@ -55,6 +55,12 @@ module chat_delivery_scenarios {
     started(true, Set()).then(saves).then(killChat).then(seesEnds).expect(delivery == UnknownOnce)
       .then(opens(1)).then(connects).then(isAsked(text(1))).expect(delivery == Consumed and safety)
 
+  // The prompt goes out alone, and what may be there already comes with the next.
+  run promptGoesBeforeTheAnswerTest =
+    started(false, Set()).then(saves).then(compacts).then(killChat).then(seesEnds).then(opens(1)).then(connects).then(prompts)
+      .expect(s.coming == Set()).then(isAsked(text(1))).then(promptBegins).then(turnEnds).then(saysReady).then(give)
+      .expect(text(2).marked == Set(1) and safety)
+
   // Pi's queued line comes up in the conversation that the person went to.
   run switchedAwayAndBackTest =
     submitted(true, Set()).then(switches).then(lineComesUp(text(1))).expect(s.chat.turn == NoTurn and delivery == NotSent)
@@ -77,20 +83,24 @@ module chat_delivery_scenarios {
     started(false, Set(GiveOnlyFree)).then(prompts).then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
 
   run withoutMarkRepeatsTest =
-    started(false, Set(MarkRepeats)).then(saves).then(killChat).then(seesEnds).then(opens(1)).then(connects)
-      .then(prompts).then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
+    started(false, Set(MarkRepeats)).then(saves).then(compacts).then(killChat).then(seesEnds).then(opens(1)).then(connects)
+      .then(isAsked(text(1))).then(prompts).then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
 
   run withoutTwiceAtMostTest = {
     val rule = Set(TwiceAtMost)
     started(false, rule).then(saves).then(compacts).then(reloads).then(turnEnds).then(connects).then(isAsked(text(1)))
       .then(again(2)).then(saves).then(compacts).then(reloads).then(turnEnds).then(connects).then(isAsked(text(2)))
-      .expect(delivery == Uncertain and safety).then(saysReady).then(give).expect(not(offeredTwiceAtMost))
+      .then(isAsked(text(1))).expect(delivery == Uncertain and safety).then(saysReady).then(give).expect(not(offeredTwiceAtMost))
   }
   run withoutEndIsUnknownTest =
     started(true, Set(EndIsUnknown)).then(killChat).expect(not(nothingStaysReserved))
 
   run withoutAskWhenConnectedTest =
     submitted(true, Set(AskWhenConnected)).then(reloads).expect(not(nothingStaysReserved))
+
+  run withoutAnswerFirstTest =
+    started(true, Set(AnswerFirst)).then(saves).then(killChat).then(seesEnds).then(opens(1)).then(connects).then(prompts)
+      .expect(not(nothingGoesAgainTooSoon))
 
   // It isn't in the conversation that is shown now, but it is in its own.
   run withoutAskOnlyOfShownTest =

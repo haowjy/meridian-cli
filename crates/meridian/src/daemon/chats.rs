@@ -5,6 +5,10 @@
 //!
 //! **Which conversation a chat shows, only `chat.report_conversation` says**, never a word of the client. A word for
 //! another one gets nothing.
+//!
+//! **While a client is asked what became of an offer, no report that was in it is offered again**
+//! ([`Daemon::in_question`]). The proof may be about to come. Its answer, its end, or another conversation on its screen
+//! takes the question away. A person's prompt doesn't wait for that, and a `spawn wait` gets the report all the same.
 
 use super::openings::{Opening, OpeningKind, Taker};
 use super::receipts::Fate;
@@ -15,7 +19,8 @@ use crate::limits::Origin;
 use crate::platform::{ServerStream, client_pid};
 use crate::transport::Connection;
 use crate::wire::{
-    Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, ThreadList, ThreadSummary, now_ms,
+    Awaited, ChatAnswer, ChatReports, ChatWord, ClientResponse, HeldUp, ThreadList, ThreadSummary,
+    now_ms,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,6 +45,8 @@ struct Client {
     shows: Option<(Conversation, Shared)>,
     /// The offers it was sent or asked about since it shows that one. It says by itself what it learns of them.
     knows: BTreeSet<String>,
+    /// Those of them that it was asked about and hasn't answered.
+    asked: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -70,6 +77,15 @@ impl Chats {
 
     pub fn has_client(&self, process: &Process) -> bool {
         self.clients.borrow().contains_key(process)
+    }
+
+    /// The offers to this conversation of which one that shows it is still to say what became of them.
+    fn asked_of(&self, handle: &str) -> BTreeSet<String> {
+        let clients = self.clients.borrow();
+        let shows_it =
+            |it: &&Client| matches!(&it.shows, Some((shown, _)) if shown.thread == handle);
+        let asked = clients.values().filter(shows_it).flat_map(|it| &it.asked);
+        asked.cloned().collect()
     }
 
     /// It is given something, so it isn't ready any more.
@@ -147,23 +163,45 @@ impl Daemon {
 
     /// What the agent of a chat's conversation is still owed. Absent for any other thread.
     pub fn chat_reports(&self, thread: &Thread) -> io::Result<Option<ChatReports>> {
-        let shown_in = self.shown_in(&thread.handle);
-        if shown_in.is_none() && !thread.state.is_chat() {
+        let held_up = self.held_up(thread);
+        if held_up == Some(HeldUp::NotOpen) && !thread.state.is_chat() {
             return Ok(None);
         }
         let receipts = &thread.state.receipts;
         let owed = self.all_owed_to(&thread.state)?;
+        let in_question = self.in_question(thread);
         let those = |is_it: &dyn Fn(&Debt) -> bool| {
             let ready = owed.iter().filter(|it| it.ready_ms.is_some());
             let those = ready.map(|it| &it.debt).filter(|it| is_it(it));
             those.map(Awaited::from).collect()
         };
         Ok(Some(ChatReports {
-            come_by_themselves: shown_in.is_some_and(|it| self.chats.has_client(&it))
-                && !self.is_shared(&thread.handle),
-            ready: those(&|it| receipts.is_free(it) && receipts.keeps_open(it)),
+            come_by_themselves: held_up.is_none(),
+            held_up,
+            ready: those(&|it| {
+                receipts.is_free(it) && receipts.keeps_open(it) && !in_question.contains(it)
+            }),
             on_their_way: those(&|it| receipts.is_on_its_way(it)),
         }))
+    }
+
+    /// Why nothing goes by itself to a conversation that belongs into a chat, if so.
+    pub fn held_up(&self, thread: &Thread) -> Option<HeldUp> {
+        let handle = &thread.handle;
+        match self.shown_in(handle) {
+            None => Some(HeldUp::NotOpen),
+            Some(_) if self.is_shared(handle) => Some(HeldUp::OpenTwice),
+            Some(chat) if !self.chats.has_client(&chat) => Some(HeldUp::NoClient),
+            Some(_) => None,
+        }
+    }
+
+    /// The reports of which the client that has this conversation is still to say whether they arrived in an earlier offer.
+    pub fn in_question(&self, thread: &Thread) -> BTreeSet<Debt> {
+        let asked = self.chats.asked_of(&thread.handle).into_iter();
+        asked
+            .flat_map(|it| thread.state.receipts.debts_of(&it).to_vec())
+            .collect()
     }
 
     /// To a list, for the chats of this machine.
@@ -185,6 +223,7 @@ impl Daemon {
             ready: None,
             shows: None,
             knows: BTreeSet::new(),
+            asked: BTreeSet::new(),
         };
         let mut clients = self.chats.clients.borrow_mut();
         if let Some(older) = clients.insert(process.clone(), client) {
@@ -210,6 +249,7 @@ impl Daemon {
             let now = shown.as_ref().map(|it| it.native_id.as_str());
             if client.shows.as_ref().map(|it| it.0.native_id.as_str()) != now {
                 client.knows.clear();
+                client.asked.clear();
             }
             client.shows = shown.and_then(|shown| match self.thread(&shown.thread) {
                 Ok(thread) => Some((shown, thread)),
@@ -227,6 +267,7 @@ impl Daemon {
             let offers: Vec<_> = unknown.map(str::to_owned).collect();
             if !offers.is_empty() {
                 client.knows.extend(offers.iter().cloned());
+                client.asked.extend(offers.iter().cloned());
                 let native_id = shown.native_id.clone();
                 client.answer(ChatAnswer::Ask { native_id, offers });
             }
@@ -321,6 +362,9 @@ impl Daemon {
 
     /// Without an answer the client says it again on its next connection.
     fn settle_offer(&self, process: &Process, offer: String, fate: Fate) -> Option<ChatAnswer> {
+        if let Some(client) = self.chats.clients.borrow_mut().get_mut(process) {
+            client.asked.remove(&offer);
+        }
         let handle = offer.rsplit_once('.').map_or("", |it| it.0);
         let settled = self.thread(handle).and_then(|thread| {
             let is_its = match thread.borrow().state.offers.get(&offer) {

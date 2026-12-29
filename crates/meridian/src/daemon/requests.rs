@@ -28,7 +28,7 @@ use crate::registry::{OperationSpec, lookup};
 use crate::transport::{Connection, error, hash, is_random_id, random_uuid};
 use crate::wire::{
     Accepted, Awaited, BUILD, ChatLaunch, ChatStartRequest, ClientHello, ClientRequest,
-    ClientResponse, Cursor, ForkOf, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
+    ClientResponse, Cursor, ForkOf, HeldUp, NewSpawn, OperationSchemas, RemoteScope, SpawnFrom,
     SpawnRequest, Status, Task, ThreadState,
 };
 use meridian_engine::LaunchMode;
@@ -731,9 +731,12 @@ impl Daemon {
         state.held.retain(|it| may_read(&it.from));
         // Once it is over, only a command on its own machine goes on with it.
         let is_elsewhere = caller.machine.is_some() || thread.state.process.remote().is_some();
-        // Only its person continues a chat.
-        let is_closed_chat = thread.state.is_chat() && state.ended;
-        let can_wake = !(state.ended && is_elsewhere) && !is_closed_chat;
+        let can_wake = match self.held_up(thread) {
+            Some(HeldUp::OpenTwice) => false,
+            // Only its person continues a chat.
+            Some(HeldUp::NotOpen) => !(state.ended && is_elsewhere) && !thread.state.is_chat(),
+            Some(HeldUp::NoClient) | None => true,
+        };
         for it in &mut state.held {
             let is_senders = caller.is_owner() || it.from == key;
             it.may_wake = can_wake && is_senders && thread.state.held.named(&it.id).is_some();
@@ -760,6 +763,12 @@ impl Daemon {
             it.goes_along &= is_in_chat;
         }
         state.chat_reports = self.chat_reports(thread)?;
+        let receipts = &thread.state.receipts;
+        let mut in_question = self.in_question(thread);
+        in_question.retain(|it| receipts.is_free(it) && receipts.keeps_open(it));
+        state
+            .uncertain_reports
+            .extend(in_question.iter().map(Awaited::from));
         if let Some(covers) = &thread.state.cancel {
             // Its own may be gone, while it still waits for one below it, perhaps one on a machine that is away.
             let left = covers.iter().filter(|it| it.0 != *handle);

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use spawning::{AGENT, wait_for};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 fn now_ms() -> u64 {
     let now = std::time::UNIX_EPOCH.elapsed().unwrap();
@@ -33,6 +34,16 @@ fn offer(told: &Value) -> (String, String) {
     assert!(text.ends_with(&format!("\n\n[meridian:{id}]")), "{text}");
     assert!(text.len() <= 64 << 10);
     (id, text)
+}
+
+async fn connected(
+    home: &Home,
+    opening: Opening,
+) -> transport::Connection<impl AsyncRead + AsyncWrite + Unpin> {
+    let place = transport::Home::open(home.root.path()).unwrap();
+    let mut daemon = place.connect().await.unwrap();
+    daemon.send(&opening).await.unwrap();
+    daemon
 }
 
 /// A chat whose person had a turn, which has ended.
@@ -123,6 +134,27 @@ impl Lead {
         self.chat.say(json!({"say": fate, "offer": offer}));
         let told = self.chat.told();
         assert_eq!(told, json!({"answer": "settled", "offer": offer}));
+    }
+
+    /// Its agent's `spawn wait`.
+    fn wait_for(&mut self, spawn: &str, assignment: String, also: Vec<Awaited>) -> Opening {
+        self.chat.enter("env MERIDIAN_NEXT_TOKEN");
+        let token = self.chat.line();
+        let origin = Origin {
+            claim: Claim::Token(token.split('"').nth(1).unwrap().to_owned()),
+            conversations: vec![(HarnessKind::Fake, self.session.clone())],
+            tool_use_id: None,
+            from_mcp: false,
+        };
+        let wait = ClientRequest::Wait {
+            handle: spawn.to_owned(),
+            assignment,
+            also,
+            timeout_ms: None,
+            through_permissions: false,
+            takes: true,
+        };
+        Opening::client(origin, Some("key".to_owned()), wait)
     }
 
     /// Until the daemon has taken in all that it said.
@@ -299,6 +331,91 @@ fn the_end_of_the_cli_leaves_its_offer_unknown_until_another_finds_it() {
     }
 }
 
+/// Its text may be there, and only the other one can find it.
+#[test]
+fn a_report_goes_to_nobody_while_a_client_is_asked_whether_it_arrived() {
+    let home = Home::new();
+    for fate in ["arrived", "not_arrived", "unknown"] {
+        let (mut lead, spawn, id) = left_with_a_question(&home);
+        // It was ready long before, and is given nothing before it has answered.
+        lead.is_heard();
+        assert_eq!(lead.offered(&home), 1, "{fate}");
+        let shown = home.run(&["spawn", "show", &lead.handle]);
+        let unsure = format!("The report of {spawn} may not have reached it: ");
+        assert_eq!(shown.matches("The report of").count(), 1, "{shown}");
+        assert!(shown.contains(&unsure), "{shown}");
+        lead.settle(fate, &id);
+        if fate != "arrived" {
+            let (id, text) = offer(&lead.chat.told());
+            let is_marked = text.contains("You may have had this report before");
+            assert_eq!(is_marked, fate == "unknown");
+            lead.settle("arrived", &id);
+        }
+        lead.has_nothing_for_a_prompt();
+        lead.chat.exit();
+    }
+}
+
+/// Whoever asks for the report itself doesn't wait for that, and neither does the person.
+#[test]
+fn a_question_ends_with_its_client_or_conversation_and_holds_up_neither_a_prompt_nor_a_wait() {
+    let home = Home::new();
+    let (mut lead, spawn, id) = left_with_a_question(&home);
+    let ask = json!({"answer": "ask", "native_id": lead.session, "offers": [id]});
+    let session = lead.session.clone();
+    lead.has_nothing_for_a_prompt();
+    lead.chat.turn_to("elsewhere");
+    lead.chat.turn_to(&session);
+    assert_eq!(lead.chat.told(), ask);
+    let words = message(&home, &[&lead.handle, "some words"]);
+    assert_eq!(words["because"], "in_chat");
+    let (words, text) = offer(&lead.prompt());
+    assert!(text.contains("some words") && !text.contains("echo: the work"));
+    lead.settle("arrived", &words);
+    leave(&home, &mut lead);
+    let shown = home.run(&["spawn", "show", &lead.handle]);
+    assert!(shown.contains(&format!("The report of {spawn} is ready: ")));
+    lead.chat.follow(&session);
+    assert_eq!(lead.chat.told(), ask);
+    let state = home.show(&spawn);
+    let wait = lead.wait_for(&spawn, state.assignment, Vec::new());
+    home::in_runtime(async {
+        let mut daemon = connected(&home, wait).await;
+        let answer: Value = daemon.receive().await.unwrap().unwrap();
+        assert_eq!(
+            answer["waited"]["thread"]["may_not_have_arrived"], true,
+            "{answer}"
+        );
+    });
+    lead.settle("arrived", &id);
+    lead.has_nothing_for_a_prompt();
+    lead.chat.exit();
+}
+
+/// A chat that was ready while another program had its conversation open too, which was given a report and was killed. The
+/// client has just been asked about that offer.
+fn left_with_a_question(home: &Home) -> (Lead, String, String) {
+    let mut first = Lead::new(home);
+    let spawn = first.spawn(home, "the work", &[]);
+    first.ready();
+    let (id, _) = offer(&first.chat.told());
+    let mut lead = Lead {
+        handle: first.handle.clone(),
+        ..Lead::new(home)
+    };
+    lead.chat.turn_to(&first.session);
+    lead.session = first.session.clone();
+    lead.ready();
+    lead.is_heard();
+    home::kill_all(&[first.chat.tui]);
+    first.chat.next.wait().unwrap();
+    assert_eq!(
+        lead.chat.told(),
+        json!({"answer": "ask", "native_id": lead.session, "offers": [id]})
+    );
+    (lead, spawn, id)
+}
+
 /// The agent's own `spawn wait` goes first, until it ends without having printed anything.
 #[test]
 fn an_open_wait_keeps_its_reports_from_the_chat() {
@@ -309,30 +426,13 @@ fn an_open_wait_keeps_its_reports_from_the_chat() {
     let state = home.show(&spawn);
     let over = lead.spawn(&home, "over", &[]);
     let over = home.end(&over);
-    lead.chat.enter("env MERIDIAN_NEXT_TOKEN");
-    let token = lead.chat.line();
-    let origin = Origin {
-        claim: Claim::Token(token.split('"').nth(1).unwrap().to_owned()),
-        conversations: vec![(HarnessKind::Fake, lead.session.clone())],
-        tool_use_id: None,
-        from_mcp: false,
-    };
-    let wait = ClientRequest::Wait {
-        handle: spawn.clone(),
-        assignment: state.assignment,
-        also: vec![Awaited {
-            handle: over.handle,
-            assignment: over.assignment,
-        }],
-        timeout_ms: None,
-        through_permissions: false,
-        takes: true,
-    };
+    let also = vec![Awaited {
+        handle: over.handle,
+        assignment: over.assignment,
+    }];
+    let wait = lead.wait_for(&spawn, state.assignment, also);
     home::in_runtime(async {
-        let place = transport::Home::open(home.root.path()).unwrap();
-        let mut daemon = place.connect().await.unwrap();
-        let opening = Opening::client(origin, Some("key".to_owned()), wait);
-        daemon.send(&opening).await.unwrap();
+        let mut daemon = connected(&home, wait).await;
         // The daemon has the request once it answers another.
         home.show(&lead.handle);
         lead.has_nothing_for_a_prompt();
@@ -812,6 +912,8 @@ fn a_spawn_that_is_opened_in_a_chat_is_told_there() {
         .map(|it| (it.text, it.goes_along))
         .collect();
     assert_eq!(kept, [("refused words".to_owned(), false)]);
+    let shown = || home.run(&["spawn", "show", &spawn]);
+    assert!(shown().contains("To wake it with that: "));
     // Two programs in it.
     let mut other = Lead::new(&home);
     let session = lead.session.clone();
@@ -819,6 +921,12 @@ fn a_spawn_that_is_opened_in_a_chat_is_told_there() {
     assert!(
         home.refusal(&["message", &spawn, "hello"])
             .contains("open in two programs at once")
+    );
+    // Neither would anything else go there.
+    let shown = shown();
+    assert!(
+        !shown.contains("To wake it") && shown.contains("by itself: it is open in two programs"),
+        "{shown}"
     );
     other.chat.exit();
     lead.chat.exit();

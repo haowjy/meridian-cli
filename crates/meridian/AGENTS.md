@@ -82,6 +82,9 @@ is said at its head: read that before you change it.
 - **An offer to a person's chat is an intent too, and also carries held messages and permission requests**
   (`offers.rs`). It belongs to the conversation that is owed them, whichever process shows that. Only the chat's client,
   or the end of the process that took it, says what became of it: no clock does. `specs/chat_delivery.qnt` is its model.
+- **While a client is asked what became of an offer, no report that was in it is offered again** (`Daemon::in_question`): the
+  proof may be about to come. Only an open `spawn wait` gets it then, as its agent asked for it.
+- **Whether a chat takes something now, and why not, is `Daemon::held_up`.** Everything that shows or refuses it asks that.
 - **A chat has no assignment, and is given something only while its client says that it can be** (`chats.rs`: `Ready`, or
   the person's `Prompt`). Which conversation is meant follows from what the TUI last reported to show, never from the
   client's word. An offer is journaled before it is sent, and has to fit into `deliver::LONGEST` with its mark.
