@@ -16,7 +16,7 @@
 //! secret, those could drive the person's TUI.
 
 use super::proxy::{Asker, let_in};
-use super::{Complaint, Event, Log, client, codex, connect, environment, opencode};
+use super::{Complaint, Event, Log, codex, connect, environment, opencode};
 use super::{read_complaints, read_lines};
 use crate::limits::TOKEN_VARIABLE;
 use crate::transport::{Home, hash, random_id};
@@ -184,8 +184,10 @@ impl Server {
             }
         };
         // First, as the daemon gives up what is open once the server has ended.
-        if let Some(Link::Codex(client)) = &self.link {
-            client.leave(exit.as_ref()).await;
+        match &self.link {
+            Some(Link::Codex(client)) => client.leave(exit.as_ref()).await,
+            Some(Link::OpenCode(link)) => link.settled().await,
+            None => {}
         }
         let exited = LogEvent::ServerExited { error };
         self.record.borrow_mut().write(vec![exited]);
@@ -327,14 +329,13 @@ impl Server {
                 format!("ws://{address}")
             }
             Some(server) => {
-                let passwords = opencode::Passwords {
-                    server,
-                    tui: secret,
-                };
-                // Nothing is given there yet, so it has nothing to do.
-                let client = client::Client::start(home, shim, |_, _| ());
-                let link = opencode::Link::new(port, &passwords, telling, daemon, record, client)?;
+                let server = Rc::new(opencode::Server::new(port, &server)?);
+                server.is_ready().await;
+                let directory = &self.launch.cwd;
+                let client = opencode::Client::start(home, shim, server.clone(), directory);
+                let link = opencode::Link::new(server, &secret, telling, daemon, record, client)?;
                 let link = Rc::new(link);
+                link.listen().await?;
                 if let Some(native_id) = &self.launch.resume {
                     link.resume(native_id, self.launch.model.as_deref()).await?;
                 }

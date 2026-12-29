@@ -31,7 +31,8 @@ pub enum Act {
         native_id: String,
         offer: String,
     },
-    /// The person is asked to permit these, and as many more after them, in the conversation on the screen.
+    /// The person is asked to permit these, and as many more after them, in the conversation on the screen. If there are none,
+    /// what was shown counts no more.
     Show {
         open: Vec<AsksPerson>,
         others: usize,
@@ -117,8 +118,9 @@ pub struct Chat {
     look_at: Option<u64>,
     waiting: Option<Waiting>,
     offers: BTreeMap<String, Offer>,
-    /// The conversation on the screen takes nothing of ours. Then no prompt waits for an offer, whatever the daemon knows of that.
-    is_refused: bool,
+    /// What can't be done with the conversation on the screen, besides waiting for the person. If it takes nothing of ours, no
+    /// prompt waits for an offer, whatever the daemon knows of that. Otherwise no turn of ours starts there.
+    lacks: Option<HeldUp>,
     asks: Option<Asks>,
     acts: Vec<Act>,
 }
@@ -140,7 +142,7 @@ impl Chat {
             look_at: None,
             waiting: None,
             offers: BTreeMap::new(),
-            is_refused: false,
+            lacks: None,
             asks: None,
             acts: Vec::new(),
         }
@@ -188,7 +190,12 @@ impl Chat {
 
     pub fn disconnected(&mut self) {
         // Whoever knows whether it still counts is gone.
-        self.asks = None;
+        if self.asks.take().is_some() {
+            self.acts.push(Act::Show {
+                open: Vec::new(),
+                others: 0,
+            });
+        }
         (self.is_connected, self.is_answering) = (false, false);
         self.unsay();
         if self.waiting.is_some() {
@@ -254,7 +261,7 @@ impl Chat {
     /// This conversation comes on the screen, perhaps again.
     pub fn switched(&mut self, native_id: String) {
         self.shown = Some(native_id);
-        self.is_refused = false;
+        self.lacks = None;
         self.turn = Turn::Waits {
             rest: None,
             word: None,
@@ -276,7 +283,7 @@ impl Chat {
             return self.acts.push(Act::LetGo(None));
         }
         let id = self.word();
-        if self.is_refused {
+        if self.takes_nothing() {
             self.let_go(None);
         } else {
             self.waiting = Some(Waiting {
@@ -369,16 +376,20 @@ impl Chat {
         offers.all(|it| matches!(it, Offer::Settled(_)))
     }
 
-    /// From now on, for as long as this conversation is on the screen.
-    pub fn takes_nothing(&mut self, native_id: &str) {
-        if !self.is_shown(native_id) || std::mem::replace(&mut self.is_refused, true) {
+    /// From now on, for as long as this conversation is on the screen, or until something else is said.
+    pub fn lacks(&mut self, native_id: &str, what: Option<HeldUp>) {
+        if !self.is_shown(native_id) || std::mem::replace(&mut self.lacks, what) == what {
             return;
         }
-        if self.waiting.is_some() {
+        if self.takes_nothing() && self.waiting.is_some() {
             self.let_go(None);
         }
         self.unsay();
         self.look_soon(LOOK_AGAIN);
+    }
+
+    fn takes_nothing(&self) -> bool {
+        self.lacks == Some(HeldUp::NotWithThisCli)
     }
 
     fn is_shown(&self, native_id: &str) -> bool {
@@ -387,13 +398,13 @@ impl Chat {
 
     /// The daemon may not have heard yet which conversation came on the screen.
     fn show_asks(&mut self) {
-        if let Some(asks) = &self.asks
-            && (asks.native_id.is_none() || asks.native_id == self.shown)
-        {
-            self.acts.push(Act::Show {
-                open: asks.open.clone(),
-                others: asks.others,
-            });
+        if let Some(asks) = &self.asks {
+            let fits = asks.native_id.is_none() || asks.native_id == self.shown;
+            let (open, others) = match fits {
+                true => (asks.open.clone(), asks.others),
+                false => (Vec::new(), 0),
+            };
+            self.acts.push(Act::Show { open, others });
         }
     }
 
@@ -497,7 +508,7 @@ impl Chat {
                 if self.now_ms < rest.since_ms + AFTER_TURN {
                     return self.look_soon(LOOK_AGAIN);
                 }
-                (Some(rest.clone()), !self.is_refused)
+                (Some(rest.clone()), self.lacks.is_none())
             }
         };
         let Some(native_id) = rest
@@ -518,6 +529,10 @@ impl Chat {
             Turn::Waits { word, .. } | Turn::Resting { word, .. } => *word = Some(id.clone()),
             Turn::Busy => {}
         }
+        // Its answer alone brings nobody back.
+        let is_moot =
+            |it: &HeldUp| *it == HeldUp::RequestOpen && matches!(self.turn, Turn::Waits { .. });
+        let why = self.lacks.filter(|it| !is_moot(it));
         let context_tokens = rest.as_ref().and_then(|it| it.context_tokens);
         let since_ms = rest.map(|it| it.since_ms);
         self.say(match since_ms.filter(|_| may_start) {
@@ -532,7 +547,7 @@ impl Chat {
                 native_id,
                 since_ms,
                 context_tokens,
-                why: self.is_refused.then_some(HeldUp::NotWithThisCli),
+                why,
             },
         });
     }

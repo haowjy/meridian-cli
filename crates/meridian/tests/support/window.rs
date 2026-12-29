@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 /// A person's window, in a tmux server that ends with it.
 pub struct Window(PathBuf);
 
+#[allow(dead_code, reason = "not every test needs all of it")]
 impl Window {
     pub fn open(socket: PathBuf, command: &Command) -> Self {
         let window = Self(socket);
@@ -29,7 +30,7 @@ impl Window {
         window
     }
 
-    fn tmux(&self, args: &[&str]) -> Command {
+    pub fn tmux(&self, args: &[&str]) -> Command {
         let mut command = Command::new("tmux");
         command
             .env_remove("TMUX")
@@ -54,12 +55,20 @@ impl Window {
         }
     }
 
-    pub fn enter(&self, text: &str) {
+    pub fn write(&self, text: &str) {
         self.tmux(&["send-keys", "-l", text]).status().unwrap();
         self.sees(text);
-        // Right behind the text it would be taken for a part of a paste.
+        // Right behind the text a key would be taken for a part of a paste.
         sleep(Duration::from_millis(500));
-        self.tmux(&["send-keys", "Enter"]).status().unwrap();
+    }
+
+    pub fn press(&self, key: &str) {
+        self.tmux(&["send-keys", key]).status().unwrap();
+    }
+
+    pub fn enter(&self, text: &str) {
+        self.write(text);
+        self.press("Enter");
     }
 
     pub fn close(&self) {

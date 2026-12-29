@@ -1,0 +1,269 @@
+//! What OpenCode 2.6.7 puts into its stream of events, cut to what is read of it.
+
+use super::super::{FromTui, from_tui};
+use super::*;
+use serde_json::json;
+
+const HERE: &str = "ses_here";
+const THERE: &str = "ses_there";
+
+struct World {
+    talk: Talk,
+}
+
+impl World {
+    /// The person has had a turn here, which has ended.
+    fn new() -> Self {
+        let mut talk = Talk::default();
+        assert!(talk.show(HERE));
+        let mut world = Self { talk };
+        assert_eq!(world.news(), [shown(HERE)]);
+        world.prompt(HERE, "msg_first");
+        assert_eq!(world.turn_of("msg_first"), [began(), wrote()]);
+        assert_eq!(world.end("succeeded"), [ended(true)]);
+        world
+    }
+
+    fn news(&mut self) -> Vec<News> {
+        self.talk.news()
+    }
+
+    fn asks(&mut self, method: &str, path: &str, body: Value) -> bool {
+        let FromTui::Use { native_id, asks } = from_tui(method, path) else {
+            panic!("{method} {path} asks for nothing")
+        };
+        if let Asks::Prompt | Asks::Command = asks {
+            self.talk.show(native_id);
+        }
+        self.talk.on_request(native_id, asks, &body)
+    }
+
+    fn prompt(&mut self, native_id: &str, id: &str) {
+        let body = json!({ "id": id, "text": "hi", "delivery": "steer" });
+        let path = format!("/api/session/{native_id}/prompt");
+        assert!(self.asks("POST", &path, body));
+    }
+
+    fn post(&mut self, rest: &str) -> Vec<News> {
+        self.asks("POST", &format!("/api/session/{HERE}/{rest}"), json!({}));
+        self.news()
+    }
+
+    fn hear(&mut self, kind: &str, mut data: Value) -> Option<HarnessEvent> {
+        if data["sessionID"].is_null() {
+            data["sessionID"] = json!(HERE);
+        }
+        let event = json!({ "id": "evt_1", "type": kind, "data": data });
+        self.talk.on_event(&event.to_string())
+    }
+
+    fn deliver(&mut self, id: &str) -> Vec<News> {
+        self.hear("session.inbox.delivered", json!({ "inboxID": id }));
+        self.news()
+    }
+
+    fn begin(&mut self) {
+        self.hear("session.execution.started", json!({}));
+    }
+
+    fn turn_of(&mut self, prompt: &str) -> Vec<News> {
+        self.begin();
+        self.deliver(prompt)
+    }
+
+    fn end(&mut self, how: &str) -> Vec<News> {
+        self.hear(&format!("session.execution.{how}"), json!({}));
+        self.news()
+    }
+}
+
+fn shown(native_id: &str) -> News {
+    let native_id = native_id.to_owned();
+    News::Shown { native_id }
+}
+
+fn began() -> News {
+    let native_id = HERE.to_owned();
+    News::Began { native_id }
+}
+
+fn wrote() -> News {
+    let native_id = HERE.to_owned();
+    News::Wrote { native_id }
+}
+
+fn waits() -> News {
+    let native_id = HERE.to_owned();
+    News::Waits { native_id }
+}
+
+fn ended(is_by_itself: bool) -> News {
+    News::Ended {
+        native_id: HERE.to_owned(),
+        is_by_itself,
+        context_tokens: None,
+    }
+}
+
+#[test]
+fn a_prompt_from_before_an_esc_brings_nobody_back() {
+    let mut world = World::new();
+    world.prompt(HERE, "msg_1");
+    assert_eq!(world.post("interrupt"), [waits()]);
+    assert_eq!(world.turn_of("msg_1"), [began()]);
+    assert_eq!(world.end("interrupted"), [ended(false)]);
+    world.prompt(HERE, "msg_2");
+    assert_eq!(world.turn_of("msg_2"), [began(), wrote()]);
+}
+
+#[test]
+fn a_turn_that_ends_badly_after_the_next_prompt_was_sent_asks_for_one_more() {
+    for how in ["interrupted", "failed"] {
+        let mut world = World::new();
+        world.begin();
+        world.prompt(HERE, "msg_1");
+        assert_eq!(world.end(how), [began(), ended(false)]);
+        assert_eq!(world.turn_of("msg_1"), [began()]);
+    }
+}
+
+#[test]
+fn whoever_takes_something_back_or_says_no_is_waited_for() {
+    let rejects = json!({ "decision": "reject" });
+    let mut world = World::new();
+    assert_eq!(world.post("revert/stage"), [waits()]);
+    let form = format!("/api/session/{HERE}/form/frm_1");
+    world.asks("DELETE", &form, Value::Null);
+    assert_eq!(world.news(), [waits()]);
+    let permission = |id: &str| format!("/api/session/{id}/permission/per_1/reply");
+    world.asks("POST", &permission(HERE), rejects.clone());
+    assert_eq!(world.news(), [waits()]);
+    world.asks("POST", &permission(HERE), json!({ "decision": "once" }));
+    // It ends only the subagent, and its result comes here by itself.
+    world.asks("POST", &permission("ses_subagent"), rejects);
+    assert_eq!(world.news(), []);
+    assert_eq!(world.post("revert/commit"), []);
+    assert_eq!(world.post("shell"), []);
+}
+
+#[test]
+fn who_writes_elsewhere_and_comes_back_has_to_write_again() {
+    let mut world = World::new();
+    world.prompt(HERE, "msg_1");
+    world.prompt(THERE, "msg_2");
+    assert_eq!(world.news(), [shown(THERE)]);
+    // Late, and of the one that they have left: it says what it is about.
+    assert_eq!(world.turn_of("msg_1"), [began()]);
+    assert_eq!(world.end("interrupted"), [ended(false)]);
+    world.hear(
+        "session.inbox.delivered",
+        json!({ "sessionID": THERE, "inboxID": "msg_2" }),
+    );
+    let native_id = THERE.to_owned();
+    assert_eq!(world.news(), [News::Wrote { native_id }]);
+    world.prompt(HERE, "msg_3");
+    assert_eq!(world.news(), [shown(HERE)]);
+    assert_eq!(world.deliver("msg_3"), [wrote()]);
+}
+
+#[test]
+fn deleting_another_conversation_or_looking_at_it_is_nothing() {
+    for (method, rest) in [("DELETE", ""), ("POST", "/view")] {
+        let path = format!("/api/session/{THERE}{rest}");
+        assert_eq!(from_tui(method, &path), FromTui::Pass);
+    }
+}
+
+#[test]
+fn a_command_moves_the_chat_and_opens_nothing() {
+    let mut world = World::new();
+    let body = json!({ "command": "hi" });
+    let path = format!("/api/session/{THERE}/command");
+    assert!(!world.asks("POST", &path, body));
+    assert_eq!(world.news(), [shown(THERE)]);
+    // It is an item of the person's that OpenCode names itself.
+    assert_eq!(world.deliver("msg_command"), []);
+}
+
+#[test]
+fn only_a_plain_prompt_takes_something_along() {
+    let mut world = World::new();
+    let path = format!("/api/session/{HERE}/prompt");
+    assert!(!world.asks("POST", &path, json!({ "id": "msg_1", "delivery": "queue" })));
+    assert!(world.asks("POST", &path, json!({ "id": "msg_2" })));
+}
+
+#[test]
+fn a_gap_counts_as_a_boundary() {
+    let mut world = World::new();
+    world.prompt(HERE, "msg_1");
+    world.talk.missed();
+    assert_eq!(world.news(), [waits()]);
+    assert_eq!(world.turn_of("msg_1"), [began()]);
+    world.prompt(HERE, "msg_2");
+    assert_eq!(world.deliver("msg_2"), [wrote()]);
+}
+
+fn lacks(lack: Option<Lack>) -> News {
+    let native_id = HERE.to_owned();
+    News::Lacks { native_id, lack }
+}
+
+#[test]
+fn what_can_not_be_done_is_said_again_when_the_person_comes_back() {
+    let mut world = World::new();
+    world.talk.is_asked(HERE, true);
+    assert_eq!(world.news(), [lacks(Some(Lack::IsAsked))]);
+    world.talk.lost_one();
+    let starts_nothing = || lacks(Some(Lack::StartsNothing));
+    assert_eq!(world.news(), [waits(), starts_nothing()]);
+    world.talk.is_asked(HERE, false);
+    world.talk.is_asked(HERE, false);
+    assert_eq!(world.news(), [starts_nothing()]);
+    // It is of the server, so of every conversation.
+    world.talk.show(THERE);
+    let elsewhere = News::Lacks {
+        native_id: THERE.to_owned(),
+        lack: Some(Lack::StartsNothing),
+    };
+    assert_eq!(world.news(), [shown(THERE), elsewhere]);
+    world.talk.show(HERE);
+    world.talk.takes_nothing(HERE);
+    let nothing = lacks(Some(Lack::TakesNothing));
+    assert_eq!(world.news(), [shown(HERE), starts_nothing(), nothing]);
+}
+
+#[test]
+fn an_end_says_how_full_the_context_is() {
+    let mut world = World::new();
+    let tokens =
+        json!({ "input": 10, "output": 2, "reasoning": 1, "cache": { "read": 100, "write": 7 } });
+    world.hear("session.step.ended", json!({ "tokens": tokens }));
+    world.begin();
+    let end = News::Ended {
+        native_id: HERE.to_owned(),
+        is_by_itself: true,
+        context_tokens: Some(120),
+    };
+    assert_eq!(world.end("succeeded"), [began(), end]);
+}
+
+#[test]
+fn what_runs_is_said_once_and_asked_for_after_a_gap() {
+    let active = |native_id: &str, active| HarnessEvent::ConversationActive {
+        native_id: native_id.to_owned(),
+        active,
+    };
+    let mut world = World::new();
+    let started = "session.execution.started";
+    assert_eq!(world.hear(started, json!({})), Some(active(HERE, true)));
+    let known = |is_known| HarnessEvent::ActivityKnown { is_known };
+    assert_eq!(world.talk.missed(), Some(known(false)));
+    assert_eq!(world.talk.missed(), None);
+    let now = json!({ THERE: { "type": "running" } });
+    let now = now.as_object().unwrap();
+    let changed = world.talk.on_active(now);
+    let changes = [active(HERE, false), active(THERE, true), known(true)];
+    assert_eq!(changed, changes);
+    assert_eq!(world.talk.on_active(now), []);
+}

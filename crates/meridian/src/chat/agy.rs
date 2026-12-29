@@ -14,7 +14,7 @@
 use crate::client::{Client, unexpected};
 use meridian::shim::client::Client as ChatClient;
 use meridian::transport::Home;
-use meridian::wire::{ChatLaunch, ClientRequest, ClientResponse, ShimOf, ToFollow};
+use meridian::wire::{ChatLaunch, ClientRequest, ClientResponse, HeldUp, ShimOf, ToFollow};
 use meridian::{is_link, link, open_in};
 use meridian_engine::adapter::{HookedInstructions, agy_tui};
 use std::collections::{BTreeMap, BTreeSet};
@@ -234,7 +234,7 @@ impl Links {
             {
                 follower.run(|chat| {
                     chat.switched(native_id.clone());
-                    chat.takes_nothing(&native_id);
+                    chat.lacks(&native_id, Some(HeldUp::NotWithThisCli));
                 });
                 shown = Some(native_id);
             }

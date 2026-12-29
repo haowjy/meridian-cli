@@ -588,16 +588,21 @@ impl Daemon {
         self.open_in(handle).len() > 1
     }
 
-    /// The thread whose TUI has gone on elsewhere while this conversation still works in it.
-    fn working_in(&self, handle: &str) -> Option<String> {
+    /// The thread whose TUI has gone on elsewhere while this conversation works in it, and whether that is certain. As long as
+    /// nobody knows, it may.
+    fn working_in(&self, handle: &str) -> Option<(String, bool)> {
         let threads = self.threads.borrow();
         let works = |process: &ProcessState| {
-            let mut held = process.held.iter();
-            held.any(|it| it.thread == handle && process.active.contains(&it.native_id))
+            let mut held = process.held.iter().filter(|it| it.thread == handle);
+            let is_unsure = process.is_active_unsure;
+            let works = held.any(|it| is_unsure || process.active.contains(&it.native_id));
+            works.then_some(!is_unsure)
         };
-        let mut threads = threads.values().map(|it| it.borrow());
-        let found = threads.find(|it| it.state.running().any(works));
-        found.map(|it| it.handle.clone())
+        threads.values().find_map(|it| {
+            let thread = it.borrow();
+            let is_certain = thread.state.running().find_map(works)?;
+            Some((thread.handle.clone(), is_certain))
+        })
     }
 
     /// The threads whose programs have a conversation open that this one is, or that its own TUI shows.

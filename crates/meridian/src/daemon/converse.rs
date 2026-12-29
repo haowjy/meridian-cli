@@ -244,7 +244,7 @@ impl Daemon {
         if held_up == Some(HeldUp::OpenTwice) {
             return Err(self.is_open_twice(handle));
         }
-        let waits_for_person = held_up == Some(HeldUp::WaitsForPerson);
+        let waits_for_person = held_up.is_some_and(HeldUp::is_for_a_prompt);
         if let Some(id) = &delivery.held
             && waits_for_person
             && thread.borrow().state.held.is_waiting(id)

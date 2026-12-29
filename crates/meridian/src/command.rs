@@ -43,8 +43,8 @@ pub const USAGE: &str = "\
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
       --bg                         return at once. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat in Claude, Codex or Pi, or with its person's next prompt. A
-                                   person or another chat gets it with `spawn wait`
+                                   and so does a chat, or with its person's next prompt. A person gets it with
+                                   `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
@@ -75,7 +75,7 @@ pub const USAGE: &str = "\
       given; a report that came to you names its own with --assignment.
   meridian-next spawn wait [<handle>] [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
-      handle: for every report that you are owed. A spawn, or a chat in Claude, Codex or Pi, is given the reports of the spawns
+      handle: for every report that you are owed. A spawn or a chat is given the reports of the spawns
       it started by itself, once its turn has ended, so waiting is for when you need one before you go on. That starts a
       turn, also when the prompt cache has expired. A report that you got from here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
       with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
@@ -1268,7 +1268,7 @@ pub fn describe(state: &ThreadState) -> String {
     let status = json!(state.status);
     let held_up = state.chat_reports.as_ref().and_then(|it| it.held_up);
     let status = match held_up {
-        Some(HeldUp::WaitsForPerson) => "idle".to_owned(),
+        Some(why) if why.is_idle() => "idle".to_owned(),
         _ => status.as_str().unwrap_or_default().replace('_', " "),
     };
     let mut text = format!("{} {status}", state.handle);
@@ -1477,8 +1477,14 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
             Some(HeldUp::WaitsForPerson) => Some(
                 "It is idle and waits for its person: reports and messages come with their next prompt",
             ),
+            Some(HeldUp::RequestOpen) => Some(
+                "Something that its person asked for there is still running, such as a shell command. Until that is done, reports and messages come only with their next prompt",
+            ),
+            Some(HeldUp::OnlyWithPrompts) => Some(
+                "It gets reports and messages only with its person's prompts: its CLI didn't say in time what became of one, and may still start a turn with it. Close it and continue it, and they come by themselves again",
+            ),
             Some(HeldUp::NotWithThisCli) => Some(
-                "It gets no reports or messages by itself: Meridian can't give a chat in its CLI any yet, or, until it is closed and continued, that CLI didn't take them or cuts them by its configuration",
+                "It gets no reports or messages by itself: its CLI didn't take them, or cuts them by its configuration. Close it and continue it to try again",
             ),
             Some(HeldUp::OpenTwice) => {
                 Some("It gets no reports or messages by itself: it is open in two programs at once")
