@@ -4,8 +4,8 @@ mod sandbox;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UserFiles, cancelled, failed,
-    text, text_if_any,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, Timer, Usage, UserFiles, UsersPlace,
+    cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
@@ -91,6 +91,14 @@ impl Harness for Claude {
         &[
             (".claude", None),
             (".mcp.json", Some("{\"mcpServers\":{}}\n")),
+        ]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        // It takes `env` from the first, whatever settings are left out.
+        &[
+            (".claude.json", None),
+            (".claude", Some((CONFIG_VARIABLE, ""))),
         ]
     }
 

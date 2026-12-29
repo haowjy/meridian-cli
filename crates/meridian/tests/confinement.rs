@@ -541,6 +541,58 @@ fn a_plan_asks_the_program_that_will_run_and_refuses_one_that_does_not_hold() {
     assert_eq!(plan(&[]).unwrap().len(), Axis::ALL.len());
 }
 
+/// Of the user's home, wherever a variable moves a part of it, and where a link in it leads.
+#[test]
+fn a_grant_reaches_nothing_that_the_user_runs() {
+    use meridian_engine::adapter::{LaunchRequest, SessionMode};
+    let disk = Disk::new();
+    for directory in [
+        "all/user/work",
+        "all/user/.config/opencode",
+        "other/moved",
+        "dotfiles",
+    ] {
+        fs::create_dir_all(disk.at(directory)).unwrap();
+    }
+    put(&disk.at("dotfiles/bashrc"));
+    let home = disk.at("all/user");
+    let set = [
+        ("HOME", &home),
+        ("USERPROFILE", &home),
+        ("CODEX_HOME", &disk.at("other/moved")),
+    ];
+    let set = set.map(|(name, it)| (name.to_owned(), it.display().to_string()));
+    let refusal = |place: &str| {
+        let made = disk
+            .confine(&disk.grants(&[(place, Rw)]), "all/main", "all/main")
+            .unwrap();
+        let mut request =
+            LaunchRequest::new(HarnessKind::Claude, SessionMode::Fresh, disk.at("all/main"));
+        // It isn't there, so what may be written ends at that.
+        request.cli_path = Some(disk.at("nothing"));
+        made.plan(&mut request, &set).unwrap_err().to_string()
+    };
+    let is_refused = |place: &str| refusal(place).contains("decides what you run yourself");
+    for place in [
+        "all",
+        "all/user",
+        "all/user/.config",
+        "all/user/.config/opencode",
+        "other",
+        "other/moved",
+    ] {
+        assert!(is_refused(place), "{place}: {}", refusal(place));
+    }
+    for place in ["all/user/work", "all/main", "dotfiles"] {
+        assert!(!is_refused(place), "{place}: {}", refusal(place));
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(disk.at("dotfiles/bashrc"), home.join(".bashrc")).unwrap();
+        assert!(is_refused("dotfiles"), "{}", refusal("dotfiles"));
+    }
+}
+
 /// Between the policy and the start another agent may have put a link in the place of a root.
 #[test]
 #[cfg(unix)]

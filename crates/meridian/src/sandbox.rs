@@ -27,7 +27,7 @@ use meridian_engine::adapter::{
     plan_launch, project_files,
 };
 use meridian_engine::plain_path;
-use meridian_engine::setup::read_user_setup;
+use meridian_engine::setup::{read_user_setup, users_places};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -194,14 +194,33 @@ impl Confinement {
         let environment: Vec<(OsString, OsString)> = environment
             .map(|(name, value)| (name.into(), value.into()))
             .collect();
+        let places = users_places(request, &environment)?;
+        let places: Vec<_> = places.iter().map(|it| plain_path(it)).collect();
+        let roots = self.policy.extra_roots.iter();
+        for root in roots.filter(|it| it.mode == RootMode::Rw) {
+            let root = plain_path(&root.real_path);
+            let mut met = places.iter();
+            let met = met.find(|it| it.starts_with(&root) || root.starts_with(it));
+            if let Some(place) = met {
+                return Err(refused(format!(
+                    "a sandboxed agent can't write in {}: {} decides what you run yourself, outside of its sandbox",
+                    root.display(),
+                    place.display()
+                )));
+            }
+        }
         request.user = Some(read_user_setup(request, &environment)?);
         // The plan says which program it is.
         let program = planned(request)?.program;
         request.cli_version = version::ask(&program, &self.cwd, environment, &self.ledger)?;
         let launch = planned(request)?;
-        let report = launch.enforcement.as_ref();
-        let weak = |axes: &[Axis], most| report.map_or_else(Vec::new, |it| weak(it, axes, most));
-        let missing = weak(&self.must_hold, Enforcement::Reopened);
+        let Some(report) = &launch.enforcement else {
+            return Err(refused(format!(
+                "{} doesn't say what it holds of an agent's limits",
+                request.kind.name()
+            )));
+        };
+        let missing = weak(report, &self.must_hold, Enforcement::Reopened);
         if !missing.is_empty() {
             return Err(refused(format!(
                 "{} can't be held to this agent's limits. {}",
@@ -210,7 +229,7 @@ impl Confinement {
             )));
         }
         let mut warnings = self.notes.clone();
-        warnings.extend(weak(&Axis::ALL, Enforcement::Native));
+        warnings.extend(weak(report, &Axis::ALL, Enforcement::Native));
         Ok(Planned { launch, warnings })
     }
 

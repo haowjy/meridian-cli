@@ -5,7 +5,7 @@ mod sandbox;
 use crate::contract::{
     AcpProgram, AdapterStep, CliAdapter, Harness, HarnessCapabilities, HarnessKind, LaunchError,
     LaunchPlan, LaunchRequest, Owed, Phase, Preamble, ProjectFile, Readiness, SessionMode, Usage,
-    cancelled, failed, text, text_if_any,
+    UsersPlace, cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
@@ -73,6 +73,10 @@ impl Harness for Agy {
             ("_agent", None),
             (".gemini", None),
         ]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        &[(".gemini", None)]
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {

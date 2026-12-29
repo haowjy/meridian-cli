@@ -11,7 +11,7 @@
 use crate::contract::{
     AdapterStep, CliAdapter, Connection, Harness, HarnessCapabilities, HttpFailure, HttpLine,
     HttpRequest, HttpServer, LaunchError, LaunchPlan, LaunchRequest, Owed, Phase, ProjectFile,
-    Readiness, SessionMode, StreamState, Usage, cancelled, failed, text, withdrawn,
+    Readiness, SessionMode, StreamState, Usage, UsersPlace, cancelled, failed, text, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{Approvals, EnforcementReport, SandboxPolicy};
@@ -122,6 +122,14 @@ impl Harness for OpenCode {
             // It takes skills from these.
             (".agents", None),
             (".claude", None),
+        ]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        &[
+            (".config/opencode", Some(("XDG_CONFIG_HOME", "opencode"))),
+            (".config/opencode", Some(("OPENCODE_CONFIG_DIR", ""))),
+            (".local/share/opencode", Some(("XDG_DATA_HOME", "opencode"))),
         ]
     }
 

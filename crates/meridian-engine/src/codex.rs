@@ -10,8 +10,8 @@ pub(crate) use attached::attach;
 
 use crate::contract::{
     AdapterStep, CliAdapter, Harness, HarnessCapabilities, LaunchError, LaunchPlan, LaunchRequest,
-    Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles, cancelled, failed, text,
-    text_if_any, withdrawn,
+    Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UserFiles, UsersPlace, cancelled,
+    failed, text, text_if_any, withdrawn,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
@@ -106,6 +106,10 @@ impl Harness for Codex {
 
     fn project_files(&self) -> &'static [ProjectFile] {
         &[(".codex", None), (".agents", None)]
+    }
+
+    fn users_places(&self) -> &'static [UsersPlace] {
+        &[(".codex", Some((HOME_VARIABLE, "")))]
     }
 
     fn follows_replaced_roots(&self, system: System) -> bool {

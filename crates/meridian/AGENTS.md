@@ -168,6 +168,9 @@ Nothing starts one yet: `Limits::enforceable` still refuses. `grants.rs`, `sandb
   `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since a diff shows a change to them.
 - **Ask `git::Kind` what a directory is to git, never whether there is a `.git`**: an empty one is what holds the place for an
   agent, or what a killed launch left.
+- **No agent writes where the user's own programs keep their settings, nor around that**, so none is given the home or
+  `~/.config` to write (`users_places` in the engine's `setup.rs`). Claude, for one, takes `env` from `~/.claude.json` whatever
+  settings are left out. `plan` refuses such a grant instead of closing each file, since no ordinary work needs one.
 - **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
   at this place, and the agent was given it (`Making::open_worktree`).
 - **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
@@ -180,6 +183,8 @@ What it doesn't hold, and a person has to be told:
 - Hooks in the tree, by `core.hooksPath`: git runs them at the owner's next commit, and they are files like any other.
 - A link that the agent puts in `.git/logs`: the owner's next commit adds its line to the file that it leads to.
 - A protected name deeper down, or a repository that the agent makes there (`../meridian-engine/.context/clis.md`).
+- What the user runs from elsewhere: a directory on their `PATH`, or a file that their `.bashrc` or a CLI's settings name. A
+  link in the place of such a file is followed, one inside `~/.claude` isn't.
 - What the CLIs give their model to read, such as `AGENTS.md`: another agent's instructions can be written.
 - A file that first appears in Python Meridian's home, or in this one's beside `OPEN`, while an agent runs: it can be read
   until the next launch.
