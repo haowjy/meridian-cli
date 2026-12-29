@@ -310,6 +310,31 @@ fn a_wait_that_brings_only_permission_requests_has_told_of_them_once_it_is_print
 }
 
 #[test]
+fn a_permission_request_is_told_again_only_when_it_certainly_did_not_arrive() {
+    let home = Home::new();
+    let (lead, _) = home.lead(&[nested("asks", &["--permission"])]);
+    home.wait_for_story(&lead, &["request", "permissions"]);
+    // It asks for the next one once it has the first.
+    home.run(&["message", "p2", "again", "--may-join=false"]);
+    home.release();
+    home.wait_until(&lead, |it| it.status == Status::Waiting);
+    let mut shim = ShimByHand::take_over(&home, &lead, "test", &["message", "close"]);
+    home.allow("p2");
+    shim.connect();
+    let (first, text) = shim.given();
+    assert!(text.contains("asks for permission"), "{text}");
+    shim.write(value!({"type": "message.withdrawn", "id": first}));
+    shim.notify();
+    let (second, again) = shim.given();
+    assert_eq!(text, again);
+    shim.write(value!({"type": "message.unknown", "id": second}));
+    shim.notify();
+    // Whatever else it is given comes after that.
+    home.run(&["message", &lead, "more"]);
+    assert_eq!(shim.given().1, "more");
+}
+
+#[test]
 fn a_report_that_is_found_after_nobody_could_tell_has_arrived() {
     let home = Home::new();
     let (lead, _) = home.lead(&[nested("asks", &["--permission"])]);

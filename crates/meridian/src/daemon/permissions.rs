@@ -3,8 +3,8 @@
 //! **Only an agent that could do the same itself, unasked, decides for another** ([`may_allow`]). Everything
 //! else is for the person, who sees it in `spawn list`, `live`, `spawn show` and `attach`.
 //!
-//! **Nobody owes a request.** An answer or [`super::process`]'s limit ends it, so a notice that was lost isn't given
-//! again. The parent is told of each once: by a message, or by the answer to a `spawn wait`.
+//! **Nobody owes a request.** An answer or [`super::process`]'s limit ends it, so a notice that may have arrived isn't
+//! given again. The parent is told of each once ([`Told`]): by a message, or by the answer to a `spawn wait`.
 //!
 //! **A request goes by its process and its line in that process's log** ([`Permission::id`]). A harness may give its
 //! own ID again.
@@ -17,10 +17,28 @@ use super::{Daemon, Shared};
 use crate::limits::{Audience, refused};
 use crate::wire::{ClientResponse, CommandKind, Permission, now_ms, utc};
 use meridian_engine::adapter::may_hold_back;
+use std::collections::BTreeMap;
 use std::io;
 
 /// Of what one is asked for.
 const LONGEST_DETAIL: usize = 4 << 10;
+
+/// The requests that a thread was told of, across all of its processes and assignments, and by which message. One that
+/// certainly didn't arrive has told it nothing.
+#[derive(Debug, Default)]
+pub struct Told(BTreeMap<Ask, Option<String>>);
+
+impl Told {
+    /// Without a message, it is certain that it knows.
+    pub fn tell(&mut self, by: Option<&str>, asks: Vec<Ask>) {
+        let asks = asks.into_iter().map(|it| (it, by.map(str::to_owned)));
+        self.0.extend(asks);
+    }
+
+    pub fn take_back(&mut self, by: &str) {
+        self.0.retain(|_, it| it.as_deref() != Some(by));
+    }
+}
 
 /// The answer of whoever decides.
 pub struct Decision {
@@ -153,11 +171,10 @@ impl Daemon {
         asking: &[Shared],
     ) -> io::Result<Vec<(String, Permission)>> {
         let proc_num = thread.state.process.proc_num;
-        let assignment = thread.state.open_assignment();
-        let assignment = assignment.filter(|_| thread.connections.contains_key(&proc_num));
-        let Some(assignment) = assignment else {
+        let is_connected = thread.connections.contains_key(&proc_num);
+        if !is_connected || thread.state.open_assignment().is_none() {
             return Ok(Vec::new());
-        };
+        }
         let mut asks = Vec::new();
         for spawn in asking {
             let spawn = spawn.borrow();
@@ -165,17 +182,20 @@ impl Daemon {
                 continue;
             }
             let new = self.to_decide(&thread.handle, &spawn)?.into_iter();
-            let new = new.filter(|it| !assignment.is_told_of(&spawn.handle, &it.id));
-            asks.extend(new.map(|it| (spawn.handle.clone(), it)));
+            let new = new.map(|it| (spawn.handle.clone(), it));
+            asks.extend(new.filter(|it| !thread.state.told.0.contains_key(&ask_of(it))));
         }
         Ok(asks)
     }
 }
 
 pub fn asks_of(asks: &[(String, Permission)]) -> Vec<Ask> {
-    let asks = asks.iter().map(|(spawn, it)| Ask {
+    asks.iter().map(ask_of).collect()
+}
+
+fn ask_of((spawn, it): &(String, Permission)) -> Ask {
+    Ask {
         spawn: spawn.clone(),
         id: it.id.clone(),
-    });
-    asks.collect()
+    }
 }

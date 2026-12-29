@@ -5,6 +5,7 @@
 //! CLI died, and the lines just before it look like an ordinary failure.
 
 use super::held::{HeldMessage, HeldMessages};
+use super::permissions::Told;
 use super::receipts::{Fate, Receipts};
 use crate::limits::{Audience, Limits, Who, is_handle};
 use crate::wire::{
@@ -531,7 +532,7 @@ pub struct Message {
 }
 
 /// A spawn's permission request, by [`Permission::id`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Ask {
     pub spawn: String,
     pub id: String,
@@ -688,8 +689,6 @@ pub struct Assignment {
     failure: Option<String>,
     /// Permission requests that were declined.
     pub declined: Vec<String>,
-    /// What a wait has told it that its spawns ask for.
-    told_of: Vec<Ask>,
     pub outcome: Option<(Outcome, Option<String>)>,
     /// When it ended, and so since when its report is ready.
     pub ended_ms: Option<u64>,
@@ -703,12 +702,6 @@ pub struct Assignment {
 }
 
 impl Assignment {
-    pub fn is_told_of(&self, spawn: &str, id: &str) -> bool {
-        let messages = self.messages.iter().flat_map(|it| &it.asks);
-        let mut asks = messages.chain(&self.told_of);
-        asks.any(|it| it.spawn == spawn && it.id == id)
-    }
-
     /// The start on another machine that it answers.
     pub fn report_to(&self) -> Option<&ReportTo> {
         self.messages.first()?.report_to.as_ref()
@@ -754,6 +747,8 @@ pub struct State {
     /// What became of the reports that it is owed.
     pub receipts: Receipts,
     pub held: HeldMessages,
+    /// What it knows that its spawns ask for.
+    pub told: Told,
     /// The processes of a cancel made here that isn't complete.
     pub cancel: Option<Vec<(String, u32)>>,
 
@@ -938,7 +933,7 @@ impl State {
         self.settle_brought();
     }
 
-    /// What has become of the reports and the held messages that other messages bring.
+    /// What has become of all that other messages bring.
     fn settle_brought(&mut self) {
         let messages = self.assignments.last().map(|it| &it.messages);
         for message in messages.into_iter().flatten() {
@@ -950,6 +945,10 @@ impl State {
             }
             if !message.carries.is_empty() {
                 self.held.settle(&message.id, fate, message.refusal());
+            }
+            // A CLI that refuses such a message would be given it again and again.
+            if fate == Fate::NotArrived && message.refusal().is_none() {
+                self.told.take_back(&message.id);
             }
         }
     }
@@ -1042,6 +1041,7 @@ impl State {
                     self.receipts.intend(&message.id, &message.reports);
                 }
                 self.held.carry(&message.carries, &message.id);
+                self.told.tell(Some(&message.id), message.asks.clone());
                 self.process.last_seq += 1;
                 let text = match &message.notice {
                     Some(notice) => format!("{notice}\n\n{}", message.text),
@@ -1061,7 +1061,6 @@ impl State {
                         waived: false,
                         interrupted: false,
                         failure: None,
-                        told_of: Vec::new(),
                         declined: Vec::new(),
                         outcome: None,
                         ended_ms: None,
@@ -1136,7 +1135,7 @@ impl State {
             Fact::ReportsConfirmed { id } => self.receipts.settle(&id, Fate::Arrived),
             Fact::ReportsLost { id } => self.receipts.settle(&id, Fate::Unknown),
             Fact::PermissionsTold { asks } => {
-                self.on_open_assignment(|assignment| assignment.told_of.extend(asks));
+                self.told.tell(None, asks);
             }
             Fact::ReportTaken { assignment } => self.report_is_taken(&assignment, true),
             Fact::ReportOwed { assignment } => self.report_is_taken(&assignment, false),
