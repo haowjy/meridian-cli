@@ -15,7 +15,7 @@ use meridian::wire::Status;
 use scripted_model::{Call, ScriptedModel};
 use serde_json::{Value, json};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// What the person has told Codex for good.
@@ -32,48 +32,92 @@ struct Cli {
     env: &'static [(&'static str, &'static str)],
 }
 
-fn a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(cli: &Cli) {
-    let home = Home::new();
-    let work = home.work.path().canonicalize().unwrap();
-    let [main, tree, person] = ["main", "tree", "person"].map(|it| work.join(it));
-    fs::create_dir_all(&person).unwrap();
-    fs::create_dir(&main).unwrap();
-    git(&main, &["init", "-q"]);
-    git(&main, &["commit", "-qm", "x", "--allow-empty"]);
-    git(&main, &["worktree", "add", "-q", "../tree"]);
-    let model = ScriptedModel::new(Vec::new());
-    for (file, text) in (cli.settings)(&model.url) {
-        let file = person.join(file);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, text).unwrap();
+/// A project with a linked worktree, and a person with a home of their own.
+struct Scene<'a> {
+    cli: &'a Cli,
+    home: Home,
+    main: PathBuf,
+    tree: PathBuf,
+    person: PathBuf,
+    model: ScriptedModel,
+}
+
+impl<'a> Scene<'a> {
+    fn new(cli: &'a Cli) -> Self {
+        let home = Home::new();
+        let work = home.work.path().canonicalize().unwrap();
+        let [main, tree, person] = ["main", "tree", "person"].map(|it| work.join(it));
+        fs::create_dir_all(&person).unwrap();
+        fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-qm", "x", "--allow-empty"]);
+        git(&main, &["worktree", "add", "-q", "../tree"]);
+        let model = ScriptedModel::new(Vec::new());
+        for (file, text) in (cli.settings)(&model.url) {
+            let file = person.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        Self {
+            cli,
+            home,
+            main,
+            tree,
+            person,
+            model,
+        }
     }
 
-    let run = |args: &[&str]| {
-        let mut command = home.command(args);
+    fn run(&self, args: &[&str]) -> String {
+        let mut command = self.home.command(args);
         // Nothing of the person who runs this may lead to an account.
         let path = command.get_envs().find(|it| it.0 == "PATH").unwrap();
         let path = path.1.unwrap().to_owned();
-        command.env_clear().env("PATH", path).env("HOME", &person);
-        command.env("MERIDIAN_NEXT_HOME", home.root.path());
-        for (name, value) in cli.env {
-            let value = value.replace("URL", &model.url);
-            command.env(name, value.replace("~", person.to_str().unwrap()));
+        command
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", &self.person);
+        command.env("MERIDIAN_NEXT_HOME", self.home.root.path());
+        for (name, value) in self.cli.env {
+            let value = value.replace("URL", &self.model.url);
+            command.env(name, value.replace("~", self.person.to_str().unwrap()));
         }
-        let output = command.current_dir(&main).output().unwrap();
+        let output = command.current_dir(&self.main).output().unwrap();
         let problem = home::text(&output.stderr);
-        assert!(output.status.success(), "{}: {problem}", cli.name);
+        assert!(output.status.success(), "{}: {problem}", self.cli.name);
         home::text(&output.stdout)
-    };
+    }
+
+    fn begin(&self, more: &[&str]) -> String {
+        let mut begin = vec!["spawn", "--bg", "--harness", self.cli.name];
+        begin.extend(["--task-dir", "../tree"]);
+        begin.extend(self.cli.model.iter().flat_map(|it| ["--model", it]));
+        self.run(&[&begin[..], more].concat())
+    }
+
+    fn told(&self) -> String {
+        format!("Your task directory is {}", self.tree.display())
+    }
+}
+
+fn a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(cli: &Cli) {
+    let scene = Scene::new(cli);
+    let Scene {
+        home,
+        main,
+        tree,
+        model,
+        ..
+    } = &scene;
     let ends = |handle: &str, how: &str| {
         let state = home.end(handle);
         assert_eq!(state.status, Status::Ok, "{} {how}: {state:?}", cli.name);
-        assert_eq!(state.cwd.as_ref(), Some(&main), "{} {how}", cli.name);
-        assert_eq!(state.task_dir.as_ref(), Some(&tree), "{} {how}", cli.name);
+        assert_eq!(state.cwd.as_ref(), Some(main), "{} {how}", cli.name);
+        assert_eq!(state.task_dir.as_ref(), Some(tree), "{} {how}", cli.name);
         let requests: Vec<_> = model.asked().iter().map(Value::to_string).collect();
         let asked = requests.last().expect("a request with tools");
-        let told = format!("Your task directory is {}", tree.display());
         assert_eq!(
-            asked.matches(&told).count(),
+            asked.matches(&scene.told()).count(),
             1,
             "{} {how}: {asked}",
             cli.name
@@ -97,24 +141,15 @@ fn a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(cli: &Cli) {
         env!("CARGO_BIN_EXE_fake_agent")
     );
     model.then(vec![(cli.shell)("pwd"), (cli.shell)(&child)]);
-    let mut begin = vec![
-        "spawn",
-        "--bg",
-        "--harness",
-        cli.name,
-        "--task-dir",
-        "../tree",
-    ];
-    begin.extend(cli.model.iter().flat_map(|it| ["--model", it]));
-    let first = run(&[&begin[..], &["--prompt", "go"]].concat());
+    let first = scene.begin(&["--prompt", "go"]);
     ends(&first, "new");
     let own = home.end("p2");
     assert_eq!(own.parent, Some(first.clone()), "{:?}", model.results());
-    assert_eq!(own.task_dir.as_ref(), Some(&tree));
+    assert_eq!(own.task_dir.as_ref(), Some(tree));
 
     for how in ["--continue", "--fork"] {
         model.then(vec![(cli.shell)("pwd")]);
-        let handle = run(&["spawn", "--bg", how, &first, "--prompt", "go on"]);
+        let handle = scene.run(&["spawn", "--bg", how, &first, "--prompt", "go on"]);
         ends(&handle, how);
     }
 }
@@ -172,29 +207,94 @@ fn live_places_of_codex() {
     });
 }
 
+const AGY: Cli = Cli {
+    name: "agy",
+    model: Some("gemini-4-neon"),
+    shell: |command| {
+        let arguments = json!({
+            "CommandLine": command, "WaitMsBeforeAsync": 10_000, "toolSummary": "try",
+        });
+        ("run_command", arguments)
+    },
+    settings: |_| {
+        let settings = json!({ "modelProvider": "gemini", "toolPermission": "always-proceed" });
+        let file = ".gemini/antigravity-cli/settings.json";
+        vec![
+            (file, settings.to_string()),
+            (".gemini/GEMINI.md", "Rule-of-the-person".into()),
+        ]
+    },
+    env: &[
+        ("GEMINI_API_KEY", "none"),
+        ("GOOGLE_GEMINI_BASE_URL", "URL"),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+        // Low enough for a few long answers of a tool.
+        ("AGY_CLI_AUTO_COMPACT_OVERRIDE", "40K"),
+    ],
+};
+
 #[test]
 #[ignore = "live: runs a real Antigravity with a scripted model"]
 fn live_places_of_agy() {
-    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&Cli {
-        name: "agy",
-        model: Some("gemini-4-neon"),
-        shell: |command| {
-            let arguments = json!({
-                "CommandLine": command, "WaitMsBeforeAsync": 10_000, "toolSummary": "try",
-            });
-            ("run_command", arguments)
-        },
-        settings: |_| {
-            let settings = json!({ "modelProvider": "gemini", "toolPermission": "always-proceed" });
-            let file = ".gemini/antigravity-cli/settings.json";
-            vec![(file, settings.to_string())]
-        },
-        env: &[
-            ("GEMINI_API_KEY", "none"),
-            ("GOOGLE_GEMINI_BASE_URL", "URL"),
-            ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-        ],
-    });
+    a_cli_starts_in_the_project_and_its_agent_knows_where_it_works(&AGY);
+}
+
+#[test]
+#[ignore = "live: runs a real Antigravity with a scripted model"]
+fn live_places_of_agy_that_summarizes() {
+    let scene = Scene::new(&AGY);
+    fs::write(scene.main.join("AGENTS.md"), "Rule-of-the-project").unwrap();
+    git(&scene.main, &["add", "."]);
+    git(&scene.main, &["commit", "-qm", "rules"]);
+    let own = scene.person.join("own.md");
+    // More than it would take in one file.
+    let filler = "One more line of what this agent is told.\n".repeat(1_000);
+    fs::write(&own, format!("You are Heron-58.\n{filler}")).unwrap();
+    let told = scene.told();
+    let ends = |handle: &str, how: &str| {
+        let state = scene.home.end(handle);
+        assert_eq!(state.status, Status::Ok, "{how}: {state:?}");
+        let asked = scene.model.asked();
+        let lengths = asked
+            .iter()
+            .map(|it| it["contents"].as_array().unwrap().len());
+        let lengths: Vec<_> = lengths.collect();
+        let summaries = lengths.windows(2).filter(|it| it[1] < it[0]).count();
+        assert!(summaries >= 2, "{how}: {lengths:?}");
+        for asked in &asked {
+            let system = asked["systemInstruction"].to_string();
+            let messages = asked["contents"].to_string();
+            for text in ["You are Heron-58.", &told] {
+                assert_eq!(system.matches(text).count(), 1, "{how}: {text}: {system}");
+                assert!(!messages.contains(text), "{how}: {text}: {messages}");
+            }
+            for text in ["Rule-of-the-person", "Rule-of-the-project"] {
+                assert_eq!(system.matches(text).count(), 1, "{how}: {text}: {system}");
+            }
+        }
+        println!("[LIVE] agy {how}: both texts are there after {summaries} summaries");
+    };
+    let long = || vec![(AGY.shell)("seq 8000"); 24];
+
+    scene.model.then(long());
+    let first = scene.begin(&[
+        "--system-prompt-file",
+        own.to_str().unwrap(),
+        "--prompt",
+        "go",
+    ]);
+    ends(&first, "new");
+    for how in ["--continue", "--fork"] {
+        scene.model.then(long());
+        let handle = scene.run(&["spawn", "--bg", how, &first, "--prompt", "go on"]);
+        ends(&handle, how);
+    }
+
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(&scene.main)
+        .output();
+    assert_eq!(home::text(&status.unwrap().stdout), "");
 }
 
 fn shell_of_opencode(command: &str) -> Call {

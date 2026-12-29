@@ -118,6 +118,8 @@ is said at its head: read that before you change it.
 - **An agent whose two directories differ is told so** (`Places::instructions`). The text is kept in `inputs/`, so that a fork
   gets the same bytes. It names the instruction files of the task directory and doesn't quote them: in a worktree the CLI
   has mostly loaded the same file from the main checkout, and a quote would leave out imports and rules.
+- **Each thread has a directory for a CLI that reads its instructions only from files**, `threads/<handle>/instructions`
+  (`LaunchRequest::own_dir`, given by the shim). The engine replaces what is in it at every launch, so keep nothing there.
 
 ## Forks
 

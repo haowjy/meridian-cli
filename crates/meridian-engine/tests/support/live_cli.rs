@@ -159,6 +159,7 @@ impl LiveCli {
         let work = fs::canonicalize(self.work()).unwrap();
         let mut request = LaunchRequest::new(kind, mode, work);
         request.extra_env = self.env.clone();
+        request.own_dir = Some(self.directory("own"));
         request.account_dir = self
             .account
             .as_ref()

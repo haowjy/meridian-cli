@@ -214,6 +214,7 @@ fn spec(record: &Path, attempt: &str, program: PathBuf, args: &[OsString]) -> At
         mount_points: std::env::var("FAKE_CLI_MOUNT_POINTS")
             .ok()
             .map(|it| serde_json::from_str(&it).expect("mount points")),
+        own_files: None,
         stdin_piped: false,
         stdout_piped: false,
         stderr_piped: false,

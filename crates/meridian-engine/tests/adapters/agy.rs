@@ -3,6 +3,7 @@ use meridian_engine::adapter::{HarnessKind, LaunchRequest, SessionMode, System, 
 use meridian_engine::core::{Engine, Input};
 use meridian_engine::events::HarnessEvent as Event;
 use serde_json::{Value, json};
+use std::path::Path;
 
 fn agy(recording: &str) -> Run {
     Run::new(HarnessKind::Agy, SessionMode::Fresh, false, recording)
@@ -31,7 +32,7 @@ fn agy_execution() -> Run {
     run.feed(init());
     run.input(message("a", true));
     run.feed(step("user_input", "DONE"));
-    run.expect(&["sending a", "started a", "bound"]);
+    run.expect(&["bound", "sending a", "started a"]);
     run.written();
     run
 }
@@ -42,7 +43,7 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
     let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
     request.model = Some("gemini-4-hydrogen-low".into());
     ask_first(&mut request);
-    request.cli_version = Some("1.6.4".into());
+    request.cli_version = Some("1.6.5".into());
     let plan = plan_launch(&request).unwrap();
     let args: Vec<_> = plan.args.iter().map(|arg| arg.to_str().unwrap()).collect();
     assert_eq!(args[..2], ["-p", ""]);
@@ -70,7 +71,7 @@ fn agy_is_launched_so_that_it_alone_writes_and_reads_no_commands() {
         assert!(plan.enforcement.is_some());
         assert_eq!(plan.enforcement, goes_on.enforcement);
         assert_eq!(plan.env_remove, goes_on.env_remove);
-        assert_eq!(plan.program, std::path::Path::new("agy"));
+        assert_eq!(plan.program, Path::new("agy"));
         assert_eq!(plan.args, ["acp"]);
         assert_eq!(plan.env, [("_MERIDIAN_AGY_RUNNER".into(), "1".into())]);
     }
@@ -144,9 +145,9 @@ fn agy_answers_with_a_tool_and_takes_the_next_message_after() {
     let is_error = false;
     assert_eq!(tools, [start, Event::ToolEnd { id, name, is_error }]);
     run.expect(&[
+        "bound",
         "sending a",
         "started a",
-        "bound",
         "completed hi-from-tool\n",
         "sending b",
         "started b",
@@ -160,9 +161,9 @@ fn agy_background_work_is_inside_the_execution() {
     run.input(message("a", true));
     run.until("\"result\"");
     run.expect(&[
+        "bound",
         "sending a",
         "started a",
-        "bound",
         "completed started\nThe subagent has finished and reported: `SUBDONE`.\n",
     ]);
 }
@@ -175,7 +176,7 @@ fn agy_resumes_and_counts_only_its_own_calls() {
     run.input(message("a", true));
     run.rest();
     assert_eq!(run.usage(), [(2452, 23)]);
-    run.expect(&["sending a", "started a", "bound", "completed ZEBRA-41\n"]);
+    run.expect(&["bound", "sending a", "started a", "completed ZEBRA-41\n"]);
 
     let mode = SessionMode::Resume("another".into());
     let mut run = Run::new(HarnessKind::Agy, mode, false, "agy/resume.txt");
@@ -186,38 +187,56 @@ fn agy_resumes_and_counts_only_its_own_calls() {
 }
 
 #[test]
-fn agy_gets_the_system_prompt_with_a_new_conversations_first_message() {
-    let sent = |mode: SessionMode| {
+fn agy_gets_the_system_prompt_from_a_directory_and_not_in_a_message() {
+    let planned = |mode: SessionMode, prompt: Option<String>| {
         let mut request = LaunchRequest::new(HarnessKind::Agy, mode, "/work".into());
-        request.system_prompt = Some("Be brief.".into());
+        request.system_prompt = prompt;
+        request.own_dir = Some("/own".into());
+        let plan = plan_launch(&request).unwrap();
+        let is_named = plan.args.ends_with(&["--add-dir".into(), "/own".into()]);
+        let own = plan.own_files.unwrap();
+        assert_eq!(own.directory, Path::new("/own"));
+        (request, is_named, own.files)
+    };
+    for mode in [SessionMode::Fresh, SessionMode::Resume("native".into())] {
+        let (request, is_named, files) = planned(mode.clone(), Some("Be brief.".into()));
+        assert!(is_named);
+        let rule = "---\ntrigger: always_on\n---\nBe brief.".to_owned();
+        assert_eq!(files, [(".agents/rules/1.md".into(), rule)]);
         let mut engine = Engine::new(&request, None);
         engine.input(Input::Opened);
         engine.stdout_line(&init().to_string());
-        let mut contents = Vec::new();
-        for id in ["a", "b"] {
-            let step = engine.input(message(id, true));
-            let line: Value = serde_json::from_str(&step.lines_to_write[0]).unwrap();
-            contents.push(line["message"]["content"].as_str().unwrap().to_owned());
-            engine.stdout_line(&step_line());
-            engine.stdout_line(&result(json!({})).to_string());
-        }
-        contents
-    };
-    fn step_line() -> String {
-        step("user_input", "DONE").to_string()
+        let step = engine.input(message("a", true));
+        let line: Value = serde_json::from_str(&step.lines_to_write[0]).unwrap();
+        assert_eq!(line["message"]["content"], "text of a");
+        // What an earlier launch left is gone, and nothing leads there.
+        let (_, is_named, files) = planned(mode, None);
+        assert!(!is_named && files.is_empty());
     }
-    let first = "Be brief.\n\n---\n\ntext of a";
-    assert_eq!(sent(SessionMode::Fresh), [first, "text of b"]);
-    let resumed = sent(SessionMode::Resume("native".into()));
-    assert_eq!(resumed, ["text of a", "text of b"]);
-}
 
-#[test]
-fn agy_conversation_without_a_message_is_not_bound() {
-    let mut run = agy("");
-    run.feed(init());
-    run.exit();
-    run.expect(&["exited"]);
+    // Too much for the room that the person's own rules leave.
+    let long: String = (1..=2_000).map(|at| format!("line {at} of é\n")).collect();
+    let (_, _, files) = planned(SessionMode::Fresh, Some(long.clone() + "Works in /tree"));
+    let [whole, first, last] = &files[..] else {
+        panic!("{} files", files.len());
+    };
+    assert_eq!(whole.1, long + "Works in /tree");
+    assert!(first.1.len() <= 24_000 && first.1.contains("\nline 1 of é\n"));
+    assert!(last.1.len() <= 5_000 && last.1.ends_with("\nline 2000 of é\nWorks in /tree"));
+    let kept = first.1.lines().last().unwrap();
+    let kept: usize = kept.split(' ').nth(1).unwrap().parse().unwrap();
+    let next = last.1.lines().nth(5).unwrap();
+    let next: usize = next.split(' ').nth(1).unwrap().parse().unwrap();
+    let left_out = format!("[Lines {} to {} of these", kept + 1, next - 1);
+    assert!(last.1.contains(&left_out), "{left_out}: {}", last.1);
+    assert!(
+        last.1
+            .contains(Path::new("/own").join("whole.md").to_str().unwrap())
+    );
+
+    let mut request = LaunchRequest::new(HarnessKind::Agy, SessionMode::Fresh, "/work".into());
+    request.system_prompt = Some("Be brief.".into());
+    assert!(plan_launch(&request).is_err());
 }
 
 #[test]
@@ -233,9 +252,9 @@ fn agy_interrupt_is_a_signal_and_what_comes_after_it_is_never_written() {
     assert_eq!(run.written(), [] as [Value; 0]);
     run.exit();
     run.expect(&[
+        "bound",
         "sending a",
         "started a",
-        "bound",
         "cancelled the-interrupt",
         "withdrawn b",
         "exited",
@@ -271,9 +290,9 @@ fn agy_exits_after_a_failure_and_never_gets_what_came_since() {
     assert_eq!(run.written(), [] as [Value; 0]);
     run.exit();
     run.expect(&[
+        "bound",
         "sending a",
         "started a",
-        "bound",
         "completed ok.\n",
         "sending b",
         "started b",
@@ -292,9 +311,9 @@ fn agy_second_result_ends_no_execution() {
     run.exit();
     // It was written before the second result came, so it may have been read.
     run.expect(&[
+        "bound",
         "sending a",
         "started a",
-        "bound",
         "completed alpha\n",
         "sending b",
         "reported result/no_execution",
@@ -406,7 +425,7 @@ fn agy_silent_at_any_point_is_given_up() {
     run.input(message("a", true));
     give_up(&mut run);
     run.input(message("b", true));
-    run.expect(&["sending a", "unknown a", "failed b"]);
+    run.expect(&["bound", "sending a", "unknown a", "failed b"]);
 
     let mut run = agy_execution();
     run.input(interrupt(Some("a")));

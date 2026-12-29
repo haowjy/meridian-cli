@@ -156,10 +156,13 @@ fn session_mode(launch: &ShimLaunch) -> SessionMode {
 
 fn request(launch: &ShimLaunch, mode: SessionMode) -> io::Result<LaunchRequest> {
     let system_prompt = launch.system_prompt_file.as_ref();
+    // Its record is `procs/<n>.pid` in there.
+    let thread_directory = launch.record_path.ancestors().nth(2);
     Ok(LaunchRequest {
         model: launch.model.clone(),
         system_prompt: system_prompt.map(fs::read_to_string).transpose()?,
         system_prompt_file: launch.system_prompt_file.clone(),
+        own_dir: thread_directory.map(|it| it.join("instructions")),
         cli_path: launch.program.clone(),
         ..LaunchRequest::new(launch.harness, mode, launch.cwd.clone())
     })
@@ -592,6 +595,7 @@ impl Shim {
             env,
             mode: LaunchMode::Contained,
             mount_points: plan.mount_points,
+            own_files: plan.own_files,
             stdin_piped: true,
             stdout_piped: true,
             stderr_piped: true,

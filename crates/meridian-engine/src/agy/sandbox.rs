@@ -30,6 +30,8 @@ pub(super) fn settings(request: &LaunchRequest, policy: &SandboxPolicy) -> Value
     for path in &policy.deny_read {
         deny.extend([rule("read_file", path), rule("write_file", path)]);
     }
+    // What is in there counts at the next launch, and a hook would run outside of the sandbox.
+    deny.extend(request.own_dir.iter().map(|it| rule("write_file", it)));
     json!({
         "toolPermission": "proceed-in-sandbox",
         "permissions": { "allow": allow, "deny": deny },

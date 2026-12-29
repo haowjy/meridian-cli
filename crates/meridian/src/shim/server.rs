@@ -240,6 +240,7 @@ impl Server {
             env,
             mode: LaunchMode::Contained,
             mount_points: Default::default(),
+            own_files: None,
             stdin_piped: false,
             stdout_piped: false,
             stderr_piped: true,

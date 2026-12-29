@@ -18,6 +18,7 @@ pub mod events;
 mod fake;
 pub mod http;
 mod opencode;
+mod own_files;
 mod pi;
 mod platform;
 mod record;
@@ -31,6 +32,7 @@ pub mod windows_process;
 pub use record::{AttemptFile, AttemptRecord, read as read_attempt};
 pub use resolve::{ResolvedCommand, plain_path, resolve_executable};
 
+use own_files::OwnFiles;
 use record::{ClaimRecord, PublishResult, publish_once};
 use sandbox::MountPoints;
 use serde::{Deserialize, Serialize};
@@ -72,6 +74,8 @@ pub struct AttemptSpec {
     pub mode: LaunchMode,
     /// Of [`adapter::LaunchPlan`]. Only for a contained CLI: they last until it ends.
     pub mount_points: Option<MountPoints>,
+    /// Of [`adapter::LaunchPlan`]. They stay when the CLI ends.
+    pub own_files: Option<OwnFiles>,
     /// A stream that isn't piped is the terminal's for a native TUI, and empty for a contained CLI.
     pub stdin_piped: bool,
     pub stdout_piped: bool,
@@ -173,6 +177,11 @@ pub fn start_cli(mut spec: AttemptSpec) -> Result<(RunningCli, CliStdio), Engine
         .retain(|(name, _)| !same_variable(name, ATTEMPT_VARIABLE));
     spec.env
         .push((ATTEMPT_VARIABLE.into(), spec.attempt_id.clone().into()));
+    if let Some(own) = &spec.own_files {
+        let step = "write what the CLI reads from its own directory";
+        own.lay()
+            .map_err(|source| EngineError::Start { step, source })?;
+    }
     let launched = platform::launch(&spec)?;
     let cli = RunningCli {
         record: launched.record,

@@ -1,11 +1,12 @@
 //! Antigravity's CLI, as `agy -p` with stream-json both ways.
 
+mod rules;
 mod sandbox;
 
 use crate::contract::{
     AcpProgram, AdapterStep, CliAdapter, Harness, HarnessCapabilities, HarnessKind, LaunchError,
-    LaunchPlan, LaunchRequest, Owed, Phase, Preamble, ProjectFile, Readiness, SessionMode, Usage,
-    UsersPlace, cancelled, failed, text, text_if_any,
+    LaunchPlan, LaunchRequest, Owed, Phase, ProjectFile, Readiness, SessionMode, Usage, UsersPlace,
+    cancelled, failed, text, text_if_any,
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::Approvals;
@@ -61,7 +62,7 @@ impl Harness for Agy {
             tui_takes_instructions: false,
             closing_check: false,
             default_cache_lifetime_secs: Some(1800),
-            min_version: "1.6.4",
+            min_version: "1.6.5",
         }
     }
 
@@ -81,7 +82,22 @@ impl Harness for Agy {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
+        let prompt = request.system_prompt.as_deref();
+        let prompt = prompt.filter(|it| !it.is_empty());
+        if prompt.is_some() && request.own_dir.is_none() {
+            return Err(LaunchError::SettingUnsupported {
+                cli: self.name(),
+                setting: "a system prompt without a directory of the conversation's own",
+            });
+        }
         let mut plan = LaunchPlan::new(self, request, PROGRAM, args(request), None)?;
+        let own = request.own_dir.as_ref();
+        plan.own_files = own.map(|directory| rules::own_files(directory, prompt));
+        if let Some(own) = plan.own_files.as_ref().filter(|it| !it.files.is_empty()) {
+            // It takes the rules of a directory that it is given, beside the person's and the project's.
+            plan.args
+                .extend(["--add-dir".into(), own.directory.clone().into()]);
+        }
         let policy = request.sandbox.as_ref();
         plan.enforcement = policy.map(|policy| sandbox::report(request, policy));
         plan.env.push(runner_marker());
@@ -155,10 +171,8 @@ fn args(request: &LaunchRequest) -> Vec<OsString> {
 
 struct AgyAdapter {
     mode: SessionMode,
-    preamble: Preamble,
     link: Link,
     native_id: Option<String>,
-    is_bound: bool,
     /// Written, and no execution carries it yet.
     sending: Option<String>,
     execution: Option<Execution>,
@@ -193,10 +207,8 @@ impl AgyAdapter {
     fn new(request: &LaunchRequest) -> Self {
         Self {
             mode: request.mode.clone(),
-            preamble: Preamble::new(request),
             link: Link::Starting { awaited: false },
             native_id: None,
-            is_bound: false,
             sending: None,
             execution: None,
             denied: 0,
@@ -242,6 +254,9 @@ impl AgyAdapter {
         }
         self.native_id = Some(id.into());
         self.link = Link::Ready;
+        // One without a message can be resumed too.
+        let native_id = id.into();
+        out.events.push(HarnessEvent::NativeBound { native_id });
     }
 
     fn on_step(&mut self, step: &Value, line: &Value, out: &mut AdapterStep) {
@@ -295,20 +310,12 @@ impl AgyAdapter {
             return out.report("step_update/user_input", line);
         };
         self.link = Link::Ready;
-        self.preamble.arrived();
         self.execution = Some(Execution::default());
         let message_ids = vec![id];
         let saved = message_ids.clone();
         out.events
             .push(HarnessEvent::ExecutionStarted { message_ids });
         out.saved(saved);
-        // Not when it opened: a conversation without a message can be resumed, and would then never get the
-        // system prompt.
-        if !std::mem::replace(&mut self.is_bound, true) {
-            let native_id = self.native_id.clone();
-            let bound = native_id.map(|native_id| HarnessEvent::NativeBound { native_id });
-            out.events.extend(bound);
-        }
     }
 
     fn on_result(&mut self, result: &Value, line: &Value, out: &mut AdapterStep) {
@@ -400,8 +407,7 @@ impl CliAdapter for AgyAdapter {
 
     fn on_send_message(&mut self, id: &str, text: &str, _join_active: bool) -> AdapterStep {
         let mut out = AdapterStep::default();
-        let content = self.preamble.before(text);
-        let message = json!({ "role": "user", "content": content });
+        let message = json!({ "role": "user", "content": text });
         out.write(json!({ "event": "user", "message": message }));
         self.sending = Some(id.into());
         self.finish(out)

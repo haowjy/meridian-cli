@@ -38,6 +38,7 @@ pub(super) fn ask(
         env: environment,
         mode: LaunchMode::Contained,
         mount_points: None,
+        own_files: None,
         stdin_piped: false,
         stdout_piped: true,
         stderr_piped: false,
