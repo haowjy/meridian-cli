@@ -6,6 +6,14 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.45.5] - 2026-12-29
+
+### Added
+- With Mars 0.56.8 and later, an agent's `tools` accept `load`, and `defer` works on MCP servers and tools. See [when a definition loads](https://github.com/haowjy/mars-agents/blob/main/docs/config/agent-profiles.md#when-a-definition-loads-allow-load-and-defer).
+
+### Fixed
+- Starting a spawn or running `meridian mars sync` no longer starts OpenCode's background service, which could set an OpenCode session that had been killed to work again. Meridian now installs Mars 0.56.10, which lists OpenCode's models without that service.
+
 ## [0.45.4] - 2026-12-29
 
 ### Fixed
