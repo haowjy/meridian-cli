@@ -22,33 +22,35 @@ pub fn read_user_setup(
     request: &LaunchRequest,
     environment: &[(OsString, OsString)],
 ) -> io::Result<UserSetup> {
-    /// Of a text for the model.
-    const LONGEST: u64 = 1024 * 1024;
+    /// Claude's own state has megabytes. A link may lead to a device that never ends.
+    const LONGEST: u64 = 64 << 20;
     const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let request = for_cli(request);
     let variable = |name: &str| {
         let mut all = environment.iter().chain(&request.extra_env).rev();
-        let (_, value) = all.find(|(it, _)| it == name)?;
+        // Windows has `Path` and finds it as `PATH`.
+        let (_, value) = all.find(|(it, _)| match cfg!(windows) {
+            true => it.eq_ignore_ascii_case(name),
+            false => it == name,
+        })?;
         (!value.is_empty()).then(|| PathBuf::from(value))
     };
     let no_home = || io::Error::other(format!("the CLI's environment has no {HOME}"));
     let home = variable(HOME).ok_or_else(no_home)?;
-    let text = |path: &Path| match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        // A directory there may be the stand-in of another launch.
-        Err(error) if [ErrorKind::NotFound, ErrorKind::IsADirectory].contains(&error.kind()) => {
-            Ok(String::new())
+    let text = |path: &Path| {
+        let mut bytes = Vec::new();
+        let read = open_file(path).and_then(|file| file.take(LONGEST).read_to_end(&mut bytes));
+        match read {
+            Ok(_) if bytes.len() as u64 == LONGEST => {
+                Err(format!("can't read {}: it is too long", path.display()))
+            }
+            Ok(_) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            // A directory there may be the stand-in of another launch.
+            Err(error) if is_nothing(&error) || error.kind() == ErrorKind::IsADirectory => {
+                Ok(String::new())
+            }
+            Err(error) => Err(format!("can't read {}: {error}", path.display())),
         }
-        Err(error) => Err(format!("can't read {}: {error}", path.display())),
-    };
-    let open = |path: &Path| {
-        let file = open_file(path).ok()?;
-        let is_file = file
-            .metadata()
-            .is_ok_and(|it| it.is_file() && it.len() < LONGEST);
-        let mut text = String::new();
-        let read = is_file.then(|| file.take(LONGEST).read_to_string(&mut text));
-        read?.ok().map(|_| text)
     };
     let names = |path: &Path| {
         let read = std::fs::read_dir(path).and_then(|entries| {
@@ -59,11 +61,7 @@ pub fn read_user_setup(
             Ok(names)
         });
         match read {
-            Err(error)
-                if [ErrorKind::NotFound, ErrorKind::NotADirectory].contains(&error.kind()) =>
-            {
-                Ok(Vec::new())
-            }
+            Err(error) if is_nothing(&error) => Ok(Vec::new()),
             read => read.map_err(|error| format!("can't read {}: {error}", path.display())),
         }
     };
@@ -72,10 +70,13 @@ pub fn read_user_setup(
         home: &home,
         variable: &variable,
         text: &text,
-        open: &open,
         names: &names,
         real: &real,
     };
     let setup = harness(request.kind).read_setup(&request, &files);
     setup.map_err(|why| io::Error::new(ErrorKind::InvalidData, why))
+}
+
+fn is_nothing(error: &io::Error) -> bool {
+    [ErrorKind::NotFound, ErrorKind::NotADirectory].contains(&error.kind())
 }

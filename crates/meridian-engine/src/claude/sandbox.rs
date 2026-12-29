@@ -5,8 +5,8 @@
 
 use crate::contract::{LaunchRequest, SHELL_FILES};
 use crate::sandbox::{
-    Approvals, Axis, Enforcement, EnforcementReport, ExtraRoot, MountPoints, NetworkPolicy,
-    Opening, RootMode, SandboxPolicy, System,
+    Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, MountPoints,
+    NetworkPolicy, Opening, RootMode, SandboxPolicy, System,
 };
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -56,7 +56,11 @@ pub(super) struct Projection {
     pub mount_points: Option<MountPoints>,
 }
 
-pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projection {
+pub(super) fn project(
+    request: &LaunchRequest,
+    policy: &SandboxPolicy,
+    carried: &Carried,
+) -> Projection {
     let denied = Denied::new(request, policy);
     let (mode, mut settings) = match policy.approvals {
         Approvals::Confirm => (
@@ -71,10 +75,7 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
     };
     // Claude writes its memory without asking, and later sessions read it.
     settings["autoMemoryEnabled"] = json!(false);
-    let carried = request.user.as_ref().map(|it| &it.carried);
-    if let Some(carried) = carried {
-        join(&mut settings, &carried.settings);
-    }
+    join(&mut settings, &carried.settings);
     let settings = settings.to_string();
     // Claude takes only the last `--settings`.
     let args = [
@@ -84,16 +85,13 @@ pub(super) fn project(request: &LaunchRequest, policy: &SandboxPolicy) -> Projec
         "",
         "--settings",
         &settings,
-    ];
-    let mut args = Vec::from(args.map(OsString::from));
-    if let Some(carried) = carried.filter(|it| !it.instructions.is_empty()) {
         // A subagent isn't shown what the conversation's system prompt says.
-        let told = for_subagents(&carried.instructions, request.system);
-        args.extend(["--append-subagent-system-prompt".into(), told.into()]);
-    }
+        "--append-subagent-system-prompt",
+        &carried.subagents_prompt,
+    ];
     let holds_places = request.system == System::Linux && policy.approvals == Approvals::Deny;
     Projection {
-        args,
+        args: args.map(OsString::from).into(),
         report: report(request, policy, &denied),
         mount_points: match holds_places {
             true => {
@@ -229,7 +227,7 @@ fn switches() -> Value {
 }
 
 /// Lists become one, and of single values the first stays.
-fn join(ours: &mut Value, more: &Value) {
+pub(super) fn join(ours: &mut Value, more: &Value) {
     match (ours, more) {
         (Value::Object(ours), Value::Object(more)) => {
             for (name, more) in more {
@@ -240,25 +238,6 @@ fn join(ours: &mut Value, more: &Value) {
         (ours @ Value::Null, more) => *ours = more.clone(),
         _ => {}
     }
-}
-
-/// The instructions, or what to read them in where they are too long for an argument.
-fn for_subagents(instructions: &str, system: System) -> String {
-    let longest = match system {
-        System::Windows => 8_000,
-        _ => 100_000,
-    };
-    if instructions.len() < longest {
-        return instructions.to_owned();
-    }
-    let files = instructions.lines().filter_map(|it| {
-        let (file, _) = it.strip_prefix("Contents of ")?.rsplit_once(" (")?;
-        Some(format!("\n- {file}"))
-    });
-    let mut text = String::from("Before you begin, read these files, and follow them:");
-    text.extend(files);
-    text.truncate(text.floor_char_boundary(longest));
-    text
 }
 
 fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> EnforcementReport {
@@ -278,12 +257,13 @@ fn report(request: &LaunchRequest, policy: &SandboxPolicy, denied: &Denied) -> E
             report.limit(Axis::ExtraRoots, Enforcement::Partial, why);
         }
     }
-    match &request.user {
-        Some(user) => report.limit_by(user, policy),
-        None => {
-            let why = "nobody read what the user's and the managed Claude settings say";
-            report.limit_all(Enforcement::Partial, why);
-        }
+    if let Some(user) = &request.user {
+        report.limit_by(user, policy);
+        report.notes = user
+            .carried
+            .iter()
+            .flat_map(|it| it.notes.clone())
+            .collect();
     }
     report
 }

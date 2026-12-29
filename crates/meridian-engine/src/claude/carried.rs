@@ -1,14 +1,28 @@
-//! What Claude leaves out where it loads no settings and gets from us instead: the instructions of the user and of the
-//! project, and the project's skills and agents. It is told in Claude's own words, by Claude's own rules, as far as they are
-//! known (`.context/clis.md`). Nothing of it may give a permission, so of an agent or a skill only what is named here is taken.
+//! What Claude is told in place of what it would find by itself, since it loads no settings: the instructions of the user and
+//! of the project, and where the project's skills and agents are. Claude's own rules for what counts are followed as far as
+//! they are known (`.context/clis.md`). It is all text, so nothing of it gives a permission.
 
 use crate::contract::UserFiles;
-use serde_json::{Map, Value, json};
+use crate::sandbox::System;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use yaml_rust2::parser::{Event, Parser};
+use yaml_rust2::scanner::TScalarStyle;
 
 const HEADING: &str = "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These \
     instructions OVERRIDE any default behavior and you MUST follow them exactly as written.\n\n";
+const FIRST: &str = "# Instructions to read first\n\nThese belong to the instructions too, and aren't shown here. Before you \
+    begin, read each that you may read, and follow it:\n";
+const FURTHER_IN: &str = "# Instructions for a part of the project\n\nYou aren't shown these by themselves. Before you work on a \
+    file, read the `CLAUDE.md` of each directory between it and the project's, or its `AGENTS.md` where it has no `CLAUDE.md`, and \
+    follow it.\n";
+const SKILLS: &str = "\n# Skills of this project\n\nThe Skill tool doesn't know these. When a task fits one, or when a message, a \
+    skill or your instructions name it, as `/name` or otherwise, read its file and follow it. A path in it is relative to its \
+    directory.\n\n";
+const AGENTS: &str = "\n# Agents of this project\n\nThe Agent tool doesn't know these. When a task fits one, or when a message or \
+    your instructions name it, start the `general-purpose` agent with the task, and tell it to read the file of the agent first \
+    and to work as that says, with the skills that are named at its top.\n\n";
+
 const USERS: &str = "user's private global instructions for all projects";
 const PROJECTS: &str = "project instructions, checked into the codebase";
 const LOCAL: &str = "user's private project instructions, not checked in";
@@ -17,9 +31,10 @@ const LOCAL: &str = "user's private project instructions, not checked in";
 const HOPS: usize = 4;
 /// So many names are looked at below one directory. A link there may lead to the whole disk.
 const MOST_NAMES: usize = 5_000;
-/// Of a skill in the list. The whole is in its file.
+/// A longer file is named and not shown.
+const LONGEST: usize = 1 << 20;
+/// Of a skill or an agent in its list. The whole is in its file.
 const DESCRIPTION: usize = 500;
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 pub(super) struct Places<'a> {
     pub files: &'a UserFiles<'a>,
@@ -29,23 +44,62 @@ pub(super) struct Places<'a> {
     pub root: &'a Path,
     /// Nothing in these is handed over, whoever names it.
     pub closed: &'a [PathBuf],
+    /// The rules of the user and of the project that forbid something.
+    pub forbidden: &'a [String],
     /// The user let this project's instructions bring in files from elsewhere.
     pub may_leave: bool,
 }
 
-struct Skill {
+/// All of it, each file read once.
+pub(super) struct Catalog<'a> {
+    places: &'a Places<'a>,
+    seen: BTreeSet<PathBuf>,
+    instructions: Vec<Instructions>,
+    /// Rules for some files only: which, and where they are.
+    scoped: Vec<(String, PathBuf)>,
+    skills: BTreeMap<String, Entry>,
+    agents: BTreeMap<String, Entry>,
+    /// For the person: what couldn't be read.
+    pub notes: Vec<String>,
+}
+
+struct Instructions {
+    file: PathBuf,
+    whose: &'static str,
+    /// None where Claude's own Read has to decide whether it may be shown.
+    text: Option<String>,
+}
+
+struct Entry {
     description: String,
     file: PathBuf,
 }
 
 impl Places<'_> {
-    /// Where it really is, and what it says. Of a project's file `within` is what it may not lead out of.
-    fn read(&self, path: &Path, within: Option<&Path>) -> Option<(PathBuf, String)> {
+    /// Where it really is, and what it says if that may be shown. None where there is nothing, or nothing to tell of.
+    /// Of a project's file `within` is what it may not lead out of.
+    fn read(
+        &self,
+        path: &Path,
+        within: Option<&Path>,
+        notes: &mut Vec<String>,
+    ) -> Option<(PathBuf, Option<String>)> {
         let real = (self.files.real)(path);
         let is_closed = self.closed.iter().any(|it| real.starts_with(it));
         let leaves = !self.may_leave && within.is_some_and(|it| !real.starts_with(it));
-        let text = (!is_closed && !leaves).then(|| (self.files.open)(&real))??;
-        Some((real, text))
+        if is_closed || leaves {
+            return None;
+        }
+        let text = (self.files.text)(&real).unwrap_or_else(|why| {
+            notes.push(why);
+            String::new()
+        });
+        let may_be_forbidden = |rule: &String| may_mean(rule, path) || may_mean(rule, &real);
+        // Claude shows the user's own instructions whatever they forbid.
+        let is_own = path.starts_with(self.account);
+        let is_shown =
+            text.len() < LONGEST && (is_own || !self.forbidden.iter().any(may_be_forbidden));
+        (!text.is_empty()).then(|| (real, is_shown.then_some(text)))
     }
 
     /// What it has, or nothing where it can't be read.
@@ -73,197 +127,107 @@ impl Places<'_> {
             }
         }
     }
+}
 
-    /// The `.claude` directories whose skills and agents count, the nearest last.
-    fn configurations(&self) -> Vec<PathBuf> {
-        let above = self.cwd.ancestors();
-        let mut all: Vec<_> = above
-            .take_while(|it| it.starts_with(self.root))
-            .map(|it| it.join(".claude"))
-            .collect();
-        all.reverse();
-        all
+impl<'a> Catalog<'a> {
+    pub fn read(places: &'a Places<'a>) -> Self {
+        let mut catalog = Self {
+            places,
+            seen: BTreeSet::new(),
+            instructions: Vec::new(),
+            scoped: Vec::new(),
+            skills: BTreeMap::new(),
+            agents: BTreeMap::new(),
+            notes: Vec::new(),
+        };
+        catalog.read_instructions();
+        // The nearest last, since it counts.
+        let above: Vec<_> = places.cwd.ancestors().collect();
+        let above = above.iter().rev().filter(|it| it.starts_with(places.root));
+        for configuration in above.map(|it| it.join(".claude")) {
+            for file in places.markdown(&configuration.join("commands")) {
+                let name = file.file_stem().map(|it| it.to_string_lossy().into_owned());
+                catalog.add_entry(|it| &mut it.skills, file, name);
+            }
+            for folder in places.names(&configuration.join("skills")) {
+                let name = folder
+                    .file_name()
+                    .map(|it| it.to_string_lossy().into_owned());
+                catalog.add_entry(|it| &mut it.skills, folder.join("SKILL.md"), name);
+            }
+            for file in places.markdown(&configuration.join("agents")) {
+                let name = file.file_stem().map(|it| it.to_string_lossy().into_owned());
+                catalog.add_entry(|it| &mut it.agents, file, name);
+            }
+        }
+        catalog
     }
 
-    pub fn instructions(&self) -> String {
-        let mut told = Told::new(self);
-        told.add(&self.account.join("CLAUDE.md"), USERS, None);
-        for rule in self.markdown(&self.account.join("rules")) {
-            told.add(&rule, USERS, None);
+    fn read_instructions(&mut self) {
+        let places = self.places;
+        self.follow(&places.account.join("CLAUDE.md"), USERS, None, HOPS);
+        for rule in places.markdown(&places.account.join("rules")) {
+            self.follow(&rule, USERS, None, HOPS);
         }
-        let mut above: Vec<_> = self.cwd.ancestors().collect();
+        let mut above: Vec<_> = places.cwd.ancestors().collect();
         // Not the root of the disk.
         above.pop();
         above.reverse();
         let mut has_own = false;
         for directory in &above {
-            let within = if directory.starts_with(self.root) {
-                self.root
+            let within = if directory.starts_with(places.root) {
+                places.root
             } else {
                 directory
             };
-            let mut add = |name: &str, whose| told.add(&directory.join(name), whose, Some(within));
-            has_own |= add("CLAUDE.md", PROJECTS);
-            has_own |= add(".claude/CLAUDE.md", PROJECTS);
-            for rule in self.markdown(&directory.join(".claude/rules")) {
-                told.add(&rule, PROJECTS, Some(within));
+            let mut add = |path: &Path, whose| self.follow(path, whose, Some(within), HOPS);
+            has_own |= add(&directory.join("CLAUDE.md"), PROJECTS);
+            has_own |= add(&directory.join(".claude/CLAUDE.md"), PROJECTS);
+            for rule in places.markdown(&directory.join(".claude/rules")) {
+                add(&rule, PROJECTS);
             }
-            has_own |= told.add(&directory.join("CLAUDE.local.md"), LOCAL, Some(within));
+            has_own |= add(&directory.join("CLAUDE.local.md"), LOCAL);
         }
         for directory in above.iter().filter(|_| !has_own) {
             for name in ["AGENTS.md", ".claude/AGENTS.md"] {
-                told.add(&directory.join(name), PROJECTS, Some(directory));
+                self.follow(&directory.join(name), PROJECTS, Some(directory), HOPS);
             }
         }
-        let mut text = told.text;
-        if !text.is_empty() {
-            text.insert_str(0, HEADING);
-        }
-        text += "# Instructions for a part of the project\n\nYou aren't shown these by themselves. Before you work on a file, \
-            read the `CLAUDE.md` of each directory between it and the project's, or its `AGENTS.md` where it has no `CLAUDE.md`, and \
-            follow it.\n";
-        if !told.scoped.is_empty() {
-            text += "Read these before you work on a file that fits:\n";
-            text.extend(told.scoped);
-        }
-        let skills = self.skills();
-        if !skills.is_empty() {
-            text += "\n# Skills of this project\n\nThe Skill tool doesn't know these. When a task fits one, or when a message, a \
-                skill or your instructions name it, as `/name` or otherwise, read its file and follow it. A path in it is relative to \
-                its directory.\n\n";
-        }
-        for (name, Skill { description, file }) in skills {
-            text += &format!("- {name}: {description} ({})\n", file.display());
-        }
-        text
     }
 
-    fn skills(&self) -> BTreeMap<String, Skill> {
-        let mut found = BTreeMap::new();
-        for configuration in self.configurations() {
-            let commands = self.markdown(&configuration.join("commands"));
-            let folders = self.names(&configuration.join("skills")).into_iter();
-            let folders = folders.map(|it| it.join("SKILL.md"));
-            for file in commands.into_iter().chain(folders) {
-                let Some((_, text)) = self.read(&file, None) else {
-                    continue;
-                };
-                let (front, body) = front_matter(&text);
-                let named = match file.ends_with("SKILL.md") {
-                    true => file.parent().and_then(Path::file_name),
-                    false => file.file_stem(),
-                };
-                let named = named.map(|it| it.to_string_lossy().into_owned());
-                let first = || body.lines().find(|it| !it.trim().is_empty());
-                let about = [front.text("description"), front.text("when_to_use")];
-                let about: Vec<_> = about.into_iter().flatten().collect();
-                let about = match about.is_empty() {
-                    true => first().unwrap_or_default().to_owned(),
-                    false => about.join(" "),
-                };
-                let words: Vec<_> = about.split_whitespace().collect();
-                let mut description: String = words.join(" ").chars().take(DESCRIPTION).collect();
-                if front.text("disable-model-invocation") == Some("true") {
-                    description += " Only for when it is named.";
-                }
-                if let Some(name) = front.text("name").map(str::to_owned).or(named) {
-                    found.insert(name, Skill { description, file });
-                }
-            }
-        }
-        found
-    }
-
-    /// As Claude takes them from whoever starts it. It takes none if a field of one is wrong.
-    pub fn agents(&self) -> Value {
-        let skills = self.skills();
-        let mut found = Map::new();
-        for configuration in self.configurations() {
-            for file in self.markdown(&configuration.join("agents")) {
-                let Some((_, text)) = self.read(&file, None) else {
-                    continue;
-                };
-                let (front, body) = front_matter(&text);
-                let (Some(name), Some(description)) =
-                    (front.text("name"), front.text("description"))
-                else {
-                    continue;
-                };
-                let mut prompt = body.trim().to_owned();
-                for name in front.list("skills") {
-                    let file = skills.get(&name).map(|it| &it.file);
-                    if let Some((file, (_, text))) =
-                        file.zip(file.and_then(|it| self.read(it, None)))
-                    {
-                        let body = front_matter(&text).1.trim();
-                        let file = file.display();
-                        prompt += &format!("\n\n# Skill {name}, from {file}\n\n{body}");
-                    }
-                }
-                let mut agent = json!({ "description": description, "prompt": prompt });
-                for field in ["tools", "disallowedTools"] {
-                    if front.has(field) {
-                        agent[field] = json!(front.list(field));
-                    }
-                }
-                if let Some(model) = front.text("model") {
-                    agent["model"] = json!(model);
-                }
-                if let Some(effort) = front.text("effort").filter(|it| EFFORTS.contains(it)) {
-                    agent["effort"] = json!(effort);
-                }
-                let turns = front.text("maxTurns").and_then(|it| it.parse::<u32>().ok());
-                if let Some(turns) = turns.filter(|it| *it > 0) {
-                    agent["maxTurns"] = json!(turns);
-                }
-                found.insert(name.to_owned(), agent);
-            }
-        }
-        Value::Object(found)
-    }
-}
-
-struct Told<'a> {
-    places: &'a Places<'a>,
-    seen: BTreeSet<PathBuf>,
-    text: String,
-    /// Rules for some files only, a line for each.
-    scoped: Vec<String>,
-}
-
-impl<'a> Told<'a> {
-    fn new(places: &'a Places<'a>) -> Self {
-        Self {
-            places,
-            seen: BTreeSet::new(),
-            text: String::new(),
-            scoped: Vec::new(),
-        }
-    }
-
-    /// Whether the file is there.
-    fn add(&mut self, path: &Path, whose: &str, within: Option<&Path>) -> bool {
-        self.follow(path, whose, within, HOPS)
-    }
-
-    fn follow(&mut self, path: &Path, whose: &str, within: Option<&Path>, hops: usize) -> bool {
-        let Some((real, text)) = self.places.read(path, within) else {
+    /// Whether the file is there. With it come those that it names.
+    fn follow(
+        &mut self,
+        path: &Path,
+        whose: &'static str,
+        within: Option<&Path>,
+        hops: usize,
+    ) -> bool {
+        let Some((real, text)) = self.places.read(path, within, &mut self.notes) else {
             return false;
         };
         if !self.seen.insert(real.clone()) {
             return true;
         }
-        let (front, body) = front_matter(&text);
-        let paths = front.list("paths");
-        if !paths.is_empty() {
-            let line = format!("- `{}`: {}\n", paths.join("`, `"), path.display());
-            self.scoped.push(line);
+        let file = path.to_owned();
+        let Some(text) = text else {
+            self.instructions.push(Instructions {
+                file,
+                whose,
+                text: None,
+            });
+            return true;
+        };
+        let (front, body) = self.front_matter(&text, path);
+        if let Some(paths) = front.get("paths").filter(|it| !it.is_empty()) {
+            self.scoped.push((paths.join("`, `"), file));
             return true;
         }
         let (body, imports) = without_comments(body);
         let body = body.trim();
         if !body.is_empty() {
-            self.text += &format!("Contents of {} ({whose}):\n\n{body}\n\n", path.display());
+            let text = Some(body.to_owned());
+            self.instructions.push(Instructions { file, whose, text });
         }
         for import in imports.iter().filter(|_| hops > 0) {
             let target = match import.strip_prefix("~/") {
@@ -274,6 +238,148 @@ impl<'a> Told<'a> {
         }
         true
     }
+
+    fn add_entry(
+        &mut self,
+        list: impl Fn(&mut Self) -> &mut BTreeMap<String, Entry>,
+        file: PathBuf,
+        name: Option<String>,
+    ) {
+        let Some((_, text)) = self.places.read(&file, None, &mut self.notes) else {
+            return;
+        };
+        let text = text.unwrap_or_default();
+        let (front, body) = self.front_matter(&text, &file);
+        let field = |name: &str| front.get(name).map(|it| it.join(", "));
+        let about: Vec<_> = ["description", "when_to_use"]
+            .into_iter()
+            .filter_map(field)
+            .collect();
+        let first = || {
+            body.lines()
+                .find(|it| !it.trim().is_empty())
+                .unwrap_or_default()
+        };
+        let about = if about.is_empty() {
+            first().to_owned()
+        } else {
+            about.join(" ")
+        };
+        let words: Vec<_> = about.split_whitespace().collect();
+        let mut description: String = words.join(" ").chars().take(DESCRIPTION).collect();
+        if field("disable-model-invocation").as_deref() == Some("true") {
+            description += " Only for when it is named.";
+        }
+        if let Some(name) = field("name").filter(|it| !it.is_empty()).or(name) {
+            list(self).insert(name, Entry { description, file });
+        }
+    }
+
+    /// The fields at the top of a file, and the rest. One that can't be read is as if it had none, and the person is told.
+    fn front_matter<'t>(&mut self, text: &'t str, path: &Path) -> (Fields, &'t str) {
+        let text = text.trim_start_matches('\u{feff}');
+        let mut at = 0;
+        let ends = text.split_inclusive('\n').filter_map(|line| {
+            at += line.len();
+            (line.trim_end() == "---").then_some((at - line.len(), at))
+        });
+        let ends: Vec<_> = ends.take(2).collect();
+        let &[(0, begin), (end, body)] = ends.as_slice() else {
+            return (Fields::new(), text);
+        };
+        let fields = fields(&text[begin..end]).unwrap_or_else(|why| {
+            let path = path.display();
+            self.notes.push(format!(
+                "can't read what stands at the top of {path}: {why}"
+            ));
+            Fields::new()
+        });
+        (fields, &text[body..])
+    }
+
+    /// For the conversation itself.
+    pub fn prompt(&self) -> String {
+        self.told(true)
+    }
+
+    /// A subagent isn't shown the conversation's prompt. Its own is an argument, and so has a limit: over that, it reads the
+    /// instructions itself.
+    pub fn for_subagents(&self, system: System) -> String {
+        let longest = match system {
+            System::Windows => 8_000,
+            _ => 100_000,
+        };
+        let mut text = self.told(true);
+        if text.len() > longest {
+            text = self.told(false);
+            text.truncate(text.floor_char_boundary(longest));
+        }
+        text
+    }
+
+    fn told(&self, with_texts: bool) -> String {
+        let mut text = String::new();
+        let mut named = String::new();
+        for Instructions {
+            file,
+            whose,
+            text: body,
+        } in &self.instructions
+        {
+            let file = file.display();
+            match body.as_ref().filter(|_| with_texts) {
+                Some(body) => text += &format!("Contents of {file} ({whose}):\n\n{body}\n\n"),
+                None => named += &format!("- {file} ({whose})\n"),
+            }
+        }
+        if !text.is_empty() {
+            text.insert_str(0, HEADING);
+        }
+        if !named.is_empty() {
+            text += &format!("{FIRST}{named}\n");
+        }
+        text += FURTHER_IN;
+        if !self.scoped.is_empty() {
+            text += "Read these before you work on a file that fits:\n";
+        }
+        for (paths, file) in &self.scoped {
+            text += &format!("- `{paths}`: {}\n", file.display());
+        }
+        for (heading, entries) in [(SKILLS, &self.skills), (AGENTS, &self.agents)] {
+            if !entries.is_empty() {
+                text += heading;
+            }
+            for (name, Entry { description, file }) in entries {
+                text += &format!("- {name}: {description} ({})\n", file.display());
+            }
+        }
+        text
+    }
+}
+
+/// Whether a rule may forbid to read this. It says yes too often, and never no wrongly: all that stands in the pattern as it is
+/// has to be somewhere in the path. Claude alone knows what a pattern means.
+fn may_mean(rule: &str, path: &Path) -> bool {
+    let pattern = rule.trim().strip_prefix("Read");
+    let Some(pattern) = pattern.filter(|it| it.is_empty() || it.starts_with('(')) else {
+        return false;
+    };
+    let pattern = pattern
+        .strip_prefix('(')
+        .and_then(|it| it.strip_suffix(')'));
+    let pattern = pattern.unwrap_or_default().to_lowercase();
+    if ["[", "{", "\\", "..", "/./"]
+        .iter()
+        .any(|it| pattern.contains(it))
+    {
+        return true;
+    }
+    let path = path.display().to_string().replace('\\', "/").to_lowercase();
+    let mut pieces = pattern.split(['*', '?']).map(|it| {
+        let it = it.trim_start_matches(['!', '~', '/']);
+        it.strip_prefix("./").unwrap_or(it).trim_end_matches('/')
+    });
+    pieces.all(|it| path.contains(it))
 }
 
 /// A text without the comments that begin a line, and the files that it brings in by `@path`. In code both are as they stand.
@@ -316,107 +422,59 @@ fn named_files(text: &str) -> Vec<String> {
     paths.filter(is_path).collect()
 }
 
-/// The fields at the top of a file: texts, and lists of texts. It takes the YAML that people write there and no more, as a
-/// whole parser could be made to use up all memory by a file from anywhere.
-#[derive(Default)]
-struct Front(BTreeMap<String, Vec<String>>);
+/// Each with its text, or with the texts of its list.
+type Fields = BTreeMap<String, Vec<String>>;
 
-impl Front {
-    fn has(&self, field: &str) -> bool {
-        self.0.contains_key(field)
+/// What stands deeper than a list of texts is passed over. The file may be from anybody, so it is read event by event, with no
+/// alias, which could stand for any amount of text.
+fn fields(yaml: &str) -> Result<Fields, String> {
+    const LONGEST: usize = 64 << 10;
+    const DEEPEST: usize = 16;
+    if yaml.len() > LONGEST {
+        return Err("it is too long".into());
     }
-
-    fn text(&self, field: &str) -> Option<&str> {
-        let text = self.0.get(field)?.first()?;
-        (!text.is_empty()).then_some(text)
-    }
-
-    fn list(&self, field: &str) -> Vec<String> {
-        match self.0.get(field).map(Vec::as_slice) {
-            Some([one]) => pieces(one),
-            all => all.unwrap_or_default().to_vec(),
-        }
-    }
-}
-
-fn front_matter(text: &str) -> (Front, &str) {
-    let text = text.trim_start_matches('\u{feff}');
-    let rest = text.strip_prefix("---").and_then(|it| it.split_once('\n'));
-    let Some((_, rest)) = rest.filter(|(first, _)| first.trim().is_empty()) else {
-        return (Front::default(), text);
-    };
-    let mut at = 0;
-    let end = rest.split_inclusive('\n').find_map(|line| {
-        at += line.len();
-        (line.trim_end() == "---").then_some(at - line.len())
-    });
-    let Some(end) = end else {
-        return (Front::default(), text);
-    };
-    let mut front = Front::default();
-    let mut values: Option<&mut Vec<String>> = None;
-    for line in rest[..end].lines() {
-        let part = line.trim();
-        let field = line.split_once(':');
-        let field = field.filter(|(name, _)| !name.starts_with([' ', '\t', '-', '#', '"']));
-        if let Some((name, value)) = field {
-            let value = value.trim();
-            let new = front.0.entry(name.trim().to_owned()).or_default();
-            *new = match value
-                .trim_start_matches(['>', '|'])
-                .trim_start_matches(['-', '+'])
-            {
-                "" => Vec::new(),
-                _ => vec![value.to_owned()],
-            };
-            values = Some(new);
-        } else if let Some(values) = values.as_mut().filter(|_| !part.is_empty()) {
-            match (part.strip_prefix("- "), values.last_mut()) {
-                (Some(item), _) => values.push(item.to_owned()),
-                (None, Some(last)) => *last = format!("{last} {part}"),
-                (None, None) => values.push(part.to_owned()),
+    let mut parser = Parser::new_from_str(yaml);
+    let mut found = Fields::new();
+    let mut field = None;
+    // Whether each that is open is a list.
+    let mut open = Vec::new();
+    loop {
+        let (event, _) = parser.next_token().map_err(|error| error.to_string())?;
+        match event {
+            Event::Alias(_) => return Err("it has an alias".into()),
+            Event::MappingStart(..) | Event::SequenceStart(..) => {
+                open.push(matches!(event, Event::SequenceStart(..)));
+                if open.len() > DEEPEST || open[0] || (open.len() == 2 && field.is_none()) {
+                    return Err("it isn't a list of fields".into());
+                }
             }
+            Event::MappingEnd | Event::SequenceEnd => {
+                open.pop();
+                if open.len() == 1 {
+                    field = None;
+                }
+            }
+            Event::Scalar(text, style, ..) => {
+                let is_nothing =
+                    style == TScalarStyle::Plain && ["", "~", "null"].contains(&&*text);
+                match (open.as_slice(), &field) {
+                    ([], _) if !is_nothing => return Err("it isn't a list of fields".into()),
+                    ([false], None) => {
+                        found.insert(text.clone(), Vec::new());
+                        field = Some(text);
+                    }
+                    ([false] | [false, true], Some(name)) => {
+                        let texts = found.entry(name.clone()).or_default();
+                        texts.extend((!is_nothing).then_some(text));
+                        if open.len() == 1 {
+                            field = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::StreamEnd => return Ok(found),
+            _ => {}
         }
-    }
-    for values in front.0.values_mut() {
-        *values = match values.as_slice() {
-            [one] if one.starts_with('[') && one.ends_with(']') => pieces(&one[1..one.len() - 1]),
-            all => all.iter().map(|it| unquoted(it)).collect(),
-        };
-    }
-    (front, rest[end..].split_once('\n').map_or("", |it| it.1))
-}
-
-/// Split at commas, but for those in brackets or quotes.
-fn pieces(text: &str) -> Vec<String> {
-    let (mut depth, mut quote) = (0, None);
-    let parts = text.split(|it: char| {
-        match (quote, it) {
-            (Some(open), _) if open == it => quote = None,
-            (Some(_), _) => {}
-            (None, '"' | '\'') => quote = Some(it),
-            (None, '(' | '{' | '[') => depth += 1,
-            (None, ')' | '}' | ']') => depth -= 1,
-            (None, _) => return it == ',' && depth <= 0,
-        }
-        false
-    });
-    let parts = parts.map(|it| unquoted(it.trim()));
-    parts.filter(|it| !it.is_empty()).collect()
-}
-
-fn unquoted(text: &str) -> String {
-    let inside = |quote: char| text.strip_prefix(quote)?.strip_suffix(quote);
-    if let Some(text) = inside('"') {
-        return serde_json::from_str(&format!("\"{text}\"")).unwrap_or_else(|_| text.to_owned());
-    }
-    match inside('\'') {
-        Some(text) => text.replace("''", "'"),
-        None => text
-            .split(" #")
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_owned(),
     }
 }

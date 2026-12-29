@@ -43,7 +43,10 @@ fn request(kind: HarnessKind, system: System, policy: SandboxPolicy) -> LaunchRe
     request.sandbox = Some(policy);
     request.ledger = at("/ledger");
     request.system = system;
-    request.user = Some(UserSetup::default());
+    request.user = Some(UserSetup {
+        carried: Some(Carried::default()),
+        ..UserSetup::default()
+    });
     request.cli_version = Some("9.0.0".into());
     if kind == HarnessKind::Acp {
         request.cli_path = Some("agent".into());
@@ -361,7 +364,7 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     for kind in [HarnessKind::Claude, HarnessKind::Codex, HarnessKind::Pi] {
         let mut setup = read(kind, &project).unwrap();
         setup.account_dir = None;
-        setup.carried = Carried::default();
+        setup.carried = None;
         assert_eq!(setup, UserSetup::default(), "{kind:?}");
     }
     let name = project.to_str().unwrap();
@@ -382,7 +385,8 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
         assert!(!read(kind, &project.join("in")).unwrap().is_project_trusted);
     }
     let setup = read(HarnessKind::Claude, &project).unwrap();
-    let kept = &setup.carried.settings;
+    let carried = setup.carried.unwrap();
+    let kept = &carried.settings;
     assert_eq!(kept["permissions"]["deny"], settings["permissions"]["deny"]);
     assert_eq!(kept["permissions"]["allow"], Value::Null);
     assert_eq!(kept["apiKeyHelper"], "key");
@@ -406,6 +410,24 @@ fn the_users_files_say_whom_they_trust_and_what_they_open() {
     asked.extra_env = vec![("CLAUDE_CONFIG_DIR".into(), elsewhere)];
     assert_eq!(read_user_setup(&asked, &home).unwrap().opened, []);
     assert!(read_user_setup(&asked, &[]).is_err());
+
+    // A provider may sign in by a command that its own files name, whoever turns it on. Claude's state counts in its place of
+    // old, if it is there. It reads over a byte order mark.
+    let state = json!({ "env": { "CLAUDE_CODE_USE_BEDROCK": "1", "OTHER": "the-text" } });
+    std::fs::write(account.join(".config.json"), format!("\u{feff}{state}")).unwrap();
+    std::fs::write(account.join("settings.json"), "").unwrap();
+    let setup = read(HarnessKind::Claude, &project).unwrap();
+    assert!(!setup.is_project_trusted);
+    assert_eq!(setup.opened.len(), 1, "{:?}", setup.opened);
+    assert!(setup.opened[0].by.contains("CLAUDE_CODE_USE_BEDROCK"));
+    let carried = setup.carried.unwrap();
+    assert_eq!(carried.settings["env"]["OTHER"], "");
+    assert_eq!(carried.notes, [""; 0]);
+
+    // What the user forbids may not get lost on the way.
+    asked.extra_env.clear();
+    asked.user = None;
+    assert!(plan_launch(&asked).is_err());
 
     std::fs::write(account.join("settings.json"), "{ broken").unwrap();
     let why = read(HarnessKind::Claude, &project).unwrap_err().to_string();

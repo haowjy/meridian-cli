@@ -225,8 +225,8 @@ impl Axis {
 pub enum Enforcement {
     /// All of it. Only where a live test in this crate shows it, on this system and from that version on.
     Native,
-    /// All of it, less what the user's own settings open again. Their owner knows of those and may keep them, so
-    /// it is to be told and no reason to refuse. What anybody else opens, or what switches a protection off, is never this.
+    /// All of it, less what the user's own settings open again, or a command that signs them in. They know of those and may
+    /// keep them, so it is to be told and no reason to refuse. What anybody else opens, or what switches a protection off, is never this.
     Reopened,
     Partial,
     Unsupported,
@@ -247,6 +247,9 @@ pub struct EnforcementReport {
     /// What the adapter still has to ask the running CLI. It does before it opens a conversation, and ends the
     /// attempt if the answer is no.
     pub checked_later: Vec<String>,
+    /// What else a person has to know before the launch. It takes nothing from an axis.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl EnforcementReport {
@@ -259,6 +262,7 @@ impl EnforcementReport {
         Self {
             axes: axes.into_iter().collect(),
             checked_later: Vec::new(),
+            notes: Vec::new(),
         }
     }
 
@@ -337,28 +341,31 @@ impl System {
 }
 
 /// What the files of the user and of this machine say of a launch, as [`crate::setup::read_user_setup`] finds it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// It holds what signs the user in, so nothing may write it down: whoever plans a launch reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserSetup {
     /// The user told the CLI that they trust the directory it starts in. Of a CLI that asks no such thing, no.
     pub is_project_trusted: bool,
     /// Where the CLI keeps the user's settings, for one that has to be kept out of there.
     pub account_dir: Option<PathBuf>,
     pub opened: Vec<Opening>,
-    #[serde(default)]
-    pub carried: Carried,
+    /// None where the launch has no policy, or the CLI loads the user's settings all the same.
+    pub carried: Option<Carried>,
 }
 
 /// What a CLI that loads none of the user's settings under a policy gets of them from us, in the form that its module gives it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Carried {
     /// To join with ours. It only forbids, or signs the user in.
     pub settings: Value,
-    /// Theirs and the project's.
-    pub instructions: String,
-    pub agents: Value,
-    /// Variables that sign the user in. Nothing writes them down, so whoever gets the setup from another process has none.
-    #[serde(skip)]
+    /// Their instructions and the project's, and where its skills and agents are.
+    pub prompt: String,
+    pub subagents_prompt: String,
+    /// Variables that sign the user in.
     pub sign_in: Vec<(String, String)>,
+    /// For [`EnforcementReport::notes`].
+    pub notes: Vec<String>,
 }
 
 /// A setting that isn't the engine's and opens again what a policy closes.

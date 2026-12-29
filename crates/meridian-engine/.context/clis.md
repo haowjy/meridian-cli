@@ -281,27 +281,46 @@ and hand it over (`Carried`):
   `/path` begins at the place of its own file, so it is written out as a whole path. **In `sources` the user's file comes last**: a rule with
   `!` takes back what stands before it. `sandbox.filesystem.ask` is left out, since Claude may let it write.
 - **What signs the user in** stands in their settings for some: a variable in `env` (`SIGN_IN`), or a command such as `apiKeyHelper`
-  (`HELPERS`). Without it Claude says only "Not logged in". A variable goes into the CLI's environment, where the host's own wins. A command
-  runs outside of the sandbox and reads files that an agent may have written, so the report says `Reopened` for every
-  axis, and names it. A file of AWS's or Google's can name a command, so its variable counts the same. A project's sign the user in only if they trust it.
-- **`env` in `.claude.json` is applied all the same**, and a `BASH_ENV` there ran outside of the sandbox. Ours wins, so our `env` gives each
-  of those variables the value that it would have without, but for those that sign in.
+  (`HELPERS`). Without it Claude says only "Not logged in". A variable goes into the CLI's environment, where the host's own wins. A
+  project's sign the user in only if they trust it.
+- **A command that signs in runs outside of the sandbox**, and reads files that an agent may have written. So the report says `Reopened` for every
+  axis, and names it. Besides the helpers any provider but Anthropic counts (`PROVIDERS`), whoever turns it on: it may sign in by a
+  command that its own files name, such as `credential_process` in `~/.aws/config`, and nobody reads those files.
+- **A helper gets nothing else of `env`**, and may then sign in as somebody else without a word. Nobody can know what a command
+  needs, so `EnforcementReport::notes` names the variables, never what is in them. A host shows the notes before the launch.
+- **`env` in Claude's state is applied all the same**: in `.config.json` in the account directory if that is there and not empty, else in
+  `.claude.json`. Ours wins, so our `env` gives each of those variables the value that it would have without, but for those that sign
+  in.
+- **Some variables run a file before the sandbox is there**: `BASH_ENV`, `ZDOTDIR`, `CLAUDE_CODE_SHELL`, `SHELL`, `PATH`, `SHELLOPTS` with `PS4`,
+  `LD_PRELOAD` and `LD_AUDIT` all did. So `RUNNERS` and `SHELL_FILES` are in our `env` whatever was found, with what the host
+  gives or with nothing, and a later change to Claude's state doesn't matter. **What still gets through** is an exported
+  function of bash (`BASH_FUNC_name%%`) that is added there between our reading and the start: its name can be any. So a host never
+  gives an agent write access to that file.
 - **The instructions** go into the system prompt through `initialize`, on standard input: an argument is too short for some, and
   everybody on the machine can read it. `appendSystemPrompt` there replaces the flag of that name, so the host's own text goes the same way.
   Claude records the prompt with the conversation, and a resume or a fork keeps the first word for word: the provider's cache
-  holds, and changed instructions reach only new conversations. A conversation that began without a policy
-  keeps the instructions and the skill list that it was shown then.
-- **Subagents aren't shown that prompt.** They get the same text by `--append-subagent-system-prompt`, or the list of the files where it
-  is too long for an argument.
+  holds. A conversation that began without a policy keeps the instructions and the skill list that it was shown then.
+- **Subagents aren't shown that prompt.** They get the same text by `--append-subagent-system-prompt`. Where it is too long for an
+  argument, the instructions are only named there, and the lists stay.
+- **After a resume the conversation has the instructions that it began with, and its subagents have today's.** Without a policy a
+  conversation is shown the new ones beside the old.
+- **`AGENTS.md` counts where neither the project nor a directory above has a `CLAUDE.md` or `CLAUDE.local.md`**, also in `.claude/` and also from above. That is what
+  Claude does (`live_sandbox_takes_agents_md_as_claude_does`). Whoever tries it needs a directory with none above: a home often has one.
 - **Rules for some files, and the `CLAUDE.md` of a directory further in, are only pointed to**: Claude loads them when it reads a file
   there, and nothing outside of it can do that.
 - **No file that the policy closes is handed over, whatever link or import names it**, and none of the project's instructions from outside of it
-  unless the user let Claude include those (`hasClaudeMdExternalIncludesApproved`). The file is opened by its real path, and
+  unless the user let Claude include those (`hasClaudeMdExternalIncludesApproved`). Every file is opened by its real path, and
   not if a link has taken a place in that by then.
-- **The project's skills and commands are a list with their paths**, and the model reads the file. So nothing in one takes effect, neither
-  `allowed-tools` nor hooks nor a command in its text. The Skill tool doesn't know them, and `/name` arrives as text.
-- **The project's agents** go through `initialize`, with only the fields that `carried.rs` names: a `permissionMode` ends `dontAsk`, and hooks, servers
-  and memory of its own would run or write outside. Claude drops an agent with a field of the wrong type, and may drop all with it.
+- **A file that a `deny` rule for Read may mean is named in the prompt and not shown**, and Claude's own Read decides. `may_mean` only
+  asks whether the literal parts of the rule are in the path, so it also names some that no rule means. The files in the account directory
+  that the user's own `CLAUDE.md` consists of are shown all the same, as Claude does.
+- **The project's skills, commands and agents are lists: a name, a description and the file**, which the model reads. So nothing in one takes effect, neither
+  `allowed-tools` nor hooks, a `permissionMode` or a command in its text. The Skill tool doesn't know them, and `/name` arrives as text. For an
+  agent the model starts `general-purpose` and has it read the file. **An agent so loses its own model, effort, tools and
+  limit of turns, and has to read the skills that it names.** Handing agents over by `initialize` would keep those, and Claude drops one
+  with a field that it doesn't like without a word, or all of them.
+- **What stands at the top of a file is read as YAML, and Claude takes more than that**, such as `description: Use when: it rains`. A skill or agent
+  that can't be read so is still in its list, by the name of its file and its first line, and the notes name it.
 
 Everything else that stands in the user's files is gone for a sandboxed agent: their skills, commands and agents, plugins, MCP servers of theirs and of
 the project, hooks, memory, model, language, output style and status line. The host passes MCP servers with `--mcp-config`, and those are found.
@@ -317,11 +336,12 @@ ends the launch with `sandbox_unsafe`.
   `managed-settings.d` were tried on Linux.
 - **The adapter asks the running Claude for them again** (`get_settings`, whose `policySettings` is all of them together) before the
   first message, and gives up with `sandbox_unsafe` if they open anything that they didn't when the report was made, however weak
-  the report was: the host decided by all that it said. macOS preferences and the
+  the report was: the host decided by all that it said. Claude joins the managed files before anything counts, and so does `read_setup`, or
+  two that open something only together would end every launch. macOS preferences and the
   server's settings should be in there, and nobody has seen that. **It holds for the moment of the start:** the server's may
   come later, and Claude takes up any changed settings while it runs. So override what can be overridden.
-- **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy**, neither from the host's environment nor from `extra_env`. The
-  file that they name would run outside of the sandbox.
+- **`BASH_ENV`, `ENV` and `ZDOTDIR` don't reach a launch with a policy**, neither from the host's environment nor from `extra_env`, whatever
+  the CLI. The file that they name would run outside of the sandbox.
 - **Nobody looked at** plugins that managed settings turn on, Windows' registry, `policyHelper`, or whether `SendMessage` reaches the user's other sessions.
 
 ### Codex's sandbox

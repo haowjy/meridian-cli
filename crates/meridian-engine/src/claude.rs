@@ -10,7 +10,7 @@ use crate::contract::{
     text_if_any,
 };
 use crate::events::HarnessEvent;
-use crate::sandbox::UserSetup;
+use crate::sandbox::{Carried, UserSetup};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -95,28 +95,35 @@ impl Harness for Claude {
     }
 
     fn plan_launch(&self, request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
-        let policy = request.sandbox.as_ref();
-        if policy.is_some()
-            && request.system_prompt_file.is_some()
-            && request.system_prompt.is_none()
-        {
-            return Err(LaunchError::SettingUnsupported {
-                cli: self.name(),
-                setting: "a policy with a system prompt file that wasn't read before the launch",
-            });
-        }
         let mut args = args(request);
-        let sandbox = policy.map(|policy| sandbox::project(request, policy));
-        args.extend(sandbox.iter().flat_map(|it| it.args.clone()));
+        let refused = |setting| LaunchError::SettingUnsupported {
+            cli: self.name(),
+            setting,
+        };
+        let limits = match &request.sandbox {
+            Some(_) if request.system_prompt_file.is_some() && request.system_prompt.is_none() => {
+                return Err(refused(
+                    "a policy with a system prompt file that wasn't read before the launch",
+                ));
+            }
+            Some(policy) => {
+                let carried = carried(request)
+                    .ok_or_else(|| refused("a policy before the user's setup was read with it"))?;
+                Some((sandbox::project(request, policy, carried), &carried.sign_in))
+            }
+            None => None,
+        };
+        args.extend(limits.iter().flat_map(|(it, _)| it.args.clone()));
         let mut plan = LaunchPlan::new(self, request, "claude", args, Some(CONFIG_VARIABLE))?;
-        if let Some(sandbox) = sandbox {
+        if let Some((sandbox, sign_in)) = limits {
             plan.enforcement = Some(sandbox.report);
             plan.mount_points = sandbox.mount_points;
-            let carried = request.user.iter().flat_map(|it| &it.carried.sign_in);
-            let carried = carried.map(|(name, value)| (OsString::from(name), value.into()));
+            let sign_in = sign_in
+                .iter()
+                .map(|(name, value)| (name.into(), value.into()));
             let is_new = |(name, _): &(OsString, _)| !plan.env.iter().any(|(it, _)| it == name);
-            let carried: Vec<_> = carried.filter(is_new).collect();
-            plan.env.extend(carried);
+            let sign_in: Vec<_> = sign_in.filter(is_new).collect();
+            plan.env.extend(sign_in);
         }
         plan.env.push((EAGER_VARIABLE.into(), "1".into()));
         plan.cache_lifetime_secs = self.cache_lifetime(&plan.env).or(plan.cache_lifetime_secs);
@@ -182,21 +189,16 @@ fn control(id: &str, asked: Value) -> Value {
 /// What a Claude with a policy is told in place of what it would find by itself. By its standard input, since an argument is
 /// limited and anybody on the machine can read it. A conversation keeps the system prompt it began with, whatever this says.
 fn initialize(request: &LaunchRequest) -> Value {
-    let carried = request.user.iter().map(|it| &it.carried);
-    let instructions = carried.clone().map(|it| it.instructions.as_str());
-    let prompts = request.system_prompt.as_deref().into_iter();
-    let prompts: Vec<_> = prompts
-        .chain(instructions)
-        .filter(|it| !it.is_empty())
-        .collect();
-    let mut asked = json!({ "subtype": "initialize" });
-    if !prompts.is_empty() {
-        asked["appendSystemPrompt"] = json!(prompts.join("\n\n"));
-    }
-    if let Some(agents) = carried.map(|it| &it.agents).find(|it| it.is_object()) {
-        asked["agents"] = agents.clone();
-    }
-    asked
+    let prompts = [
+        request.system_prompt.as_deref(),
+        carried(request).map(|it| it.prompt.as_str()),
+    ];
+    let prompts: Vec<_> = prompts.into_iter().flatten().collect();
+    json!({ "subtype": "initialize", "appendSystemPrompt": prompts.join("\n\n") })
+}
+
+fn carried(request: &LaunchRequest) -> Option<&Carried> {
+    request.user.as_ref()?.carried.as_ref()
 }
 
 struct ClaudeAdapter {

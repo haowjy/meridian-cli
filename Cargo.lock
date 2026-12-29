@@ -703,6 +703,7 @@ dependencies = [
  "toml",
  "tungstenite",
  "windows-sys 0.59.0",
+ "yaml-rust2",
 ]
 
 [[package]]

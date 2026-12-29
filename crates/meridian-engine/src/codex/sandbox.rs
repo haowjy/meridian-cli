@@ -315,7 +315,7 @@ pub(super) fn read_setup(
     account: &Path,
 ) -> Result<UserSetup, String> {
     let path = &account.join("config.toml");
-    let config = (files.text)(path)?;
+    let config = files.read(path)?;
     let config: toml::Table = config.parse().map_err(|error: toml::de::Error| {
         // Its whole text shows the lines around, which may hold a key.
         format!("can't read {}: {}", path.display(), error.message())
@@ -340,7 +340,7 @@ pub(super) fn read_setup(
     for (leaves, directory) in beside {
         for path in (files.names)(&directory.join("rules"))? {
             let is_rules = path.extension().is_some_and(|it| it == "rules");
-            if is_rules && allows_a_host(&(files.text)(&path)?) {
+            if is_rules && allows_a_host(&files.read(&path)?) {
                 setup.opened.push(Opening {
                     axis: Axis::Network,
                     leaves,

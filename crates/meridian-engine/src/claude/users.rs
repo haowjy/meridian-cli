@@ -1,11 +1,12 @@
 //! What is taken from the user's settings, and from the project's, for a Claude that loads none of them: what they forbid, and
 //! what signs the user in.
 
-use super::carried::Places;
-use super::sandbox::{in_rule, managed_openings};
-use crate::contract::{LaunchRequest, UserFiles};
+use super::carried::{Catalog, Places};
+use super::sandbox::{in_rule, join, managed_openings};
+use crate::contract::{LaunchRequest, SHELL_FILES, UserFiles};
 use crate::sandbox::{Approvals, Axis, Carried, Enforcement, Opening, System, UserSetup};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// Commands that sign the user in. Claude runs them itself, outside of the sandbox.
@@ -18,16 +19,38 @@ const HELPERS: [&str; 5] = [
 ];
 
 /// Variables that say who the user is and how to reach the model, by how they begin.
-const SIGN_IN: &str = "ANTHROPIC_ AWS_ AZURE_ VERTEX_ CLAUDE_CODE_USE_ CLAUDE_CODE_SKIP_ CLAUDE_CODE_OAUTH_ \
-    CLAUDE_CODE_CLIENT_ CLAUDE_CODE_CERT_ CLAUDE_CODE_API_ CLOUD_ML_REGION CLOUDSDK_ GOOGLE_ GCLOUD_ HTTP_PROXY HTTPS_PROXY \
-    NO_PROXY http_proxy https_proxy no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_";
+const SIGN_IN: &str = "ANTHROPIC_ AWS_ AZURE_ VERTEX_ CLAUDE_CODE_SKIP_BEDROCK_ CLAUDE_CODE_SKIP_VERTEX_ \
+    CLAUDE_CODE_SKIP_FOUNDRY_ CLAUDE_CODE_SKIP_ANTHROPIC_ CLAUDE_CODE_OAUTH_ CLAUDE_CODE_CLIENT_ CLAUDE_CODE_CERT_ \
+    CLAUDE_CODE_API_ CLOUD_ML_REGION CLOUDSDK_ GOOGLE_ GCLOUD_ HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy \
+    no_proxy NODE_EXTRA_CA_CERTS SSL_CERT_";
 
-/// Of those, the ones that name a file in which a command may stand.
-const NAME_COMMANDS: [&str; 3] = [
-    "AWS_CONFIG_FILE",
-    "AWS_SHARED_CREDENTIALS_FILE",
-    "GOOGLE_APPLICATION_CREDENTIALS",
+/// Each turns on a provider that signs in by its own files or programs, such as `credential_process` in `~/.aws/config`.
+const PROVIDERS: [&str; 6] = [
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+    "CLAUDE_CODE_USE_MANTLE",
+    "CLAUDE_CODE_USE_GATEWAY",
 ];
+
+/// What Claude runs for a command, and what is loaded into it. Whatever is in one of these runs before the sandbox is there, so
+/// it is what the host gives, also where a file of the user's changes after we read it.
+const RUNNERS: [&str; 11] = [
+    "PATH",
+    "SHELL",
+    "CLAUDE_CODE_SHELL",
+    "CLAUDE_CODE_SHELL_PREFIX",
+    "CLAUDE_CODE_USE_POWERSHELL_TOOL",
+    "SHELLOPTS",
+    "LD_PRELOAD",
+    "LD_AUDIT",
+    "LD_LIBRARY_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+];
+
+const MANAGED: &str = "the managed";
 
 /// The tools whose rules name a path. In another's, a `/` at the beginning is a program's.
 const WITH_PATHS: [&str; 8] = [
@@ -56,17 +79,22 @@ pub(super) fn read_setup(
     account: Option<PathBuf>,
 ) -> Result<UserSetup, String> {
     let read = |path: &Path| {
-        let text = (files.text)(path)?;
-        let text = if text.trim().is_empty() {
-            "null"
-        } else {
-            &text
+        let text = files.read(path)?;
+        let text = match text.trim_start_matches('\u{feff}') {
+            it if it.trim().is_empty() => "null",
+            it => it,
         };
         serde_json::from_str::<Value>(text)
             .map_err(|error| format!("can't read {}: {error}", path.display()))
     };
-    let state = account.as_deref().unwrap_or(files.home);
-    let state = read(&state.join(".claude.json"))?;
+    let beside = account.clone().unwrap_or_else(|| files.home.into());
+    let account = account.unwrap_or_else(|| files.home.join(".claude"));
+    let account = (files.real)(&account);
+    // Its place of old, which Claude still prefers.
+    let mut state = read(&account.join(".config.json"))?;
+    if state.is_null() {
+        state = read(&beside.join(".claude.json"))?;
+    }
     let cwd = &request.cwd;
     let mut project = cwd.display().to_string();
     if request.system == System::Windows {
@@ -74,67 +102,85 @@ pub(super) fn read_setup(
     }
     let project = &state["projects"][&project];
     let is_project_trusted = project["hasTrustDialogAccepted"] == true;
-    let account = account.unwrap_or_else(|| files.home.join(".claude"));
-    let account = (files.real)(&account);
 
-    let managed = Path::new(match request.system {
+    let directory = Path::new(match request.system {
         System::Linux => "/etc/claude-code",
         System::MacOs => "/Library/Application Support/ClaudeCode",
         System::Windows => r"C:\Program Files\ClaudeCode",
     });
-    let mut opened = Vec::new();
-    let mut all = vec![managed.join("managed-settings.json")];
-    all.extend((files.names)(&managed.join("managed-settings.d"))?);
-    for path in all {
-        if path.extension().is_some_and(|it| it == "json") {
-            opened.extend(managed_openings(&read(&path)?));
+    let mut all = vec![directory.join("managed-settings.json")];
+    all.extend((files.names)(&directory.join("managed-settings.d"))?);
+    all.retain(|it| it.extension().is_some_and(|it| it == "json"));
+    // Claude joins them before anything counts, and the last one wins.
+    let mut managed = Value::Null;
+    for path in all.iter().rev() {
+        join(&mut managed, &read(path)?);
+    }
+    let mut setup = UserSetup {
+        is_project_trusted,
+        opened: managed_openings(&managed),
+        account_dir: Some(account.clone()),
+        carried: None,
+    };
+    let Some(policy) = &request.sandbox else {
+        return Ok(setup);
+    };
+
+    let has_git = |it: &&Path| {
+        let git = it.join(".git");
+        !(files.names)(&git).unwrap_or_default().is_empty()
+            || files.read(&git).is_ok_and(|it| !it.is_empty())
+    };
+    let root = cwd.ancestors().find(has_git).unwrap_or(cwd);
+    let mut settings = nothing_forbidden();
+    let mut signing = vec![(MANAGED, managed)];
+    for source in sources(files, &account, cwd, root, is_project_trusted) {
+        let found = read(&source.path)?;
+        forbid(&mut settings, &found, &source, request.system);
+        if source.may_sign_in {
+            signing.push((source.whose, found));
         }
+    }
+    signing.push(("the state of", json!({ "env": state["env"] })));
+    let signing = sign_in(files, &signing);
+    for (name, value) in signing.helpers {
+        settings[name] = value;
+    }
+    // Claude takes the variables of its state even where it loads no settings, and whatever runs outside of the sandbox gets
+    // them. Ours win, so each is what it would be without.
+    let names = state["env"].as_object().into_iter().flatten();
+    let names = names.map(|(name, _)| name.as_str());
+    let names = names.filter(|it| !signs_in(it));
+    for name in names.chain(RUNNERS) {
+        let value = (files.variable)(name).unwrap_or_default();
+        settings["env"][name] = json!(value.display().to_string());
+    }
+    for name in SHELL_FILES {
+        settings["env"][name] = json!("");
     }
 
-    let mut carried = Carried::default();
-    if let Some(policy) = &request.sandbox {
-        let is_root = |it: &&Path| {
-            !(files.names)(&it.join(".git"))
-                .unwrap_or_default()
-                .is_empty()
-        };
-        let has_link = |it: &&Path| (files.text)(&it.join(".git")).is_ok_and(|it| !it.is_empty());
-        let root = cwd.ancestors().find(|it| is_root(it) || has_link(it));
-        let root = root.unwrap_or(cwd);
-        let mut settings = nothing_forbidden();
-        for source in sources(files, &account, cwd, root, is_project_trusted) {
-            let found = read(&source.path)?;
-            forbid(&mut settings, &found, &source, request.system);
-            if source.may_sign_in {
-                sign_in(&found, &source, &mut settings, &mut carried, &mut opened);
-            }
-        }
-        // Claude takes these even where it loads no settings, and whatever runs outside of the sandbox gets them. Ours win, so
-        // each is what it would be without.
-        for (name, _) in state["env"].as_object().into_iter().flatten() {
-            if !signs_in(name) {
-                let value = (files.variable)(name).unwrap_or_default();
-                settings["env"][name] = json!(value.display().to_string());
-            }
-        }
-        let places = Places {
-            files,
-            account: &account,
-            cwd,
-            root,
-            closed: &policy.deny_read,
-            may_leave: project["hasClaudeMdExternalIncludesApproved"] == true,
-        };
-        carried.settings = settings;
-        carried.instructions = places.instructions();
-        carried.agents = places.agents();
-    }
-    Ok(UserSetup {
-        is_project_trusted,
-        account_dir: Some(account),
-        opened,
-        carried,
-    })
+    let forbidden = settings["permissions"]["deny"].as_array();
+    let forbidden = forbidden.into_iter().flatten().filter_map(Value::as_str);
+    let forbidden: Vec<_> = forbidden.map(str::to_owned).collect();
+    let places = Places {
+        files,
+        account: &account,
+        cwd,
+        root,
+        closed: &policy.deny_read,
+        forbidden: &forbidden,
+        may_leave: project["hasClaudeMdExternalIncludesApproved"] == true,
+    };
+    let catalog = Catalog::read(&places);
+    setup.opened.extend(signing.opened);
+    setup.carried = Some(Carried {
+        settings,
+        prompt: catalog.prompt(),
+        subagents_prompt: catalog.for_subagents(request.system),
+        sign_in: signing.variables,
+        notes: signing.note.into_iter().chain(catalog.notes).collect(),
+    });
+    Ok(setup)
 }
 
 /// The strongest first, since a rule with a `!` takes back what stands before it: so a project can't take back what the user
@@ -165,10 +211,13 @@ fn sources(
         source("the user's", account, "settings.json", account, true),
     ];
     // Claude keeps the local ones at the root of the repository, or of its main checkout.
-    let link = (files.text)(&root.join(".git")).unwrap_or_default();
-    let main = link.strip_prefix("gitdir:").map(str::trim);
-    let main = main.and_then(|it| it.split_once("/.git/worktrees/"));
-    let main = main.map(|(main, _)| Path::new(main));
+    let link = files.read(&root.join(".git")).unwrap_or_default();
+    let git = link.strip_prefix("gitdir:");
+    let git = git.map(|it| (files.real)(&root.join(it.trim())));
+    let main = git.as_deref().and_then(|it| it.parent()?.parent());
+    let main = main
+        .filter(|it| it.ends_with(".git"))
+        .and_then(Path::parent);
     // An agent may have written the link, and what is only forbidden does no harm.
     for (root, may_sign_in) in [(Some(root), is_trusted), (main, false)] {
         if let Some(root) = root.filter(|it| *it != cwd) {
@@ -252,42 +301,89 @@ fn anchored(rule: String, source: &Source, system: System) -> String {
 }
 
 fn signs_in(name: &str) -> bool {
-    SIGN_IN.split_whitespace().any(|it| name.starts_with(it))
+    PROVIDERS.contains(&name) || SIGN_IN.split_whitespace().any(|it| name.starts_with(it))
 }
 
-fn sign_in(
-    settings: &Value,
-    source: &Source,
-    joined: &mut Value,
-    carried: &mut Carried,
-    opened: &mut Vec<Opening>,
-) {
-    let whose = source.whose;
+/// What signs the user in, of all that Claude would take it from, the strongest first.
+struct SignIn {
+    /// For our settings.
+    helpers: Vec<(&'static str, Value)>,
+    /// For the CLI's environment.
+    variables: Vec<(String, String)>,
+    opened: Vec<Opening>,
+    /// For the person: what a helper no longer gets.
+    note: Option<String>,
+}
+
+fn sign_in(files: &UserFiles, sources: &[(&str, Value)]) -> SignIn {
+    let given = |name: &str| {
+        (files.variable)(name)
+            .unwrap_or_default()
+            .display()
+            .to_string()
+    };
+    let variables = || {
+        sources.iter().flat_map(|(whose, settings)| {
+            let all = settings["env"].as_object().into_iter().flatten();
+            all.map(move |(name, value)| {
+                let text = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                (*whose, name.as_str(), text)
+            })
+        })
+    };
+    let is_on =
+        |value: &str| !["", "0", "false", "no", "off"].contains(&&*value.trim().to_lowercase());
+    let provider = PROVIDERS.into_iter().find(|provider| {
+        is_on(&given(provider))
+            || variables().any(|(_, name, value)| name == *provider && is_on(&value))
+    });
+    let mut found = SignIn {
+        helpers: Vec::new(),
+        variables: Vec::new(),
+        opened: Vec::new(),
+        note: None,
+    };
+    // An agent may have written what such a command reads.
     let mut runs = |what: String| {
-        opened.push(Opening {
+        found.opened.push(Opening {
             axis: Axis::Sandbox,
             leaves: Enforcement::Reopened,
             only_under: Some(Approvals::Deny),
-            by: format!("{what} in {whose} Claude settings, which signs the user in by a command outside of the sandbox"),
+            by: format!("{what}, which runs outside of the sandbox"),
         });
     };
     for name in HELPERS {
-        // The strongest came first.
-        if settings[name].is_string() && joined[name].is_null() {
-            joined[name] = settings[name].clone();
-            runs(format!("`{name}`"));
+        if let Some((whose, settings)) = sources.iter().find(|(_, it)| it[name].is_string()) {
+            runs(format!(
+                "`{name}` in {whose} Claude settings signs in by a command"
+            ));
+            found.helpers.push((name, settings[name].clone()));
         }
     }
-    for (name, value) in settings["env"].as_object().into_iter().flatten() {
-        let value = match value {
-            Value::String(value) => value.clone(),
-            other => other.to_string(),
-        };
-        if signs_in(name) && !carried.sign_in.iter().any(|(it, _)| it == name) {
-            carried.sign_in.push((name.clone(), value));
-            if NAME_COMMANDS.contains(&name.as_str()) {
-                runs(format!("`env.{name}`"));
+    if let Some(name) = provider {
+        runs(format!(
+            "`{name}` is set, and that provider may sign in by a command that its own files name"
+        ));
+    }
+    let mut left_out = BTreeSet::new();
+    for (whose, name, value) in variables() {
+        if signs_in(name) {
+            if !found.variables.iter().any(|(it, _)| it == name) {
+                found.variables.push((name.to_owned(), value));
             }
+        } else if whose != MANAGED && value != given(name) {
+            left_out.insert(format!("`{name}`"));
         }
     }
+    if let Some((helper, _)) = found.helpers.first().filter(|_| !left_out.is_empty()) {
+        let names = left_out.into_iter().collect::<Vec<_>>().join(", ");
+        found.note = Some(format!(
+            "The command in `{helper}`, which signs in to Claude, runs without what `env` in the Claude settings says of {names}: \
+             an agent with limits doesn't get that. If the command needs it, set it in the environment that Meridian gives the \
+             agent"
+        ));
+    }
+    found
 }
