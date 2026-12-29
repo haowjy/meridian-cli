@@ -1,5 +1,5 @@
 //! What Meridian needs of a CLI that a person drives in their terminal: how to open it, and what tells which
-//! conversation is on its screen. Only [`is_session_saved`] does I/O.
+//! conversation is on its screen. Only [`is_session_saved`] and [`Watch::look`] do I/O.
 
 mod claude;
 mod codex;

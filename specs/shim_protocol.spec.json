@@ -64,7 +64,12 @@
         "Receipts::settle",
         "Receipts::let_go",
         "Receipts::keeps_open",
-        "Receipts::is_free",
+        "Receipts::is_free"
+      ]
+    },
+    {
+      "file": "crates/meridian/src/wire.rs",
+      "symbols": [
         "Fate"
       ]
     },
@@ -112,12 +117,12 @@
       "crates/meridian/src/daemon/receipts.rs#Receipts::let_go": "005d9522edce37f51e103dc1abfdf89994ed6fec1e5cb01fe6d98e72deb2b798",
       "crates/meridian/src/daemon/receipts.rs#Receipts::keeps_open": "5c1ece918704b9243adeb5fb67fa8a645b21b1c1bbe31ca70fddcd485f1f1145",
       "crates/meridian/src/daemon/receipts.rs#Receipts::is_free": "2f24769af4af769f60b473020c306356892b9f390f571a7359b20031d327455a",
-      "crates/meridian/src/daemon/receipts.rs#Fate": "ca89ae65d9e0b6bd8cce9efbac30192546a12595c1be35ead6b6a279201f601e",
+      "crates/meridian/src/wire.rs#Fate": "ca89ae65d9e0b6bd8cce9efbac30192546a12595c1be35ead6b6a279201f601e",
       "crates/meridian/src/daemon/deliver.rs#due": "e2ee4261ef723c33409e5a9ee1786303ef0d7c954687c36591dbf51685f05d03",
       "crates/meridian/src/daemon/deliver.rs#holds_of": "c73362eeca67347d024a2ff612e35811770eaf9f3c2c04e5faf8022cd623dec5",
       "crates/meridian/src/daemon/deliver.rs#Daemon::next_step": "7e24abc0cec2aac2eebeee8fec04edd27f5209c04f1f4d716c4fde5ab32eb306"
     },
-    "fingerprint": "a5dce29ac039caa4490a7413f8f11cdd47a87a4cd4f3ed5db96b5ccd622fcce8",
+    "fingerprint": "0775b86b6ab57213127b9a64bfa7f5664e3cc4e60e4fcf3c25e20fcb86565068",
     "specFingerprint": "a5200e84020e8df374776d1eab41c4e969420dd4b4bbfd67072dff1660e3e4b4"
   }
 }
