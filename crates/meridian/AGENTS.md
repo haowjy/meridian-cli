@@ -314,10 +314,19 @@ What it doesn't hold, and a person has to be told:
   no turn begins after an interrupt, an error or a "no", and when it breaks the CLI goes on without it. In Claude and Pi the client is
   Meridian's plugin; for a CLI with a server behind it, which is Codex or OpenCode, it is the server's shim (`shim/client.rs`).
 - **OpenCode takes a turn of ours in beside the person's**, where Codex refuses it. So all of the person's requests to a conversation pass
-  its `Gate` (engine, `tui/opencode/gate.rs`): nothing is posted while one of them is unanswered, and they wait while OpenCode owes the
-  answer to a post. It goes by requests and answers. Events come too late for that.
-- **After a post without an answer an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`): OpenCode may
-  begin a turn with that one at any time. Reports go along with the person's prompts then.
+  its `Gate` (engine, `tui/opencode/gate.rs`): no turn of ours begins while one of them is unanswered, and they wait while OpenCode owes the
+  answer to a post that may begin one. It goes by requests and answers. Events come too late for that.
+- **What the person sends to an OpenCode conversation passes in the order in which it came.** Each request waits for the answer to the one
+  before it, for half a second at most, as a `!command` has its answer only at its end. A prompt is held up while something is to go along with it, and
+  whatever comes behind it ends that: an Esc once overtook the prompt, which then began a turn after it.
+- **A prompt on its way to OpenCode has an owner** (`Theirs` in `shim/opencode/client.rs`), which tells the chat if OpenCode doesn't take it, however that
+  comes. Without that the chat counted as running for good.
+- **After a post without an answer that may begin a turn, an OpenCode chat starts nothing by itself until it has a new server** (`Talk::lost_one`):
+  OpenCode may begin that turn at any time. Reports go along with the person's prompts then, and `live` and `spawn show` say so. One that only
+  went along with a prompt begins nothing, so it changes nothing.
+- **What runs in an OpenCode server the shim reads from a stream of events of its own** (`Link::listen`), from before the first TUI until the server ends. A
+  TUI's stream only passes: one that read slowly and then closed once hid that a turn ran, and the conversation was opened a second time beside
+  it. While the shim's own is broken off, `activity.known` says so in its log, and `must_be_free` refuses whatever may be at work there.
 - **The client's rules are written twice, and one list of cases holds both to them**: `chat.ts` in the engine's `clients/`, as a plugin
   runs in the CLI, and `shim/chat.rs`. Change both, and add the case to `clients/cases.json`. `cargo xtask check-clients` also plays
   2000 made-up orders of events in both.

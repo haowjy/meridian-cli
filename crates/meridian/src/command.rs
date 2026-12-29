@@ -1478,7 +1478,7 @@ fn thread_text(state: &ThreadState, json: bool, waited: Option<WaitEnd>) -> io::
                 "It is idle and waits for its person: reports and messages come with their next prompt",
             ),
             Some(HeldUp::RequestOpen) => Some(
-                "Something that its person asked for there is still running, such as a shell command: reports and messages come once that is done, or with their next prompt",
+                "Something that its person asked for there is still running, such as a shell command. Until that is done, reports and messages come only with their next prompt",
             ),
             Some(HeldUp::OnlyWithPrompts) => Some(
                 "It gets reports and messages only with its person's prompts: its CLI didn't say in time what became of one, and may still start a turn with it. Close it and continue it, and they come by themselves again",

@@ -1357,8 +1357,8 @@ pub enum HeldUp {
     /// This version of its CLI, or how it is set up, takes nothing of ours, or it
     /// failed with a prompt that had something of ours. So for this conversation until the chat is closed.
     NotWithThisCli,
-    /// Something that its person asked for there runs without an answer yet, such as a shell command. What is there for it comes
-    /// once that is done, or goes along with their next prompt.
+    /// Something that its person asked for there runs without an answer yet, such as a shell command. Until that is done, what
+    /// is there for it only goes along with their next prompt.
     RequestOpen,
     /// Its CLI's server didn't say in time what became of a report, and may still begin a turn with it. So reports and
     /// messages only go along with its person's prompts, until the chat is opened again.
