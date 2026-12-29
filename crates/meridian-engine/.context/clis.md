@@ -157,8 +157,6 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
   because one message is written at a time, and none while an execution runs.
 - **`agy` exits after an interrupt and after every result but `SUCCESS`.** Its adapter isn't
   ready for another message from then on, because `agy` would lose it.
-- **`agy`'s conversation is bound at its first execution, not when it opens.** It can be resumed without a message in
-  it, and a resume gets no system prompt.
 - **`agy` lists a denied action in every later `result` of the process**, once for each kind. So only a new entry, or
   an execution that ends on a tool the model never answered, was denied.
 
@@ -174,10 +172,34 @@ What `clients/pi/meridian-next.ts` rests on, 1.12.0:
   found. Where `meridian` is found there, it sees no process outside of the sandbox, so it starts no daemon
   (`platform::pid_namespace`). On macOS `meridian` runs, but may not connect to the daemon's socket.
 
+### How `agy` is given its instructions
+
+`agy` has no flag or setting for a system prompt. A text in a message is lost in a long conversation: a summary keeps the last 10
+messages, each cut after about 10,000 characters. But the rule files of each directory that it is given with `--add-dir` go into the
+system prompt of every request, beside the person's own and the project's. So `agy/rules.rs` turns the system prompt into
+rules in `LaunchRequest::own_dir`, and `start_cli` writes them before `agy` starts. As seen with 1.6.5 and a scripted model:
+
+- **They are there after each summary**, once, in a new conversation, a resumed one and a fork. A subagent gets them too.
+- **A conversation remembers the directories that it began with, and reads what is in them at each launch**, even where the
+  launch doesn't name them. With another directory on a resume it would have both texts. So each conversation has one
+  directory for good, and every launch replaces all that is in it. A fork remembers none of its parent's, only what its own
+  launch names.
+- **All rules together have about 60,000 bytes, and each file 24,000.** What is over the first is only named in the prompt, and the
+  person's rules went before ours. So ours take at most 28,000: the beginning, and the end, where the host says where the agent
+  works. The lines between are in `whole.md` beside them, and the prompt says so. In strict mode (`Confirm`) `agy` can't read
+  that file, as it can't read any.
+- **The directory counts as a workspace**: the prompt lists it, and `agy` may write there without asking. A policy denies that,
+  because `agy` runs the hooks of such a directory outside of its sandbox.
+- **`agy acp` takes a text for the system prompt** (`_meta.antigravity.systemPrompt.append` in `session/new`), which the
+  conversation keeps, also in a plain `agy`. We don't use it: `session/resume` and `session/fork` with another text changed nothing for
+  the `agy` that went on, so an agent whose task directory changed would go by the old one.
+
+To see a summary soon, set `AGY_CLI_AUTO_COMPACT_OVERRIDE=40K`. It goes by the token count that the model reports.
+
 ## An agent that works elsewhere than its CLI starts
 
 Seen on Linux with real CLIs and a scripted model, each started in a main checkout for an agent that works in a linked
-worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.4, OpenCode 2.6.7, Pi 1.12.0).
+worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.5, OpenCode 2.6.7, Pi 1.12.0).
 
 - **A relative path means the start directory**, in a command and in a file tool, with every CLI. Only `agy`'s file tool
   refuses one. Each command begins there again, whatever the one before did with `cd`. With `cd <worktree> && …` and full
@@ -186,8 +208,8 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.4, OpenCode 2.6.7, Pi 1
   `bypassPermissions`, or a rule that allows `Edit` and `Write`, it doesn't.
 - **`agy`'s own terminal sandbox hides the worktree**, if the person has turned it on (`enableTerminalSandbox`, or
   `toolPermission: proceed-in-sandbox` with `--sandbox`) and the worktree is in their home: `No such file or directory`. A
-  `write_file(<worktree>)` rule opens it. Never use `--add-dir` for that, with Claude neither: it brings in the hooks and
-  skills of that directory.
+  `write_file(<worktree>)` rule opens it. Never use `--add-dir` for that, with Claude neither: it brings in the rules,
+  hooks and skills of that directory.
 - **`developerInstructions` in a request that opens a Codex thread replace those of the person's configuration.** So
   `add_instructions` in `codex.rs` puts the two together, for a headless run and for a TUI (`TuiLink::open`), after
   `config/read` has said what the person's are. `-c developer_instructions` for `codex app-server` would replace them
@@ -197,11 +219,7 @@ worktree of it (Claude 2.1.358, Codex 0.180.0, `agy` 1.6.4, OpenCode 2.6.7, Pi 1
   it works. They don't come twice before that. Give it the ones it began with: with those of another chat, whose TUI it was
   opened in, its agent went by one directory before the summary and by another after it. A copy (`thread/fork`)
   goes by its parent's.
-- **`agy` can forget them.** It takes them as part of the first message. When it summarizes, it keeps the last 10 messages
-  and cuts each after about 10,000 characters. So they are gone after 10 more messages, or when an agent's own instructions,
-  which come first, are longer than that.
-- **`agy` names a conversation by the beginning of its first message**, which is where its instructions are. So in its list
-  such a conversation is called `# Where you work`.
+- **`agy` keeps them as rules**, not in a message ([How `agy` is given its instructions](#how-agy-is-given-its-instructions)).
 
 `crates/meridian/tests/live_places.rs` shows where each starts and what it is told, against a scripted model and without an
 account. Run it after an update of a CLI. OpenCode and Pi reach that model by a provider of their own in `opencode.json` and

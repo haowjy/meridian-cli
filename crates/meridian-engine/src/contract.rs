@@ -2,6 +2,7 @@
 //! none of it does I/O.
 
 use crate::events::HarnessEvent;
+use crate::own_files::OwnFiles;
 use crate::sandbox::{
     Enforcement, EnforcementReport, MountPoints, SandboxPolicy, System, UserSetup,
 };
@@ -194,6 +195,10 @@ pub struct LaunchRequest {
     /// The same text on disk, for a CLI that takes it as an argument: one argument holds at most
     /// 128 KiB on Linux, and a whole command line 32 KiB on Windows.
     pub system_prompt_file: Option<PathBuf>,
+    /// Of this conversation alone, by its canonical path and the same at each of its launches. It needn't be there.
+    /// The engine decides all that is in it, and deletes the rest. For a CLI that takes a system prompt only from a
+    /// directory.
+    pub own_dir: Option<PathBuf>,
     /// Absent, the CLI does what the user's own settings let it. How much of it holds is in
     /// [`LaunchPlan::enforcement`].
     pub sandbox: Option<SandboxPolicy>,
@@ -227,6 +232,7 @@ impl LaunchRequest {
             cwd,
             system_prompt: None,
             system_prompt_file: None,
+            own_dir: None,
             sandbox: None,
             ledger: PathBuf::new(),
             user: None,
@@ -275,6 +281,8 @@ pub struct LaunchPlan {
     pub enforcement: Option<EnforcementReport>,
     /// For [`crate::AttemptSpec`].
     pub mount_points: Option<MountPoints>,
+    /// For [`crate::AttemptSpec`].
+    pub own_files: Option<OwnFiles>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,6 +449,7 @@ impl LaunchPlan {
                 EnforcementReport::unsupported(&format!("{cli} has nothing that confines it"))
             }),
             mount_points: None,
+            own_files: None,
         })
     }
 }

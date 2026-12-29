@@ -75,7 +75,10 @@ leaves behind. Then the CLI goes into `CLIS` in `tests/live_sandbox.rs`.
   the same policy to both launches, and hands its engine over with `Engine::go_on_with`, which takes the second request.
 - **A fork keeps all that goes into its prompt's beginning**, or the provider's cache misses. `Harness::forks_cold`
   says for which CLIs and models it misses whatever the host does.
-- **A CLI with no setting for a system prompt** puts it ahead of the first message with `Preamble`.
+- **A CLI with no setting for a system prompt** takes it from a file that it sends with every request, if it has such a place
+  (`LaunchPlan::own_files`, as `agy`). Only without one does it go ahead of the first message with `Preamble`: a summary
+  can drop it there. The host gives each conversation a directory of its own for such files (`LaunchRequest::own_dir`), the
+  same at every launch.
 
 - **Record a step's events before writing its lines.** A `message.sending` that isn't on disk before the
   write is a message that may be sent twice.

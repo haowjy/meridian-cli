@@ -267,6 +267,7 @@ impl Scene {
             env: Vec::new(),
             mode: LaunchMode::Contained,
             mount_points: plan_launch(request).unwrap().mount_points,
+            own_files: None,
             stdin_piped: false,
             stdout_piped: false,
             stderr_piped: false,

@@ -5,6 +5,7 @@ pub use crate::contract::{
     LaunchRequest, Readiness, SessionMode, StreamState,
 };
 pub use crate::fake::FakeLine;
+pub use crate::own_files::OwnFiles;
 pub use crate::sandbox::{
     Approvals, Axis, Carried, Enforcement, EnforcementReport, ExtraRoot, Held, MountPoints,
     NetworkPolicy, Opening, RootMode, SandboxPolicy, StandIn, SymlinkPattern, System, UserSetup,
@@ -148,6 +149,7 @@ pub(crate) fn for_cli(request: &LaunchRequest) -> LaunchRequest {
     LaunchRequest {
         cwd: plain_path(&request.cwd),
         account_dir: request.account_dir.as_deref().map(plain_path),
+        own_dir: request.own_dir.as_deref().map(plain_path),
         sandbox,
         ledger,
         ..request.clone()

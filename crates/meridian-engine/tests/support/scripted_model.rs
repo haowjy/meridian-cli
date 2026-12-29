@@ -178,7 +178,10 @@ fn answer(
                 let answers: Vec<_> = parts.map(|it| it["functionResponse"].clone()).collect();
                 learn(&answers, "id", "response", state);
             }
-            Some(as_gemini(state, has_any_tool))
+            let last = asked["contents"].as_array()?.last()?.to_string();
+            // Antigravity asks for a summary with its tools there.
+            let may_call = has_any_tool && !last.contains("Do not call any tools");
+            Some(as_gemini(state, may_call, &asked["contents"]))
         }
         _ => None,
     };
@@ -260,16 +263,18 @@ fn as_completions(state: &mut State, has_tools: bool) -> Vec<String> {
     ]
 }
 
-fn as_gemini(state: &mut State, has_tools: bool) -> Vec<String> {
+fn as_gemini(state: &mut State, has_tools: bool, asked: &Value) -> Vec<String> {
     let part = match next(state, has_tools) {
         Some((id, (tool, arguments))) => {
             json!({ "functionCall": { "id": id, "name": tool, "args": arguments } })
         }
         None => json!({ "text": "done" }),
     };
+    let tokens = asked.to_string().len() / 4;
     let answer = json!({
         "candidates": [{ "index": 0, "finishReason": "STOP", "content": { "role": "model", "parts": [part] } }],
-        "usageMetadata": { "promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2 },
+        // By this Antigravity decides when to summarize.
+        "usageMetadata": { "promptTokenCount": tokens, "candidatesTokenCount": 1, "totalTokenCount": tokens + 1 },
     });
     vec![answer.to_string()]
 }

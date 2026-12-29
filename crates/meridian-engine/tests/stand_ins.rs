@@ -101,6 +101,7 @@ impl Scene {
             env: Vec::new(),
             mode: LaunchMode::Contained,
             mount_points: Some(mount_points),
+            own_files: None,
             stdin_piped: true,
             stdout_piped: false,
             stderr_piped: false,
