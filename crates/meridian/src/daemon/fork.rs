@@ -9,6 +9,7 @@ use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::state::Recipe;
 use crate::limits::{Audience, Caller, Limits, refused};
+use crate::places::Place;
 use crate::wire::{ClientResponse, Task};
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{forks_cold, headless_args};
@@ -112,7 +113,7 @@ impl Daemon {
         let prepared = Prepared {
             project: project.with_variables(&asked.caller, &env)?,
             warnings: copied.warning().into_iter().collect(),
-            task_dir: copied.recipe.places.task_dir.clone(),
+            place: Place::Saved(copied.recipe.places.task_dir.clone()),
             source: Source::Copy(Box::new(copied)),
         };
         self.begin(asked, task, env, prepared, None)

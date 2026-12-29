@@ -18,10 +18,10 @@ use super::remote::Via;
 use super::requests::{Asked, invalid};
 use super::settings::Project;
 use super::state::{Conversation, Created, Fact, ProcessState, Recipe};
-use super::thread::Thread;
+use super::thread::{Thread, Visit};
 use super::{Daemon, Shared};
 use crate::limits::{Caller, Claim, Origin, TOKEN_VARIABLE, refused};
-use crate::places::look_at;
+use crate::places::{Place, look_at};
 use crate::platform::{ServerStream, client_pid};
 use crate::registry::{OperationSpec, lookup};
 use crate::transport::error;
@@ -32,14 +32,13 @@ use meridian_engine::{
     AttemptFile, AttemptRecord, LaunchMode, agent_behind, is_child_of, read_attempt,
 };
 use std::io;
-use std::path::PathBuf;
 
 /// Which project whoever asks is in, and where what it starts works unless that is said. A person has neither: the
 /// directory that they ask from says it.
 #[derive(Default)]
 pub struct Base {
     pub project: Option<Project>,
-    pub task_dir: Option<PathBuf>,
+    pub place: Option<Place>,
 }
 
 impl Daemon {
@@ -220,8 +219,63 @@ impl Daemon {
         Ok(caller(name))
     }
 
-    /// **An agent's is that of the process it is in**, as its limits are and as its instructions said, whichever
-    /// conversation is on the screen. Never the directory that its shell is in: it can change what is there, and with that
+    /// Who told the agent of a conversation in this process where it works: the thread, and how it was started. **What an agent
+    /// was told and where its children go both follow from this**, and neither is asked anywhere else.
+    ///
+    /// Claude is told once, as its TUI starts, so there it is the process for all of its conversations. Codex is told with the
+    /// request that opens a conversation, and keeps to what that one's history says until it summarizes. So there it is the
+    /// conversation's own thread, whichever TUI shows it.
+    fn told_by(
+        &self,
+        thread: &Shared,
+        proc_num: u32,
+        conversation: Option<&str>,
+    ) -> io::Result<(Shared, Recipe)> {
+        let ended = || refused("this session's process has ended");
+        let (own, has_server) = {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num).ok_or_else(ended)?;
+            let recipe = process.recipe().cloned().ok_or_else(ended)?;
+            (recipe, process.has_server())
+        };
+        let other = conversation.filter(|it| has_server && *it != thread.borrow().handle);
+        let Some(handle) = other else {
+            return Ok((thread.clone(), own));
+        };
+        let other = self.thread(handle)?;
+        let recipe = other.borrow().state.process.recipe().cloned();
+        let nobody = || invalid(format!("nothing says how {handle} was started"));
+        Ok((other, recipe.ok_or_else(nobody)?))
+    }
+
+    /// For the server behind a TUI, before a conversation goes on there.
+    pub async fn chat_instructions(
+        &self,
+        origin: &Origin,
+        native_id: &str,
+    ) -> io::Result<ClientResponse> {
+        let Claim::Token(token) = &origin.claim else {
+            return Err(refused("only the server behind a chat's TUI asks for this"));
+        };
+        // It may have begun in another TUI just now.
+        self.catch_up_chats().await?;
+        let (thread, proc_num) = self.token_process(token)?;
+        let harness = {
+            let thread = thread.borrow();
+            let process = thread.state.running_process(proc_num);
+            let recipe = process.and_then(ProcessState::recipe);
+            recipe.map(|it| it.harness)
+        };
+        let harness = harness.ok_or_else(|| refused("this session's process has ended"))?;
+        let found = self.index.find_by_native(harness.name(), native_id)?;
+        let conversation = found.map(|it| it.handle);
+        let (teller, recipe) = self.told_by(&thread, proc_num, conversation.as_deref())?;
+        let file = recipe.system_prompt_hash;
+        let file = file.map(|hash| teller.borrow().input_path(&hash));
+        Ok(ClientResponse::ChatInstructions { file })
+    }
+
+    /// **An agent's is what it was told** (`Daemon::told_by`), and only its limits are always its process's. Never the directory that its shell is in: it can change what is there, and with that
     /// which project the directory seems to be in.
     pub fn base(&self, asked: &Asked) -> io::Result<Base> {
         let (token, session) = match &asked.origin.claim {
@@ -233,13 +287,10 @@ impl Daemon {
         let mut base = match token {
             Some(token) => {
                 let (thread, proc_num) = self.token_process(token)?;
-                let project = Some(self.project_of(&thread)?);
-                let thread = thread.borrow();
-                let process = thread.state.running_process(proc_num);
-                let recipe = process.and_then(ProcessState::recipe);
+                let (teller, recipe) = self.told_by(&thread, proc_num, asked.caller.handle())?;
                 Base {
-                    project,
-                    task_dir: recipe.map(|it| it.places.task_dir.clone()),
+                    project: Some(self.project_of(&teller)?),
+                    place: Some(Place::Saved(recipe.places.task_dir)),
                 }
             }
             None => {
@@ -254,12 +305,12 @@ impl Daemon {
                 let declared = declared.transpose()?;
                 Base {
                     project: declared.map(|it| self.project_at(&it)).transpose()?,
-                    task_dir: None,
+                    place: None,
                 }
             }
         };
         let own = session.and_then(|it| it.task_dir.clone());
-        base.task_dir = own.or(base.task_dir);
+        base.place = own.map(Place::Named).or(base.place);
         Ok(base)
     }
 
@@ -329,7 +380,12 @@ impl Daemon {
                  chat was started through a wrapper script, that has to `exec` the harness",
             ));
         }
-        let visited = self.visit(&thread.borrow(), proc_num, &native_id, shown);
+        let visit = Visit {
+            native_id: native_id.clone(),
+            forked_from: None,
+            shown,
+        };
+        let visited = self.visit(&thread.borrow(), proc_num, visit);
         let (handle, facts) = visited?;
         if !facts.is_empty() {
             thread.borrow_mut().record_of(proc_num, facts)?;
@@ -355,8 +411,11 @@ impl Daemon {
         &self,
         thread: &Thread,
         proc_num: u32,
-        native_id: &str,
-        shown: bool,
+        Visit {
+            native_id,
+            forked_from,
+            shown,
+        }: Visit,
     ) -> io::Result<(String, Vec<Fact>)> {
         let gone = || error(io::ErrorKind::NotFound, "its process has ended");
         let process = thread.state.running_process(proc_num);
@@ -367,15 +426,17 @@ impl Daemon {
         let is_held = held.is_some();
         let is_shown = process.shown.as_ref().filter(is_it).is_some();
         let harness = recipe.harness.name();
+        let known = |id: &str| self.index.find_by_native(harness, id);
+        let copied = forked_from.as_deref().map(known).transpose()?.flatten();
         // Where the harness names it, the first conversation to show is this thread's own.
         let is_own = shown
+            && copied.is_none()
             && thread.state.native_id.is_none()
-            && self.index.find_by_native(harness, native_id)?.is_none();
+            && known(&native_id)?.is_none();
         let mut facts = Vec::new();
         let conversation = match held {
             Some(held) => held,
             None if is_own => {
-                let native_id = native_id.to_owned();
                 let event = HarnessEvent::NativeBound {
                     native_id: native_id.clone(),
                 };
@@ -385,7 +446,16 @@ impl Daemon {
                     native_id,
                 }
             }
-            None => self.conversation(thread, native_id.to_owned(), recipe)?,
+            None => match copied.filter(|it| it.handle != thread.handle) {
+                None => self.conversation(thread, native_id, recipe)?,
+                Some(copied) => {
+                    let copied = self.thread(&copied.handle)?;
+                    let copied = copied.borrow();
+                    let parent = copied.state.process.recipe().cloned();
+                    let recipe = parent.map_or_else(|| recipe.clone(), |it| recipe.of_copy(it));
+                    self.conversation(&copied, native_id, recipe)?
+                }
+            },
         };
         let handle = conversation.thread.clone();
         match (shown && !is_shown, is_held) {
@@ -396,10 +466,11 @@ impl Daemon {
         Ok((handle, facts))
     }
 
-    /// The thread of a conversation that a TUI with this recipe is in: a new one, unless it has one.
+    /// The thread of a conversation: a new one with this recipe, unless it has one. The new one is in the project of the
+    /// thread that it begins beside, where the recipe's files are.
     fn conversation(
         &self,
-        shown_by: &Thread,
+        beside: &Thread,
         native_id: String,
         mut recipe: Recipe,
     ) -> io::Result<Conversation> {
@@ -410,8 +481,7 @@ impl Daemon {
             let thread = found.handle;
             return Ok(Conversation { thread, native_id });
         }
-        // Its program works there, so it is in the same project.
-        let beside = &shown_by.state;
+        let beside = &beside.state;
         let mut thread = self.next_thread(&beside.project, 'c')?;
         let handle = thread.handle.clone();
         recipe.resume = Some(native_id.clone());

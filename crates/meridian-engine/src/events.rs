@@ -86,10 +86,19 @@ pub enum HarnessEvent {
     },
     /// Of a TUI's server: the TUI is in this conversation too, though it doesn't show it.
     #[serde(rename = "conversation.held")]
-    ConversationHeld { native_id: String },
+    ConversationHeld {
+        native_id: String,
+        /// The conversation that it is a copy of, with all that was said there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forked_from: Option<String>,
+    },
     /// The same, and it is on the screen now.
     #[serde(rename = "conversation.shown")]
-    ConversationShown { native_id: String },
+    ConversationShown {
+        native_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        forked_from: Option<String>,
+    },
     /// Whether an execution of it runs there, on the screen or not.
     #[serde(rename = "conversation.active")]
     ConversationActive { native_id: String, active: bool },

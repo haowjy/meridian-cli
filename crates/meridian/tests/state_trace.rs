@@ -609,7 +609,10 @@ fn recipe() -> Recipe {
     Recipe::new(
         HarnessKind::Fake,
         mode,
-        Places::new(None, "/work".into()),
+        Places {
+            task_dir: "/work".into(),
+            cwd: "/work".into(),
+        },
         limits,
     )
 }

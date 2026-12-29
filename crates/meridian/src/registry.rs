@@ -197,6 +197,13 @@ pub static OPERATIONS: &[OperationSpec] = &[
     )
     .by(CallerPolicy::ChatTui)
     .repeatable(),
+    internal(
+        "chat.instructions",
+        "chat.instructions",
+        &["chat_instructions"],
+    )
+    .by(CallerPolicy::ChatTui)
+    .repeatable(),
     // These two are found by a project's directory, which another machine doesn't know.
     asked_for_by("work list", "work.list", "work.list", &["work"]).repeatable(),
     asked_for_by("standing", "standing.show", "standing.show", &["standing"]).repeatable(),
@@ -466,6 +473,7 @@ mod tests {
             {"op": "chat_started", "handle": "c1", "proc_num": 1},
             {"op": "chat_exited", "handle": "c1", "proc_num": 1, "code": 0},
             {"op": "report_conversation", "native_id": "x", "shown": true},
+            {"op": "chat.instructions", "native_id": "x"},
             {"op": "show", "handle": "p1"},
             {"op": "wait", "handle": "p1", "assignment": "x"},
             {"op": "spawn.owed"},

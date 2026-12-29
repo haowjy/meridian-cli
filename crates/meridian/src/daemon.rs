@@ -330,6 +330,11 @@ impl Daemon {
                     let answer = reported.unwrap_or_else(|error| refusal(&error));
                     connection.send(&answer).await
                 }
+                ClientRequest::ChatInstructions { native_id } => {
+                    let told = self.chat_instructions(&hello.origin, &native_id).await;
+                    let answer = told.unwrap_or_else(|error| refusal(&error));
+                    connection.send(&answer).await
+                }
                 _ => {
                     let mut hello = *hello;
                     match self.addressee(&mut hello) {
@@ -478,12 +483,10 @@ impl Daemon {
     /// Take in a piece of what its logs gained and, once there is no more, what follows from it.
     async fn take_in(&self, thread: &Shared) -> io::Result<()> {
         let _reading = self.reading.lock().await;
-        thread
-            .borrow_mut()
-            .read_logs(&|thread, proc_num, native_id, shown| {
-                let visited = self.visit(thread, proc_num, native_id, shown);
-                visited.map(|(_, facts)| facts)
-            })?;
+        thread.borrow_mut().read_logs(&|thread, proc_num, visit| {
+            let visited = self.visit(thread, proc_num, visit);
+            visited.map(|(_, facts)| facts)
+        })?;
         if thread.borrow().behind {
             yield_now().await;
             return Ok(());

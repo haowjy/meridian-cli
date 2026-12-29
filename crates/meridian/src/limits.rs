@@ -5,7 +5,7 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment and detaches itself is taken for the owner.
 
-use crate::places::{Places, real_directory};
+use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
 use meridian_engine::adapter::{HarnessKind, ToolCaller};
@@ -528,15 +528,15 @@ impl Caller {
 
     /// Where a spawn of the caller's works, and what it gets there. `max_depth` is how many spawns deep a
     /// person's own can go.
-    pub fn child_limits(&self, task_dir: &Path, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
-        let task_dir = real_directory(task_dir)?;
+    pub fn child_limits(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
+        let task_dir = place.look()?;
         let limits = self.limits_in(&task_dir, max_depth)?;
         Ok((task_dir, limits))
     }
 
     /// Where a person's chat works, and what it gets there. Every level of spawns fits below it.
-    pub fn chat_limits(&self, task_dir: &Path, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
-        self.child_limits(task_dir, max_depth.saturating_add(1))
+    pub fn chat_limits(&self, place: &Place, max_depth: u32) -> io::Result<(PathBuf, Limits)> {
+        self.child_limits(place, max_depth.saturating_add(1))
     }
 
     fn limits_in(&self, task_dir: &Path, max_depth: u32) -> io::Result<Limits> {

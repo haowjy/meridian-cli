@@ -10,7 +10,8 @@
 //!
 //! **The proxy writes down a conversation before the TUI hears of it.** The one thing that it changes is what a
 //! conversation is opened with: it adds Meridian's instructions, as every user of the machine could read them among the
-//! server's arguments (`TuiLink::asks`). The daemon reads that
+//! server's arguments (`TuiLink::open`). For a conversation that goes on, the daemon says which, as it may have begun in
+//! another chat (`Daemon::told_by`). The daemon reads that
 //! log before it refuses a call or opens a chat again (`learn_conversation`, `catch_up_chats`), so a call can't be
 //! earlier than its conversation. It passes on none of the TUI's headers: one of them turns on compression, and then
 //! the proxy could read nothing.
@@ -23,8 +24,12 @@
 //! secret, those could drive the person's TUI.
 
 use super::{Complaint, Event, Log, connect, environment, read_complaints};
-use crate::transport::{error, hash};
-use crate::wire::{CommandKind, LogEvent, SERVER_COMMANDS, ShimCommand, ShimLaunch};
+use crate::limits::{Claim, Origin, TOKEN_VARIABLE};
+use crate::transport::{Home, error, hash};
+use crate::wire::{
+    ClientRequest, ClientResponse, CommandKind, LogEvent, Opening, SERVER_COMMANDS, ShimCommand,
+    ShimLaunch,
+};
 use futures_util::{SinkExt, StreamExt};
 use meridian_engine::adapter::{
     Conversations, TuiLink, TuiServerRequest, plan_tui_server, tui_server_port,
@@ -38,6 +43,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
@@ -74,6 +80,7 @@ pub async fn serve(launch: ShimLaunch, log: Log) -> io::Result<()> {
         running: None,
         secret: None,
         instructions: None,
+        daemon: None,
         listen_by: None,
         ends_because: None,
     };
@@ -109,6 +116,8 @@ struct Server {
     secret: Option<String>,
     /// Meridian's for the chat's agent, until the server listens.
     instructions: Option<String>,
+    /// Present from the start of the server until it listens.
+    daemon: Option<Asker>,
     /// Until it listens.
     listen_by: Option<Instant>,
     /// Why this shim ends it, unless it was told to.
@@ -196,6 +205,14 @@ impl Server {
         let variables: Vec<_> = variables.chain([ATTEMPT_VARIABLE]).collect();
         let file = self.launch.system_prompt_file.as_ref();
         self.instructions = file.map(fs::read_to_string).transpose()?;
+        let token = self.launch.env.iter();
+        let token = token.into_iter().find(|(name, _)| name == TOKEN_VARIABLE);
+        let token = token.ok_or_else(|| io::Error::other("this session has no token"))?;
+        self.daemon = Some(Asker {
+            home: Home::open(&self.launch.home)?,
+            image: self.launch.daemon_image.clone(),
+            token: token.1.clone(),
+        });
         let secret_hash = hash(&secret);
         let plan = plan_tui_server(&TuiServerRequest {
             kind: harness,
@@ -233,7 +250,7 @@ impl Server {
 
     /// The server listens on this port, so TUIs can come.
     async fn open(&mut self, port: u16) -> io::Result<()> {
-        let Some(secret) = self.secret.take() else {
+        let (Some(secret), Some(daemon)) = (self.secret.take(), self.daemon.take()) else {
             return Ok(());
         };
         self.listen_by = None;
@@ -244,6 +261,7 @@ impl Server {
             port,
             secret,
             instructions: self.instructions.take(),
+            daemon,
             record,
         };
         spawn_local(let_in(listener, Rc::new(link)));
@@ -292,11 +310,43 @@ impl Server {
     }
 }
 
+/// What it takes to ask the daemon something as this session.
+struct Asker {
+    home: Home,
+    image: PathBuf,
+    token: String,
+}
+
+impl Asker {
+    /// What the agent of a conversation that goes on here is told.
+    async fn instructions(&self, native_id: &str) -> io::Result<Option<String>> {
+        let origin = Origin {
+            claim: Claim::Token(self.token.clone()),
+            ..Origin::owner()
+        };
+        let native_id = native_id.to_owned();
+        let request = ClientRequest::ChatInstructions { native_id };
+        let mut daemon = self.home.connect_or_start(&self.image).await?;
+        daemon
+            .send(&Opening::client_of(None, origin, None, request))
+            .await?;
+        match daemon.receive().await? {
+            Some(ClientResponse::ChatInstructions { file }) => {
+                file.map(fs::read_to_string).transpose()
+            }
+            Some(ClientResponse::Error { message, .. }) => Err(io::Error::other(message)),
+            _ => Err(io::Error::other("the daemon went away before it answered")),
+        }
+    }
+}
+
 /// Between the TUI and its server.
 struct Link {
     port: u16,
     secret: String,
+    /// For the agent of a conversation that begins here.
     instructions: Option<String>,
+    daemon: Asker,
     record: Rc<RefCell<Record>>,
 }
 
@@ -357,8 +407,9 @@ impl Link {
 
         let (mut to_tui, mut from_tui) = tui.split();
         let (mut to_server, mut from_server) = server.split();
-        let link = RefCell::new(TuiLink::new(self.instructions.clone()));
+        let link = RefCell::new(TuiLink::default());
         let (release, mut released) = mpsc::unbounded_channel();
+        let (refuse, mut refused) = mpsc::unbounded_channel();
         let is_own = |message: &Message| matches!(message, Message::Ping(_) | Message::Pong(_));
         let up = async {
             loop {
@@ -372,10 +423,28 @@ impl Link {
                         continue;
                     }
                 };
-                if let Message::Text(text) = &message
-                    && let Some(instead) = link.borrow_mut().asks(text)
-                {
-                    message = Message::text(instead);
+                let opening = match &message {
+                    Message::Text(text) => link.borrow().asks(text),
+                    _ => None,
+                };
+                if let Some(opening) = opening {
+                    let instructions = match opening.goes_on_with() {
+                        Some(native_id) => self.daemon.instructions(native_id).await,
+                        None => Ok(self.instructions.clone()),
+                    };
+                    match instructions {
+                        Ok(ours) => {
+                            message = Message::text(link.borrow_mut().open(opening, ours));
+                        }
+                        // Without them its agent would be told one directory, and its children be given another.
+                        Err(error) => {
+                            let why = format!(
+                                "Meridian can't tell what this conversation's agent was told, so it isn't opened: {error}"
+                            );
+                            let _ = refuse.send(TuiLink::refuse(&opening, &why));
+                            continue;
+                        }
+                    }
                 }
                 if !is_own(&message) {
                     to_server.send(message).await?;
@@ -384,8 +453,17 @@ impl Link {
             Ok(())
         };
         let down = async {
-            while let Some(message) = from_server.next().await {
-                let message = message?;
+            loop {
+                let message = tokio::select! {
+                    message = from_server.next() => match message {
+                        Some(message) => message?,
+                        None => break,
+                    },
+                    Some(answer) = refused.recv() => {
+                        to_tui.send(Message::text::<String>(answer)).await?;
+                        continue;
+                    }
+                };
                 if let Message::Text(text) = &message {
                     let record = &mut *self.record.borrow_mut();
                     let told = link.borrow_mut().is_told(text, &mut record.conversations);
@@ -454,6 +532,7 @@ mod tests {
             running: None,
             secret: None,
             instructions: None,
+            daemon: None,
             listen_by: None,
             ends_because: None,
         };

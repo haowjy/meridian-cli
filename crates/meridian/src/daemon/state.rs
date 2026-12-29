@@ -113,6 +113,19 @@ impl Recipe {
         }
     }
 
+    /// For the copy of a conversation that a TUI with this recipe made. Its agent knows what `parent`'s was told, so it goes on
+    /// as that would. The CLI and its screen are those of the TUI.
+    pub fn of_copy(&self, parent: Self) -> Self {
+        Self {
+            program: self.program.clone(),
+            args: self.args.clone(),
+            mode: self.mode,
+            terminal: self.terminal.clone(),
+            fork: None,
+            ..parent
+        }
+    }
+
     /// Everything else is left to the harness.
     pub fn new(harness: HarnessKind, mode: LaunchMode, places: Places, limits: Limits) -> Self {
         Self {

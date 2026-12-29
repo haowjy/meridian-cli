@@ -1,13 +1,15 @@
 //! What a Codex TUI and its app-server do that Meridian sees, as `codex --remote` and `codex app-server
 //! --listen`. The TUI sends each line typed at it as a message, and prints every answer. The server runs
 //! `shell` and `tool` in a thread as an agent there would: Meridian, with Codex's own environment and
-//! `_meta`. `turn` only says that an execution started or ended.
+//! `_meta`. `turn` only says that an execution started or ended. What a thread's agent was told is kept in Meridian's home, as
+//! Codex keeps it: `summarize` alone replaces it by what the thread was last opened with, and `told` returns it.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write, stdin, stdout};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -131,27 +133,53 @@ pub fn server(url: &str, secret_sha256: &str, config: &str) {
     }
 }
 
+fn history_file(thread: &str) -> PathBuf {
+    let home = std::env::var_os("MERIDIAN_NEXT_HOME").expect("a home");
+    PathBuf::from(home).join(format!("{thread}.history"))
+}
+
+fn history(thread: &str) -> Option<Value> {
+    let kept = std::fs::read(history_file(thread)).ok()?;
+    Some(serde_json::from_slice(&kept).unwrap())
+}
+
+fn keep_history(thread: &str, history: &Value) {
+    std::fs::write(history_file(thread), history.to_string()).unwrap();
+}
+
 impl Server {
     fn answer(&self, message: Value, sender: &Sender<String>) {
         let params = &message["params"];
         let thread = params["threadId"].as_str().unwrap_or_default();
         let result = match message["method"].as_str().unwrap() {
-            method @ ("thread/start" | "thread/resume") => {
+            method @ ("thread/start" | "thread/resume" | "thread/fork") => {
                 let number = self.threads.fetch_add(1, Ordering::Relaxed);
                 let id = match method {
-                    "thread/start" => format!("thread-{}-{number}", std::process::id()),
-                    _ => thread.to_owned(),
+                    "thread/resume" => thread.to_owned(),
+                    _ => format!("thread-{}-{number}", std::process::id()),
                 };
+                let opened_with = params["developerInstructions"].clone();
+                let history = history(thread).map(|it| it["told"].clone());
+                let told = history.unwrap_or_else(|| opened_with.clone());
+                keep_history(&id, &json!({ "told": told, "opened_with": opened_with }));
                 let parent = &params["parent"];
                 json!({ "thread": {
                     "id": id,
                     "ephemeral": params["ephemeral"] == true,
                     "parentThreadId": parent,
+                    "forkedFromId": (method == "thread/fork").then_some(thread),
                     "status": { "type": "idle" },
                     "told": params["developerInstructions"],
                 }})
             }
             "config/read" => json!({ "config": { "developer_instructions": "Mine." } }),
+            "told" => json!({ "text": history(thread).unwrap()["told"], "done": true }),
+            "summarize" => {
+                let opened_with = history(thread).unwrap()["opened_with"].take();
+                let history = json!({ "told": opened_with, "opened_with": opened_with });
+                keep_history(thread, &history);
+                json!({})
+            }
             "turn" => {
                 let method = params["is"].as_str().unwrap();
                 let told = json!({ "method": method, "params": { "threadId": thread } });

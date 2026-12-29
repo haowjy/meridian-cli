@@ -30,7 +30,7 @@ use crate::hub::keys::Kind;
 use crate::limits::{
     Authority, Caller, Limits, Who, child_environment, is_variable, refused, with_configured,
 };
-use crate::places::Places;
+use crate::places::{Place, Places};
 use crate::platform::LoginShell;
 use crate::transport::error;
 use crate::wire::{
@@ -163,7 +163,9 @@ impl Daemon {
         let about_path = shell.about_path();
         let prepare = async {
             let env = spawn_blocking(move || shell.environment(SHELL_LIMIT)).await??;
-            let mut prepared = self.prepare(&caller, project, task_dir, new, &env).await?;
+            let mut prepared = self
+                .prepare(&caller, project, Place::Named(task_dir), new, &env)
+                .await?;
             self.must_have_program(&caller, &env, &prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
             Ok::<_, io::Error>((env, prepared))
@@ -211,7 +213,7 @@ impl Daemon {
             return Ok(());
         };
         let root = prepared.project.root.as_deref();
-        let Places { cwd, .. } = Places::new(root, prepared.task_dir.clone());
+        let Places { cwd, .. } = Places::new(root, prepared.place.look()?)?;
         let launch = LaunchRequest {
             cli_path: new.program.clone(),
             ..LaunchRequest::new(harness, SessionMode::Fresh, cwd)

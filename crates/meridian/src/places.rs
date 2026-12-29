@@ -56,40 +56,65 @@ pub fn look_at(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// One that was named for something new.
-pub fn real_directory(path: &Path) -> io::Result<PathBuf> {
-    look_at(path).map_err(|why| {
-        let problem = format!("{why}. Put it back, or name another with --task-dir");
-        error(io::ErrorKind::InvalidInput, problem)
-    })
+/// One that was saved. An agent was told of it, so a link that took its place is never followed.
+fn look_again_at(path: &Path) -> Result<(), String> {
+    let real = look_at(path)?;
+    if real == path {
+        return Ok(());
+    }
+    let (path, real) = (plain_path(path), plain_path(&real));
+    let (path, real) = (path.display(), real.display());
+    Err(format!("{path} leads somewhere else now, to {real}"))
+}
+
+/// Where something new is to work. It keeps where its path is from for as long as it can still be looked at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// Just now, by whoever asks. It may be a link.
+    Named(PathBuf),
+    /// What a thread works in, and what it starts with it.
+    Saved(PathBuf),
+}
+
+impl Place {
+    pub fn path(&self) -> &Path {
+        let (Self::Named(path) | Self::Saved(path)) = self;
+        path
+    }
+
+    pub fn look(&self) -> io::Result<PathBuf> {
+        let real = match self {
+            Self::Named(path) => look_at(path),
+            Self::Saved(path) => look_again_at(path).map(|()| path.clone()),
+        };
+        real.map_err(|why| {
+            let problem = format!("{why}. Put it back, or name another with --task-dir");
+            error(io::ErrorKind::InvalidInput, problem)
+        })
+    }
 }
 
 impl Places {
-    /// Of a new thread. `project_root` is absent outside of any project.
-    pub fn new(project_root: Option<&Path>, task_dir: PathBuf) -> Self {
+    /// Of a new thread, whose `task_dir` was looked at. `project_root` is absent outside of any project, and else may be one
+    /// that was saved.
+    pub fn new(project_root: Option<&Path>, task_dir: PathBuf) -> io::Result<Self> {
         let cwd = choose_cwd(project_root, &task_dir).to_owned();
-        Self { task_dir, cwd }
+        look_again_at(&cwd).map_err(|why| {
+            let problem = format!("{why}, and this project is there. Put it back first");
+            error(io::ErrorKind::InvalidInput, problem)
+        })?;
+        Ok(Self { task_dir, cwd })
     }
 
     /// Before another process of the thread, or of a copy: its agent was told of these two and is told nothing new.
     pub fn must_be_there(&self) -> io::Result<()> {
         for path in [&self.task_dir, &self.cwd] {
-            let why = match look_at(path) {
-                Ok(real) if real == *path => continue,
-                Ok(real) => {
-                    let (path, real) = (plain_path(path), plain_path(&real));
-                    format!(
-                        "{} leads somewhere else now, to {}",
-                        path.display(),
-                        real.display()
-                    )
-                }
-                Err(why) => why,
-            };
-            let problem = format!(
-                "{why}, and this conversation still goes by that path. Put it back, or start a new spawn or chat"
-            );
-            return Err(error(io::ErrorKind::InvalidInput, problem));
+            look_again_at(path).map_err(|why| {
+                let problem = format!(
+                    "{why}, and this conversation still goes by that path. Put it back, or start a new spawn or chat"
+                );
+                error(io::ErrorKind::InvalidInput, problem)
+            })?;
         }
         Ok(())
     }

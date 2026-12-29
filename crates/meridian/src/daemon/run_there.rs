@@ -166,10 +166,10 @@ impl Daemon {
             super::launch::check_description(text)?;
         }
         task.work = self.work_of(asked, task.work.take())?;
-        let (project, task_dir) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
+        let (project, place) = self.placed(asked, new.caller_dir.take(), new.task_dir.take())?;
         let project = project.with_variables(caller, env)?;
         let max_depth = project.config.effective_config.spawn.max_depth;
-        let (task_dir, limits) = caller.child_limits(&task_dir, max_depth)?;
+        let (task_dir, limits) = caller.child_limits(&place, max_depth)?;
         let asked_in = new.task_dir_there.is_some() && project.shared;
         let asked_in = asked_in.then(|| project.id.clone());
         let (project_id, root) = match (&new.task_dir_there, &project.root) {

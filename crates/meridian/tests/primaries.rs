@@ -9,6 +9,7 @@ use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Lines, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 const TUI: [&str; 7] = [
@@ -436,6 +437,38 @@ fn a_conversation_goes_on_where_its_own_thread_says() {
     }
 }
 
+/// Windows lets only an administrator make a link.
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_a_running_session_s_directory_is_not_followed() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let sub = work.join("sub");
+    for directory in ["sub", "other"] {
+        std::fs::create_dir(work.join(directory)).unwrap();
+    }
+    let mut first = Chat::start(&home, &[&CLAUDE[..], &["--task-dir", "sub"]].concat());
+    first.go_to("session-b");
+    Chat::start(&home, &["--continue", "c1"]).exit();
+    home.kill_daemon();
+    assert_eq!(first.cli("session-b", &SPAWN), ("p1".to_owned(), true));
+    assert_eq!(home.show("p1").task_dir.as_ref(), Some(&sub));
+
+    std::fs::rename(&sub, work.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&work, &sub).unwrap();
+    let (refused, done) = first.cli("session-b", &SPAWN);
+    assert!(
+        !done && refused.contains("leads somewhere else now"),
+        "{refused}"
+    );
+    // Where it isn't used, nobody asks for it.
+    let elsewhere = [&SPAWN[..], &["--task-dir", "other"]].concat();
+    assert_eq!(first.cli("session-b", &elsewhere), ("p2".to_owned(), true));
+    let (waited, done) = first.cli("session-b", &["spawn", "wait", "p1"]);
+    assert!(done, "{waited}");
+    first.exit();
+}
+
 /// A chat with a stand-in for both halves of Codex.
 struct Codex {
     chat: Chat,
@@ -607,6 +640,62 @@ fn a_codex_call_acts_as_the_conversation_it_comes_from() {
     let (codex, resumed) = Codex::start(&home, &["--continue", "c1"]);
     assert_eq!(resumed, a);
     codex.chat.exit();
+}
+
+#[test]
+fn a_codex_conversation_keeps_its_directory_in_another_ones_tui() {
+    let home = Home::new();
+    let work = home.work.path().canonicalize().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let outside = outside.path().canonicalize().unwrap();
+    for directory in ["a", "b"] {
+        std::fs::create_dir(work.join(directory)).unwrap();
+    }
+    std::fs::create_dir(outside.join(".git")).unwrap();
+    let start = |task_dir: &Path| {
+        let place = ["--task-dir", task_dir.to_str().unwrap()];
+        Codex::start(&home, &[&CODEX[..], &place].concat())
+    };
+    // What the agent there was told, and where what it starts works.
+    let goes_by = |codex: &mut Codex, id: &str, place: &Path| {
+        let asked = codex.ask("", "told", json!({ "threadId": id }));
+        let (told, _) = codex.said(&asked);
+        let line = format!("Your task directory is {}\n", place.display());
+        assert_eq!(told.matches("Your task directory is ").count(), 1, "{told}");
+        assert!(told.contains(&line), "{place:?}: {told}");
+        let (spawn, done) = codex.meridian("tool", id, &SPAWN);
+        assert!(done, "{spawn}");
+        assert_eq!(home.show(&spawn).task_dir.as_deref(), Some(place));
+    };
+    let (a, b) = (work.join("a"), work.join("b"));
+    let (first, of_a) = start(&a);
+    first.chat.exit();
+    let (third, of_outside) = start(&outside);
+    third.chat.exit();
+
+    let (mut codex, of_b) = start(&b);
+    codex.resume(&of_a);
+    let asked = codex.ask("", "thread/fork", json!({ "threadId": of_a }));
+    let copy = codex.answer(&asked)["thread"]["id"].take();
+    let copy = copy.as_str().unwrap();
+    for _ in ["before a summary", "after it"] {
+        for (id, place) in [(&*of_a, &a), (copy, &a), (&of_b, &b)] {
+            goes_by(&mut codex, id, place);
+            let asked = codex.ask("", "summarize", json!({ "threadId": id }));
+            codex.answer(&asked);
+        }
+    }
+    // The limits are still those of the process.
+    codex.resume(&of_outside);
+    let (refused, done) = codex.meridian("tool", &of_outside, &SPAWN);
+    let why = format!("{} is outside this session's workspace", outside.display());
+    assert!(!done && refused.contains(&why), "{refused}");
+    codex.chat.exit();
+
+    let (mut again, resumed) = Codex::start(&home, &["--continue", "c4"]);
+    assert_eq!(resumed, copy);
+    goes_by(&mut again, copy, &a);
+    again.chat.exit();
 }
 
 #[test]

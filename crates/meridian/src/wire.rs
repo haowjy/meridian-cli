@@ -292,6 +292,10 @@ pub enum ClientRequest {
         #[serde(default)]
         tool_use_id: Option<String>,
     },
+    /// What the server behind a TUI is to open a conversation with, which goes on there. Answered with
+    /// [`ClientResponse::ChatInstructions`].
+    #[serde(rename = "chat.instructions")]
+    ChatInstructions { native_id: String },
     #[serde(alias = "spawn.show")]
     Show {
         handle: String,
@@ -582,6 +586,7 @@ impl ClientRequest {
             Self::ChatStarted { .. } => "chat_started",
             Self::ChatExited { .. } => "chat_exited",
             Self::ReportConversation { .. } => "report_conversation",
+            Self::ChatInstructions { .. } => "chat.instructions",
             Self::Show { .. } => "show",
             Self::Wait { .. } => "wait",
             Self::Owed => "spawn.owed",
@@ -822,6 +827,10 @@ pub enum ClientResponse {
     ConversationReported {
         handle: String,
         conflicted_with: Vec<String>,
+    },
+    ChatInstructions {
+        /// Holds them. Absent when its agent is told nothing of ours.
+        file: Option<PathBuf>,
     },
     /// While attached. `line` is a [`LogLine`], perhaps from a newer shim than the daemon.
     Line {
