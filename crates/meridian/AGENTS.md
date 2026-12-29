@@ -307,7 +307,8 @@ and its CLI's own sandbox holds it to that.
 - **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
   CLIs on a scripted model.
 
-What it doesn't hold, and a person has to be told:
+What it doesn't hold, and a person has to be told (`docs/sandboxing.md` does, with what is refused and what to do then, so a change
+to either belongs there too):
 
 - **Claude writes nothing in a linked worktree inside the main checkout** (`trees/x`, `.claude/worktrees/x`) while that can only be
   read, and so commits nothing. The report says `Partial`: a limited agent is refused, and an owner's starts and can do nothing.
