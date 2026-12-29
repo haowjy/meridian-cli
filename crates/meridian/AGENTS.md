@@ -296,12 +296,12 @@ and its CLI's own sandbox holds it to that.
   that already runs can read the new one. In `secrets/` it is.
 - **What a CLI runs or obeys is named by its adapter** (`Harness::project_files`), and Meridian's own files by `UNTRACKED` in
   `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since agents work on them for their owner. What
-  counts of them at a launch is therefore held otherwise.
+  a launch takes from them counts only as the owner has confirmed it (`daemon/confirmed.rs`).
 - **Whatever a launch takes from a place that an agent can write is held by something, or has a reason not to be**:
   [.context/launch-inputs.md](.context/launch-inputs.md) lists all of it. Read it before a launch reads something new, or a project may set
   something new. `whatever_a_project_sets_is_judged_by_what_an_agent_could_do_with_it` in `tests/config.rs` fails for a key nobody has judged.
 - **Mars is asked by `Daemon::ask_mars` alone** (`daemon/launch.rs`), which compares what Mars reads with what the owner has
-  confirmed. `ONLY_AT_A_SYNC` in `mars_settings.rs` names what asks nobody. When Mars reads something else at a launch, change that file.
+  confirmed. `ONLY_AT_A_SYNC` in `mars_settings.rs` names what needs no confirming. When Mars reads something else at a launch, change that list.
 - **A `meridian.local.toml` that git tracks is ignored whole** (`git::tracks`, asked by `config/load.rs`): a clone brought it. That is the one
   place where git is run, without what the repository's settings would have it run. Git's answer isn't among what is watched
   for changes, so a new one counts from the next `config reload`.
