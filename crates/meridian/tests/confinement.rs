@@ -586,10 +586,281 @@ fn a_grant_reaches_nothing_that_the_user_runs() {
     for place in ["all/user/work", "all/main", "dotfiles"] {
         assert!(!is_refused(place), "{place}: {}", refusal(place));
     }
+    assert!(refusal("all").contains("a directory further in"));
+    // One that Codex's app made is a checkout, unless only its own file says so.
+    for (name, is_worktree) in [
+        ("moved/worktrees/app", true),
+        ("moved/worktrees/fake", false),
+    ] {
+        let at = disk.at("other").join(name);
+        let place = format!("other/{name}");
+        if is_worktree {
+            disk.git(
+                "all/main",
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "app",
+                    &format!("../../{place}"),
+                ],
+            );
+        } else {
+            fs::create_dir(&at).unwrap();
+            fs::copy(disk.at("other/moved/worktrees/app/.git"), at.join(".git")).unwrap();
+        }
+        assert_eq!(is_refused(&place), !is_worktree, "{}", refusal(&place));
+    }
+    assert!(is_refused("other/moved/worktrees"));
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(disk.at("dotfiles/bashrc"), home.join(".bashrc")).unwrap();
-        assert!(is_refused("dotfiles"), "{}", refusal("dotfiles"));
+        use std::os::unix::fs::symlink;
+        // What it leads to needn't be there yet.
+        for target in ["dotfiles/bashrc", "all/plain/missing"] {
+            let around = Path::new(target).parent().unwrap().to_str().unwrap();
+            assert!(!is_refused(around), "{}", refusal(around));
+            symlink(disk.at(target), home.join(".bashrc")).unwrap();
+            assert!(is_refused(around), "{}", refusal(around));
+            fs::remove_file(home.join(".bashrc")).unwrap();
+        }
+        // The home is spelled through a link, and has nothing of git's or fish's yet.
+        fs::rename(&home, disk.at("other/real")).unwrap();
+        symlink(disk.at("other/real"), &home).unwrap();
+        fs::remove_dir(disk.at("other/real/.config/opencode")).unwrap();
+        assert!(is_refused("other/real/.config"));
+    }
+}
+
+/// What may be at the root of a checkout, as far as git goes by it.
+#[cfg(unix)]
+mod root {
+    use super::*;
+    use std::collections::HashMap;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum What {
+        Missing,
+        Directory,
+        /// Nobody can run it, and it says nothing.
+        File,
+        Program,
+        /// Of `HEAD`.
+        Ref,
+        Commit,
+        LinkToRef,
+        /// Of `commondir`.
+        Here,
+        Elsewhere,
+        /// Of `config`.
+        Owners,
+        Agents,
+        /// Of `.git`.
+        Repository,
+        Spoiled,
+    }
+    use What::*;
+
+    const NAMES: [&str; 6] = [".git", "HEAD", "commondir", "objects", "refs", "config"];
+    type State = [What; 6];
+
+    const ALL: [&[What]; 6] = [
+        &[Directory, Repository, Spoiled],
+        &[Missing, Directory, File, Ref, Commit, LinkToRef],
+        &[Missing, Here, Elsewhere],
+        &[Missing, File, Program, Directory],
+        &[Missing, File, Program, Directory],
+        &[Missing, Owners, Agents],
+    ];
+
+    fn all_states() -> Vec<State> {
+        let mut all = vec![[Missing; 6]];
+        for (at, values) in ALL.iter().enumerate() {
+            let with = |state: State| {
+                values.iter().map(move |value| {
+                    let mut state = state;
+                    state[at] = *value;
+                    state
+                })
+            };
+            all = all.into_iter().flat_map(with).collect();
+        }
+        all
+    }
+
+    struct Root {
+        disk: Disk,
+        opened: HashMap<State, Option<[bool; 6]>>,
+        obeyed: HashMap<State, String>,
+    }
+
+    impl Root {
+        const AT: &str = "all/plain";
+
+        fn new() -> Self {
+            let disk = Disk::new();
+            fs::remove_dir(disk.at("all/plain/.git")).unwrap();
+            // Further in, where an agent can make anything.
+            disk.git("", &["init", "-q", "--bare", "all/plain/lib"]);
+            disk.git("all/plain/lib", &["config", "planted.by", "Agents"]);
+            disk.git("", &["init", "-q", "repository"]);
+            Self {
+                disk,
+                opened: HashMap::new(),
+                obeyed: HashMap::new(),
+            }
+        }
+
+        fn make(&self, state: &State) {
+            let at = self.disk.at(Self::AT);
+            for (name, what) in NAMES.iter().zip(state) {
+                let path = at.join(name);
+                let there = fs::symlink_metadata(&path);
+                match there {
+                    Ok(it) if it.is_dir() => fs::remove_dir_all(&path).unwrap(),
+                    Ok(_) => fs::remove_file(&path).unwrap(),
+                    Err(_) => {}
+                }
+                let write = |text: &str| fs::write(&path, text).unwrap();
+                match what {
+                    Missing => {}
+                    Directory => fs::create_dir(&path).unwrap(),
+                    File => write(""),
+                    Program => {
+                        write("#!/bin/sh\n");
+                        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                    }
+                    Ref => write("ref: refs/heads/main\n"),
+                    Commit => write(&format!("{}\n", "a".repeat(40))),
+                    LinkToRef => symlink("refs/heads/main", &path).unwrap(),
+                    Here => write(".\n"),
+                    Elsewhere => write("lib\n"),
+                    Owners | Agents => write(&format!("[planted]\nby = {what:?}\n")),
+                    Repository | Spoiled => {
+                        let made = self.disk.at("repository/.git");
+                        for directory in ["objects", "refs"] {
+                            fs::create_dir_all(path.join(directory)).unwrap();
+                        }
+                        fs::copy(made.join("config"), path.join("config")).unwrap();
+                        if *what == Repository {
+                            fs::copy(made.join("HEAD"), path.join("HEAD")).unwrap();
+                        }
+                    }
+                }
+            }
+        }
+
+        /// What an agent that starts now can change. `None` if none is started.
+        fn opened(&mut self, state: &State) -> Option<[bool; 6]> {
+            if let Some(known) = self.opened.get(state) {
+                return *known;
+            }
+            self.make(state);
+            let grants = self.disk.grants(&[(Self::AT, Rw)]);
+            let made = self.disk.confine(&grants, "all/main", Self::AT);
+            let opened = made.ok().map(|made| {
+                let is_open =
+                    |name: &str| is_writable(made.policy(), &self.disk.at(Self::AT).join(name));
+                assert!(!is_open(".git/config"), "{state:?}");
+                NAMES.map(is_open)
+            });
+            self.opened.insert(*state, opened);
+            opened
+        }
+
+        /// Whose settings the owner's git goes by at the root, by itself.
+        fn obeyed(&mut self, state: &State) -> String {
+            if let Some(known) = self.obeyed.get(state) {
+                return known.clone();
+            }
+            self.make(state);
+            let at = self.disk.at(Self::AT);
+            let git = |args: &[&str]| {
+                let mut git = Command::new("git");
+                let git = git
+                    .args(args)
+                    .current_dir(&at)
+                    .env("GIT_CEILING_DIRECTORIES", self.disk.at("all"));
+                let output = git.output().unwrap();
+                String::from_utf8(output.stdout).unwrap().trim().to_owned()
+            };
+            let is_repository = !git(&["rev-parse", "--git-dir"]).is_empty();
+            let kind = meridian::git::Kind::of(&at);
+            assert_eq!(
+                kind != meridian::git::Kind::Nothing,
+                is_repository,
+                "{state:?}: {kind:?}"
+            );
+            let whose = git(&["config", "--get", "planted.by"]);
+            self.obeyed.insert(*state, whose.clone());
+            whose
+        }
+
+        /// All that the root can become, from this on, by any number of agents that run at once. Each starts when it likes, and
+        /// what one of them can change can become anything.
+        fn reachable(&mut self, begin: &State, all: &[State]) -> Vec<State> {
+            // What holds the place of something missing on Linux while an agent runs.
+            const STAND_INS: State = [Directory, Directory, Here, File, File, Directory];
+            let Some(mut open) = self.opened(begin) else {
+                return Vec::new();
+            };
+            loop {
+                let is_reachable = |state: &&State| {
+                    (0..NAMES.len()).all(|at| {
+                        let (was, is) = (begin[at], state[at]);
+                        let is_held = was == is || was == Missing && is == STAND_INS[at];
+                        match at {
+                            // Its settings are kept, and nothing else of it.
+                            0 => is_held || open[0] && was == Repository && is == Spoiled,
+                            _ => is_held || open[at],
+                        }
+                    })
+                };
+                let reachable: Vec<_> = all.iter().filter(is_reachable).copied().collect();
+                let before = open;
+                for state in &reachable {
+                    if let Some(more) = self.opened(state) {
+                        for (open, more) in open.iter_mut().zip(more) {
+                            *open |= more;
+                        }
+                    }
+                }
+                if open == before {
+                    return reachable;
+                }
+            }
+        }
+    }
+
+    /// An agent can spoil the `.git` of a checkout. Git then asks whether the root is a repository, and runs what its settings name.
+    #[test]
+    fn root_is_never_a_repository_of_the_agents() {
+        let mut root = Root::new();
+        let all = all_states();
+        let of_owner = |it: &&State| {
+            !it.contains(&Agents) && !it.contains(&Elsewhere) && !it.contains(&Spoiled)
+        };
+        let mut asked = 0;
+        for begin in all.iter().filter(of_owner) {
+            for state in root.reachable(begin, &all) {
+                asked += 1;
+                let whose = root.obeyed(&state);
+                assert_ne!(whose, "Agents", "{begin:?} became {state:?}");
+            }
+        }
+        // It would say nothing if no agent could change anything, or git never took a root for a repository.
+        assert!(
+            asked > 1000 && root.obeyed.values().any(|it| it == "Owners"),
+            "{asked}"
+        );
+        let evil = [Spoiled, Ref, Missing, Directory, Directory, Agents];
+        assert_eq!(root.obeyed(&evil), "Agents");
+        let evil = [Spoiled, Ref, Elsewhere, Missing, Missing, Missing];
+        assert_eq!(root.obeyed(&evil), "Agents");
+        let started = root.opened(&evil);
+        assert_eq!(started, None);
+        println!("{} roots, of which {asked} are reached", root.obeyed.len());
     }
 }
 

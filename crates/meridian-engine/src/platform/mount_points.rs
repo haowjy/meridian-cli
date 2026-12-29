@@ -128,6 +128,12 @@ impl Ledger {
         }
     }
 
+    fn settle_in(&mut self, directories: &BTreeSet<&Path>) {
+        self.settle(None, |path, _| {
+            path.parent().is_some_and(|it| directories.contains(it))
+        });
+    }
+
     /// Bring the block in a repository's `info/exclude` up to what the ledger says.
     fn hide(&self, git_directory: &Path) -> io::Result<()> {
         let all = self.entries.values().filter_map(|it| it.hidden_by.as_ref());
@@ -146,13 +152,26 @@ pub fn lay(planned: &MountPoints, record: &AttemptRecord) -> io::Result<Vec<Stri
     let mut complain =
         |path: &Path, why: String| problems.push(format!("{}: {why}", path.display()));
     // What git says comes first: it may be slow, and all launches wait for the ledger.
+    let ask = || {
+        let asked = planned.stand_ins.iter().map(|it| match it.text {
+            Some(_) => tracking(&it.path),
+            None => Ok(Tracking::NoRepository),
+        });
+        asked.collect::<Vec<_>>()
+    };
+    let mut answers = ask();
+    if answers.iter().any(Result::is_err) {
+        // Git stops at a `commondir` that says nothing, and a program that was killed as it laid one leaves that.
+        let directories = planned.stand_ins.iter().filter_map(|it| it.path.parent());
+        let mut ledger = Ledger::open(&planned.ledger)?;
+        ledger.settle_in(&directories.collect());
+        ledger.save()?;
+        drop(ledger);
+        answers = ask();
+    }
     let mut wanted = Vec::new();
-    for stand_in in &planned.stand_ins {
+    for (stand_in, tracking) in planned.stand_ins.iter().zip(answers) {
         let path = &stand_in.path;
-        let tracking = match stand_in.is_excluded {
-            true => tracking(path),
-            false => Ok(Tracking::NoRepository),
-        };
         match tracking {
             Ok(Tracking::Tracked) => {}
             Ok(Tracking::NoRepository) => wanted.push((path, Some(stand_in), None)),
@@ -164,10 +183,8 @@ pub fn lay(planned: &MountPoints, record: &AttemptRecord) -> io::Result<Vec<Stri
     wanted.extend(litter.map(|path| (path, None, None)));
 
     let mut ledger = Ledger::open(&planned.ledger)?;
-    let directories: BTreeSet<_> = wanted.iter().filter_map(|it| it.0.parent()).collect();
-    ledger.settle(None, |path, _| {
-        path.parent().is_some_and(|it| directories.contains(it))
-    });
+    let directories = wanted.iter().filter_map(|it| it.0.parent());
+    ledger.settle_in(&directories.collect());
     wanted.retain(|(path, stand_in, hidden_by)| {
         let is_known = ledger.entries.contains_key(*path);
         let is_free = is_known
@@ -322,6 +339,7 @@ fn write_new(path: &Path, text: &[u8], permissions: Permissions) -> io::Result<(
 enum Tracking {
     Tracked,
     Untracked(Exclusion),
+    /// Or in one's own directory, which git shows nothing of.
     NoRepository,
 }
 
@@ -335,6 +353,7 @@ fn tracking(path: &Path) -> io::Result<Tracking> {
         "rev-parse",
         "--path-format=absolute",
         "--git-common-dir",
+        "--is-inside-git-dir",
         "--show-prefix",
     ];
     let Some(answer) = git(&place, &asked)? else {
@@ -342,6 +361,9 @@ fn tracking(path: &Path) -> io::Result<Tracking> {
     };
     let mut lines = answer.lines();
     let git_directory = lines.next().map(PathBuf::from).unwrap_or_default();
+    if lines.next() == Some("true") {
+        return Ok(Tracking::NoRepository);
+    }
     let prefix = lines.next().unwrap_or_default();
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let tracked = git(&place, &["ls-files", "--", &name])?;

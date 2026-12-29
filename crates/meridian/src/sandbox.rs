@@ -16,7 +16,7 @@
 mod version;
 
 use crate::config::load::UNTRACKED;
-use crate::git::{Kind, Linked};
+use crate::git::{Kind, Linked, Signs};
 use crate::grants::Grants;
 use crate::limits::{Sandbox, refused};
 use crate::platform::{private_directory, socket_directory};
@@ -199,11 +199,17 @@ impl Confinement {
         let roots = self.policy.extra_roots.iter();
         for root in roots.filter(|it| it.mode == RootMode::Rw) {
             let root = plain_path(&root.real_path);
-            let mut met = places.iter();
-            let met = met.find(|it| it.starts_with(&root) || root.starts_with(it));
-            if let Some(place) = met {
+            let around = places.iter().find(|it| it.starts_with(&root));
+            let what_to_do = match around {
+                Some(_) => "a directory further in, without that",
+                None => "a directory elsewhere",
+            };
+            let is_place = |it: &Path| places.iter().any(|place| place == it);
+            let inside = is_inside(&root, is_place).then_some(&root);
+            if let Some(place) = around.or(inside) {
                 return Err(refused(format!(
-                    "a sandboxed agent can't write in {}: {} decides what you run yourself, outside of its sandbox",
+                    "a sandboxed agent can't write in {}: what is in {} decides what you run yourself, outside of its \
+                     sandbox. Give it {what_to_do}",
                     root.display(),
                     place.display()
                 )));
@@ -371,7 +377,6 @@ impl Making {
         }
         let git = directory.join(".git");
         let kind = Kind::of(directory);
-        let is_bare = kind == Kind::Bare;
         match kind {
             Kind::Main if self.is_writable(&git) => {
                 must_be_no_link(&git)?;
@@ -379,7 +384,6 @@ impl Making {
                 self.open_shared(&git);
                 self.keep_in(&git, &OF_A_REPOSITORY)?;
             }
-            Kind::Bare => self.keep_in(directory, &OF_A_REPOSITORY)?,
             kind => {
                 self.keep(git)?;
                 match kind {
@@ -391,17 +395,49 @@ impl Making {
                             plain_path(directory).display()
                         )));
                     }
+                    Kind::Bare => {}
                     _ => self.note_a_part(directory),
                 }
             }
         }
-        // Whatever `.git` is, the agent can spoil it, and git then takes the directory itself for a repository if it has
-        // these three, and runs what its `config` names. One is enough to keep. Not `HEAD`, unless it has to be: on Linux
-        // something lies there, and `git diff HEAD` then fails for everybody, as it could mean that.
-        let parts = ["refs", "objects", "HEAD"];
-        let missing = parts.iter().find(|it| !directory.join(it).is_dir());
-        if !is_bare {
-            self.keep(directory.join(missing.unwrap_or(&"HEAD")))?;
+        self.keep_from_becoming_a_repository(directory)
+    }
+
+    /// An agent can spoil the `.git` of a checkout, and git then asks whether the root is a repository itself, and obeys its
+    /// `config` if so ([`Signs`]). So one of the signs has to stay missing whatever the agents do that run here together, though
+    /// each launch goes by what it finds and may find what another agent made of it. This holds, since no agent can change
+    /// what the choice of the next one goes by:
+    ///
+    /// | At the root | Kept |
+    /// |---|---|
+    /// | always | `commondir`, and of `objects` and `refs` what isn't there. So what was missing stays so for all |
+    /// | `objects` and `refs` are there | both of them and `HEAD`, so that all three stay as they are |
+    /// | `HEAD` is there | that and the settings, as in every repository. Another agent may have made it, or it is a bare one |
+    ///
+    /// `HEAD` is kept only where it has to be: on Linux something then lies there, and `git diff HEAD` fails for everybody, as it
+    /// could mean that. `root_is_never_a_repository_of_the_agents` asks git about every combination.
+    fn keep_from_becoming_a_repository(&mut self, directory: &Path) -> io::Result<()> {
+        let signs = Signs::of(directory);
+        if let Some(common) = &signs.common {
+            return Err(refused(format!(
+                "git takes {} for a part of the repository in {}, by the file commondir in it, so a sandboxed agent can't \
+                 write there",
+                plain_path(directory).display(),
+                plain_path(common).display()
+            )));
+        }
+        self.keep(directory.join("commondir"))?;
+        let has_both = signs.has_objects && signs.has_refs;
+        for (name, is_there) in [("objects", signs.has_objects), ("refs", signs.has_refs)] {
+            if !is_there || has_both && !signs.has_head {
+                self.keep(directory.join(name))?;
+            }
+        }
+        if signs.has_head || has_both {
+            self.keep(directory.join("HEAD"))?;
+        }
+        if signs.has_head {
+            self.keep_in(directory, &OF_A_REPOSITORY)?;
         }
         Ok(())
     }
@@ -511,20 +547,30 @@ fn must_be_no_link(path: &Path) -> io::Result<()> {
 }
 
 /// What is kept in one agent's policy would be open to another that is granted that very place, so a parent could do by a
-/// child what it can't do itself. Claude makes its worktrees in `.claude`, and those are checkouts of their own.
+/// child what it can't do itself.
 fn must_be_open(path: &Path) -> io::Result<()> {
-    let is_in = |name: &str| {
-        let mut parts = path.components();
-        parts.any(|it| it.as_os_str().eq_ignore_ascii_case(name))
+    let is_named = |it: &Path, name: &str| {
+        let own = it.file_name();
+        own.is_some_and(|it| it.eq_ignore_ascii_case(name))
     };
-    let is_worktree = || Linked::read(path).is_some_and(|it| it.is_registered_at(path));
-    if is_in(".git") || kept_everywhere().any(is_in) && !is_worktree() {
+    let is_kept = |it: &Path| kept_everywhere().any(|name| is_named(it, name));
+    if path.ancestors().any(|it| is_named(it, ".git")) || is_inside(path, is_kept) {
         return Err(refused(format!(
-            "a sandboxed agent can't write in {}: what is there runs, or is obeyed, outside of its sandbox",
+            "a sandboxed agent can't write in {}: what is there runs, or is obeyed, outside of its sandbox. Give it a \
+             directory elsewhere",
             plain_path(path).display()
         )));
     }
     Ok(())
+}
+
+/// Whether it is one of these places or in one. A worktree there is a checkout like any other, if its repository has it at that
+/// place: Claude makes its own in `.claude`, and Codex's app in the user's `.codex`.
+fn is_inside(path: &Path, is_place: impl Fn(&Path) -> bool) -> bool {
+    let is_worktree =
+        |it: &Path| Linked::read(it).is_some_and(|linked| linked.is_registered_at(it));
+    let nearest = path.ancestors().find(|it| is_place(it) || is_worktree(it));
+    nearest.is_some_and(is_place)
 }
 
 /// A grant is of the directory that was there when it was given, not of what a link in its path leads to by now.

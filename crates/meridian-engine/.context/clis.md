@@ -251,9 +251,11 @@ directory stays closed whatever is replaced in it, and on macOS a file does too.
 `crates/meridian` shows it.
 
 **Git takes a directory for a repository if it has `HEAD`, `objects` and `refs`**, and obeys the `config` in it, wherever its `.git` holds
-none. An agent can bring that about by renaming `.git/HEAD`. So a host keeps one of the three at each root: `refs`. As a file nobody can
-run, it isn't what git looks for (2.43 and 2.54). Never `HEAD` while another will do: whatever lies there makes `git diff HEAD`, `git reset HEAD` and
-`git show HEAD` fail as ambiguous, for the person too.
+none. An agent can bring that about by renaming `.git/HEAD`. With a file `commondir` git looks for all but `HEAD` where that leads. So a host
+has to keep `commondir` and one of the others missing at each root, whatever several agents do together: the rule is with
+`Signs` in `crates/meridian/src/git.rs`, and what follows from it in `sandbox.rs` there. A stand-in for `objects` or `refs` is a file
+that nobody can run, which git doesn't take for them. Never keep `HEAD` while another will do: whatever lies there makes `git diff HEAD`,
+`git reset HEAD` and `git show HEAD` fail as ambiguous, for the person too.
 
 ### What each CLI runs or obeys in a project
 

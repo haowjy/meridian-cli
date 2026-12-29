@@ -167,10 +167,15 @@ Nothing starts one yet: `Limits::enforceable` still refuses. `grants.rs`, `sandb
 - **What a CLI runs or obeys is named by its adapter** (`Harness::project_files`), and Meridian's own files by `UNTRACKED` in
   `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since a diff shows a change to them.
 - **Ask `git::Kind` what a directory is to git, never whether there is a `.git`**: an empty one is what holds the place for an
-  agent, or what a killed launch left.
+  agent, or what a killed launch left. `git::Signs` has git's whole rule.
+- **No agent, nor several together, may make a repository of a root** (`Making::keep_from_becoming_a_repository`): git would run what
+  its settings name at the owner's next `git status`. Before you change what is kept there, read git's rule and not the attack that you
+  know. `root_is_never_a_repository_of_the_agents` in `tests/confinement.rs` asks the real git about every state that agents can
+  bring about, by the policies that they are given: add a new sign to its lists.
 - **No agent writes where the user's own programs keep their settings, nor around that**, so none is given the home or
   `~/.config` to write (`users_places` in the engine's `setup.rs`). Claude, for one, takes `env` from `~/.claude.json` whatever
-  settings are left out. `plan` refuses such a grant instead of closing each file, since no ordinary work needs one.
+  settings are left out. `plan` refuses such a grant instead of closing each file, since no ordinary work needs one. A worktree there
+  is a checkout like any other, if its repository has it (`is_inside`): Codex's app makes them in `~/.codex`.
 - **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
   at this place, and the agent was given it (`Making::open_worktree`).
 - **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
@@ -181,6 +186,11 @@ What it doesn't hold, and a person has to be told:
 - **Claude writes nothing in a linked worktree inside the main checkout** (`trees/x`, `.claude/worktrees/x`) while that can only be
   read, and so commits nothing. The report says `Partial`: a limited agent is refused, and an owner's starts and can do nothing.
 - Hooks in the tree, by `core.hooksPath`: git runs them at the owner's next commit, and they are files like any other.
+- A launcher that goes by a file in the project, as asdf does by `.tool-versions`: whoever writes that file chooses which program
+  is run for `claude` or `git`, outside of the sandbox too.
+- A git whose environment has `GIT_COMMON_DIR` or `GIT_OBJECT_DIRECTORY` for good. The first decides for every repository where its settings
+  are. With the second git doesn't ask for `objects`, so where the owner has a directory `refs` at the root, two agents can make a
+  repository of it.
 - A link that the agent puts in `.git/logs`: the owner's next commit adds its line to the file that it leads to.
 - A protected name deeper down, or a repository that the agent makes there (`../meridian-engine/.context/clis.md`).
 - What the user runs from elsewhere: a directory on their `PATH`, or a file that their `.bashrc` or a CLI's settings name. A

@@ -83,7 +83,6 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         let mut files = all_project_files().filter_map(|(name, text)| Some((name, text?)));
         if let Some((_, text)) = files.find(|(name, _)| stand_in.path.ends_with(name)) {
             stand_in.text = Some(text.into());
-            stand_in.is_excluded = true;
         }
     }
     Ok(plan)

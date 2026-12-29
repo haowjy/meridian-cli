@@ -40,7 +40,7 @@ fn home(request: &LaunchRequest, environment: &[(OsString, OsString)]) -> io::Re
 }
 
 /// Where all the CLIs, the user's shell and git keep what decides about everything they do, by the environment of this
-/// launch: whether it is there or not, and where it leads if it is a link. An agent that can write in one of these, or in a
+/// launch: the real path, whether anything is there or not. An agent that can write in one of these, or in a
 /// directory around one, gets out of every sandbox.
 pub fn users_places(
     request: &LaunchRequest,
@@ -63,10 +63,23 @@ pub fn users_places(
             moved.join(below)
         });
     }
-    let real = |it: &PathBuf| std::fs::canonicalize(it).ok();
-    let real: Vec<_> = places.iter().filter_map(real).collect();
-    places.extend(real);
-    Ok(places)
+    Ok(places.iter().map(|it| real(it, 40)).collect())
+}
+
+/// Where that is, or would be made: through every link on the way, though what it leads to isn't there.
+fn real(path: &Path, links: u8) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_owned();
+    };
+    let directory = real(directory, links);
+    let path = directory.join(name);
+    match std::fs::read_link(&path) {
+        Ok(target) if links > 0 => real(&directory.join(target), links - 1),
+        _ => path,
+    }
 }
 
 /// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account

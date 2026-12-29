@@ -310,6 +310,15 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Of a directory whether names in it can be looked up, and of a file whether it can be run: the system asks both alike, and so
+/// does git where it looks for a directory.
+pub fn can_enter(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes());
+    // SAFETY: the text lives until the call is over.
+    path.is_ok_and(|it| unsafe { libc::access(it.as_ptr(), libc::X_OK) } == 0)
+}
+
 /// Make `name` in the directory mean this program.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
     let temporary = directory.join(format!("{name}.tmp"));

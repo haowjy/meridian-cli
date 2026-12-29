@@ -58,25 +58,25 @@ impl Scene {
     /// As a launch in `directory` has them.
     fn mount_points(&self, directory: &str) -> MountPoints {
         let root = self.at(directory);
-        let stand_in = |name: &str, text: Option<&str>, is_excluded| StandIn {
+        let stand_in = |name: &str, text: Option<&str>| StandIn {
             path: root.join(name),
             text: text.map(Into::into),
-            is_excluded,
         };
         let mut all = MountPoints {
             ledger: self.at("ledger"),
             stand_ins: vec![
-                stand_in(".claude", None, false),
-                stand_in(".codex", None, false),
-                stand_in(".mcp.json", Some(NO_SERVERS), true),
+                stand_in(".claude", None),
+                stand_in(".codex", None),
+                stand_in(".mcp.json", Some(NO_SERVERS)),
+                // Git would show this one, but not the one in its own directory.
+                stand_in("commondir", Some(".\n")),
             ],
             litter: [".aws", ".bashrc", ".claude/agents"]
                 .map(|it| root.join(it))
                 .into(),
         };
         if root.join(".git").is_dir() {
-            all.stand_ins
-                .push(stand_in(".git/commondir", Some(".\n"), false));
+            all.stand_ins.push(stand_in(".git/commondir", Some(".\n")));
         }
         all
     }
@@ -181,6 +181,23 @@ fn end((mut cli, stdio): Running) {
     cli.end(stdio.stdin, LONG).unwrap();
 }
 
+/// Git shows nothing of its own directory, so nothing has to be hidden there, whether a checkout is around it or not.
+#[test]
+fn in_a_bare_repository_nothing_is_hidden() {
+    let scene = Scene::new();
+    scene.git("", &["init", "-q", "--bare", "bare"]);
+    let exclude = scene.at("bare/info/exclude");
+    let before = fs::read_to_string(&exclude).unwrap();
+    let running = scene.start("a", "bare");
+    for name in ["commondir", ".mcp.json"] {
+        assert!(scene.at("bare").join(name).exists(), "{name}");
+    }
+    assert_eq!(fs::read_to_string(&exclude).unwrap(), before);
+    scene.git("bare", &["for-each-ref"]);
+    end(running);
+    assert!(!scene.at("bare/commondir").exists());
+}
+
 #[test]
 fn a_persons_own_empty_files_stay() {
     for mode in [0o444, 0o600, 0o644, 0o700, 0o755] {
@@ -218,7 +235,7 @@ fn stand_ins_last_until_the_last_cli_ends() {
         let before = scene.listing();
         // To the first the file is only what it may leave itself.
         let mut points = scene.mount_points("repo");
-        points.stand_ins.retain(|it| !it.is_excluded);
+        points.stand_ins.retain(|it| it.text.is_none());
         points.litter.push(scene.at("repo/.mcp.json"));
         let first = scene.start_with("a", "repo", points).unwrap();
         let second = scene.start("b", "repo");
@@ -413,7 +430,6 @@ fn nothing_is_touched_through_a_link() {
             points.stand_ins.push(StandIn {
                 path: scene.at(path),
                 text: Some(String::new()),
-                is_excluded: false,
             });
         }
         let outside = scene.at("outside");

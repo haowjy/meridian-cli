@@ -386,10 +386,8 @@ pub struct MountPoints {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StandIn {
     pub path: PathBuf,
-    /// Of a file. Without it, it is a directory, which git doesn't see.
+    /// Of a file, which the `info/exclude` of its repository then hides. Without it, it is a directory, which git doesn't see.
     pub text: Option<String>,
-    /// Whether the `info/exclude` of its repository has to hide it.
-    pub is_excluded: bool,
 }
 
 impl MountPoints {
@@ -406,21 +404,20 @@ impl MountPoints {
                     .is_some_and(|parent| policy.is_writable(parent))
             })
             .map(|path| {
-                let (text, is_excluded) = match path.file_name().and_then(|name| name.to_str()) {
+                let text = match path.file_name().and_then(|name| name.to_str()) {
                     // Git reads it as a file, and an empty one changes nothing.
-                    Some("config.worktree") => (Some(""), false),
+                    Some("config.worktree") => Some(""),
                     // Git takes it for the way to the directory that all worktrees share, which `.` leaves where it is.
-                    Some("commondir") => (Some(".\n"), false),
+                    Some("commondir") => Some(".\n"),
                     // As a file, git doesn't take the directory around it for a repository.
-                    Some("refs" | "objects") => (Some(""), true),
+                    Some("refs" | "objects") => Some(""),
                     // It sets nothing. Over a directory whoever reads it fails.
-                    Some(name) if name.ends_with(".toml") => (Some(""), true),
-                    _ => (None, false),
+                    Some(name) if name.ends_with(".toml") => Some(""),
+                    _ => None,
                 };
                 StandIn {
                     path: path.clone(),
                     text: text.map(str::to_owned),
-                    is_excluded,
                 }
             })
             .collect();

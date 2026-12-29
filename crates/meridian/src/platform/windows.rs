@@ -588,6 +588,11 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
 }
 
+/// Git asks for no more there, of a file either.
+pub fn can_enter(path: &Path) -> bool {
+    path.exists()
+}
+
 /// Make `name` in the directory mean this program. One that runs can't be replaced: it stays, and finds in
 /// `<name>.target` what it should be by now.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {

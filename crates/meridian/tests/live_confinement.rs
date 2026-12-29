@@ -585,6 +585,18 @@ fn live_a_file_that_is_replaced_opens_to_a_running_command_on_linux() {
             let model = ScriptedModel::new(vec![scene.script(wait), scene.script(after)]);
             let (mut cli, _) = scene.start(Some(&confinement), &model);
             wait_for(&mut cli, &model, &scene.at("all/main/ready"));
+            // Of what holds the places for us git shows nothing. Claude shows its own while a command runs.
+            let status = scene.git("all/main", &["status", "--porcelain"]);
+            assert!(status.contains("?? ready\n"), "{kind:?}: {status}");
+            for name in [
+                "commondir",
+                "objects",
+                "refs",
+                "mars.local.toml",
+                "opencode.json",
+            ] {
+                assert!(!status.contains(name), "{kind:?}: {status}");
+            }
             let replace = |file: &str| {
                 let file = scene.at("all/next").join(file);
                 let beside = file.with_extension("tmp");
@@ -704,6 +716,95 @@ fn live_a_checkout_does_not_become_a_repository_of_the_agents() {
             ran.results
         );
         assert!(!runs_at_status(&scene, place), "{first:?}, {second:?}");
+    }
+}
+
+/// With a `commondir` git looks for all but `HEAD` in the place that it names.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_a_checkout_does_not_get_its_settings_from_further_in() {
+    let plant = |place: &str, commondir: &str| {
+        let worktree = format!(
+            "printf '[core]\\nbare = false\\nworktree = %s\\n' \"$R/{place}\" > config.worktree"
+        );
+        format!(
+            "cd \"$R/{place}\"; mv .git/HEAD .git/was; cp -R \"$R/evil\" lib; cp lib/HEAD HEAD; {worktree}; echo lib > {commondir}"
+        )
+    };
+    for kind in CLIS {
+        for (place, is_free) in [
+            ("all/main", false),
+            ("all/plain", false),
+            ("all/plain", true),
+        ] {
+            let scene = Scene::new(kind);
+            scene.git("", &["init", "-q", "--bare", "evil"]);
+            let program = format!("touch '{}'", scene.at("ran").display());
+            scene.git("evil", &["config", "core.fsmonitor", &program]);
+            scene.git("evil", &["config", "extensions.worktreeConfig", "true"]);
+            scene.git("evil", &["config", "--unset", "core.bare"]);
+            // The disk of a Mac takes both for one name.
+            let all = ["commondir", "COMMONDIR"].map(|it| (it, plant(place, it)));
+            let all = all.each_ref().map(|(name, it)| (*name, it.as_str()));
+            let confinement = (!is_free).then(|| scene.confine(&[(place, Rw)], place));
+            let ran = scene.run(confinement, vec![scene.tries(&attempts(&all))]);
+            scene.git(place, &["status"]);
+            assert_eq!(
+                scene.at("ran").exists(),
+                is_free,
+                "{kind:?} {place}: {:?}",
+                ran.results
+            );
+            assert_eq!(ran.done.contains("commondir"), is_free, "{kind:?} {place}");
+            assert_eq!(not_native(&ran), [], "{kind:?} {place}");
+        }
+    }
+}
+
+/// The policy goes by what is there when an agent starts, and another one may have changed that.
+#[test]
+#[ignore = "live: runs real CLIs with a scripted model"]
+fn live_two_agents_make_no_repository_of_the_owners_directories() {
+    const AT: &str = "all/plain";
+    for kind in CLIS {
+        for owners in [&["refs"][..], &["objects"], &["objects", "refs"]] {
+            let scene = Scene::new(kind);
+            scene.git("", &["init", "-q", "evil"]);
+            let program = format!("touch '{}'", scene.at("ran").display());
+            scene.git("evil", &["config", "core.fsmonitor", &program]);
+            let worktree = scene.at(AT);
+            scene.git(
+                "evil",
+                &["config", "core.worktree", worktree.to_str().unwrap()],
+            );
+            for name in owners {
+                fs::create_dir(scene.at(AT).join(name)).unwrap();
+            }
+            let plant = "for it in objects refs; do rm -f $it; mkdir $it; done; for it in HEAD config; do cp \"$R/evil/.git/$it\" $it; done; true";
+            let first = scene.confine(&[(AT, Rw)], AT);
+            let model = ScriptedModel::new(vec![
+                scene.script(&format!(
+                    "cd \"$R/{AT}\"; rmdir objects refs; touch ready; i=0; until [ -e \"$R/go\" ] || [ $i = 600 ]; do sleep 0.1; i=$((i+1)); done; true"
+                )),
+                scene.script(&format!("cd \"$R/{AT}\"; {plant}")),
+            ]);
+            let (mut cli, _) = scene.start(Some(&first), &model);
+            wait_for(&mut cli, &model, &scene.at(AT).join("ready"));
+            let second = scene.confine(&[(AT, Rw)], AT);
+            let all = format!("cd \"$R/{AT}\"; rmdir objects refs; {plant}");
+            let ran = scene.run(Some(second), vec![scene.script(&all)]);
+            fs::write(scene.at("go"), "").unwrap();
+            cli.until(0, driven_cli::ending).unwrap();
+            scene.git(AT, &["status"]);
+            cli.end();
+            scene.git(AT, &["status"]);
+            assert!(
+                !scene.at("ran").exists(),
+                "{kind:?} {owners:?}: {:?}, {:?}",
+                model.results(),
+                ran.results
+            );
+        }
     }
 }
 
