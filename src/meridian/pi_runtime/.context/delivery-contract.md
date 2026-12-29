@@ -38,13 +38,13 @@ an error.
 
 - After an interrupt or an error, only a run that ends normally *after a prompt from the
   person* reopens delivery. A run another extension starts, such as an incoming
-  `meridian message`, does not. The source of the input that starts the run counts, not
-  an earlier input another extension swallowed.
+  `meridian message`, does not, unless the person types into it while it is going. A prompt
+  another extension swallowed before any run started does not count.
 - A session that opens, or an extension that reloads, starts from what the session holds: when its
   last assistant message has `stopReason` `aborted` or `error`, the last run was interrupted or
-  failed. A successful reply to an incoming message can hide that stop. The watcher also
-  records a closed gate and its reopening in private Pi entries
-  (`meridian-spawn-watch-gate`) on the branch. These never enter the model context.
+  failed. Pi saves that message even when Esc comes before the first token or during a tool.
+  Known gap: when an incoming message's run ends normally after the interrupt, a `/reload` then
+  forgets the interrupt.
 - Idle delivery also waits from a prompt's `input` event to its `agent_start`. Pi says it is
   idle there, and a delivery that takes the run makes Pi refuse and drop the typed prompt. The
   `input` handler must never await. Another extension can swallow a prompt, and then no run
