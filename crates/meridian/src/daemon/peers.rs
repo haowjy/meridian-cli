@@ -174,12 +174,6 @@ impl<'a> Judged<'a> {
             _ => None,
         }
     }
-
-    /// One that isn't trusted and could be.
-    pub fn candidate(&self) -> Option<&'a KnownMachine> {
-        let is_open = self.trusted.is_none() && self.flaw.is_none();
-        self.record().filter(|_| is_open)
-    }
 }
 
 /// The trusted machines, then the others that the hub names and that haven't gone.
@@ -320,13 +314,13 @@ mod tests {
             ("000000000000", "posing"),
         ]);
         let judged = judge(&own, &peers, &known);
-        let may_be = |it: &&Judged| it.candidate().is_some();
+        let may_be = |it: &&Judged| it.trusted.is_none() && it.flaw.is_none();
         let may_be: Vec<_> = judged.iter().filter(may_be).collect();
         let ids: Vec<_> = may_be.iter().map(|it| it.machine_id).collect();
         assert_eq!(ids, ["dddddddddddd", "eeeeeeeeeeee"]);
         let mut together = peers.to_vec();
         together.extend(may_be.iter().map(|it| {
-            let machine = it.candidate().unwrap();
+            let machine = it.record().unwrap();
             trusted(it.machine_id, &machine.name)
         }));
         assert_eq!(check(&together), Ok(()));

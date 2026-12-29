@@ -69,8 +69,8 @@ environment variables beat all of them, and a command-line flag beats those. `ME
 (or `--config`) names an overlay on the user config; a missing file is an error. Put CLI and runtime behavior
 (timeouts, output, state, work, context, workspace, hooks, harness defaults, primary defaults) in
 Meridian files, and package, model and agent settings in Mars files. Do not put `[agents.NAME]`,
-`default_model` or `default_harness` in `meridian.toml`: an `[agents]` section there is rejected
-with migration guidance. Agents themselves live in packages and in a project's `.mars-src/agents/`;
+`default_model` or `default_harness` in `meridian.toml`: Meridian ignores an `[agents]`
+section there with an unknown-key warning. Agents themselves live in packages and in a project's `.mars-src/agents/`;
 [Agents](../agents.md) teaches editing them, and the fields are in
 [Agent profile reference](agent-profile.md).
 

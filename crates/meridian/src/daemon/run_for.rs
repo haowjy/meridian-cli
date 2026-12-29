@@ -9,7 +9,7 @@
 //! or `not_now`. Every other refusal ends the spawn on the machine that asked.
 //!
 //! **The order of a start:** first the environment, then Mars, then the checks, so a lost connection repeats only
-//! that. Trust, `hub.remote_access` and drain are looked at right before the accepting line, and again right before
+//! that. Trust, `Policy` and drain are looked at right before the accepting line, and again right before
 //! `cli.authorized` (`may_run_for`), with no `await` between looking and writing.
 //!
 //! **`remote.cancel`, `remote.known` and `remote.report` need trust and the matching key, and nothing else.** With
@@ -26,6 +26,7 @@ use super::remote::Via;
 use super::requests::{Asked, Prepared, Reader, Source, invalid};
 use super::state::{Fact, ReportTo};
 use super::{Daemon, Shared};
+use crate::hub::keys::Kind;
 use crate::limits::{
     Authority, Caller, Limits, Who, child_environment, is_variable, refused, with_configured,
 };
@@ -58,6 +59,14 @@ pub fn is_final(answer: &ClientResponse) -> bool {
         return true;
     };
     !matches!(code.as_deref(), Some("not_trusted" | NOT_NOW))
+}
+
+/// Of the machine that asks.
+fn kind_of(asked: &Asked) -> io::Result<Kind> {
+    match asked.via {
+        Via::Machine { kind, .. } => Ok(kind),
+        Via::Local => Err(refused("only another machine asks for this")),
+    }
 }
 
 impl Daemon {
@@ -167,8 +176,10 @@ impl Daemon {
             return Ok(answer);
         }
         asked.caller = self.starter(asked, &start)?;
+        let kind = kind_of(asked)?;
         let report_to = ReportTo {
             machine: id.0.clone(),
+            kind,
             key: id.1.clone(),
             handle: start.handle,
         };
@@ -229,11 +240,9 @@ impl Daemon {
     /// Who starts it, held to what they may give it: an agent to its limits there as this machine can hold it to them,
     /// and to what this one's owner allows.
     fn starter(&self, asked: &Asked, start: &RemoteStart) -> io::Result<Caller> {
-        let Via::Machine { kind, .. } = &asked.via else {
-            return Err(refused("only another machine asks for this"));
-        };
+        let kind = kind_of(asked)?;
         let policy = self.remote_policy()?;
-        let allowed = policy.authority(RemoteScope::Spawn, *kind, &asked.caller.who)?;
+        let allowed = policy.authority(RemoteScope::Spawn, kind, &asked.caller.who)?;
         let authority = match (allowed, &start.limits) {
             (Authority::Owner { ceiling }, None) => Authority::Owner { ceiling },
             (Authority::Stranger { ceiling }, Some(limits)) => {
@@ -264,14 +273,14 @@ impl Daemon {
     }
 
     /// Whether what was accepted for a machine may still begin: everything that could have changed since.
-    pub fn may_run_for(&self, machine_id: &str, limits: &Limits) -> io::Result<()> {
-        if self.trusts(machine_id).is_none() {
+    pub fn may_run_for(&self, started_for: &ReportTo, limits: &Limits) -> io::Result<()> {
+        if self.trusts(&started_for.machine).is_none() {
             return Err(refused_as(
                 "not_trusted",
                 "this machine doesn't trust the one that asked for it any more",
             ));
         }
-        self.remote_policy()?.may_begin(limits)?;
+        self.remote_policy()?.may_begin(started_for.kind, limits)?;
         self.takes_new_work()
     }
 

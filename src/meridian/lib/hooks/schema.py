@@ -12,7 +12,6 @@ from pydantic import (
     Field,
     StringConstraints,
     ValidationError,
-    model_validator,
 )
 
 from meridian.lib.config.errors import (
@@ -42,20 +41,6 @@ _WHEN_FIELDS: tuple[HookWhenField, ...] = ("status", "agent", "kind")
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
-# Hook names and keys removed from config; each maps to its replacement or to what to do
-# instead. Rows using them are rejected with an error that names it.
-_REMOVED_EVENT_NAMES: dict[str, HookEventName] = {
-    "spawn.start": "spawn.started",
-    "spawn.running": "spawn.started",
-    "spawn.finalized": "spawn.finished",
-    "work.start": "work.activated",
-    "work.started": "work.activated",
-    "session.responded": "notify.your_turn",
-    "session.cache_expiring": "notify.cache_expiring",
-}
-_REMOVED_ROW_KEYS: dict[str, str] = {
-    "failure_policy": "hook failures always continue",
-}
 # Removed builtins an old config may still name: the row is skipped with a warning that
 # says what to do.
 _SKIPPED_BUILTINS: dict[str, str] = {
@@ -75,8 +60,6 @@ def _hook_event(value: object) -> str | object:
         return normalized
     if not normalized:
         raise ValueError("expected non-empty string")
-    if normalized in _REMOVED_EVENT_NAMES:
-        raise ValueError(f"`{normalized}` was removed; use `{_REMOVED_EVENT_NAMES[normalized]}`")
     if normalized not in _KNOWN_HOOK_EVENTS:
         valid = ", ".join(sorted(_KNOWN_HOOK_EVENTS))
         raise ValueError(f"expected one of [{valid}], got {normalized!r}")
@@ -176,17 +159,6 @@ class HookSpec(ConfigModel):
     require_serial: bool = False
     when: HookWhenSpec | None = None
     options: dict[str, object] = Field(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_removed(cls, data: object) -> object:
-        row = json_object(data)
-        if row is None:
-            return data
-        for key, instead in _REMOVED_ROW_KEYS.items():
-            if key in row:
-                raise ValueError(f"`{key}` was removed; {instead}")
-        return data
 
 
 def hook_row_values(raw_value: object, *, source: str) -> tuple[object, ...]:
