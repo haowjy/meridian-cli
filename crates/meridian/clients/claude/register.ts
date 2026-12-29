@@ -70,6 +70,12 @@ export const register: Register = (on) => {
 		return next(e);
 	});
 
+	// A key or a paste of the person's. The other event is for every change that this one doesn't carry.
+	on("prompt.edit", ($, e, next) => {
+		chat?.touched();
+		return next(e);
+	});
+
 	on("prompt.change", ($, e, next) => {
 		chat?.touched();
 		return next(e);

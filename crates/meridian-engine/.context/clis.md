@@ -36,6 +36,8 @@ What `crates/meridian/clients/claude/register.ts` rests on, 2.1.358:
 - **A permission that is refused ends the turn as an answer does** (`turn.complete`, `answer`): only the last row, by the
   door `note`, tells it from one. The same for an edit, a question, a plan and in auto mode.
 - **`/clear` raises `session.end` and no new `session.start`**, and the module's variables stay. A reload starts them anew.
+- **A person's keys and pastes raise `prompt.edit`, and `prompt.change` only what that didn't carry**: a recalled prompt, a
+  clear, a fill. Whoever wants to know that the box was touched hooks both.
 - **`$` can't be passed on or kept in an object**: a module in which it is anything but the beginning of a call isn't loaded.
 - **Claude writes its types into the directory of a mod** (`.claude-plugin/types`, `tsconfig.json`), which doesn't make it
   load the mod again.
