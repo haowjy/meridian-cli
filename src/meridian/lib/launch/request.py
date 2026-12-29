@@ -14,6 +14,7 @@ from meridian.lib.core.tools import ToolRule
 from meridian.lib.harness.launch_types import OutgoingRequest
 from meridian.lib.launch.composition import PromptDocument
 from meridian.lib.launch.launch_types import TerminalSurfaceMode
+from meridian.lib.state.machine_ids import claim_root
 from meridian.lib.state.session_store import ConversationModelSelection, SessionModelSelectionEvent
 
 
@@ -118,14 +119,16 @@ class SessionRequest(BaseModel):
     def given_context(self, refs: Sequence[ContextRef]) -> Self:
         """This request with the ``--from`` sources its session starts from recorded.
 
-        Lineage names chats in this project's journal; another project's or machine's bare chat
-        ID could collide with an older per-project chat ID here.
+        Another machine's chat isn't in this machine's records. A chat in another project is
+        named only by a machine-wide ID: an older one may also name a chat of this project.
         """
 
         local = [
             ref
             for ref in refs
-            if ref.machine is None and ref.same_project and ref.chat_id is not None
+            if ref.machine is None
+            and ref.chat_id is not None
+            and (ref.same_project or claim_root(ref.chat_id) is not None)
         ]
         chats = tuple(dict.fromkeys(ref.chat_id for ref in local))
         return self.model_copy(

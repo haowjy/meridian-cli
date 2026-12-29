@@ -3,13 +3,12 @@
 Each session's start event names what it came from (``SessionRecord.lineage``) and nothing is
 written into the ended one, so the way forward is read from the history index. The lookup only
 adds to an answer Meridian already has: an index that is missing, locked or damaged means no
-successors, never an error or a rebuild.
+successors and no rebuild, and the caller keeps its answer if the lookup raises.
 """
 
 from __future__ import annotations
 
 import logging
-import sqlite3
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -265,34 +264,30 @@ def find_successors(
     target's project: it is never offered to itself."""
 
     root = target.runtime_root
-    try:
-        row = read_derived(root, target.spawn_id)
-        start = target.chat_id or (row.continue_chat_id if row is not None else None)
-        if start is None:
-            return ()
-        moved_to = (
-            row.current_chat_id
-            if row is not None and is_active_spawn_status(row.status) and not target.is_live(row)
-            else None
-        )
-        sessions = (
-            [_Session(moved_to, "moved", 1, None, row, live=True)] if moved_to is not None else []
-        )
-        index = HistoryIndex(root)
-        # Building a project's index can take a minute; a refusal doesn't wait for that.
-        if index.path.is_file():
-            try:
-                with index.snapshot(deadline=time.monotonic() + QUERY_TIMEOUT) as snapshot:
-                    sessions = _Walk(snapshot, target, start).follow(moved_to)
-            except HistoryIndexIncomplete as exc:
-                logger.debug("Successors unknown: %s", exc)
-        if caller is not None:
-            sessions = [entry for entry in sessions if not (entry.run and entry.run.id == caller)]
-        live = [entry for entry in sessions if entry.live]
-        return _ranked(target, live if live or live_only else sessions)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error):
-        logger.debug("Successors unknown", exc_info=True)
+    row = read_derived(root, target.spawn_id)
+    start = target.chat_id or (row.continue_chat_id if row is not None else None)
+    if start is None:
         return ()
+    moved_to = (
+        row.current_chat_id
+        if row is not None and is_active_spawn_status(row.status) and not target.is_live(row)
+        else None
+    )
+    sessions = (
+        [_Session(moved_to, "moved", 1, None, row, live=True)] if moved_to is not None else []
+    )
+    index = HistoryIndex(root)
+    # Building a project's index can take a minute; a refusal doesn't wait for that.
+    if index.path.is_file():
+        try:
+            with index.snapshot(deadline=time.monotonic() + QUERY_TIMEOUT) as snapshot:
+                sessions = _Walk(snapshot, target, start).follow(moved_to)
+        except HistoryIndexIncomplete as exc:
+            logger.debug("Successors unknown: %s", exc)
+    if caller is not None:
+        sessions = [entry for entry in sessions if not (entry.run and entry.run.id == caller)]
+    live = [entry for entry in sessions if entry.live]
+    return _ranked(target, live if live or live_only else sessions)
 
 
 __all__ = ["find_successors"]
