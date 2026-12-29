@@ -94,8 +94,20 @@ def test_older_snapshot_without_subagents_or_requested_skills_deserializes() -> 
         }
     )
     assert snapshot.subagents == ()
-    assert snapshot.requested_skills == ()
+    assert snapshot.requested_skills is None
     assert snapshot.skills == ("parent-skill", "companion-skill")
+
+    # Explicit empty requested_skills survives JSON round-trip even under exclude_none=True.
+    explicit_empty = LaunchPolicySnapshot(
+        model="claude-sonnet",
+        harness="claude",
+        agent="coder",
+        skills=("agent-skill",),
+        requested_skills=(),
+    )
+    dumped = explicit_empty.model_dump(mode="json", exclude_none=True)
+    assert dumped["requested_skills"] == []
+    assert LaunchPolicySnapshot.model_validate(dumped).requested_skills == ()
 
 
 def test_continue_snapshot_replay_and_overlay_preserve_subagents_and_requested_skills() -> None:
@@ -141,15 +153,23 @@ def test_continue_snapshot_replay_and_overlay_preserve_subagents_and_requested_s
     assert overlaid.requested_skills == ("parent-skill",)
 
 
-def test_spawn_subagents_sync_falls_back_to_snapshot_subagents_when_no_profile(
+@pytest.mark.parametrize(
+    ("agent_profile",),
+    [
+        (None,),
+        (_profile(name="coder", mode="subagent", subagents=()).model_dump(mode="json"),),
+    ],
+)
+def test_spawn_subagents_sync_uses_snapshot_subagents_with_or_without_profile(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
+    agent_profile: dict[str, object] | None,
 ) -> None:
     snapshot = LaunchPolicySnapshot(
         model="claude-sonnet",
         harness="claude",
-        agent=None,
-        agent_profile=None,
+        agent="coder" if agent_profile is not None else None,
+        agent_profile=agent_profile,
         subagents=("explorer",),
     )
     fake_row = SimpleNamespace(
@@ -218,13 +238,14 @@ def test_spawn_subagents_sync_falls_back_to_snapshot_subagents_when_no_profile(
     ("requested_skills", "expanded_skills", "expected_fork_skills"),
     [
         (("parent-skill",), ("parent-skill", "dropped-companion"), ("parent-skill",)),
-        ((), ("legacy-parent", "legacy-companion"), ("legacy-parent", "legacy-companion")),
+        ((), ("agent-skill-a", "agent-skill-b"), ()),
+        (None, ("legacy-parent", "legacy-companion"), ("legacy-parent", "legacy-companion")),
     ],
 )
 def test_resolve_fork_launch_prefers_requested_skills_with_legacy_fallback(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
-    requested_skills: tuple[str, ...],
+    requested_skills: tuple[str, ...] | None,
     expanded_skills: tuple[str, ...],
     expected_fork_skills: tuple[str, ...],
 ) -> None:

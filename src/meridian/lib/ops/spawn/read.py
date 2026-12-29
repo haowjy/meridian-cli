@@ -806,7 +806,9 @@ def spawn_subagents_sync(
         snapshot = get_row_launch_policy(runtime_root, spawner_row)
         started_with = recorded_agent_profile(snapshot)
         if started_with is not None:
-            declared = frozenset(started_with.subagents)
+            declared = frozenset(started_with.subagents) | (
+                frozenset(snapshot.subagents) if snapshot is not None else frozenset[str]()
+            )
         elif snapshot is not None and snapshot.subagents:
             declared = frozenset(snapshot.subagents)
     if payload.all:

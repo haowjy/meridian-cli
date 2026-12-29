@@ -205,7 +205,9 @@ def resolve_fork_launch(
     source_label = present(source_ref) or source_ref
     snapshot = resolved.source_launch_policy_snapshot
     inherited_skills = (
-        (snapshot.requested_skills or snapshot.skills) if snapshot is not None else ()
+        (snapshot.requested_skills if snapshot.requested_skills is not None else snapshot.skills)
+        if snapshot is not None
+        else ()
     )
     fork_skills = tuple(skill.strip() for skill in inherited_skills if skill.strip())
     overrides, inherit_warnings = inherited_overrides(

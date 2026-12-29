@@ -458,6 +458,7 @@ def _hold_row(hold: _Hold, request: dict[str, Any], proc_dir: Path) -> None:
             harness="agy",
             agent=runs_as.name,
             agent_profile=persisted_agent_profile(profile) if profile is not None else None,
+            subagents=runs_as.policy.subagents if runs_as.policy is not None else (),
             # The plugin records no rules: a continue asks Mars for the agent's current ones.
             tool_rules_recorded=False,
             execution_policy=ResolvedExecutionPolicy(approval=approval),

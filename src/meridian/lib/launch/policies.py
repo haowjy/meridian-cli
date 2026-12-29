@@ -897,7 +897,7 @@ def _resolve_policy_from_snapshot(
         alias_catalog=replayed.alias_catalog,
         bundle_available_skills=replayed.available_skills,
         bundle_subagents=replayed.bundle_subagents,
-        requested_skills=snapshot.requested_skills,
+        requested_skills=snapshot.requested_skills or (),
         skill_delivery=snapshot.skill_delivery,
         append_instructions=snapshot.append_instructions or (),
     )
