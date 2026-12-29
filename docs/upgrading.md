@@ -2,7 +2,7 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
-## 0.44.22
+## 0.44.23
 
 ### A refused message names who continued the work
 
