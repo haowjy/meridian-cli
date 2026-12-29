@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.22] - 2026-12-29
+
+### Fixed
+- A launch that has to sync your Mars packages first now says so, instead of showing a blank screen while it waits for a slow or dead package source.
+- When a project's first sync fails, the launch says that the sync failed and why. It used to say it was using agents from an earlier sync, or only that the agent was not found.
+- A spawn whose sync failed no longer runs the same sync again before it starts.
+
 ## [0.44.21] - 2026-12-29
 
 ### Fixed
