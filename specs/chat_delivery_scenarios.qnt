@@ -237,4 +237,59 @@ module chat_delivery_scenarios {
   run withoutAbsentOnlyForSureOfTheEndTest =
     begun(Set(AbsentOnlyForSure)).then(shimDies).then(saves).then(killChat).then(opens(1)).then(connects).then(prompts)
       .then(offered(2)).then(promptBegins).expect(not(repeatsAreMarked))
+
+  // ---- OpenCode: as it should be ----
+
+  action allowed(without: Set[Rule]): bool = idle(OpenCode, without).then(saysReady).then(give).then(offered(1)).then(asksForRoom(text(1)))
+  action posted(without: Set[Rule]): bool = allowed(without).then(posts(text(1)))
+  action itBegins: bool = savesPost(text(1)).then(beginsPost(text(1)))
+
+  run opencodeIsGivenItOnceTest =
+    posted(Set()).then(savesPost(text(1))).expect(arrivals(s) == Set()).then(beginsPost(text(1))).then(saysArrived(text(1)))
+      .then(turnEnds).expect(delivery == Consumed and safety)
+
+  run opencodeTakesItAlongTest =
+    begin(OpenCode, Set()).then(connects).then(becomesReady(1)).then(prompts).then(offered(1)).then(asksForRoom(text(1)))
+      .then(posts(text(1))).then(savesPost(text(1))).then(saysArrived(text(1))).expect(s.chat.prompt == Waits)
+      .then(goesOnWithIt(text(1))).then(promptBegins).expect(delivery == Consumed and s.chat.inbox == Set() and safety)
+
+  // The person's prompt comes between the question and the post, and takes the report along.
+  run opencodeLetsThePersonGoFirstTest =
+    allowed(Set()).then(prompts).expect(s.seen.back == Set(1) and text(2).along and text(2).marked == Set() and safety)
+
+  run opencodeHoldsAPromptTest =
+    posted(Set()).then(prompts).expect(isShut(s)).then(itBegins).expect(not(isShut(s))).then(promptBegins).expect(safety)
+
+  // Nobody sees such a turn in time, and the report is read in it.
+  run opencodeBeginsBesideItsOwnTest =
+    allowed(Set()).then(beginsByItself).then(posts(text(1))).then(itBegins).expect(s.chat.turn == ByItself)
+      .then(saysArrived(text(1))).expect(delivery == Consumed and safety)
+
+  // It is saved, its connection breaks, and only then its turn begins. From then on reports only go along with prompts.
+  run opencodeBeginsItsTurnLateTest =
+    posted(Set()).then(savesPost(text(1))).then(missesReply(text(1))).then(looksFor(text(1))).expect(delivery == Consumed)
+      .then(prompts).then(promptBegins).then(turnEnds).expect(not(isReadyNow(s)) and safety)
+
+  run opencodeSavesWhatNobodyFoundTest =
+    posted(Set()).then(missesReply(text(1))).then(looksFor(text(1))).then(itBegins).then(turnEnds)
+      .then(isAsked(text(1))).then(prompts).then(offered(2))
+      .expect(text(2).marked == Set(1) and safety)
+
+  // Answered, and undone before the daemon's successor asks.
+  run opencodeUndoesItTest =
+    posted(Set()).then(itBegins).then(turnEnds).then(killChat).then(compacts).then(seesEnds).then(opens(1)).then(connects)
+      .then(isAsked(text(1))).then(prompts).then(offered(2)).expect(text(2).marked == Set(1) and safety)
+
+  // ---- OpenCode: each rule ----
+
+  run withoutGateKeepsApartTest =
+    allowed(Set(GateKeepsApart)).then(prompts).then(promptBegins).then(posts(text(1))).then(itBegins)
+      .expect(not(nothingJoinsAnothersTurn))
+  run withoutGateKeepsApartOnceItIsSentTest =
+    posted(Set(GateKeepsApart)).then(prompts).then(promptBegins).then(itBegins).expect(not(nothingJoinsAnothersTurn))
+
+  run withoutNoReplyIsNoProofInOpenCodeTest =
+    posted(Set(NoReplyIsNoProof)).then(missesReply(text(1))).then(looksFor(text(1))).then(itBegins).then(turnEnds)
+      .then(prompts).then(offered(2)).then(asksForRoom(text(2))).then(posts(text(2))).then(savesPost(text(2)))
+      .expect(not(repeatsAreMarked))
 }

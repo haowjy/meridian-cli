@@ -83,7 +83,7 @@ The model has one process for each start. Where a shim runs a CLI once more befo
 
 `chat_delivery.qnt` is about reports that go into a conversation in which a person types. It takes what is owed from
 `shim_delivery.qnt`, as the code takes it from `receipts.rs`; `offers.rs` is what comes with it. The client is Meridian's
-plugin inside Claude and Pi, and the shim of Codex's server. **The daemon's rules and those of the shim's client are tied to the code. The
+plugin inside Claude and Pi, and the shim of Codex's or OpenCode's server. **The daemon's rules and those of the shim's client are tied to the code. The
 plugin's aren't**: `clients/chat.ts` in the engine keeps them, and `cargo xtask check-clients` plays the same orders of events against it
 and against `shim/chat.rs`. Whoever changes one compares it with the other.
 
@@ -93,11 +93,17 @@ about it may still say that it arrived; nothing of ours starts a turn after Esc,
 until the person's next prompt; and from every state no report stays reserved once everything runs again. For each
 `Rule` a scenario leaves it out and shows which of these breaks.
 
-The CLIs differ in two things. **What "not found" proves:** in Pi's session a row that isn't found was never there. In Claude's a
+The CLIs differ in two things, and OpenCode in a third. **What "not found" proves:** in Pi's session a row that isn't found was never there. In Claude's a
 compaction may have hidden it, so there it is "nobody can tell". In Codex's file it proves something only to the client of the process
-that had the offer, once the turn that it belongs to has ended in the file or the server has ended. **How a text gets in:** Claude and Pi
+that had the offer, once the turn that it belongs to has ended in the file or the server has ended. In OpenCode's inbox it never proves
+anything, as an undo deletes what the model has read. **How a text gets in:** Claude and Pi
 get a line that is filled later. Codex takes the text with the request that starts the turn, refuses that beside another turn, shows it
-and saves it, in three steps between which anything may end.
+and saves it, in three steps between which anything may end. OpenCode saves it, begins the turn and only then answers.
+
+**OpenCode takes a turn in beside another**, so the client has a gate (`GateKeepsApart`): it asks whether something is in the way, gives that
+up when a request of the person's comes, and lets theirs wait while a post is on its way. A turn that the server begins by itself in
+that moment still gets the report, which the model allows (`nothingJoinsAnothersTurn` is about the person's turns there). A post whose
+answer is lost holds nobody up, and may begin its turn at any time after; `mixed` leaves those out.
 
 The random search has two reports, six texts and four processes of the CLI, TLC one report, three texts and two. Coarser than the code:
 
