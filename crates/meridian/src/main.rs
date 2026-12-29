@@ -26,7 +26,7 @@ use std::process::ExitCode;
 
 const CHAT_USAGE: &str = "\
 usage:
-  meridian-next [chat] [--harness <claude|codex|pi|fake>] [options]
+  meridian-next [chat] [--harness <claude|codex|opencode|pi|fake>] [options]
       Chat with an agent in this terminal; by default with Claude.
       --agent <name>               one of the project's agents, as Mars knows it; in Claude and Pi only
       --model <name>               which of the harness's models

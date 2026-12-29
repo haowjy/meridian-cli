@@ -830,6 +830,9 @@ pub struct ChatLaunch {
     /// For the TUI alone, when it has a server. It isn't kept either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_secret: Option<String>,
+    /// The variable that has to hold it, where the CLI looks only into one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_secret_variable: Option<String>,
     pub program: PathBuf,
     /// The harness's and the person's. Where a server is to be told of, that is left out on disk too.
     pub args: Vec<String>,
@@ -1351,8 +1354,8 @@ pub enum HeldUp {
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
-    /// This version of its CLI, or how it is set up, takes nothing of ours, or it failed with a prompt that had something of ours.
-    /// So for this conversation until the chat is closed.
+    /// Meridian can't give a chat in its CLI anything yet, or this version of it, or how it is set up, takes nothing of ours, or it
+    /// failed with a prompt that had something of ours. So for this conversation until the chat is closed.
     NotWithThisCli,
 }
 

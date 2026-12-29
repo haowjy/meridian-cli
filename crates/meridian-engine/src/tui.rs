@@ -3,12 +3,14 @@
 
 mod claude;
 pub mod codex;
+pub mod opencode;
 mod pi;
 
 use crate::claude::Claude;
 use crate::codex::Codex;
 use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
+use crate::opencode::OpenCode;
 use crate::pi::Pi;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,6 +66,16 @@ trait Tui: Harness {
         None
     }
 
+    /// Of the CLI's environment, what a host that itself runs in one has, and a new one mustn't.
+    fn env_remove(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// The variable in which it looks for the secret that lets it into its server. None if it is told which one.
+    fn secret_variable(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The port of the server behind it, from the line that says so.
     fn server_port(&self, _line: &str) -> Option<u16> {
         None
@@ -73,7 +85,7 @@ trait Tui: Harness {
 enum Instructions {
     /// By this option, with the file that holds them.
     ByOption(&'static str),
-    /// By the server behind it, as it opens a conversation ([`TuiLink::open`]).
+    /// By the server behind it, as it opens a conversation ([`codex::TuiLink::open`], [`opencode::instruct`]).
     ByServer,
 }
 
@@ -82,6 +94,7 @@ fn tui_of(kind: HarnessKind) -> Option<&'static dyn Tui> {
     match kind {
         HarnessKind::Claude => Some(&Claude),
         HarnessKind::Codex => Some(&Codex),
+        HarnessKind::OpenCode => Some(&OpenCode),
         HarnessKind::Pi => Some(&Pi),
         HarnessKind::Fake => Some(&Fake),
         _ => None,
@@ -295,10 +308,11 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
         passed: &passed,
         ..*request
     })?;
+    let env_remove = [NESTED_VARIABLE].into_iter().chain(tui.env_remove());
     Ok(TuiPlan {
         program: tui.name().into(),
         args,
-        env_remove: vec![NESTED_VARIABLE.to_owned()],
+        env_remove: env_remove.map(str::to_owned).collect(),
     })
 }
 
@@ -313,6 +327,19 @@ pub fn headless_args(kind: HarnessKind, passed: &[String]) -> Vec<String> {
     tui.map_or_else(|| passed.to_vec(), |it| it.headless_args(passed))
 }
 
+/// What a conversation is opened with, and what goes on record of that. It is settled before the conversation opens.
+#[derive(Debug, Clone, Default)]
+pub struct Telling {
+    /// Ours for its agent, if there are any.
+    pub instructions: Option<String>,
+    /// What the host calls them, or that there are none. Absent where nobody said.
+    pub name: Option<String>,
+    /// The thread whose instructions they are, unless it is the TUI's own.
+    pub told_by: Option<String>,
+    /// The conversation goes on, and may go by others.
+    pub is_changed: bool,
+}
+
 /// What the server behind a TUI is started with.
 #[derive(Debug, Clone, Copy)]
 pub struct TuiServerRequest<'a> {
@@ -323,21 +350,42 @@ pub struct TuiServerRequest<'a> {
     pub meridian: &'a str,
     /// The names of all in the server's environment, which Meridian's MCP server gets too: what it starts runs in that.
     pub variables: &'a [&'a str],
+    /// Of a conversation that begins there, where only the server can say it.
+    pub model: Option<&'a str>,
 }
 
-/// The server behind a TUI, on a port of this machine that it picks (`tui_server_port`). `None` for a CLI whose TUI needs
-/// no server.
-pub fn plan_tui_server(request: &TuiServerRequest) -> Option<TuiPlan> {
-    let left_out = NESTED_VARIABLE;
-    let (name, args) = match request.kind {
-        HarnessKind::Codex => (Codex.name(), codex::server_args(request, left_out)),
-        _ => return None,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuiServerPlan {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: Vec<(&'static str, String)>,
+    pub env_remove: Vec<&'static str>,
+    pub connection: TuiConnection,
+}
+
+/// How the TUI talks with its server, and Meridian with that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TuiConnection {
+    /// One WebSocket ([`codex`]). The server lets in who has the TUI's secret, and ends when it is interrupted.
+    WebSocket,
+    /// HTTP ([`opencode`]). The server has a password of its own, in this variable, and ends with its stdin.
+    Http { password_variable: &'static str },
+}
+
+/// The server behind a TUI, on a port of this machine that it picks ([`tui_server_port`]). The error is for the person.
+pub fn plan_tui_server(request: &TuiServerRequest) -> Result<TuiServerPlan, &'static str> {
+    let mut plan = match request.kind {
+        HarnessKind::Codex => codex::server_plan(request),
+        HarnessKind::OpenCode => opencode::server_plan(request)?,
+        _ => return Err("this CLI's own screen has no server"),
     };
-    Some(TuiPlan {
-        program: name.into(),
-        args,
-        env_remove: vec![left_out.to_owned()],
-    })
+    plan.env_remove.push(NESTED_VARIABLE);
+    Ok(plan)
+}
+
+/// The variable in the environment of this CLI's TUI that has to hold the secret. None if it takes any ([`TuiServer`]).
+pub fn tui_secret_variable(kind: HarnessKind) -> Option<&'static str> {
+    tui_of(kind)?.secret_variable()
 }
 
 /// An adapter for a conversation that a person has open in a TUI. For [`crate::core::Engine::attached`].
@@ -345,7 +393,7 @@ pub(crate) fn attach_to_tui(kind: HarnessKind, native_id: &str) -> Option<Box<dy
     tui_of(kind)?.attach(native_id)
 }
 
-/// The port that a TUI's server listens on by now, from the line of its stderr that says so.
+/// The port that a TUI's server listens on by now, from the line that says so.
 pub fn tui_server_port(kind: HarnessKind, line: &str) -> Option<u16> {
     tui_of(kind)?.server_port(line)
 }

@@ -32,7 +32,8 @@
 //! first half, before Claude asks its person, and `bare-tool {...}` the second, which alone is as if the hook had
 //! failed. `mcp {...}` sends the server this whole request.
 //!
-//! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`). Given `-p` or
+//! Given `--remote` or `app-server`, it is one of Codex's two halves (`fake_codex.rs`), and given `--server` or `serve` one of
+//! OpenCode's (`fake_opencode.rs`). Given `-p` or
 //! `acp`, it is `agy` (`fake_agy.rs`), and given `launch-bundle`, Mars (`fake_mars.rs`).
 
 #[path = "fake_agy.rs"]
@@ -43,6 +44,8 @@ mod fake_client;
 mod fake_codex;
 #[path = "fake_mars.rs"]
 mod fake_mars;
+#[path = "fake_opencode.rs"]
+mod fake_opencode;
 
 use meridian_engine::adapter::FakeLine;
 use meridian_engine::events::HarnessEvent;
@@ -572,12 +575,16 @@ fn main() {
     }
     match options.0.get(1).map(String::as_str) {
         Some("acp") => return fake_agy::server(),
+        Some("serve") => return fake_opencode::server(),
         Some("-p") => return fake_agy::headless(options.value("--conversation")),
         _ => {}
     }
     if let Some(url) = options.value("--remote") {
         let secret = options.value("--remote-auth-token-env").expect("one");
         return fake_codex::tui(url, secret, options.value("resume"));
+    }
+    if let Some(url) = options.value("--server") {
+        return fake_opencode::tui(url, options.value("--session"));
     }
     if let [_, option, session, request] = &options.0[..]
         && option == "--ask"

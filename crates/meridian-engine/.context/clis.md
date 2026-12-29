@@ -415,13 +415,16 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **OpenCode keeps a message that its execution didn't take**, and runs it with the next one, even in a later process.
   The adapter withdraws its own (`msg_meridian_`) and leaves the rest: a fork's notice is one of them.
 - **OpenCode's background service runs on what was cut off**, with nobody asking for it. A bare `opencode` starts that service
-  (`opencode serve --service`), and so do most other commands of the CLI. OpenCode marks a session in its database while an
+  (`opencode serve --service`), and so do most other commands of the CLI. Until Mars 0.56.10, so did a refresh of Mars's list of
+  models. OpenCode marks a session in its database while an
   execution runs (`session_v2.time_suspended`), and only an execution that succeeds, fails or is interrupted takes the mark
   away. One that ends with its server keeps it, also after a closed stdin, SIGINT or SIGTERM. When the service starts, it
   gives each marked session a message ("The server restarted while you were working…") and runs it, whichever process it was
   of and however old it is. Our server (`serve --stdio`) never does that.
-- **So nothing may run in our server when it ends.** `bring_to_rest` cancels the jobs, interrupts every session that
-  `/api/session/active` names, waits for each and looks again. A subagent has a session and a mark of its own, and runs
+- **So nothing may run in our server when it ends.** `opencode/rest.rs` cancels the jobs, interrupts every session that
+  `/api/session/active` names, waits for each and looks again. A job that still reads as running after OpenCode said that it cancelled
+  it is one that an earlier process was killed with: OpenCode lists it for good, and it is let be. For the jobs of a deleted session
+  OpenCode answers 404, and nothing runs there. Any other answer leaves it open whether something runs. A subagent has a session and a mark of its own, and runs
   on while its parent is idle. Jobs come first, with `quiet=true`, or the result of each would start its parent again.
   Every end goes through this, by `on_close` or `give_up`. After 10 seconds the adapter reports `session.interrupt` and lets the server end.
   `crates/meridian/tests/live_rerun.rs` shows with a real service that nothing runs on. Run it after an update of OpenCode.
@@ -439,6 +442,26 @@ What each CLI does with another text for a conversation that is there, by `crate
 - **OpenCode's system prompt is an instruction entry of the session** (`…/instructions/entries/meridian`), so the
   conversation keeps it in the bare CLI, a resume and a fork, as with Codex. A config agent would be missing in the bare
   CLI, and the `instructions` of a config are declared void there, after which the model distrusts them.
+- **An OpenCode TUI's conversations are read from its requests** (`from_tui` in `tui/opencode.rs`). It opens one, or goes to another
+  tab, without a request that says so, and asks for things in tabs at the back too. So a conversation is entered at the first request
+  that names it and isn't a read, as many of them have its agent or its model work: `/btw` (`generate`), an empty title, an answer to
+  a question, or undoing. Deleting it and `view` don't enter it: the TUI sends `view` by itself for each tab that the person comes past.
+  Only a prompt, a `/command` or a skill shows where the person is. A subagent's session has a
+  `parentID`. The TUI chooses the ID of a prompt, and the server that of a session.
+- **Limit: an OpenCode automation and a plugin's own RPC enter no conversation**, as their addresses name none. OpenCode also starts
+  automations by itself, with no request at all. In 2.6.7 the TUI only reads by RPC, and `/goal` is a `/command`.
+- **The built-in terminal's WebSocket comes without the password**: the TUI fetches a ticket with it and puts that in the address
+  (`has_ticket`). It is the one route on which OpenCode takes a ticket, and it answers 400 for a bad one.
+- **`opencode --server` has no option for the model.** A new conversation takes the one of the server's configuration, and one that goes on
+  is told by `POST …/model`. The TUI needs `provider/model`.
+- **A server that has just started has no models for half a second or so**, and answers `/api/model` with an empty list. A prompt
+  sent then opens the TUI's dialog "Connect an integration", with the text kept. The proxy adds nothing to it.
+- **For an unknown `--session` the TUI begins a new session by that ID**, without an error. So the shim asks for the session first.
+- **`!command` and the built-in terminal get no `OPENCODE_SESSION_ID`**, though what the agent runs does.
+- **OpenCode keeps the open tabs by the server's address**, and ours has another port each time. So they aren't there the next time, and
+  each start leaves two small files in OpenCode's state directory.
+- **A fork takes the instruction entry with it**, so only one that began elsewhere is given a new one. OpenCode then says in the
+  conversation that its instructions were updated.
 - **OpenCode is made to ask by a policy in `OPENCODE_CONFIG_CONTENT`**: it lasts as long as the process and leaves the
   user's `deny` rules. A session's own `permissions` would override those, and stay. Then the project's
   config is left out, with its `deny` rules, MCP servers and plugins, as Claude's is: a policy in it would come first

@@ -36,6 +36,7 @@ use crate::wire::{
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
     HarnessKind, TuiPlan, TuiRequest, TuiServer, plan_tui, refuses_message, takes_new_session_id,
+    tui_secret_variable,
 };
 use meridian_engine::events::HarnessEvent;
 use serde::de::IgnoredAny;
@@ -1147,6 +1148,7 @@ impl Daemon {
             token: String::new(),
             env: Vec::new(),
             proxy_secret: None,
+            proxy_secret_variable: tui_secret_variable(recipe.harness).map(str::to_owned),
             program: recipe.program.clone().unwrap_or(plan.program),
             args: plan.args,
             env_remove: plan.env_remove,
@@ -1255,9 +1257,10 @@ impl Daemon {
                     }
                     Some(Server::Ready(url)) => {
                         let recipe = process.recipe().ok_or_else(ended)?;
+                        let variable = launch.proxy_secret_variable.as_deref();
                         let server = TuiServer {
                             url,
-                            secret_variable: PROXY_SECRET_VARIABLE,
+                            secret_variable: variable.unwrap_or(PROXY_SECRET_VARIABLE),
                         };
                         let native_id = recipe.resume.as_deref();
                         launch.args = self
