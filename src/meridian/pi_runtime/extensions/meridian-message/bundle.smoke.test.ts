@@ -18,14 +18,14 @@ describe.skipIf(!existsSync(bundlePath))("meridian-message bundle smoke", () => 
     const dir = mkdtempSync(join(tmpdir(), "pi-msg-"));
     const path = join(dir, "s");
     const handlers = new Map<string, Function>();
-    const sendUserMessage = vi.fn();
+    const sendMessage = vi.fn();
     vi.stubEnv("_MERIDIAN_PI_CONTROL_SOCKET", path);
     vi.stubEnv("_MERIDIAN_PI_LAUNCH_PROMPT", "");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const timers = vi.spyOn(globalThis, "setTimeout");
     try {
-      bundle.default({ on: (name: string, fn: Function) => handlers.set(name, fn), sendUserMessage });
-      handlers.get("session_start")!({}, { mode: "tui" });
+      bundle.default({ on: (name: string, fn: Function) => handlers.set(name, fn), sendMessage });
+      handlers.get("session_start")!({}, { mode: "tui", isIdle: () => outcome === "swallowed" });
       handlers.get("input")!({ source: "interactive" });
       const socket = connect(path);
       const answer = once(socket, "data");
@@ -34,13 +34,16 @@ describe.skipIf(!existsSync(bundlePath))("meridian-message bundle smoke", () => 
       while (!timers.mock.calls.some(([, delay]) => delay === 30_000)) {
         await new Promise((resolve) => setImmediate(resolve));
       }
-      expect(sendUserMessage).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
       vi.advanceTimersByTime(29_999);
       if (outcome === "started") handlers.get("agent_start")!();
       if (outcome === "replaced") handlers.get("input")!({ source: "interactive" });
       vi.advanceTimersByTime(1);
       expect(JSON.parse(String((await answer)[0])).ok).toBe(outcome !== "replaced");
-      expect(sendUserMessage).toHaveBeenCalledTimes(outcome === "replaced" ? 0 : 1);
+      expect(sendMessage.mock.calls).toEqual(outcome === "replaced" ? [] : [[
+        { customType: "meridian-message", content: "hello", display: true },
+        { triggerTurn: outcome === "swallowed" },
+      ]]);
     } finally {
       handlers.get("session_shutdown")!();
       timers.mockRestore();
@@ -74,9 +77,10 @@ describe.skipIf(!existsSync(bundlePath))("meridian-message bundle smoke", () => 
       "session_start",
       "input",
       "agent_start",
+      "agent_before_settle",
       "session_before_compact",
-      "session_compact",
       "session_compact_failed",
+      "session_before_tree",
       "session_shutdown",
     ]);
   });
