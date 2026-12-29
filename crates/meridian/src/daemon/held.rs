@@ -10,10 +10,10 @@
 use super::deliver::MOST_IN_CHAT;
 use super::offers::Offers;
 use super::openings::{Opening, OpeningKind, Taker};
-use super::receipts::Fate;
 use super::settings::cache_ttl_ms;
 use super::{Daemon, Shared};
 use crate::config::schema::WakePolicy;
+use crate::wire::Fate;
 use crate::wire::{HELD_DAYS, Held, HeldBecause, now_ms, utc};
 use serde::{Deserialize, Serialize};
 use std::io;

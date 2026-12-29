@@ -217,7 +217,7 @@ impl Daemon {
     }
 
     /// The oldest of these, as the person reads them.
-    pub fn text_for_person(&self, asked: &[Asking]) -> ChatAnswer {
+    pub fn text_for_person(&self, native_id: Option<String>, asked: &[Asking]) -> ChatAnswer {
         let program = Audience::Person.program();
         let text = |it: &Asking| {
             let Ask { spawn, id } = &it.ask;
@@ -240,6 +240,7 @@ impl Daemon {
             })
         };
         ChatAnswer::Permissions {
+            native_id,
             open: asked.iter().take(MOST_SHOWN).filter_map(text).collect(),
             others: asked.len().saturating_sub(MOST_SHOWN),
         }

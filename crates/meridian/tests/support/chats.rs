@@ -163,3 +163,103 @@ impl Chat {
         assert!(self.next.wait().unwrap().success());
     }
 }
+
+/// A chat with a stand-in for both halves of Codex.
+pub struct Codex {
+    pub chat: Chat,
+    asked: u32,
+    /// Answers that came while another was waited for.
+    pub early: Vec<Value>,
+}
+
+pub const CODEX: [&str; 6] = [
+    "--harness",
+    "codex",
+    "--program",
+    env!("CARGO_BIN_EXE_fake_agent"),
+    "--arg",
+    "--tui",
+];
+
+impl Codex {
+    /// Returns the conversation on its screen too.
+    pub fn start(home: &Home, args: &[&str]) -> (Self, String) {
+        let mut codex = Self {
+            chat: Chat::start(home, args),
+            asked: 1,
+            early: Vec::new(),
+        };
+        let opened = codex.answer(&json!(1));
+        let id = opened["thread"]["id"].as_str().unwrap().to_owned();
+        (codex, id)
+    }
+
+    pub fn ask(&mut self, id: &str, method: &str, params: Value) -> Value {
+        self.asked += 1;
+        let id = json!(format!("{id}{}", self.asked));
+        let message = json!({ "id": id, "method": method, "params": params });
+        self.chat.enter(&message.to_string());
+        id
+    }
+
+    pub fn answer(&mut self, id: &Value) -> Value {
+        self.reply(id)["result"].take()
+    }
+
+    pub fn reply(&mut self, id: &Value) -> Value {
+        loop {
+            if let Some(at) = self.early.iter().position(|it| it["id"] == *id) {
+                return self.early.remove(at);
+            }
+            let answer = self.chat.json();
+            self.early.push(answer);
+        }
+    }
+
+    pub fn refused(&mut self, id: &Value) -> String {
+        let reply = self.reply(id);
+        let why = reply["error"]["message"].as_str();
+        why.unwrap_or_else(|| panic!("{reply}")).to_owned()
+    }
+
+    /// A new conversation. `id` is how the request's own ID begins.
+    pub fn open(&mut self, id: &str, params: Value) -> String {
+        let asked = self.ask(id, "thread/start", params);
+        let opened = self.answer(&asked);
+        opened["thread"]["id"].as_str().unwrap().to_owned()
+    }
+
+    pub fn resume(&mut self, thread: &str) {
+        let asked = self.ask("", "thread/resume", json!({ "threadId": thread }));
+        self.answer(&asked);
+    }
+
+    pub fn turn(&mut self, thread: &str, is: &str) {
+        let asked = self.ask("", "turn", json!({ "threadId": thread, "is": is }));
+        self.answer(&asked);
+    }
+
+    /// What an agent in this conversation gets from Meridian, by `shell` or `tool`.
+    pub fn meridian(&mut self, how: &str, thread: &str, args: &[&str]) -> (String, bool) {
+        let asked = self.ask("", how, json!({ "threadId": thread, "args": args }));
+        self.said(&asked)
+    }
+
+    pub fn said(&mut self, asked: &Value) -> (String, bool) {
+        let answer = self.answer(asked);
+        let text = answer["text"].as_str().unwrap().to_owned();
+        (text, answer["done"] == true)
+    }
+
+    /// The next message that isn't an answer: the server asks something, or a note for the person.
+    pub fn asked(&mut self) -> Value {
+        loop {
+            let is_it = |it: &Value| !it["method"].is_null();
+            if let Some(at) = self.early.iter().position(is_it) {
+                return self.early.remove(at);
+            }
+            let message = self.chat.json();
+            self.early.push(message);
+        }
+    }
+}

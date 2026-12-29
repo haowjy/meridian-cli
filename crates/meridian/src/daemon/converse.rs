@@ -281,7 +281,9 @@ impl Daemon {
             must_be_takeable(recipe.harness, &message.text)?;
         }
         let because = match self.chats.opening(handle) {
-            _ if held_up == Some(HeldUp::NoClient) => HeldBecause::NoClient,
+            _ if matches!(held_up, Some(HeldUp::NoClient | HeldUp::NotWithThisCli)) => {
+                HeldBecause::NoClient
+            }
             _ if waits_for_person => HeldBecause::WaitsForPerson,
             Some(opening) if !message.at_once => {
                 let holds_back = self.holds_back(thread, Some(&opening))?;

@@ -5,6 +5,9 @@
 // The person's side comes first. Their prompt never waits longer than PROMPT_LIMIT, and never for a daemon that has
 // stopped answering. What is given is submitted as a line without content: the text is only here until the CLI stores
 // the row, so that it can be taken back by forgetting it.
+//
+// Whatever changes how the chat stands names its conversation, and does nothing unless that one is on the screen: what is
+// learned late of one that the person has left says nothing of where they are now.
 
 /** With this a prompt is held up for less than 500 ms in all. */
 export const PROMPT_LIMIT = 450;
@@ -147,16 +150,21 @@ export class Chat {
 	private restart = FIRST_RESTART;
 
 	private turn: Turn = { is: "waits" };
+	/** The conversation that `turn` is about. Undefined after a switch, until the CLI says it or the person writes there. */
+	private here: string | undefined;
 	private touched_ms = 0;
 	private isLooking = false;
 	/** Counts the switches and the lost connections. After each the daemon asks anew what it still wants to know. */
 	private changes = 0;
 	private waiting: Waiting | undefined;
 	private readonly offers = new Map<string, Offer>();
+	/** What the daemon last said that the person is asked to permit, and in which conversation. An older one doesn't say. */
+	private asks: { native_id?: string; lines: Line[] } | undefined;
 	private isShowing = false;
 
-	constructor(cli: Cli) {
+	constructor(cli: Cli, native_id: string) {
 		this.cli = cli;
+		this.here = native_id;
 	}
 
 	/** Not before the daemon has been told which conversation is on the screen: it asks about that one's offers. */
@@ -187,23 +195,35 @@ export class Chat {
 	}
 
 	/** A turn has begun that isn't one of ours being ended. Whatever began it, that doesn't bring the person back. */
-	turnBegan(): void {
-		if (this.turn.is !== "waits") this.turn = { is: "busy" };
+	turnBegan(native_id: string): void {
+		if (this.here === native_id && this.turn.is !== "waits") this.turn = { is: "busy" };
 	}
 
 	/** A turn has a prompt of the person's: it begins with it, or takes it in while it runs. */
-	wrote(): void {
-		if (this.turn.is === "waits") this.turn = { is: "busy" };
+	wrote(native_id: string): void {
+		this.here ??= native_id;
+		if (this.here === native_id && this.turn.is === "waits") this.turn = { is: "busy" };
 	}
 
 	/** Not for a turn of ours that was ended before it did anything. */
 	turnEnded(native_id: string, isByItself: boolean, context_tokens?: number): void {
+		// The CLI may have its line in a queue already. What goes along with a prompt is the person's to send. A stop counts for what
+		// hasn't begun wherever it was, as the CLI may not have said yet that the person is in another conversation.
+		if (!isByItself) this.takeBack((it) => it.startsTurn);
+		if (this.here !== native_id) return;
 		const rest = { native_id, since_ms: Date.now(), context_tokens };
 		this.turn = { is: isByItself && this.turn.is !== "waits" ? "resting" : "waits", rest };
-		// The CLI may have its line in a queue already. What goes along with a prompt is the person's to send.
-		if (!isByItself) this.takeBack((it) => it.startsTurn);
 		this.sayRests();
 		this.lookSoon(AFTER_TURN);
+	}
+
+	/** The person's prompt was refused, and no turn runs whose end would say so. */
+	waits(native_id: string): void {
+		if (this.here !== native_id) return;
+		this.takeAllBack();
+		// Said again, as the daemon may have been told of a prompt since.
+		this.turn = { is: "waits", rest: this.turn.is === "busy" ? undefined : this.turn.rest };
+		this.lookSoon(LOOK_AGAIN);
 	}
 
 	/** The person did something to the box. */
@@ -211,12 +231,20 @@ export class Chat {
 		this.touched_ms = Date.now();
 	}
 
-	/** The conversation on the screen is another one now, or is about to be. */
-	switched(): void {
+	/** The conversation on the screen is another one now, or is about to be: this one, where the CLI knows it already. */
+	switched(native_id?: string): void {
+		this.here = native_id;
 		this.changes += 1;
 		this.takeAllBack();
 		this.turn = { is: "waits" };
 		this.waiting?.give();
+		this.show([]);
+		if (this.asks !== undefined) {
+			const asks = { ...this.asks };
+			this.asks = asks;
+			// The one that is left may still be on the screen.
+			this.cli.after(LOOK_AGAIN, () => void this.showAsks(asks));
+		}
 		this.lookSoon(LOOK_AGAIN);
 	}
 
@@ -225,8 +253,11 @@ export class Chat {
 	 * and in time in any case. The prompt may wait for this and for nothing else of ours.
 	 */
 	prompt(native_id: string): Promise<string | undefined> {
+		// That the switch was to this one is no other switch: what is looked for here still is.
+		this.here ??= native_id;
+		if (this.here !== native_id) this.switched(native_id);
 		this.takeAllBack();
-		this.turnBegan();
+		this.turnBegan(native_id);
 		this.waiting?.give();
 		if (!this.isAnswering) return Promise.resolve(undefined);
 		const id = this.word();
@@ -291,13 +322,24 @@ export class Chat {
 		if (this.turn.is !== "busy") this.turn = { ...this.turn, word: undefined };
 	}
 
-	/** The daemon says again what still counts, as soon as it is there. */
+	/** Only on the screen of the conversation that it is for. The daemon may hear of a switch before or after the CLI makes it. */
+	private async showAsks(asks: NonNullable<Chat["asks"]>): Promise<void> {
+		if (this.asks !== asks) return;
+		const { native_id, lines } = asks;
+		const fits = native_id === undefined || lines.length === 0 || (await this.isShown(native_id));
+		if (this.asks !== asks) return;
+		this.show(fits ? lines : []);
+		if (!fits) this.cli.after(LOOK_AGAIN, () => void this.showAsks(asks));
+	}
+
 	private show(lines: Line[]): void {
 		if (this.isShowing || lines.length > 0) this.cli.show(lines);
 		this.isShowing = lines.length > 0;
 	}
 
 	private disconnected(): void {
+		// The daemon says again what still counts, as soon as it is there.
+		this.asks = undefined;
 		this.show([]);
 		this.changes += 1;
 		this.isAnswering = false;
@@ -306,7 +348,7 @@ export class Chat {
 	}
 
 	private say(word: object): void {
-		this.bridge?.send(`${JSON.stringify(word)}\n`);
+		if (!this.isOver) this.bridge?.send(`${JSON.stringify(word)}\n`);
 	}
 
 	private word(): string {
@@ -346,7 +388,9 @@ export class Chat {
 				return;
 			}
 			case "permissions":
-				return this.show(linesOf(heard.open, Number(heard.others)));
+				this.asks = { native_id: heard.native_id, lines: linesOf(heard.open, Number(heard.others)) };
+				void this.showAsks(this.asks);
+				return;
 			case "refused":
 				this.stop();
 		}
@@ -469,7 +513,8 @@ export class Chat {
 		if (!isFree) return this.lookSoon(LOOK_AGAIN);
 		// Nothing is queued any more, so the prompt that it went along with was pulled back.
 		this.takeAllBack();
-		if (this.inserted().length > 0) return this.lookSoon(LOOK_AGAIN);
+		const isOpen = (it: Offer) => it.is === "inserted" && it.native_id === turn.rest.native_id;
+		if ([...this.offers.values()].some(isOpen)) return this.lookSoon(LOOK_AGAIN);
 		const word = this.word();
 		this.turn = { ...turn, word };
 		this.say({ say: "ready", id: word, ...turn.rest });
@@ -485,7 +530,9 @@ export class Chat {
 		if (this.turn !== turn) return;
 		if (shown === "") return this.lookSoon(LOOK_AGAIN);
 		const word = this.word();
-		this.turn = { ...turn, word };
-		this.say({ say: "waits", id: word, native_id: shown, ...turn.rest });
+		const rest = this.here === shown ? turn.rest : undefined;
+		this.here = shown;
+		this.turn = { ...turn, rest, word };
+		this.say({ say: "waits", id: word, native_id: shown, ...rest });
 	}
 }

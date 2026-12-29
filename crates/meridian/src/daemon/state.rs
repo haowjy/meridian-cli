@@ -7,10 +7,11 @@
 use super::held::{HeldMessage, HeldMessages};
 use super::offers::{ChatOffer, Offers};
 use super::permissions::Told;
-use super::receipts::{Fate, Receipts};
+use super::receipts::Receipts;
 use crate::hub::keys::Kind;
 use crate::limits::{Audience, Limits, Sandbox, Who, is_handle};
 use crate::places::Places;
+use crate::wire::Fate;
 use crate::wire::{
     Awaited, CommandKind, LeftoverProcess, Permission, RemoteStart, ShimCommand, Status,
     TerminalInfo, Undelivered,

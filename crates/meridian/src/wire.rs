@@ -131,6 +131,16 @@ pub struct ShimLaunch {
 pub enum Opening {
     Shim(ShimHello),
     Client(Box<ClientHello>),
+    /// The client of the chat whose server this shim runs. From the answer on, both sides write as after `chat.follow`.
+    Chat(ShimOf),
+}
+
+/// A shim, as only the daemon and that shim can name it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShimOf {
+    pub thread_handle: String,
+    pub proc_num: u32,
+    pub shim_key: String,
 }
 
 impl Opening {
@@ -864,6 +874,9 @@ pub enum ChatWord {
         since_ms: Option<u64>,
         #[serde(default)]
         context_tokens: Option<u64>,
+        /// What this client can't do with this CLI in this conversation, until the chat is closed: `NotWithThisCli`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<HeldUp>,
     },
     /// The person's prompt is going out in this conversation, and takes along what is given now. Answered at once.
     Prompt { id: String, native_id: String },
@@ -888,6 +901,8 @@ pub struct AsksPerson {
     pub until_ms: u64,
 }
 
+pub use meridian_engine::adapter::Fate;
+
 /// What the daemon writes to such a client. A line that either side can't read ends the connection.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "answer", rename_all = "snake_case")]
@@ -897,14 +912,20 @@ pub enum ChatAnswer {
         to: String,
         offer: String,
         text: String,
+        /// Its line for the person, in Markdown: from whom it is and what became of that, and nothing that an agent wrote.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shown: Option<String>,
     },
     /// Nothing goes along with this prompt, or that conversation isn't the one that the chat shows.
     Nothing { to: String },
-    /// What became of these offers to this conversation, which is shown? Only while it is, is that to be answered: whenever
-    /// it comes back this is asked again.
+    /// What became of these offers to this conversation? Whoever has to look into it answers only while it is shown: whenever
+    /// it comes back this is asked again. An offer of this chat's own process is asked about whatever is shown.
     Ask {
         native_id: String,
         offers: Vec<String>,
+        /// They were made for the process of this very chat, and are open.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        yours: bool,
     },
     /// What the client said of this offer is on disk, so it can forget it.
     Settled { offer: String },
@@ -912,6 +933,9 @@ pub enum ChatAnswer {
     /// and holds as long as the connection does. **For the person's eyes alone**: the agent may not answer it, and is
     /// never told of it. Nobody says that it arrived.
     Permissions {
+        /// The conversation on whose screen this belongs, by the CLI's ID. An older daemon doesn't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_id: Option<String>,
         open: Vec<AsksPerson>,
         /// How many more there are. They come up as these are over.
         others: usize,
@@ -1319,11 +1343,14 @@ pub enum HeldUp {
     NotOpen,
     /// Two programs have it open, and what one of them were given the other wouldn't know. It takes no messages either.
     OpenTwice,
-    /// Meridian's plugin isn't there in the chat that shows it. A message is kept until it is.
+    /// Meridian isn't connected to the CLI of the chat that shows it. A message is kept until it is.
     NoClient,
     /// It is idle, and what is there for it goes along with the person's next prompt: they stopped its last turn or refused
     /// it something, it failed, or it has had none since it was opened.
     WaitsForPerson,
+    /// This version of its CLI, or how it is set up, takes nothing of ours, or it failed with a prompt that had something of ours.
+    /// So for this conversation until the chat is closed.
+    NotWithThisCli,
 }
 
 /// The reports of its spawns that a chat's agent hasn't had.

@@ -3,6 +3,7 @@
 //! `Session` says which of the two, and its methods hold what they differ in beside connecting. How a shared
 //! thread connects, and catches up after a connection was lost, is in `attached`.
 
+mod approvals;
 mod attached;
 mod sandbox;
 
@@ -15,6 +16,7 @@ use crate::contract::{
 };
 use crate::events::HarnessEvent;
 use crate::sandbox::{System, UserSetup};
+pub(crate) use approvals::Approval;
 use attached::Shared;
 use sandbox::{Projection, READ_ONLY};
 use serde_json::{Map, Value, json};
@@ -370,7 +372,7 @@ struct Execution {
 
 struct Permission {
     rpc_id: Value,
-    method: String,
+    kind: Approval,
     params: Value,
     /// This connection brought it.
     repeated: bool,
@@ -991,13 +993,8 @@ impl CodexAdapter {
     /// Codex waits for the answer to every one of these.
     fn on_request(&mut self, method: &str, rpc_id: &Value, line: &Value, out: &mut AdapterStep) {
         let params = &line["params"];
-        let tool = match method {
-            "item/commandExecution/requestApproval" => "commandExecution",
-            "item/fileChange/requestApproval" => "fileChange",
-            "item/permissions/requestApproval" => "permissions",
-            "item/tool/requestUserInput" => "requestUserInput",
-            "mcpServer/elicitation/request" => text(params, "/serverName").unwrap_or("mcp"),
-            _ => return self.session.on_unknown_request(method, rpc_id, line, out),
+        let Some(kind) = Approval::of(method) else {
+            return self.session.on_unknown_request(method, rpc_id, line, out);
         };
         // Codex counts from 0 in every process, so its ID alone would fit a later request too.
         if self.is_of_the_running_turn(params) {
@@ -1013,7 +1010,7 @@ impl CodexAdapter {
             return;
         }
         let mut detail = params.clone();
-        if tool == "fileChange" {
+        if kind == Approval::FileChange {
             let execution = self.execution.as_ref();
             let changes = text(params, "/itemId")
                 .and_then(|item| execution.and_then(|it| it.file_changes.get(item)).cloned());
@@ -1021,12 +1018,12 @@ impl CodexAdapter {
         }
         out.events.push(HarnessEvent::PermissionOpened {
             id: id.clone(),
-            tool: tool.into(),
+            tool: kind.tool(params).into(),
             detail,
         });
         let permission = Permission {
             rpc_id: rpc_id.clone(),
-            method: method.into(),
+            kind,
             params: params.clone(),
             repeated: true,
         };
@@ -1242,35 +1239,7 @@ impl CliAdapter for CodexAdapter {
         let Some(asked) = self.permissions.remove(id) else {
             return out;
         };
-        // Never the answers that hold for longer than this one request.
-        let result = match asked.method.as_str() {
-            "item/permissions/requestApproval" => {
-                let granted = match allow {
-                    true => asked.params["permissions"].clone(),
-                    false => json!({}),
-                };
-                json!({ "permissions": granted, "scope": "turn" })
-            }
-            "item/tool/requestUserInput" => {
-                let questions = asked.params["questions"].as_array().into_iter().flatten();
-                let answers: Map<_, _> = questions
-                    .filter_map(|question| text(question, "/id"))
-                    .filter(|_| allow)
-                    .map(|id| {
-                        (
-                            id.to_owned(),
-                            json!({ "answers": [message.unwrap_or_default()] }),
-                        )
-                    })
-                    .collect();
-                json!({ "answers": answers })
-            }
-            "mcpServer/elicitation/request" if allow => {
-                json!({ "action": "accept", "content": {} })
-            }
-            "mcpServer/elicitation/request" => json!({ "action": "decline" }),
-            _ => json!({ "decision": if allow { "accept" } else { "decline" } }),
-        };
+        let result = asked.kind.answer(&asked.params, allow, message);
         out.write(json!({ "jsonrpc": "2.0", "id": asked.rpc_id, "result": result }));
         out.events.push(HarnessEvent::PermissionClosed {
             id: id.into(),

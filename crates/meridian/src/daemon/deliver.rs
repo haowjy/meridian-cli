@@ -9,7 +9,7 @@
 //! there. A spawn is sent a message for each kind, and a chat gets an offer (`offers.rs`), which has to fit into
 //! [`LONGEST`] whole.
 
-use super::chats::Process;
+use super::chats::{self, Process};
 use super::offers::ChatOffer;
 use super::openings::{Opening, OpeningKind, Taker};
 use super::permissions::{self, asks_of};
@@ -24,7 +24,7 @@ use crate::transport::random_id;
 use crate::wire::{Awaited, Permission, Status, ThreadState};
 use serde_json::json;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 
 /// In one message.
@@ -110,6 +110,8 @@ struct Part {
     body: String,
     /// In place of what there is no room for.
     cut: String,
+    /// For a person, in Markdown.
+    shown: String,
 }
 
 impl Part {
@@ -117,6 +119,12 @@ impl Part {
         let spawn = &debt.spawn;
         // An agent that has all of it would run this to read it again.
         let all_of_it = format!("All of it: {}", debt.show_command());
+        let status = state.as_ref().map(|it| json!(it.status));
+        let status = match status {
+            Ok(status) => status.as_str().unwrap_or_default().replace('_', " "),
+            Err(_) => "it can't be read now".to_owned(),
+        };
+        let shown = format!("The report of **{spawn}** is in ({status}).");
         let (mut head, body) = match state {
             Err(error) => {
                 let head =
@@ -130,7 +138,12 @@ impl Part {
                 "\nYou may have had this report before: nobody could tell whether it reached you.";
         }
         let cut = format!("[Cut here. {all_of_it}]");
-        Self { head, body, cut }
+        Self {
+            head,
+            body,
+            cut,
+            shown,
+        }
     }
 
     /// Without the body, and as if that had to be cut.
@@ -139,7 +152,9 @@ impl Part {
     }
 
     fn text(&self, room: usize) -> String {
-        let Self { head, body, cut } = self;
+        let Self {
+            head, body, cut, ..
+        } = self;
         match body.len() {
             0 => head.clone(),
             length if length <= room => format!("{head}\n\n{body}"),
@@ -515,7 +530,7 @@ impl Daemon {
         let id = format!("{}.{}", thread.borrow().handle, &random_id()?[..12]);
         let mark = format!("[meridian:{id}]");
         // The reports' own states are made from any thread's, this one's too.
-        let (given, text) = self.fitted(&thread.borrow(), given, LONGEST - mark.len());
+        let (given, text, shown) = self.fitted(&thread.borrow(), given, LONGEST - mark.len());
         if given.is_empty() {
             return Ok(false);
         }
@@ -531,13 +546,22 @@ impl Daemon {
             debts: given.reports,
             offer: Some(offer),
         }])?;
-        let (to, text) = (word.to_owned(), text + &mark);
-        self.chats.send_offer(process, to, id, text);
+        let given = chats::Given {
+            offer: id,
+            text: text + &mark,
+            shown,
+        };
+        self.chats.send_offer(process, word, given);
         Ok(true)
     }
 
-    /// What of this has room, and its text: requests and held messages whole, then reports.
-    fn fitted(&self, thread: &Thread, mut given: Given, mut room: usize) -> (Given, String) {
+    /// What of this has room, its text, and its lines for the person: requests and held messages whole, then reports.
+    fn fitted(
+        &self,
+        thread: &Thread,
+        mut given: Given,
+        mut room: usize,
+    ) -> (Given, String, String) {
         const BETWEEN: &str = "\n\n";
         let mut text = String::new();
         let mut add = |part: &str| {
@@ -565,7 +589,18 @@ impl Daemon {
             text += &put_together(&parts[..fitting], &open, left);
             text += BETWEEN;
         }
-        (given, text)
+        let asks = given.asks.iter().map(|(spawn, _)| spawn);
+        let asks = asks.collect::<BTreeSet<_>>().into_iter();
+        let asks = asks.map(|spawn| format!("**{spawn}** asks for a permission."));
+        let held = &thread.state.held;
+        let messages = given.held.0.iter().filter_map(|id| held.named(id));
+        let messages = messages.map(|it| match it.from.as_str() {
+            "owner" => "Your message.".to_owned(),
+            from => format!("Message from **{from}**."),
+        });
+        let reports = parts[..fitting].iter().map(|it| it.shown.clone());
+        let shown: Vec<_> = asks.chain(messages).chain(reports).collect();
+        (given, text, shown.join("\n\n"))
     }
 
     /// Those that go now, and those that aren't ready. An open `spawn wait` for one of them gets them instead. One that may

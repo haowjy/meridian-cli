@@ -748,6 +748,7 @@ impl Daemon {
             Some(HeldUp::OpenTwice) => false,
             // Only its person continues a chat.
             Some(HeldUp::NotOpen) => !(state.ended && is_elsewhere) && !thread.state.is_chat(),
+            Some(HeldUp::NotWithThisCli) => false,
             Some(HeldUp::NoClient | HeldUp::WaitsForPerson) | None => true,
         };
         let waits_for_person = self.held_up(thread) == Some(HeldUp::WaitsForPerson);
