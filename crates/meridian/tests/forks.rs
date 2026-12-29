@@ -177,7 +177,8 @@ fn a_thread_goes_on_only_in_the_directory_that_it_was_told_of() {
     let home = Home::new();
     let [own, outside] = ["own", "outside"].map(|name| home.work.path().join(name));
     for project in [&own, &outside] {
-        std::fs::create_dir_all(project.join(".git")).unwrap();
+        std::fs::create_dir(project).unwrap();
+        std::fs::write(project.join("meridian.toml"), "").unwrap();
     }
     let task = own.join("task");
     std::fs::create_dir(&task).unwrap();

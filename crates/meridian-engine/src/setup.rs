@@ -2,13 +2,91 @@
 //! loads none of them has to get from us.
 
 use crate::adapter::{for_cli, harness};
-use crate::contract::{LaunchRequest, UserFiles};
+use crate::contract::{HarnessKind, LaunchRequest, UserFiles, UsersPlace};
 use crate::platform::open_file;
 use crate::resolve::plain_path;
 use crate::sandbox::UserSetup;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+
+/// What the user's own shell and git run or obey.
+const OF_THE_SHELL: [UsersPlace; 11] = [
+    (".bashrc", None),
+    (".bash_profile", None),
+    (".profile", None),
+    (".bash_login", None),
+    (".zshenv", Some(("ZDOTDIR", ".zshenv"))),
+    (".zprofile", Some(("ZDOTDIR", ".zprofile"))),
+    (".zshrc", Some(("ZDOTDIR", ".zshrc"))),
+    (".zlogin", Some(("ZDOTDIR", ".zlogin"))),
+    (".gitconfig", Some(("GIT_CONFIG_GLOBAL", ""))),
+    (".config/git", Some(("XDG_CONFIG_HOME", "git"))),
+    (".config/fish", Some(("XDG_CONFIG_HOME", "fish"))),
+];
+
+fn variable(
+    request: &LaunchRequest,
+    environment: &[(OsString, OsString)],
+    name: &str,
+) -> Option<PathBuf> {
+    let mut all = environment.iter().chain(&request.extra_env).rev();
+    // Windows has `Path` and finds it as `PATH`.
+    let (_, value) = all.find(|(it, _)| match cfg!(windows) {
+        true => it.eq_ignore_ascii_case(name),
+        false => it == name,
+    })?;
+    (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
+fn home(request: &LaunchRequest, environment: &[(OsString, OsString)]) -> io::Result<PathBuf> {
+    const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME}"));
+    variable(request, environment, HOME).ok_or_else(no_home)
+}
+
+/// Where all the CLIs, the user's shell and git keep what decides about everything they do, by the environment of this
+/// launch: the real path, whether anything is there or not. An agent that can write in one of these, or in a
+/// directory around one, gets out of every sandbox.
+pub fn users_places(
+    request: &LaunchRequest,
+    environment: &[(OsString, OsString)],
+) -> io::Result<Vec<PathBuf>> {
+    let home = home(request, environment)?;
+    let of_clis = HarnessKind::ALL.iter();
+    let of_clis = of_clis.flat_map(|it| harness(*it).users_places());
+    let mut places: Vec<PathBuf> = request.account_dir.iter().cloned().collect();
+    for (below_home, moved) in of_clis.chain(&OF_THE_SHELL) {
+        places.push(home.join(below_home));
+        let Some((name, below)) = moved else { continue };
+        let Some(moved) = variable(request, environment, name) else {
+            continue;
+        };
+        // Joined with nothing it would end in a slash, and a file has nothing below it.
+        places.push(if below.is_empty() {
+            moved
+        } else {
+            moved.join(below)
+        });
+    }
+    Ok(places.iter().map(|it| real(it, 40)).collect())
+}
+
+/// Where that is, or would be made: through every link on the way, though what it leads to isn't there.
+fn real(path: &Path, links: u8) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let (Some(directory), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_owned();
+    };
+    let directory = real(directory, links);
+    let path = directory.join(name);
+    match std::fs::read_link(&path) {
+        Ok(target) if links > 0 => real(&directory.join(target), links - 1),
+        _ => path,
+    }
+}
 
 /// For [`LaunchRequest::user`], and to tell the user before a launch. The request needs its kind, its account directory, its
 /// policy with the ledger, and the directory that the CLI starts in, which is the root of the project: Claude and Codex keep
@@ -24,23 +102,13 @@ pub fn read_user_setup(
 ) -> io::Result<UserSetup> {
     /// Claude's own state has megabytes. A link may lead to a device that never ends.
     const LONGEST: u64 = 64 << 20;
-    const HOME: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     if request.sandbox.is_some() && request.ledger.as_os_str().is_empty() {
         // Nothing may be shown of what is in the ledger, and everything is in a directory without a name.
         return Err(io::Error::other("the request has a policy and no ledger"));
     }
     let request = for_cli(request);
-    let variable = |name: &str| {
-        let mut all = environment.iter().chain(&request.extra_env).rev();
-        // Windows has `Path` and finds it as `PATH`.
-        let (_, value) = all.find(|(it, _)| match cfg!(windows) {
-            true => it.eq_ignore_ascii_case(name),
-            false => it == name,
-        })?;
-        (!value.is_empty()).then(|| PathBuf::from(value))
-    };
-    let no_home = || io::Error::other(format!("the CLI's environment has no {HOME}"));
-    let home = variable(HOME).ok_or_else(no_home)?;
+    let variable = |name: &str| variable(&request, environment, name);
+    let home = home(&request, environment)?;
     let text = |path: &Path| {
         let mut bytes = Vec::new();
         let read = open_file(path).and_then(|file| file.take(LONGEST).read_to_end(&mut bytes));

@@ -167,8 +167,8 @@ is said at its head: read that before you change it.
 
 ## What must not get out
 
-- **No secret goes in `run/`.** `run/bin` is on every agent's `PATH`, so a sandbox can't close `run/` to it. The daemon's
-  key, which signs every token and every shim's key, is in `secrets/`, and only the daemon reads it (`DaemonKey`).
+- **A secret goes in `secrets/`**, which every sandbox closes. The daemon's key, which signs every token and every shim's
+  key, is there, and only the daemon reads it (`DaemonKey`).
 - **No environment is written to disk or to a log**, nor are a chat's token and proxy secret, though the answer to
   `chat_start` is journaled. An environment goes from the caller to the shim's stdin, and `[env]` only into processes
   that are being started.
@@ -179,6 +179,60 @@ is said at its head: read that before you change it.
 - **Text for a person's terminal goes through `plain.rs`**, as `Reply::new` and the tables in `listing.rs` do. The
   JSON has it as it came. `command.rs` returns its answer instead of printing it, because the MCP server
   (`mcp.rs`) runs the same code, and its stdout is a protocol.
+
+## What a sandboxed agent may touch
+
+Nothing starts one yet: `Limits::enforceable` still refuses. `grants.rs`, `sandbox.rs` and `git.rs` are what will.
+
+- **Grants say where an agent may work, and the policy what its CLI's sandbox is told** (`Confinement::new`). Whoever
+  starts a CLI calls `Confinement::plan` with the request that it runs, and takes the plan from there: a report from
+  `plan_launch` with a policy of your own would be about another launch. It refuses where the CLI doesn't hold what
+  `Bounds::must_hold` names, and says the rest in `warnings`.
+- **Two policies that are right can be wrong together.** On Linux a Codex writes wherever a link leads that another agent
+  put in the place of one of its roots. `Confinement::can_lead_astray` says so for two of them: ask it both ways before a launch,
+  against every agent that runs.
+- **An agent may be given less than its caller has, never more**: `Grants::and` narrows, and `covers` is defined by it.
+- **A new file in the home is closed to agents by itself.** To open one, name it in `OPEN` in `sandbox.rs`, with the
+  reason. No grant may lie in a closed directory, since neither Claude nor Codex can reliably open one inside it.
+- **A secret that is a file by itself isn't safe on Linux**, `config.toml` among them: once it is replaced, a command
+  that already runs can read the new one. In `secrets/` it is.
+- **What a CLI runs or obeys is named by its adapter** (`Harness::project_files`), and Meridian's own files by `UNTRACKED` in
+  `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since a diff shows a change to them.
+- **Ask `git::Kind` what a directory is to git, never whether there is a `.git`**: an empty one is what holds the place for an
+  agent, or what a killed launch left. `git::Signs` has git's whole rule.
+- **No agent, nor several together, may make a repository of a root** (`Making::keep_from_becoming_a_repository`): git would run what
+  its settings name at the owner's next `git status`. Before you change what is kept there, read git's rule and not the attack that you
+  know. `root_is_never_a_repository_of_the_agents` in `tests/confinement.rs` asks the real git about every state that agents can
+  bring about, by the policies that they are given: add a new sign to its lists.
+- **No agent writes where the user's own programs keep their settings, nor around that**, so none is given the home or
+  `~/.config` to write (`users_places` in the engine's `setup.rs`). Claude, for one, takes `env` from `~/.claude.json` whatever
+  settings are left out. `plan` refuses such a grant instead of closing each file, since no ordinary work needs one. A worktree there
+  is a checkout like any other, if its repository has it (`is_inside`): Codex's app makes them in `~/.codex`.
+- **What an agent can write is never proof.** A `.git` file opens a repository only if that repository has the worktree
+  at this place, and the agent was given it (`Making::open_worktree`).
+- **After a change to a policy, or an update of a CLI, run `tests/live_confinement.rs`** on Linux and macOS. It runs the real
+  CLIs on a scripted model.
+
+What it doesn't hold, and a person has to be told:
+
+- **Claude writes nothing in a linked worktree inside the main checkout** (`trees/x`, `.claude/worktrees/x`) while that can only be
+  read, and so commits nothing. The report says `Partial`: a limited agent is refused, and an owner's starts and can do nothing.
+- Hooks in the tree, by `core.hooksPath`: git runs them at the owner's next commit, and they are files like any other.
+- A launcher that goes by a file in the project, as asdf does by `.tool-versions`: whoever writes that file chooses which program
+  is run for `claude` or `git`, outside of the sandbox too.
+- A git whose environment has `GIT_COMMON_DIR` or `GIT_OBJECT_DIRECTORY` for good. The first decides for every repository where its settings
+  are. With the second git doesn't ask for `objects`, so where the owner has a directory `refs` at the root, two agents can make a
+  repository of it.
+- A link that the agent puts in `.git/logs`: the owner's next commit adds its line to the file that it leads to.
+- A protected name deeper down, or a repository that the agent makes there (`../meridian-engine/.context/clis.md`).
+- What the user runs from elsewhere: a directory on their `PATH`, or a file that their `.bashrc` or a CLI's settings name. A
+  link in the place of such a file is followed, one inside `~/.claude` isn't.
+- **`git clean` in a checkout where a sandboxed agent works**, on Linux: what holds the place of a missing file is on the disk, and is
+  deleted. A command that runs then can make what was kept, such as a repository at the root (`-fdx`) or `.codex` (`-fd`). The next
+  command finds it closed again.
+- What the CLIs give their model to read, such as `AGENTS.md`: another agent's instructions can be written.
+- A file that first appears in Python Meridian's home, or in this one's beside `OPEN`, while an agent runs: it can be read
+  until the next launch.
 
 ## Chats
 

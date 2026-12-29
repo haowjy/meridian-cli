@@ -588,6 +588,11 @@ pub fn ignore_interrupts(ignored: bool) -> io::Result<()> {
     check(unsafe { SetConsoleCtrlHandler(Some(swallow), i32::from(ignored)) })
 }
 
+/// Git asks for no more there, of a file either.
+pub fn can_enter(path: &Path) -> bool {
+    path.exists()
+}
+
 /// Make `name` in the directory mean this program. One that runs can't be replaced: it stays, and finds in
 /// `<name>.target` what it should be by now.
 pub fn link_program(image: &Path, directory: &Path, name: &str) -> io::Result<()> {
@@ -717,6 +722,14 @@ fn must_be_own(pipe: &NamedPipeClient) -> io::Result<()> {
     }
     let problem = "another user serves this home's pipe";
     Err(io::Error::new(io::ErrorKind::PermissionDenied, problem))
+}
+
+/// Nothing to do: it is in the job that ends with the program.
+pub fn end_left_by(_pid: u32) {}
+
+/// None: the daemon has a pipe, which is in no directory.
+pub fn socket_directory(_home: &Path, _id: &str) -> io::Result<Option<PathBuf>> {
+    Ok(None)
 }
 
 pub async fn connect(_home: &Path, id: &str) -> io::Result<ClientStream> {

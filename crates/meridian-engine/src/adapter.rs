@@ -15,8 +15,9 @@ pub use crate::tui::{
     read_claude_hook, tui_server_port,
 };
 
-use crate::contract::{CliAdapter, Harness};
+use crate::contract::{CliAdapter, Harness, ProjectFile};
 use crate::resolve::plain_path;
+use std::collections::BTreeSet;
 
 /// One list for both, or a CLI could be driven and not be found by its name.
 macro_rules! register {
@@ -80,15 +81,29 @@ pub fn plan_launch(request: &LaunchRequest) -> Result<LaunchPlan, LaunchError> {
         .flat_map(|it| &mut it.stand_ins);
     for stand_in in stand_ins {
         // Any CLI may start in the directory meanwhile, and would stumble over a directory in place of its file.
-        let mut files = HarnessKind::ALL
-            .iter()
-            .filter_map(|it| it.harness().empty_project_file());
+        let mut files = all_project_files().filter_map(|(name, text)| Some((name, text?)));
         if let Some((_, text)) = files.find(|(name, _)| stand_in.path.ends_with(name)) {
             stand_in.text = Some(text.into());
-            stand_in.is_excluded = true;
         }
     }
     Ok(plan)
+}
+
+fn all_project_files() -> impl Iterator<Item = ProjectFile> {
+    let all = HarnessKind::ALL.iter();
+    all.flat_map(|it| it.harness().project_files()).copied()
+}
+
+/// What any of the CLIs runs, or reads as settings, of the directory that it starts in: whoever writes one of these decides
+/// what the next CLI there does.
+pub fn project_files() -> BTreeSet<&'static str> {
+    all_project_files().map(|(name, _)| name).collect()
+}
+
+/// Whether an agent in this CLI writes wherever another one leads it that can replace one of its roots
+/// ([`SandboxPolicy::can_replace`]).
+pub fn follows_replaced_roots(kind: HarnessKind, system: System) -> bool {
+    kind.harness().follows_replaced_roots(system)
 }
 
 /// For [`crate::core::Engine`].

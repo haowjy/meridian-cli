@@ -48,8 +48,9 @@ goes there.
 **To add a CLI**, write its module and implement both traits in it, building the launch with `LaunchPlan::new`.
 Then name it in `HarnessKind`, in `register!` in `adapter.rs`, as a `mod` in `lib.rs`, and in
 `xtask/src/layers.rs`, whose lists `cargo xtask check-layers` holds the crate to: the CLIs' layer, `harnesses` (who may name
-it) and `pure_files` (no I/O). If it reads settings from a file in the project, `empty_project_file` names that file and a content
-that sets nothing. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
+it) and `pure_files` (no I/O). `project_files` names what it runs, or reads as settings, in the project's directory, and for a file a
+content that sets nothing: trace what it opens there, since its documentation leaves some out. `users_places` names
+where it keeps the user's settings and sign-in, with the variable that moves it. Its tests are a module of `tests/adapters/`, its sign-in and sessions go into
 `tests/support/live_cli.rs`, and what you found of it into `.context/clis.md`.
 
 **A new CLI's report says `Unsupported` until it takes a policy.** For that, its module turns the policy into settings and starts the

@@ -5,6 +5,7 @@
 //! This keeps agents inside what they were given. It is no defence against a program that means to get out:
 //! one that sheds its environment and detaches itself is taken for the owner.
 
+use crate::git::root_around;
 use crate::places::{Place, Places};
 use crate::platform;
 use crate::transport::{HOME_VARIABLE, error};
@@ -554,10 +555,7 @@ impl Caller {
             }
             None => None,
         };
-        let project = task_dir.ancestors().find(|directory| {
-            directory.join(".git").exists() || directory.join("meridian.toml").exists()
-        });
-        let project = project.unwrap_or(task_dir);
+        let project = root_around(task_dir).unwrap_or(task_dir);
         let workspace = match within {
             Some(limits) if !project.starts_with(&limits.workspace) => &limits.workspace,
             _ => project,

@@ -15,11 +15,14 @@ use super::schema::{
     ApplyTier, ConfigProblem, ConfigWarning, FileSource, Layer, LayerInput, Merged, MeridianConfig,
     Places, ProjectIdentity, ReadBy, key_meta, merge, with_variables,
 };
+use crate::git::{Kind, Linked, PROJECT_FILE, root_around};
 use crate::platform::{Identity, identity};
 use crate::transport::hash;
 
-const PROJECT_FILE: &str = "meridian.toml";
 const LOCAL_FILE: &str = "meridian.local.toml";
+/// What decides about later launches here and that nobody commits, so no diff would show a change: Meridian's own file, Mars's,
+/// and the agents that Mars wrote.
+pub const UNTRACKED: [&str; 3] = [LOCAL_FILE, "mars.local.toml", ".mars"];
 /// An editor may still be writing a file that changed more recently.
 const SETTLED: Duration = Duration::from_millis(200);
 
@@ -32,10 +35,8 @@ pub fn resolve_project_root(cwd: &Path) -> Option<PathBuf> {
 /// That root, and where the directory is below it. One in a linked worktree is where it would be in the main checkout.
 pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let cwd = fs::canonicalize(cwd).ok()?;
-    let checkout = cwd.ancestors().find(|at| at.join(".git").exists());
-    let configured = cwd.ancestors().find(|at| at.join(PROJECT_FILE).is_file());
-    // The longer of two ancestors is the nearer one.
-    let nearest = checkout.max(configured)?;
+    let nearest = root_around(&cwd)?;
+    let checkout = nearest.ancestors().find(|at| Kind::of(at).is_checkout());
     let Some((worktree, main)) = checkout.and_then(|at| Some((at, main_checkout(at)?))) else {
         return Some((
             nearest.to_owned(),
@@ -53,22 +54,16 @@ pub fn place_in_project(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
 /// Whose linked worktree this is. `None` for any other checkout, a submodule, and the worktree of a
 /// bare repository, which has no main checkout.
 fn main_checkout(checkout: &Path) -> Option<PathBuf> {
-    let link = fs::read_to_string(checkout.join(".git")).ok()?;
-    let git_dir = checkout.join(link.strip_prefix("gitdir:")?.trim());
-    let common = fs::read_to_string(git_dir.join("commondir")).ok()?;
-    let common = fs::canonicalize(git_dir.join(common.trim())).ok()?;
-    // The repository has to know it, too: anybody can write a `.git` file that names one. A worktree that was moved is
-    // known by where it was for a while.
-    let known = fs::canonicalize(&git_dir).ok()?;
-    let is_its_own = known.parent()? == common.join("worktrees");
-    let of = fs::read_to_string(known.join("gitdir")).unwrap_or_default();
-    let of = fs::canonicalize(known.join(of.trim()));
-    let is_anothers =
-        of.is_ok_and(|it| it.is_file() && Some(it) != fs::canonicalize(checkout.join(".git")).ok());
-    if !is_its_own || is_anothers {
+    let linked = Linked::read(checkout)?;
+    // One that was moved is known by where it was for a while, and is still that repository's. No right rests on this:
+    // `sandbox.rs` asks for more.
+    if linked.registered.is_some() && !linked.is_registered_at(checkout) {
         return None;
     }
-    let settings = fs::read_to_string(common.join("config")).unwrap_or_default();
+    let common = linked.common;
+    // A name in it may be in any encoding.
+    let settings = fs::read(common.join("config")).unwrap_or_default();
+    let settings = String::from_utf8_lossy(&settings);
     let is_bare = settings.lines().any(|line| {
         let setting = line.split_once('=');
         setting.is_some_and(|(name, value)| name.trim() == "bare" && value.trim() == "true")
