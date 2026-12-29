@@ -20,10 +20,10 @@ would bring the version bumps back. A new `mux_terminal` kind is different: this
 reads an unknown kind as no terminal, and the row it rewrites loses the value, so a new
 kind needs a new version or a `kind` this build already accepts.
 
-`session_lineage` has one row per child, kind and parent, for primaries and spawns, from
-`SessionRecord.lineage`. It answers two questions: `lineage_edges` for `session browse`, which shows
-only primaries' forks and `--from`, and `HistorySnapshot.continuations` for `meridian message`, which
-follows all three kinds forward. The origin is recorded on the newer session only. A link to a chat
+`session_lineage` has one row per child chat, kind (`fork`, `from` or `moved`) and parent chat, for
+primaries and spawns, from `SessionRecord.lineage`. It answers two questions: `lineage_edges` for `session browse`, which shows
+only `fork` and `from` between two primaries, and `HistorySnapshot.continuations` for `meridian message`, which
+follows all three kinds forward. Each link is recorded on the newer session only. A link to a chat
 in another project is stored when that chat has a machine-wide ID (an older ID may also name a chat
 here), but found only from the newer session's project.
 

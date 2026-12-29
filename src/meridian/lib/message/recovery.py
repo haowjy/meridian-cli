@@ -154,7 +154,9 @@ def _render(retry: Retry, path: Path | None, machine: str | None = None) -> Reco
     if retry.resend is not None:
         return Recovery(saved, message(retry.resend), alternative=resume, refused=refused)
     wake = message(retry.wake, "--wake") if retry.wake is not None else None
-    if resume is not None and not retry.cache_expired:
+    # Resuming a session whose work is already running elsewhere would put two on it.
+    carried_on = any(entry.live for entry in retry.successors)
+    if resume is not None and not retry.cache_expired and not carried_on:
         # A sender that may start a spawn but not continue this one still has a use for the text.
         own = Recovery(saved, resume, wake, alternative=fresh if retry.resume_refused else None)
     else:

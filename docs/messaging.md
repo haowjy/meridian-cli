@@ -255,9 +255,9 @@ Or:
   meridian spawn --from c100 --prompt-file /home/you/.meridian/projects/example/unsent-messages/3c9e0d1f5b2a4e7c9a1b6f8d2e4c7a90.md
 ```
 
-Each line gives the chat ID, what the session is doing, its agent, its work item and how it came
-from yours. Check the agent and work item, then run the first command if that session is the one
-you want. The second starts separate, paid work with the old chat as context. Meridian never
+Each line gives the chat ID, its status, its agent, its work item and how it came from the session
+you addressed. Check the agent and work item, then run the first command if that session is the one
+you want. The second starts separate, paid work with the chat you addressed as context. Meridian never
 sends to the new session on its own, because it may be doing something else by now.
 
 When several are running, each has its own command and you choose:
@@ -276,14 +276,14 @@ Or start fresh:
 
 | At the end of the line | How the session came from the one you addressed |
 | --- | --- |
-| `(from)` | Started with it as context: it carries the work on |
-| `(fork)` | A copy of its conversation: the original may also have gone on |
+| `(from)` | Started with that session as context, to carry its work on |
+| `(fork)` | A copy of that session's conversation: the original may also have gone on |
 | `(moved)` | The same running process in a new chat, after `/clear` |
 
-If it took several steps, the line says `fork` when any step was a fork, else `from` when any step
-was a `--from`. Ended sessions along the way are followed but not listed. If they have all ended,
-the error lists the last ones under `Work later continued in (all ended):`, with no command for
-them; read what one did with `meridian session log c105`, or start fresh from it.
+When there were other sessions in between, the line says `fork` if any step was a fork, `from` if
+none was but one was a `--from`, and `moved` if every step was a `/clear`. Ended sessions in between
+are followed but not listed. If every session that continued the work has ended, the error lists the
+last ones under `Work later continued in (all ended):`, with no command for them; read what one did with `meridian session log c105`, or start fresh from it.
 
 After a `/clear` the session you meant is still running, in its new chat:
 
@@ -307,13 +307,14 @@ The list leaves some sessions out:
 
 - Subagents of a session in the chain, even when started with `--from`: they did part of its work.
 - The session that sends the message.
-- Sessions in another project or on another machine than the one you addressed.
-- Sessions started before this list existed, when Meridian didn't record the link: a spawn's
-  `--from`, every `--from` after the first, and a `/clear` in a session that has since ended.
+- Sessions started from it in another project or on another machine.
+- Some sessions started before Meridian 0.45.1, which didn't record the link: spawns started with
+  `--from`, sources after the first when a session was given several `--from`, and the new chat after
+  a `/clear` once that session has ended.
 
-A session on another machine is looked up there, and the commands name that machine
-(`meridian message mini/c105 ...`). A machine whose Meridian is older names only the new chat of a
-session that ran `/clear`.
+When you address a session on another machine (`mini/c100`), that machine looks for the sessions
+there that continued it, and the commands name the machine (`meridian message mini/c105 ...`). A
+machine with Meridian older than 0.45.1 names only the new chat of a session that ran `/clear`.
 
 ### A cold session is held
 
@@ -391,14 +392,15 @@ and `error.command` is the suggested command. The text output leaves out command
 it knows your session may not run, such as `meridian spawn` when it may not start spawns; the JSON keeps
 them. `error.wake_command`, on `cold` and on a finished spawn that `--wake` would start, sends
 the text anyway. When there is another way to use the text, `error.alternative_command`
-holds it: the addressed session's own command (usually `spawn --from`) when `error.command` goes
-to the one session that continued its work, `spawn --continue` for a session finished past its
+holds it: `spawn --from` the session you addressed when `error.command` goes to the one session that
+continued its work, `spawn --continue` for a session finished past its
 cache window, and `--continue` after `no_route`. A command that requires retyping has no
 `error.saved_path`. For a remote address, the saved path is local and the
 command includes `--machine`.
 
 `error.successors` lists the sessions that [continued the work](#another-session-continued-the-work),
-best match first, up to 20. It is absent when there are none:
+up to 20: sessions a person works in before spawns, then the most recently active. It is absent when
+there are none:
 
 ```json
 {"ok": false, "address": "c100", "machine": "jimyao-pop-os", "spawn_id": "p100", "chat_id": "c100", "error": {"kind": "not_running", "text": "...", "saved_path": "/.../7a4f.md", "command": "meridian message c105 --prompt-file /.../7a4f.md", "alternative_command": "meridian spawn --from c100 --prompt-file /.../7a4f.md", "successors": [{"chat_id": "c105", "spawn_id": "p105", "kind": "primary", "relation": "from", "hops": 1, "live": true, "status": "running", "idle": null, "agent": "tech-lead", "work": "cli-coordination", "command": "meridian message c105 --prompt-file /.../7a4f.md"}]}}
@@ -415,9 +417,9 @@ best match first, up to 20. It is absent when there are none:
 | `agent`, `work` | `null` when it has none |
 | `command` | Sends the saved text to it; `null` when it has ended |
 
-`error.command` goes to a successor only when exactly one is live. With several, it stays the
-addressed session's own command, so a script that runs it never picks one for you. A delivered
-message that woke a finished spawn has `successors` at the top level, with `command` `null`.
+`error.command` goes to a successor only when exactly one is live. With several, it is
+`spawn --from` the session you addressed, so a script that runs it never picks one for you. A delivered
+message that woke a finished spawn has `successors` at the top level, each with `command` `null`.
 
 | `error.kind` | Meaning |
 | --- | --- |

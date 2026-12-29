@@ -67,7 +67,8 @@ you how to handle:
   work item fit your text, with its printed command. If none fits, start fresh with the `--from`
   command when that work is yours to start. Use the new chat ID from then on. Under `Work later
   continued in (all ended):` nobody has the work now; read where it stopped with
-  `meridian session log <chat>`. With `--json` these are `error.successors`.
+  `meridian session log <chat>`. With `--json`, `error.successors` holds
+  either list; `live` says which.
 - `not_running`, finished: the spawn ended, often because it reported, and was not woken:
   its cache expired and its context isn't small, it was cancelled, `wake = "never"` is set, it was a primary, you may not
   start it, or the text after `Waking it failed:` says why. The printed
