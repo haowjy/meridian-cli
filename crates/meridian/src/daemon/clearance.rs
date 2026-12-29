@@ -33,7 +33,7 @@ use tokio::task::spawn_blocking;
 pub struct Launching {
     recipe: Recipe,
     texts: Texts,
-    /// Of whoever asks, with the `[env]` that counts for them.
+    /// Of whoever asks, with the `[env]` of its project.
     env: Vec<(String, String)>,
     /// Of its project. A CLI finds there what the project gives it to run.
     root: Option<PathBuf>,
@@ -122,7 +122,7 @@ impl Launching {
             may_lack: recipe.may_miss_in(held),
             recipe,
             texts,
-            env: with_configured(env.to_vec(), project.env_for(caller)),
+            env: with_configured(env.to_vec(), &project.config.effective_config.env),
             root: project.root.clone(),
             must_hold: caller.is_limited() || was_held,
         }

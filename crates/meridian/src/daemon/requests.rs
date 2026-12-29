@@ -436,7 +436,7 @@ impl Daemon {
                 };
                 let project = self.project_of(&self.thread(&launch.handle)?)?;
                 let project = project.with_variables(&asked.caller, &request.env)?;
-                return self.complete(asked, launch, &project).await;
+                return self.complete(launch, &project).await;
             }
             Some(ClientResponse::Accepted(accepted)) if asked.runs_on.is_some() => {
                 return self.first_answer(accepted).await;
@@ -1133,7 +1133,7 @@ impl Daemon {
                 self.start_chat(asked, thread, project, profile, native_id, cleared)?
             }
         };
-        self.complete(asked, launch, project).await
+        self.complete(launch, project).await
     }
 
     /// The native session of a new chat, where its harness takes a name for it, and what it is started by.
@@ -1300,7 +1300,6 @@ impl Daemon {
     /// Add what isn't kept on disk: the secrets, `[env]`, and where the server behind the TUI listens, once it does.
     async fn complete(
         &self,
-        asked: &Asked,
         mut launch: ChatLaunch,
         project: &Project,
     ) -> io::Result<ClientResponse> {
@@ -1350,7 +1349,7 @@ impl Daemon {
                 error(io::ErrorKind::TimedOut, problem)
             })?;
         }
-        launch.env = with_configured(Vec::new(), project.env_for(&asked.caller));
+        launch.env = with_configured(Vec::new(), &project.config.effective_config.env);
         launch.token = self.key.token(&launch.handle, launch.proc_num);
         Ok(ClientResponse::ChatLaunch(launch))
     }

@@ -147,6 +147,9 @@ fn nothing_starts_for_a_limited_agent_but_under_a_policy_and_in_its_users_enviro
         let mut its = WithCodex::new();
         let home = its.person.home.work.path().to_owned();
         std::fs::write(home.join("meridian.toml"), "[idle]\nttl_seconds = 1\n").unwrap();
+        // For what whoever starts something doesn't set.
+        let local = "[env]\nOWN = 'of the local file'\n";
+        std::fs::write(home.join("meridian.local.toml"), local).unwrap();
         let ran = its.person.around.path().join("ran");
         for name in ["codex", "mars", "sh"] {
             let own = format!("touch '{}'", ran.display());
@@ -172,7 +175,11 @@ fn nothing_starts_for_a_limited_agent_but_under_a_policy_and_in_its_users_enviro
             starts += 1;
             let seen = its.seen();
             assert_eq!(seen.len(), starts, "{seen:?}");
-            let whose = if is_limited { "[] " } else { "[of the owner] " };
+            let whose = if is_limited {
+                "[of the local file] "
+            } else {
+                "[of the owner] "
+            };
             let directory = seen[starts - 1].strip_prefix(whose);
             let directory: PathBuf =
                 serde_json::from_str(directory.expect(&seen[starts - 1])).unwrap();

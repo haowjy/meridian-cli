@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
-use crate::limits::Sandbox;
+use crate::limits::{Sandbox, is_meridians};
 
 /// When a valid change takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -348,7 +348,7 @@ pub const KEY_CATALOG: &[ConfigKeyMeta] = &[
     key("state.retention_days", DAYS, number(30), UserOnly, Live, Daemon).aliases(&[same("retention_days")]),
     key("state.adhoc_retention_days", DAYS, number(30), UserOnly, Live, Daemon),
     key("environment.ignore_direnv", Bool, FALSE, UserOnly, Restart, Launch).env("MERIDIAN_IGNORE_DIRENV"),
-    key("env.<name>", RawText, UNSET, Project, Restart, Launch).merged(MergeByKey).secret(Secrecy::Value),
+    key("env.<name>", RawText, UNSET, UserAndLocal, Restart, Launch).merged(MergeByKey).secret(Secrecy::Value),
     key("context.<name>.source", Choice(&["local", "git"]), UNSET, Project, Restart, Launch).merged(MergeByKey),
     key("context.<name>.path", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
     key("context.<name>.archive", Text, UNSET, Project, Restart, Launch).merged(MergeByKey),
@@ -407,18 +407,6 @@ const REMOVED_KEYS: &[&str] = &[
     "primary.timeout",
     "work",
 ];
-
-/// They choose what code a program loads, or whose account it uses.
-const GUARDED_VARIABLES: &[&str] = &[
-    "PATH",
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "PYTHONPATH",
-    "NODE_OPTIONS",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-];
-const GUARDED_PREFIXES: &[&str] = &["DYLD_", "MERIDIAN_"];
 
 const NOTIFICATION_EVENTS: &[&str] = &[
     "notify.your_turn",
@@ -1316,9 +1304,13 @@ impl Reader<'_> {
             return None;
         }
         if meta.scope == UserAndLocal && !matches!(layer, Layer::User | Layer::Local) {
-            let message =
-                "is read only from meridian.local.toml and your own config.toml; ignored here";
-            self.warn("ignored_workspace_in_project", written, source, message);
+            let message = "is read only from meridian.local.toml and your own config.toml; ignored here, since an agent can \
+                           change this file. Move it to one of those";
+            let code = match path[0].as_str() {
+                "env" => "ignored_env",
+                _ => "ignored_workspace_in_project",
+            };
+            self.warn(code, written, source, message);
             return None;
         }
         // Anywhere else it would give one ID to many projects.
@@ -1327,9 +1319,9 @@ impl Reader<'_> {
             self.warn("ignored_project_id", written, source, message);
             return None;
         }
-        if layer != Layer::User && path[0] == "env" && is_guarded(&path[1]) {
-            let message = "chooses the code or the account a program uses, so only your own \
-                           config.toml may set it; ignored here";
+        if path[0] == "env" && is_meridians(&path[1]) {
+            let message = "is one of Meridian's own variables, which no agent gets from here; set it where you start \
+                           meridian-next";
             self.warn("ignored_env", written, source, message);
             return None;
         }
@@ -1600,15 +1592,6 @@ fn converted(convert: Convert, value: &Value) -> Result<Value, String> {
 fn is_file_name(id: &str) -> bool {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
     !id.starts_with('.') && id.chars().all(is_plain)
-}
-
-fn is_guarded(variable: &str) -> bool {
-    // On Windows a variable is the same in any case.
-    let variable = variable.to_ascii_uppercase();
-    GUARDED_VARIABLES.contains(&variable.as_str())
-        || GUARDED_PREFIXES
-            .iter()
-            .any(|prefix| variable.starts_with(prefix))
 }
 
 /// Whether a context's directory, as a file other than the user's gives it, is outside its project

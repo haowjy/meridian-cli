@@ -164,8 +164,9 @@ worktree lies inside a checkout where another agent writes.
 ## Settings that a project can't make
 
 An agent can edit `meridian.toml`, so what would open something for the next agent is ignored there:
-the directories in `[workspace.*]`. Put them in `meridian.local.toml`, which a sandboxed agent can't
-write, or in your own `config.toml`. `meridian-next config show` names what was ignored.
+the variables in `[env]` and the directories in `[workspace.*]`. Put them in `meridian.local.toml`,
+which a sandboxed agent can't write, or in your own `config.toml`. Agents that other agents start get
+these variables too. `meridian-next config show` names what was ignored.
 
 Keep `meridian.local.toml` out of git. If git tracks it, whoever writes the repository decides what is
 in it, so Meridian ignores all of it. If it is yours:

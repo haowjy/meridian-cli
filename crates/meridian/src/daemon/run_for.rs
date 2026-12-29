@@ -164,7 +164,7 @@ impl Daemon {
             let mut prepared = self
                 .prepare(&caller, project, place, &start.task, new, env)
                 .await?;
-            self.must_have_program(&caller, &prepared, &about_path)?;
+            self.must_have_program(&prepared, &about_path)?;
             prepared.warnings.extend(elsewhere);
             let look = async |asked: &mut Asked| {
                 if let Some(answer) = self.known_start(asked, id)? {
@@ -203,12 +203,7 @@ impl Daemon {
     }
 
     /// Whoever asks can't look at this machine, so what is missing is said before it is taken.
-    fn must_have_program(
-        &self,
-        caller: &Caller,
-        prepared: &Prepared,
-        about_path: &str,
-    ) -> io::Result<()> {
+    fn must_have_program(&self, prepared: &Prepared, about_path: &str) -> io::Result<()> {
         let Source::New(new, profile) = &prepared.source else {
             return Ok(());
         };
@@ -225,7 +220,10 @@ impl Daemon {
         let Ok(plan) = plan_launch(&launch) else {
             return Ok(());
         };
-        let env = with_configured(prepared.env.clone(), prepared.project.env_for(caller));
+        let env = with_configured(
+            prepared.env.clone(),
+            &prepared.project.config.effective_config.env,
+        );
         let env = child_environment(env, &self.home.root, &self.home.launchers(), String::new())?;
         let path = env.iter().find(|(name, _)| is_variable(name, "PATH"));
         let path = path.map(|(_, it)| OsStr::new(it));

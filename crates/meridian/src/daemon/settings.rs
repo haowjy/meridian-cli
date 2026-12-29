@@ -13,7 +13,6 @@ use crate::wire::{
     ClientResponse, ConfigNotice, ConfigReloaded, ConfigSetting, ConfigShown, ForcedRebuild, now_ms,
 };
 use meridian_engine::adapter::{HarnessKind, capabilities};
-use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,15 +54,6 @@ impl Project {
         let config = config.with_variables(ReadBy::Launch, caller.is_owner(), variable);
         let config = config.map_err(|problem| invalid(problem.to_string()))?;
         Ok(Self { config, ..self })
-    }
-
-    /// Its `[env]`, for what the caller starts. An agent can edit the project's files, so for one only the
-    /// user's own counts.
-    pub fn env_for(&self, caller: &Caller) -> &BTreeMap<String, String> {
-        match caller.is_owner() {
-            true => &self.config.effective_config.env,
-            false => &self.config.user_config.env,
-        }
     }
 
     /// The one that it has on every machine.

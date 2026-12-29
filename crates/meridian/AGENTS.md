@@ -228,8 +228,10 @@ is said at its head: read that before you change it.
   again after them, since an answer from before an `await` is old.
 - **What an agent can write decides nothing about its rights.** Its project is the one its thread was started in
   (`Daemon::base`), never what the files around its directory say. What only narrows (`[spawn]`) counts from
-  the project's files for everyone, and so do `[timeouts]`; an agent's `[env]` comes from the user's
-  alone, and so does the `[context]` of a limited one.
+  the project's files for everyone, and so do `[timeouts]`; the `[context]` of a limited one comes from the user's
+  alone. What the owner's own next launch would obey (`[env]`, `[workspace.*]`) is never
+  read from `meridian.toml` (`UserAndLocal` in `config/schema.rs`): a sandboxed agent can write that, and no list of harmless
+  variables is ever complete.
 - **Configuration comes from `Daemon::project_for`, or `Daemon::project_of` for a thread.** Take it once for each
   request, and never keep it across one: that is how a setting applies live. The caller's `MERIDIAN_*` variables go on
   top for that request alone (`Project::with_variables`).

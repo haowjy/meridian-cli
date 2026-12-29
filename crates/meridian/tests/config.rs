@@ -145,9 +145,9 @@ fn layers_combine_as_each_key_says() {
         .project(
             "[spawn]\nmax_depth = 4\ndeny_headless = ['codex']\n[idle]\nwarn_minutes = 8\n\
              [primary]\nsandbox = 'full-access'\napproval = 'confirm'\n\
-             [context.notes]\naccess = 'rw'\n[env]\nB = 'project'",
+             [context.notes]\naccess = 'rw'\n[env]\nA = 'project'",
         )
-        .local("[spawn]\nmax_depth = 5\ndeny_headless = ['pi', 'agy']");
+        .local("[spawn]\nmax_depth = 5\ndeny_headless = ['pi', 'agy']\n[env]\nB = 'local'");
     let config = files.valid();
     let values = &config.effective_config;
     assert_eq!(values.spawn.max_depth, 4);
@@ -156,7 +156,7 @@ fn layers_combine_as_each_key_says() {
     assert_eq!(values.primary.sandbox, Some(Sandbox::WorkspaceWrite));
     assert_eq!(values.primary.approval, Some(Approval::Confirm));
     assert_eq!(values.context["notes"].access, Access::Ro);
-    assert_eq!((&*values.env["A"], &*values.env["B"]), ("user", "project"));
+    assert_eq!((&*values.env["A"], &*values.env["B"]), ("user", "local"));
     assert_eq!(config.user_config.spawn.max_depth, 6);
     let source = |key: &str| config_row(&config, key).unwrap().source;
     assert_eq!(source("spawn.max_depth"), "user, project, local");
@@ -268,8 +268,6 @@ const JUDGED: [(&str, &[&str]); 5] = [
         "nothing reads it yet, and it could give more rights: another agent or account, a `mars sync` that installs what an agent \
          wrote, a push, or a CLI without what Meridian puts in it. Before something reads it, its owner has to confirm it",
         &[
-            // Only some of these variables are held back.
-            "env.<name>",
             "primary.agent",
             "primary.account",
             "primary.auto_update",
@@ -418,24 +416,24 @@ fn a_local_file_that_git_tracks_is_ignored_whole() {
 }
 
 #[test]
-fn a_project_cannot_choose_the_code_or_the_account() {
+fn a_project_sets_no_variable_and_nobody_one_of_meridians() {
     let files = Files::new();
-    let guarded = "PATH = 'x'\nLD_PRELOAD = 'x'\nDYLD_INSERT_LIBRARIES = 'x'\nCODEX_HOME = 'x'\n\
-                   MERIDIAN_HOME = 'x'\n";
     files
-        .user("[env]\nNODE_OPTIONS = 'mine'")
-        .project(&format!("[env]\n{guarded}FINE = ''\nNUMBER = 1"))
-        .local("[env]\nNODE_OPTIONS = 'x'");
+        .user("[env]\nNODE_OPTIONS = 'mine'\nMERIDIAN_HOME = 'x'")
+        .project("[env]\nNODE_OPTIONS = 'x'\nHARMLESS = 'x'")
+        .local("[env]\nCODEX_HOME = 'x'\nFINE = ''\nNUMBER = 1\nmeridian_home = 'x'");
     let config = files.valid();
     let env: Vec<_> = config.effective_config.env.iter().collect();
-    let expected = [("FINE", ""), ("NODE_OPTIONS", "mine")];
+    let expected = [("CODEX_HOME", "x"), ("FINE", ""), ("NODE_OPTIONS", "mine")];
     assert!(
         env.iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .eq(expected)
     );
-    assert_eq!(config.warnings.len(), 7);
+    assert_eq!(config.warnings.len(), 5);
     assert!(config.warnings.iter().all(|w| w.code == "ignored_env"));
+    let moves = |w: &&_| -> bool { format!("{w:?}").contains("Move it to one of those") };
+    assert_eq!(config.warnings.iter().filter(moves).count(), 2);
 }
 
 #[test]
