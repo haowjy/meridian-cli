@@ -11,19 +11,20 @@
 mod home;
 #[path = "../../meridian-engine/tests/support/scripted_model.rs"]
 mod scripted_model;
+#[path = "support/window.rs"]
+mod window;
 
 use home::Home;
 use meridian::wire::Status;
 use scripted_model::{Call, ScriptedModel};
 use serde_json::json;
-use std::ffi::OsStr;
 use std::fs;
 use std::net::TcpListener;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use window::Window;
 
 /// How long the service gets to run something on. It takes less than two seconds.
 const SERVICE_LIMIT: Duration = Duration::from_secs(10);
@@ -35,71 +36,6 @@ impl Drop for Service {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-    }
-}
-
-/// A person's window, in a tmux server that ends with it.
-struct Window(PathBuf);
-
-impl Window {
-    fn open(socket: PathBuf, command: &Command) -> Self {
-        let window = Self(socket);
-        let mut tmux = window.tmux(&["-f", "/dev/null", "new-session", "-d"]);
-        tmux.args(["-x", "140", "-y", "45", "-c"])
-            .arg(command.get_current_dir().unwrap())
-            .args(["env", "-i", "TERM=xterm-256color"]);
-        for (name, value) in command.get_envs() {
-            if let Some(value) = value {
-                let both = [name.as_encoded_bytes(), b"=", value.as_encoded_bytes()].concat();
-                tmux.arg(OsStr::from_bytes(&both));
-            }
-        }
-        tmux.arg(command.get_program()).args(command.get_args());
-        assert!(tmux.status().unwrap().success());
-        window
-    }
-
-    fn tmux(&self, args: &[&str]) -> Command {
-        let mut command = Command::new("tmux");
-        command
-            .env_remove("TMUX")
-            .args(["-S".as_ref(), self.0.as_os_str()])
-            .args(args);
-        command.stderr(Stdio::null());
-        command
-    }
-
-    fn screen(&self) -> String {
-        let shown = self.tmux(&["capture-pane", "-p"]).output().unwrap();
-        home::text(&shown.stdout)
-    }
-
-    #[track_caller]
-    fn sees(&self, text: &str) {
-        let start = Instant::now();
-        while !self.screen().contains(text) {
-            let screen = self.screen();
-            assert!(start.elapsed() < home::LIMIT, "no {text:?} on:\n{screen}");
-            sleep(Duration::from_millis(50));
-        }
-    }
-
-    fn enter(&self, text: &str) {
-        self.tmux(&["send-keys", "-l", text]).status().unwrap();
-        self.sees(text);
-        // Right behind the text it would be taken for a part of a paste.
-        sleep(Duration::from_millis(500));
-        self.tmux(&["send-keys", "Enter"]).status().unwrap();
-    }
-
-    fn close(&self) {
-        self.tmux(&["kill-server"]).status().unwrap();
-    }
-}
-
-impl Drop for Window {
-    fn drop(&mut self) {
-        let _ = self.tmux(&["kill-server"]).status();
     }
 }
 
