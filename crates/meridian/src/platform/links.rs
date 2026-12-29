@@ -168,7 +168,7 @@ fn handles(process: &OwnedHandle) -> io::Result<Vec<Open>> {
             }
         }
     }
-    let each = found[HEAD..].chunks_exact(EACH).take(found[0]);
+    let each = found[HEAD..].as_chunks::<EACH>().0.iter().take(found[0]);
     // SAFETY: the system wrote one there, all of whose bits are plain data.
     Ok(each
         .map(|it| unsafe { it.as_ptr().cast::<Open>().read_unaligned() })
