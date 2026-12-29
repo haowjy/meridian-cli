@@ -2,6 +2,42 @@
 
 One section per Meridian release, newest first. Each topic under a release says what changed, what to do and why, and links to the page that teaches the feature as it is now. Find your version, then read every release between it and the current one.
 
+## 0.45.0
+
+### A package can choose the agent plain `meridian` starts
+
+- **What changed.** A Mars package can name the agent people should start in. When you haven't set
+  one, plain `meridian` now looks it up in your packages at every launch and starts it. Before,
+  `meridian init --add` copied the name into `meridian.toml` once, so a clone or a later package
+  release could start the wrong agent, or none.
+- **What to do.**
+  - To start with no agent, as before: `meridian config set primary.agent ""`. Upgrade everyone on
+    the project before you commit that line, because Meridian 0.44 stops with an error on it.
+  - If `meridian init --add` wrote an agent into your `meridian.toml`, that line still wins. To
+    follow the package from now on: `meridian config reset primary.agent`.
+  - A script that reads `meridian init --json`: `primary_agent.agent` is the agent `meridian` will
+    start. `action`, `current` and `message` are gone.
+- **Nothing to do** if you set `primary.agent` yourself, or none of your packages names an agent.
+  `meridian config get primary.agent` shows which agent you get and where it comes from.
+
+See [make an agent the default](agents.md#make-an-agent-the-default-for-meridian).
+
+### `--link` checks the names you give it
+
+- **What changed.** `meridian init --link claude,codex` links several harnesses at once. A name Mars
+  doesn't know is refused, and nothing is written. Before, `--link cluade` made a `.cluade/` folder,
+  and `--link claude,codex` made one folder with that whole name. `meridian mars link` and
+  `meridian mars unlink` check names the same way.
+- **What to do.**
+  - To link a folder of your own, write its dot: `--link .mytool`. Folders a project already links
+    keep working under either spelling.
+  - To set up a folder that doesn't exist yet, put it before the flag, or write `./`:
+    `meridian init newrepo --link claude`.
+- **Nothing to do** if you link `claude`, `codex`, `opencode`, `pi`, `agy`, `grok` or `agents`, with
+  or without the dot.
+
+See [get started](getting-started.md#for-one-project).
+
 ## 0.44.0
 
 ### Mars 0.55: one name installs one item
