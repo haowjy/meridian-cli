@@ -134,6 +134,15 @@ An agent can edit `meridian.toml`, so what would open something for the next age
 the directories in `[workspace.*]`. Put them in `meridian.local.toml`, which a sandboxed agent can't
 write, or in your own `config.toml`. `meridian-next config show` names what was ignored.
 
+Keep `meridian.local.toml` out of git. If git tracks it, whoever writes the repository decides what is
+in it, so Meridian ignores all of it. If it is yours:
+
+```bash
+git rm --cached meridian.local.toml
+echo meridian.local.toml >> .gitignore
+meridian-next config reload
+```
+
 ## What it doesn't stop
 
 Look at an agent's changes before you run them. A sandbox holds while the agent runs, and these
@@ -146,6 +155,9 @@ come after:
   in a subdirectory, once you start a CLI there.
 - **It reads your other files.** Without a network it can't send them from a command, but they are
   in its conversation, which its model's provider gets.
+- **It can take a tracked `meridian.local.toml` out of git**, though it can't write the file. If a
+  repository that you cloned brought one, its settings then count from the next time that Meridian reads
+  them. Delete such a file before you start an agent there.
 - **It can read every agent's report** with `spawn show` and `spawn wait`. Don't put a secret in one.
 - **On Linux, a command that runs while you save `~/.meridian-next/config.toml` can read the new
   file.** Keep passwords in a file of their own and name that file in the settings.

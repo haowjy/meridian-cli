@@ -292,6 +292,9 @@ and its CLI's own sandbox holds it to that.
   that already runs can read the new one. In `secrets/` it is.
 - **What a CLI runs or obeys is named by its adapter** (`Harness::project_files`), and Meridian's own files by `UNTRACKED` in
   `config/load.rs`. Never list one here. `meridian.toml` and `mars.toml` stay open, since a diff shows a change to them.
+- **A `meridian.local.toml` that git tracks is ignored whole** (`git::tracks`, asked by `config/load.rs`): a clone brought it. That is the one
+  place where git is run, without what the repository's settings would have it run. Git's answer isn't among what is watched
+  for changes, so a new one counts from the next `config reload`.
 - **Ask `git::Kind` what a directory is to git, never whether there is a `.git`**: an empty one is what holds the place for an
   agent, or what a killed launch left. `git::Signs` has git's whole rule.
 - **No agent, nor several together, may make a repository of a root** (`Making::keep_from_becoming_a_repository`): git would run what

@@ -61,6 +61,20 @@ impl Files {
     }
 }
 
+fn git(at: &Path, args: &[&str]) {
+    let run = std::process::Command::new("git")
+        .args(["-c", "user.name=x", "-c", "user.email=x@x"])
+        .args(args)
+        .current_dir(at)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// As if it had been written a while ago.
 fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
@@ -218,6 +232,87 @@ fn workspace_comes_from_the_user_and_the_local_file_only() {
     let workspace = &config.effective_config.workspace;
     assert_eq!(workspace.len(), 1);
     assert_eq!(workspace["b"].path, files.project.join("../b"));
+}
+
+/// Run by the next one, with a `PATH` that has no git.
+#[test]
+#[ignore = "a part of the one below"]
+fn without_git_a_local_file_counts() {
+    let project = PathBuf::from(std::env::var_os("PROJECT").unwrap());
+    let config = load(&project.join("no-home"), Some(&project), None).unwrap();
+    assert_eq!(codes(&config), []);
+    assert_eq!(config.effective_config.spawn.max_depth, 1);
+}
+
+/// A clone may bring one, and in it whatever its author likes.
+#[test]
+fn a_local_file_that_git_tracks_is_ignored_whole() {
+    let files = Files::new();
+    let root = files.home.parent().unwrap();
+    files
+        .project("")
+        .local("[workspace.b]\npath = '../b'\n[spawn]\nmax_depth = 1");
+    let counts = |project: &Path| {
+        let config = load(&files.home, Some(project), None).unwrap();
+        let ignored = codes(&config) == [("ignored_tracked_local", "")];
+        let depth = config.effective_config.spawn.max_depth;
+        let has_it = !config.effective_config.workspace.is_empty() && depth == 1;
+        assert!(ignored != has_it, "{:?}", config.warnings);
+        has_it
+    };
+    let project = &files.project;
+    assert!(counts(project), "outside of any repository");
+    fs::create_dir(project.join(".git")).unwrap();
+    assert!(counts(project), "an empty `.git` holds the place of one");
+    git(project, &["init", "-q"]);
+    // It is asked about by a program that a repository's settings could have run another.
+    let ran = root.join("ran");
+    let monitor = format!("echo >> '{}'; false", ran.display());
+    git(project, &["config", "core.fsmonitor", &monitor]);
+    assert!(counts(project), "untracked");
+    git(project, &["add", "-f", "."]);
+    fs::remove_file(&ran).unwrap_or_default();
+    assert!(!counts(project), "tracked");
+    let without_git = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "without_git_a_local_file_counts"])
+        .env("PROJECT", project)
+        .env("PATH", root.join("nothing"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&without_git.stdout);
+    assert!(without_git.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    git(project, &["config", "--unset", "core.fsmonitor"]);
+    assert!(!ran.exists());
+    // A checkout further out may bring it as well.
+    fs::create_dir(project.join("a")).unwrap();
+    write(&project.join("a/meridian.toml"), "");
+    let local = project.join("meridian.local.toml");
+    fs::copy(&local, project.join("a/meridian.local.toml")).unwrap();
+    assert!(counts(&project.join("a")));
+    git(project, &["add", "a"]);
+    assert!(!counts(&project.join("a")));
+
+    // A linked worktree goes by the file of the main checkout. One of a bare repository is by itself.
+    git(project, &["commit", "-qm", "x"]);
+    git(project, &["worktree", "add", "-q", "../worktree"]);
+    let found = |at: &str| resolve_project_root(&root.join(at)).unwrap();
+    assert!(!counts(&found("worktree")));
+    git(root, &["clone", "-q", "--bare", "project", "bare/.git"]);
+    let bare = root.join("bare/.git");
+    git(&bare, &["worktree", "add", "-q", "../../alone", "-b", "y"]);
+    assert!(!counts(&found("alone")));
+    git(
+        &root.join("alone"),
+        &["rm", "-q", "--cached", "meridian.local.toml"],
+    );
+    assert!(counts(&found("alone")));
+    git(project, &["rm", "-q", "--cached", "meridian.local.toml"]);
+    assert!(counts(&found("worktree")));
+
+    // What git can't tell counts as tracked.
+    write(&project.join(".git/index"), "none");
+    assert!(!counts(project));
 }
 
 #[test]
@@ -446,19 +541,6 @@ fn a_project_is_found_from_below_and_from_its_worktrees() {
     files.project("");
     assert_eq!(resolve_project_root(&below).as_ref(), Some(&files.project));
 
-    let git = |at: &Path, args: &[&str]| {
-        let run = std::process::Command::new("git")
-            .args(["-c", "user.name=x", "-c", "user.email=x@x"])
-            .args(args)
-            .current_dir(at)
-            .output()
-            .unwrap();
-        assert!(
-            run.status.success(),
-            "{}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-    };
     write(&files.project.join("a/meridian.toml"), "");
     git(&files.project, &["init", "-q"]);
     git(&files.project, &["add", "."]);
