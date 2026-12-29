@@ -6,6 +6,13 @@ Entries are rendered from merged PR bodies' `## Changelog` sections by the relea
 
 ## [Unreleased]
 
+## [0.44.18] - 2026-12-29
+
+### Changed
+- A spawn is told to message the session that launched it only to answer it, to get a decision, or for something it must act on before the spawn finishes. Progress and results go in its report, so a lead is woken less often for news it is about to get anyway.
+- An `[agents]` table in `meridian.toml`, and a `failure_policy` key on a hook, are now ignored with an "unknown Meridian config key" warning. Before, `[agents]` stopped the command and `failure_policy` stopped the hook from loading.
+- A hook that names an event removed long ago, such as `spawn.start`, now gets the same error as any unknown event name. It lists the valid events instead of naming the replacement.
+
 ## [0.44.17] - 2026-12-28
 
 ### Changed
