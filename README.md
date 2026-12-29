@@ -58,18 +58,18 @@ meridian init
 To initialize Mars package content and link several harnesses at once in the same step:
 
 ```bash
-meridian init --add haowjy/meridian-dev-workflow --link claude codex opencode pi
+meridian init --add haowjy/meridian-dev-workflow --link claude,codex,opencode,pi
 ```
 
 For first-run onboarding, bootstrap can do setup + launch in one command:
 
 ```bash
-meridian bootstrap --add haowjy/meridian-dev-workflow --link claude codex opencode pi
+meridian bootstrap --add haowjy/meridian-dev-workflow --link claude,codex,opencode,pi
 ```
 
-Short names (`claude`, `codex`, ...) and dotted directories (`.claude`, `.codex`, ...) both
-work. Including `grok` installs the package's skills into `.grok/skills/`; Meridian cannot
-launch Grok. `--add` / `--link` setup flags cannot be combined with `--dry-run`.
+List every harness you use after `--link`, separated by commas. Including `grok` installs the
+package's skills into `.grok/skills/`; Meridian cannot launch Grok. `--add` / `--link` setup
+flags cannot be combined with `--dry-run`.
 
 ## Usage
 

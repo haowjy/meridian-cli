@@ -480,11 +480,12 @@ def init_alias(
         list[str] | None,
         Parameter(
             name="--link",
-            consume_multiple=True,
+            consume_multiple=1,
             negative_iterable=(),
             help=(
-                "Link .mars/ into one or more harness directories after config bootstrap "
-                "(e.g. claude codex opencode pi grok, or dotted forms like .claude). Repeatable."
+                "Harnesses to link, separated by commas: claude,codex,opencode,pi. Also takes "
+                "agy, grok, agents, and a custom directory with its dot: .mytool. An unknown "
+                "name changes nothing. Spaces and repeating the flag work too."
             ),
         ),
     ] = None,
@@ -505,11 +506,11 @@ def init_alias(
     path, link = split_init_link_and_path(path, link)
     project_root = mars_passthrough.resolve_init_project_root(path)
 
-    if add or link is not None:
+    if add or link:
         result = run_init_flow(
             project_root=project_root,
             add_sources=add or [],
-            link_targets=link,
+            link_targets=link or [],
             output_format=get_global_options().output.format,
         )
         emit(result)

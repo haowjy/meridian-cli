@@ -2,13 +2,13 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from meridian.lib.core.types import HarnessId, normalize_mars_target_name
+from meridian.lib.core.types import HarnessId
 from meridian.lib.core.util import FormatContext
 from meridian.lib.machines.caller import command_for_reader
 
@@ -32,9 +32,10 @@ def split_init_link_and_path(
     Because ``--link`` uses ``consume_multiple``, Cyclopts attaches that trailing path
     to ``link`` when no explicit ``path`` preceded it. When more than one value was
     collected and the last one is path-like or names an existing non-dotted directory
-    that isn't a known harness/target name, treat it as ``path``.
+    that isn't a known harness/target name, treat it as ``path``. A value with a comma is
+    always names.
     """
-    if path is None and link is not None and len(link) > 1:
+    if path is None and link is not None and len(link) > 1 and "," not in link[-1]:
         last = link[-1]
         if _is_path_like_target(last) or (
             bool(last.strip())
@@ -44,36 +45,6 @@ def split_init_link_and_path(
         ):
             return last, link[:-1]
     return path, link
-
-
-def validate_link_targets(targets: list[str]) -> None:
-    """Reject empty or path-like ``--link`` values before any project write."""
-    if not targets:
-        raise ValueError(
-            "--link requires at least one target name (for example claude or .claude)."
-        )
-    for target in targets:
-        if not target.strip():
-            raise ValueError("--link target cannot be empty.")
-        if _is_path_like_target(target):
-            raise ValueError(
-                f"Invalid --link target {target!r}: expected a target name "
-                "(for example claude or .claude), not a path."
-            )
-
-
-def _empty_content() -> dict[str, list[str]]:
-    return {}
-
-
-@dataclass(frozen=True)
-class InitAddResult:
-    """What ``mars add --json`` declared, and what the project then has installed."""
-
-    declared_targets: list[str]
-    declared_primary_agent: str | None
-    content: dict[str, list[str]] = field(default_factory=_empty_content)
-    diagnostics: list[str] = field(default_factory=lambda: [])
 
 
 @dataclass(frozen=True)
@@ -186,25 +157,6 @@ def _installed_content(project_root: Path, *, executable: str) -> dict[str, list
     return content
 
 
-def run_mars_add_json(
-    project_root: Path,
-    sources: list[str],
-    *,
-    executable: str,
-) -> InitAddResult:
-
-    parsed, diagnostics = _run_mars_json(project_root, "add", sources, executable=executable)
-    content = _installed_content(project_root, executable=executable)
-    declared_targets: list[str] = parsed.get("declared_targets", [])
-    declared_primary_agent: str | None = parsed.get("declared_primary_agent")
-    return InitAddResult(
-        declared_targets=declared_targets,
-        declared_primary_agent=declared_primary_agent,
-        content=content,
-        diagnostics=diagnostics,
-    )
-
-
 def maybe_set_primary_agent(
     project_root: Path,
     declared_primary_agent: str | None,
@@ -257,22 +209,16 @@ def maybe_set_primary_agent(
     return PrimaryAgentAction(action="set", agent=declared_primary_agent)
 
 
-def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) -> bool:
-    """Ensure ``[settings.native_agents]`` exists in ``mars.toml`` when ``.claude`` is linked.
+def _scaffold_claude_native_agents(project_root: Path) -> None:
+    """Ensure ``[settings.native_agents]`` exists in ``mars.toml``, for a linked ``.claude``.
 
     Leaves an existing ``[settings.native_agents]`` (or ``native-agents``) alone. Rewrites a
     legacy ``[settings.meridian.agent_copy]`` into ``[settings.native_agents]``, keeping its
     ``harnesses`` and dropping the emptied old table. Otherwise writes ``harnesses = ["claude"]``.
-    Returns True only when ``mars.toml`` was updated.
     """
     import tomlkit
 
-    normalized = {normalize_mars_target_name(target) for target in targets}
-    if "claude" not in normalized:
-        return False
     mars_toml = project_root / "mars.toml"
-    if not mars_toml.is_file():
-        return False
 
     # Round-trip edit so we preserve comments/formatting and never corrupt valid TOML.
     # A raw string append would break documents that already define an inline `settings = { ... }`.
@@ -293,7 +239,7 @@ def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) 
     if isinstance(settings.get("native_agents"), dict) or isinstance(
         settings.get("native-agents"), dict
     ):
-        return False
+        return
 
     # A standard table cannot nest inside an inline table; match the parent's shape.
     native_agents: dict[str, Any] = cast(
@@ -316,69 +262,57 @@ def maybe_scaffold_claude_native_agents(project_root: Path, targets: list[str]) 
     else:
         native_agents["harnesses"] = ["claude"]
 
+    # Mars warns on every sync while the table has no stated floor.
+    settings.setdefault("min_mars_version", "0.50.0")
     settings["native_agents"] = native_agents
 
     from meridian.lib.platform.atomic import atomic_write_text
 
     content: str = tomlkit.dumps(doc)  # pyright: ignore[reportUnknownMemberType]  # tomlkit's dumps return is incompletely typed.
     atomic_write_text(mars_toml, content)
-    return True
 
 
 def run_init_flow(
     *,
     project_root: Path,
     add_sources: list[str],
-    link_targets: list[str] | None = None,
+    link_targets: list[str],
     output_format: str = "text",
 ) -> InitResult | dict[str, Any]:
 
     from meridian.lib.mars_launch import MARS_NOT_FOUND, resolve_mars_executable
     from meridian.lib.ops.config import ConfigInitInput, config_init_sync
 
-    if link_targets is not None:
-        validate_link_targets(link_targets)
-
     executable = resolve_mars_executable()
     if executable is None:
         sys.stderr.write(f"error: {MARS_NOT_FOUND}\n")
         raise SystemExit(1)
 
-    diagnostics: list[str] = []
-    # Before meridian.toml, so a directory Mars refuses (home) is left as it was. A no-op
-    # where the project already exists.
-    _, init_diagnostics = _run_mars_json(project_root, "init", [], executable=executable)
-    diagnostics.extend(init_diagnostics)
+    # First, so a directory (home) or a link name Mars refuses leaves nothing behind.
+    init_payload, diagnostics = _run_mars_json(
+        project_root,
+        "init",
+        [f"--link={target}" for target in link_targets],
+        executable=executable,
+    )
+    targets_linked: list[str] = init_payload["links"]
 
     config_result = config_init_sync(ConfigInitInput(project_root=project_root.as_posix()))
+    if ".claude" in targets_linked:
+        _scaffold_claude_native_agents(project_root)
 
-    add_result: InitAddResult | None = None
-    if add_sources:
-        add_result = run_mars_add_json(project_root, add_sources, executable=executable)
-        diagnostics.extend(add_result.diagnostics)
+    # The sync that writes those native agents, and Meridian's own bundle, which `mars init`
+    # can't take.
+    sync_payload, sync_diagnostics = _run_mars_json(
+        project_root, "add" if add_sources else "sync", add_sources, executable=executable
+    )
+    diagnostics.extend(sync_diagnostics)
+    content = _installed_content(project_root, executable=executable) if add_sources else {}
 
-    declared_targets = add_result.declared_targets if add_result else []
-    targets: list[str] = link_targets if link_targets is not None else declared_targets
-
-    targets_linked: list[str] = []
-    for target in targets:
-        payload, link_diagnostics = _run_mars_json(
-            project_root, "link", [target], executable=executable
-        )
-        diagnostics.extend(link_diagnostics)
-        linked = payload.get("target")
-        name = linked if isinstance(linked, str) and linked else target
-        if name not in targets_linked:
-            targets_linked.append(name)
-
-    maybe_scaffold_claude_native_agents(project_root, targets_linked)
-
-    declared_primary_agent = add_result.declared_primary_agent if add_result else None
+    declared_primary_agent: str | None = sync_payload.get("declared_primary_agent")
     primary_action = maybe_set_primary_agent(project_root, declared_primary_agent)
-    # Every link is a whole sync, so each one repeats the project's standing warnings.
+    # Both syncs report the project's standing warnings.
     diagnostics = list(dict.fromkeys(diagnostics))
-
-    content: dict[str, list[str]] = add_result.content if add_result else {}
 
     result = InitResult(
         project_root=project_root.as_posix(),

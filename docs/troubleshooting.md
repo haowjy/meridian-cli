@@ -183,7 +183,7 @@ harness that is installed but not linked fails with `explicit_harness_excluded` 
 says "`codex` is not a target of this project". Link it, then retry:
 
 ```bash
-meridian mars link .codex       # .claude, .codex, .opencode or .pi
+meridian mars link codex        # several at once: claude,codex,opencode,pi
 ```
 
 ### `model_candidates_exhausted`
