@@ -1122,12 +1122,17 @@ fn held_text(held: &HeldBack, json: bool) -> String {
         held: id,
         refused,
         because,
+        expires_at,
         context_tokens,
     } = held;
+    let until = expires_at.as_ref().map(|it| {
+        format!(" It is held until {it}. After that it no longer goes by itself, only with --wake --held {id}.")
+    });
+    let until = until.unwrap_or_default();
     let in_chat = |when: &str| {
         format!(
-            "Held for {handle} ({id}), which is a person's chat. {when} \
-             After {HELD_DAYS} days it goes only by --held. No report comes for it."
+            "Held for {handle} ({id}), which is a person's chat. {when}{until} \
+             No report comes for it."
         )
     };
     let why = match (because, context_tokens) {

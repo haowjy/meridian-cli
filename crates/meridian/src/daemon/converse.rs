@@ -8,7 +8,7 @@
 
 use super::chats::Process;
 use super::deliver::{LONGEST, MOST_IN_CHAT};
-use super::held::HeldMessage;
+use super::held::{HeldMessage, expires_ms};
 use super::launch::{Profile, check_headless};
 use super::openings::Opening;
 use super::process::Start;
@@ -17,7 +17,7 @@ use super::settings::Project;
 use super::state::{Fact, Message, ProcessEnd, Purpose, State};
 use super::{Daemon, Shared};
 use crate::limits::{Audience, Caller, refused, with_configured};
-use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause};
+use crate::wire::{Accepted, ClientResponse, HeldBack, HeldBecause, now_ms, utc};
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -195,6 +195,7 @@ impl Daemon {
             held: held.clone(),
             refused: true,
             because,
+            expires_at: None,
             context_tokens: state.context_tokens(),
         });
         let message = HeldMessage::new(held, caller.key(), introduction, delivery.text, false);
@@ -267,6 +268,7 @@ impl Daemon {
             held: message.id.clone(),
             refused: false,
             because,
+            expires_at: Some(utc(expires_ms(now_ms()))),
             context_tokens: thread.state.context_tokens(),
         });
         thread.record_request(vec![Fact::MessageHeld(message)], asked.record(&response)?)?;

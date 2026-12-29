@@ -12,7 +12,7 @@ use home::Home;
 use meridian::limits::{Claim, Origin};
 use meridian::transport;
 use meridian::wire::{
-    Awaited, ClientRequest, ClientResponse, NewSpawn, Opening, SpawnFrom, SpawnRequest, Task,
+    Awaited, ClientRequest, ClientResponse, NewSpawn, Opening, SpawnFrom, SpawnRequest, Task, utc,
 };
 use meridian_engine::adapter::HarnessKind;
 use serde_json::{Value, json};
@@ -667,7 +667,10 @@ fn a_message_that_a_chat_was_not_given_for_seven_days_goes_only_when_it_is_asked
     lead.settle("unknown", &id);
     message(&home, &[&handle, "on its way"]);
     let (on_its_way, _) = offer(&lead.prompt());
-    message(&home, &[&handle, "waits"]);
+    // Whoever sends it hears until when.
+    let told = message(&home, &[&handle, "waits"]);
+    let expires_at = utc(now_ms() + 7 * DAY_MS);
+    assert_eq!(told["expires_at"].as_str().unwrap()[..13], expires_at[..13]);
     let spawn = lead.spawn(&home, "the work", &[]);
     home.end(&spawn);
 

@@ -941,6 +941,9 @@ pub struct HeldBack {
     /// It goes only when it is asked for by its ID, whatever else wakes the spawn. So it is for every spawn.
     pub refused: bool,
     pub because: HeldBecause,
+    /// It goes along by itself until then ([`HELD_DAYS`]). Absent if it never does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     /// How long its conversation is, if that is known.
     pub context_tokens: Option<u64>,
 }

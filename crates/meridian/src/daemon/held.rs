@@ -46,6 +46,11 @@ pub struct HeldMessage {
     pub refusal: Option<String>,
 }
 
+/// When one that was sent then goes no longer by itself.
+pub fn expires_ms(at_ms: u64) -> u64 {
+    at_ms + HELD_DAYS * 24 * 60 * 60 * 1000
+}
+
 impl HeldMessage {
     pub fn new(
         id: String,
@@ -75,8 +80,7 @@ impl HeldMessage {
     }
 
     fn is_expired(&self) -> bool {
-        let age_ms = now_ms().saturating_sub(self.at_ms);
-        self.is_waiting() && age_ms >= HELD_DAYS * 24 * 60 * 60 * 1000
+        self.is_waiting() && now_ms() >= expires_ms(self.at_ms)
     }
 
     pub fn state(&self) -> Held {
