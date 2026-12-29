@@ -99,9 +99,9 @@ only other changes show, nothing when `has_changes` is false or the preview fail
 locked versions, so it asks only about the moves Mars marks `optional`, the ones a sync would not
 make. After a no, a move that is not optional means there is something to sync. Without one,
 `mars sync --diff --json` says whether there is: the upgrade's `has_changes` counts the moves just
-refused, and running the sync to find out would print `already up to date` after most refusals. A
-dry run does not compare the harness folders, so it misses a deleted `.claude/` file, an added
-target and a changed `[settings.native_agents]`; `sync` mode runs the sync every time and catches them. The step sits in
+refused, and running the sync to find out would print `already up to date` after most refusals. The
+dry run goes through the sync's own steps, so `has_changes` also covers a deleted `.claude/` file, an
+added target and a changed `[settings.native_agents]`. The step sits in
 the CLI, before `begin_continue`, because a question open inside the launch pipeline would hold the
 continue lock. A dry run holds `.mars/sync.lock`, so the check runs behind a `LaunchGate`, which
 stops it when Meridian dies. Both writes leave a current host row, so the check above then finds
