@@ -139,6 +139,10 @@ is said at its head: read that before you change it.
   Meridian home. If this TUI's agent is told nothing, the history gets that. Limit: where two TUIs open the same one at the
   same moment, each tells it its own, and the journal has the one whose log was read last, which may not be the last in
   the history.
+- **Limit: a Codex that is frozen for longer than `ASK_LIMIT` may still write the text that nobody waits for any more.** If
+  the session went on elsewhere meanwhile, that older text is then the last one in its history, and the journal doesn't know.
+- **Limit: a chat's proxy from an older build gives no changed instructions** until its window is started again. Nothing is
+  recorded as held then, so that start gives them.
 - **Limit: a Claude conversation that `/resume` opens in another chat's window has its own first text**, while its children
   go by the window's directory. A window that was started with changed instructions tells it the same as its own agent,
   and Claude's hook then tells the person how to open it with those of its own (`Daemon::goes_by_another`).
@@ -165,8 +169,9 @@ is said at its head: read that before you change it.
 - **How a CLI is given them is the adapter's** (`NewInstructions`). The daemon names no CLI for it, and sets
   `LaunchRequest::instructions_changed` only where they are lacking: a session that changed nothing starts as ever and keeps
   its cache. So a text that is made for a launch must be the same each time: no date, number or path that changes.
-- **A CLI is asked for its version only where the option for it may be needed** (`Daemon::takes_new_instructions`).
-  One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay.
+- **A CLI is asked for its version only where the option for it may be needed** (`Version`).
+  One that is too old, or doesn't say, starts without it, and whoever asked is told that the old ones may stay. Decide and
+  ask about the recipe that is started, never the one before it.
 
 ## Forks
 

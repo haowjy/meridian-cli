@@ -6,7 +6,7 @@
 
 use super::Daemon;
 use super::environment::Environment;
-use super::instructions::Renewal;
+use super::instructions::{Renewal, Version};
 use super::requests::{Asked, Prepared, Source, invalid};
 use super::run_there::name_there;
 use super::settings::Project;
@@ -123,24 +123,22 @@ impl Daemon {
         let (_, limits) = self.may_begin(&asked.caller, &project, &place, &task, harness)?;
         copied.recipe_within(limits)?;
         let env = env.read().await?;
-        let mut takes_new = Ok(());
-        let mut about = None;
+        let mut version = Version::default();
         let (mut copied, project, place) = loop {
             self.identify_again(asked)?;
             if let Some(answer) = self.repeated(asked)? {
                 return Ok(answer);
             }
             let (copied, project, place) = self.to_copy(asked, parent)?;
-            if !copied.lacks_instructions() || about.as_ref() == Some(&copied.recipe) {
+            if !version.is_needed(copied.lacks_instructions(), &copied.recipe) {
                 break (copied, project, place);
             }
             // The parent may go on by another recipe while this one's CLI is asked.
             let project = project.with_variables(&asked.caller, &env)?;
-            let takes = self.takes_new_instructions(&copied.recipe, &project, &asked.caller, &env);
-            takes_new = takes.await;
-            about = Some(copied.recipe);
+            let said = self.version_of(copied.recipe, &project, &asked.caller, &env);
+            version = said.await;
         };
-        let renewal = Renewal::new(copied.lacks_instructions(), &copied.recipe, takes_new);
+        let renewal = Renewal::new(copied.lacks_instructions(), &copied.recipe, &version);
         copied.instructions_changed = renewal.is_due;
         let warnings = copied.warning().into_iter().chain(renewal.warning);
         let prepared = Prepared {

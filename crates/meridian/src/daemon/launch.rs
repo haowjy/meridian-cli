@@ -56,17 +56,17 @@ impl Profile {
     }
 
     /// Into the recipe, with its texts kept for as long as recipes name them.
-    pub fn apply(self, recipe: &mut Recipe, thread: &Thread) -> io::Result<()> {
-        let bundle = self.bundle;
+    pub fn apply(&self, recipe: &mut Recipe, thread: &Thread) -> io::Result<()> {
+        let bundle = &self.bundle;
         let policy = json!({ "execution": bundle.execution_policy, "tools": bundle.tools });
-        let name = |text: String| (!text.is_empty()).then_some(text);
+        let name = |text: &String| Some(text.clone()).filter(|it| !it.is_empty());
         recipe.policy_hash = Some(thread.keep_input(&policy.to_string())?);
-        keep_instructions(recipe, thread, name(self.system_prompt))?;
-        recipe.agent = Some(self.agent);
-        recipe.model = name(bundle.routing.model);
-        recipe.harness_model = name(bundle.routing.harness_model);
-        recipe.model_override = self.model_override;
-        recipe.effort = bundle.execution_policy.effort;
+        keep_instructions(recipe, thread, name(&self.system_prompt))?;
+        recipe.agent = Some(self.agent.clone());
+        recipe.model = name(&bundle.routing.model);
+        recipe.harness_model = name(&bundle.routing.harness_model);
+        recipe.model_override = self.model_override.clone();
+        recipe.effort = bundle.execution_policy.effort.clone();
         Ok(())
     }
 

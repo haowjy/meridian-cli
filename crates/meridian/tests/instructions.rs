@@ -51,6 +51,17 @@ impl Claude {
         given
     }
 
+    /// One that runs this to say its version.
+    #[cfg(unix)]
+    fn program(&self, name: &str, version: &str) -> String {
+        let path = self.home.work.path().join(name);
+        let version = format!("[ \"$1\" = --version ] && {{ {version}; exit; }}");
+        let script = format!("#!/bin/sh\n{version}\nexec {} \"$@\"\n", CLAUDE[3]);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
     /// The first chat, which Claude has saved.
     fn begin(&self) -> Vec<String> {
         let first = self.launch(&[&CLAUDE[..], &["--agent", "probe", "--model", "haiku"]].concat());
@@ -107,6 +118,13 @@ fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
     elsewhere.env("CLAUDE_CONFIG_DIR", claude.config.join("empty"));
     let failed = elsewhere.output().unwrap();
     assert!(!failed.status.success(), "{failed:?}");
+    // It is asked for its version, though that start went on with nothing.
+    #[cfg(unix)]
+    {
+        let old = claude.program("old", "echo 2.1.252");
+        let given = claude.launch(&["--continue", "c1", "--program", &old]);
+        assert!(!is_renewed(&given), "{given:?}");
+    }
     let given = claude.launch(&["--continue", "c1", "--program", CLAUDE[3]]);
     assert!(is_renewed(&given), "{given:?}");
 }
@@ -117,14 +135,7 @@ fn a_claude_session_that_failed_to_begin_again_is_not_taken_for_a_new_one() {
 fn a_fork_goes_by_the_cli_that_it_is_started_with() {
     let claude = Claude::new();
     let work = claude.home.work.path();
-    let program = |name: &str, version: &str| {
-        let path = work.join(name);
-        let version = format!("[ \"$1\" = --version ] && {{ {version}; exit; }}");
-        let script = format!("#!/bin/sh\n{version}\nexec {} \"$@\"\n", CLAUDE[3]);
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path.to_str().unwrap().to_owned()
-    };
+    let program = |name: &str, version: &str| claude.program(name, version);
     claude.define("Say RUBY.");
     claude.begin();
     claude.define("Say COBALT.");
