@@ -12,7 +12,7 @@ use std::io;
 use std::path::PathBuf;
 
 const SHARED: &str = include_str!("../../clients/chat.ts");
-const FILES: [(&str, &str); 4] = [
+const FILES: [(&str, &str); 6] = [
     (
         "claude/.claude-plugin/plugin.json",
         include_str!("../../clients/claude/plugin.json"),
@@ -26,6 +26,11 @@ const FILES: [(&str, &str); 4] = [
         include_str!("../../clients/claude/register.ts"),
     ),
     ("claude/hooks/chat.ts", SHARED),
+    (
+        "pi/meridian-next.ts",
+        include_str!("../../clients/pi/meridian-next.ts"),
+    ),
+    ("pi/chat.ts", SHARED),
 ];
 
 /// Where they are for this program, once they are there.
@@ -35,7 +40,7 @@ pub fn directory(home: &Home, meridian: &str) -> io::Result<PathBuf> {
         serde_json::to_string(meridian)?
     );
     let mut files = FILES.to_vec();
-    files.push(("claude/hooks/program.ts", &program));
+    files.extend(["claude/hooks/program.ts", "pi/program.ts"].map(|path| (path, program.as_str())));
     let mut name = hash(serde_json::to_vec(&files)?);
     name.truncate(16);
     let all = all(home);

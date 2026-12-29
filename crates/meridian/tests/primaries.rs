@@ -6,7 +6,7 @@ mod chats;
 #[path = "support/home.rs"]
 mod home;
 
-use chats::{CLAUDE, Chat};
+use chats::{CLAUDE, Chat, PI};
 use home::{Home, kill, output_of, text};
 use meridian::limits::{Claim, Origin};
 use meridian::wire::{ClientRequest, ClientResponse, Status};
@@ -329,6 +329,40 @@ fn a_chat_has_meridians_plugin_which_is_written_out_whole_and_without_secrets() 
     home.kill_daemon();
     home.show("c1");
     assert_eq!(plugins(&home), []);
+}
+
+/// The first conversation that it shows is the chat's own, and which of Pi's options opens that again depends on whether
+/// Pi has saved it.
+#[test]
+fn pi_names_its_conversation_itself() {
+    let home = Home::new();
+    let sessions = home.work.path().join("sessions");
+    let given = |chat: &Chat| -> Vec<String> { serde_json::from_str(&chat.given).unwrap() };
+    let mut chat = Chat::start(&home, &PI);
+    let args = given(&chat);
+    let extension = args.iter().position(|it| it == "--extension").unwrap() + 1;
+    assert!(std::path::Path::new(&args[extension]).is_file(), "{args:?}");
+    assert!(
+        !args.iter().any(|it| it.starts_with("--session")),
+        "{args:?}"
+    );
+    assert_eq!(home.show("c1").native_id, None);
+    chat.turn_to("pi-a");
+    assert_eq!(native_id(&home, "c1"), "pi-a");
+    chat.turn_to("pi-b");
+    assert_eq!(home.show("c1").moved_to.as_deref(), Some("c2"));
+    chat.exit();
+    for (is_saved, option) in [(false, "--session-id"), (true, "--session")] {
+        if is_saved {
+            std::fs::create_dir_all(sessions.join("--work--")).unwrap();
+            std::fs::write(sessions.join("--work--").join("2026-01-01_pi-a.jsonl"), "").unwrap();
+        }
+        let mut command = home.command(&["--continue", "c1"]);
+        command.env("PI_CODING_AGENT_DIR", home.work.path());
+        let chat = Chat::start_with(command);
+        assert!(given(&chat).windows(2).any(|it| it == [option, "pi-a"]));
+        chat.exit();
+    }
 }
 
 #[test]

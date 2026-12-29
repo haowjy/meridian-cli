@@ -1,7 +1,6 @@
 //! Claude's TUI, and the hooks that tell Meridian where it is.
 
 use super::TuiRequest;
-use crate::contract::text;
 use serde_json::{Value, json};
 
 /// The hooks that tell Meridian which conversation is on the screen, and which one a call of its tool
@@ -67,28 +66,4 @@ pub(super) fn args(request: &TuiRequest) -> Result<Vec<String>, &'static str> {
     let args = ours.into_iter().chain([session, native_id]).chain(model);
     let args = args.map(str::to_owned);
     Ok(args.chain(passed.iter().cloned()).collect())
-}
-
-/// What a hook of Claude's is told.
-pub struct ClaudeHook {
-    pub session_id: String,
-    /// The conversation is now on the screen.
-    pub shown: bool,
-    /// The call of Meridian's tool that the conversation is about to make.
-    pub tool_use_id: Option<String>,
-}
-
-/// `None` for an event or a payload that isn't known.
-pub fn read_claude_hook(event: &str, payload: &Value) -> Option<ClaudeHook> {
-    let session_id = text(payload, "/session_id").filter(|id| !id.is_empty())?;
-    let (shown, tool_use_id) = match event {
-        "session-start" => (true, None),
-        "pre-tool-use" => (false, Some(text(payload, "/tool_use_id")?.to_owned())),
-        _ => return None,
-    };
-    Some(ClaudeHook {
-        session_id: session_id.to_owned(),
-        shown,
-        tool_use_id,
-    })
 }

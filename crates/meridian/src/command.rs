@@ -39,8 +39,8 @@ pub const USAGE: &str = "\
       --work <name>                the work item it is part of; by default yours
       --desc <text>                what it is for, in one line, for the lists
       --bg                         return at once. A spawn gets the report by itself once its turn has ended,
-                                   and so does a chat in Claude, or with its person's next prompt. A person
-                                   or another chat gets it with `spawn wait`
+                                   and so does a chat in Claude or Pi, or with its person's next prompt. A
+                                   person or another chat gets it with `spawn wait`
       --continue <handle>          go on with an ended spawn, which becomes yours. It keeps its harness,
                                    directory and instructions
       --machine <machine>          run it on another machine that is trusted here (`hub list`), in the same place in
@@ -71,8 +71,8 @@ pub const USAGE: &str = "\
       given; a report that came to you names its own with --assignment.
   meridian-next spawn wait [<handle>] [--timeout <seconds>]
       Wait for the report of what it is working on now, by default `timeouts.wait_seconds`, 1800. Without a
-      handle: for every report that you are owed. A spawn or a chat in Claude is given the reports of the spawns it
-      started by itself, once its turn has ended, so waiting is for when you need one before you go on. A report that you got from
+      handle: for every report that you are owed. A spawn, or a chat in Claude or Pi, is given the reports of the spawns
+      it started by itself, once its turn has ended, so waiting is for when you need one before you go on. A report that you got from
       here doesn't come again. It also returns when the spawn asks for a permission that is yours to give, both
       with exit code 3. It cancels nothing and can be repeated. For a spawn on another machine all of this is the same. It also returns, once for each spawn and
       with exit code 3, when nothing has come from that machine for `timeouts.remote_unreachable_seconds`, 600:

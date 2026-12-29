@@ -32,7 +32,7 @@ use crate::wire::{
 };
 use meridian_engine::LaunchMode;
 use meridian_engine::adapter::{
-    HarnessKind, TuiPlan, TuiRequest, TuiServer, capabilities, plan_tui, refuses_message,
+    HarnessKind, TuiPlan, TuiRequest, TuiServer, plan_tui, refuses_message, takes_new_session_id,
 };
 use meridian_engine::events::HarnessEvent;
 use serde::de::IgnoredAny;
@@ -1006,7 +1006,7 @@ impl Daemon {
                 let harness = profile.as_ref().map(|it| it.harness).or(request.harness);
                 let harness = harness.ok_or_else(|| invalid("name an --agent or a --harness"))?;
                 let recipe = Recipe::new(harness, LaunchMode::NativeTui, cwd, limits);
-                let is_named_here = !capabilities(harness).tui_has_server;
+                let is_named_here = takes_new_session_id(harness);
                 (is_named_here.then(random_uuid).transpose()?, recipe)
             }
         };

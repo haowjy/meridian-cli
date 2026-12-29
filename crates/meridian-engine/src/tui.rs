@@ -3,41 +3,96 @@
 
 mod claude;
 mod codex;
+mod pi;
 
-pub use claude::{ClaudeHook, read_claude_hook};
 pub use codex::{Conversations, TuiLink};
 
 use crate::claude::{CONFIG_VARIABLE, Claude};
 use crate::codex::Codex;
 use crate::contract::{CliAdapter, Harness, HarnessKind, NESTED_VARIABLE, text};
 use crate::fake::Fake;
+use crate::pi::Pi;
 use serde_json::Value;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// Whether a CLI with this program's environment can resume the session. Claude saves one only once it has
+/// Whether a CLI with this program's environment can resume the session. Claude and Pi save one only once it has
 /// a message, and until then its ID is free to begin one with.
 pub fn is_session_saved(kind: HarnessKind, native_id: &str) -> io::Result<bool> {
-    if kind != HarnessKind::Claude {
-        return Ok(true);
+    let set = |name: &str| std::env::var_os(name).filter(|it| !it.is_empty());
+    let home = || std::env::home_dir().unwrap_or_default();
+    // Which of the directories it is in follows from where the session works, by rules of the CLI's own.
+    match kind {
+        HarnessKind::Claude => {
+            let config = set(CONFIG_VARIABLE).map(PathBuf::from);
+            let config = config.unwrap_or_else(|| home().join(".claude"));
+            let transcript = format!("{native_id}.jsonl");
+            any_in(&config.join("projects"), |project| {
+                Ok(project.join(&transcript).exists())
+            })
+        }
+        // One that Pi's settings put elsewhere isn't found, and Pi then opens it all the same: it knows it by its ID.
+        HarnessKind::Pi => {
+            let is_it = |path: &Path| {
+                let name = path.file_name().and_then(OsStr::to_str);
+                name.is_some_and(|it| pi::is_transcript(it, native_id))
+            };
+            if let Some(sessions) = set("PI_CODING_AGENT_SESSION_DIR") {
+                return any_in(sessions.as_ref(), |file| Ok(is_it(file)));
+            }
+            let config = set("PI_CODING_AGENT_DIR").map(PathBuf::from);
+            let config = config.unwrap_or_else(|| home().join(".pi").join("agent"));
+            any_in(&config.join("sessions"), |project| {
+                Ok(project.is_dir() && any_in(project, |file| Ok(is_it(file)))?)
+            })
+        }
+        _ => Ok(true),
     }
-    let set = std::env::var_os(CONFIG_VARIABLE).filter(|it| !it.is_empty());
-    let config = match set {
-        Some(config) => PathBuf::from(config),
-        None => std::env::home_dir().unwrap_or_default().join(".claude"),
-    };
-    let projects = match std::fs::read_dir(config.join("projects")) {
+}
+
+/// Nothing is in a directory that isn't there.
+fn any_in(directory: &Path, is_it: impl Fn(&Path) -> io::Result<bool>) -> io::Result<bool> {
+    let entries = match std::fs::read_dir(directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        projects => projects?,
+        entries => entries?,
     };
-    // Which directory it is in follows from where the session works, by rules of Claude's own.
-    let transcript = format!("{native_id}.jsonl");
-    for project in projects {
-        if project?.path().join(&transcript).exists() {
+    for entry in entries {
+        if is_it(&entry?.path())? {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether a new session of the CLI's TUI gets its ID from the host. The others name it themselves: Codex's server
+/// does, and Pi warns of an ID that it doesn't know.
+pub fn takes_new_session_id(kind: HarnessKind) -> bool {
+    matches!(kind, HarnessKind::Claude | HarnessKind::Fake)
+}
+
+/// What Meridian's hook in a TUI is told, by Claude itself or by Meridian's extension in Pi.
+pub struct TuiHook {
+    pub session_id: String,
+    /// The conversation is now on the screen.
+    pub shown: bool,
+    /// The call of Meridian's tool that the conversation is about to make.
+    pub tool_use_id: Option<String>,
+}
+
+/// `None` for an event or a payload that isn't known.
+pub fn read_tui_hook(event: &str, payload: &Value) -> Option<TuiHook> {
+    let session_id = text(payload, "/session_id").filter(|id| !id.is_empty())?;
+    let (shown, tool_use_id) = match event {
+        "session-start" => (true, None),
+        "pre-tool-use" => (false, Some(text(payload, "/tool_use_id")?.to_owned())),
+        _ => return None,
+    };
+    Some(TuiHook {
+        session_id: session_id.to_owned(),
+        shown,
+        tool_use_id,
+    })
 }
 
 /// A CLI that a person drives in their terminal.
@@ -77,7 +132,7 @@ pub struct TuiServer<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct TuiRequest<'a> {
     pub kind: HarnessKind,
-    /// The session to go on with, or to begin. None where its server names a new one.
+    /// The session to go on with, or to begin. None where the CLI names a new one itself.
     pub native_id: Option<&'a str>,
     pub is_resume: bool,
     pub model: Option<&'a str>,
@@ -96,6 +151,7 @@ pub fn plan_tui(request: &TuiRequest) -> Result<TuiPlan, &'static str> {
     let (name, args) = match request.kind {
         HarnessKind::Claude => (Claude.name(), claude::args(request)?),
         HarnessKind::Codex => (Codex.name(), codex::args(request)?),
+        HarnessKind::Pi => (Pi.name(), pi::args(request)?),
         // Any program may stand in for one, so it is told nothing that it could trip over.
         HarnessKind::Fake => (Fake.name(), request.passed.to_vec()),
         _ => return Err("Meridian can't open a chat in this CLI's own screen yet"),

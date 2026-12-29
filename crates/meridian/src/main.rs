@@ -27,9 +27,9 @@ use std::process::ExitCode;
 
 const CHAT_USAGE: &str = "\
 usage:
-  meridian-next [chat] [--harness <claude|codex|fake>] [options]
+  meridian-next [chat] [--harness <claude|codex|pi|fake>] [options]
       Chat with an agent in this terminal; by default with Claude.
-      --agent <name>               one of the project's agents, as Mars knows it; in Claude only
+      --agent <name>               one of the project's agents, as Mars knows it; in Claude and Pi only
       --model <name>               which of the harness's models
       --program <path>             run this instead of the harness's own program
       --arg <argument>             pass this to it; repeatable
@@ -83,7 +83,7 @@ fn main() -> ExitCode {
             .map(|()| ExitCode::SUCCESS),
         ["daemon", "--service"] => daemon::run_as_service(),
         ["service", home] => service::run(home.as_ref()).map(|()| ExitCode::SUCCESS),
-        ["hook", "claude", event] => in_runtime(hook::claude(event)),
+        ["hook", "claude" | "pi", event] => in_runtime(hook::run(event)),
         ["mcp"] => in_runtime(mcp::serve()),
         ["chat-bridge"] => in_runtime(bridge::run()),
         ["hub", ..] => match Preferences::here()

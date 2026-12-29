@@ -117,8 +117,29 @@ What `crates/meridian/clients/claude/register.ts` rests on, 2.1.358:
 - **A Pi fork's cache is cold on OpenAI's models**, where Pi's cache key is the session's ID. Asked for `gpt-5.4`, Pi
   runs `openai/gpt-5.4`, and a host knows only the name that was asked for. So a fork on Pi's own default model gets no
   warning, though that may be one of OpenAI's: only `get_state` names it.
+- **A replaced `bash` tool drops `PI_SESSION_ID`.** Pi sets it in its own tool alone, so Meridian's extension puts it into
+  Pi's environment, where every shell finds it.
 - **Pi has no permissions of its own**, so a policy that asks needs an extension that does. It runs with `--no-extensions`
   beside those that the launch names: one of the user's could start an execution after the last has ended.
+
+### An extension in a person's Pi
+
+What `crates/meridian/clients/pi/meridian-next.ts` rests on, 1.12.0:
+
+- **`--session` finds a session in every project, and asks to fork one of another directory. `--session-id` opens one of
+  this directory or begins it**, with a warning. So a new chat names no session, and Pi's own name for it is reported by the
+  hook. Pi saves a session once it has a message, and one that a `sessionDir` in its settings puts elsewhere isn't found by
+  `is_session_saved`: `--session-id` then opens it all the same.
+- **`isIdle()` is false from the call of `sendMessage` on**, before its first `await`. So nothing fits between a look at the
+  empty box and a submit in the same block. While handlers of `agent_settled` run Pi puts a submit off, and then runs it even in a
+  session that was left.
+- **`before_agent_start` is the last moment before a run's messages are made.** What it returns becomes an entry of its own behind
+  the first, and `abort()` there ends the run before a request. No event says that the preparation failed.
+- **At `context` all of a run's messages are entries, and each entry is on disk**, written in the same call.
+- **A prompt during a run is queued into it** and raises no `before_agent_start`, so nothing can go along with it.
+- **`/new`, `/resume`, `/fork` and `/reload` end each extension and load it again.** Its `ctx` throws from then on.
+- **An extension that can't be loaded keeps Pi from starting.** What one throws later is shown in one line, and Pi goes on.
+- **A menu of Pi's own is invisible to an extension**: the box reads as empty, and a turn can start behind it.
 
 ## Antigravity (`agy`)
 

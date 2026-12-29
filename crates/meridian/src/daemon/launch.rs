@@ -154,6 +154,8 @@ pub fn tui_instructions(harness: HarnessKind, file: &Path) -> io::Result<Vec<Str
         .to_owned();
     match harness {
         HarnessKind::Claude => Ok(vec!["--append-system-prompt-file".to_owned(), file]),
+        // The text of a file, if there is one with that name.
+        HarnessKind::Pi => Ok(vec!["--append-system-prompt".to_owned(), file]),
         other => Err(invalid(format!(
             "this build can't give {}'s own screen an agent's instructions; start it as a spawn, or \
              without --agent",
