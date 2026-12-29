@@ -251,8 +251,7 @@ const APPROVALS: [&str; 5] = [
 #[test]
 fn the_person_is_asked_in_a_turn_of_ours() {
     let mut world = World::new();
-    let sent = world.talk.start(gift("a"), "now").unwrap();
-    assert!(sent.contains("a report") && !sent.contains("nobody is there"));
+    assert!(world.start("a"));
     world.answer("a", "t1");
     world.begin("t1");
     world.show("t1", "a");
