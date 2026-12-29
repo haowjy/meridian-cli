@@ -80,8 +80,7 @@ class MessageListener {
   private compacting = false;
   private readonly prompt = new PromptInFlight();
   /** Messages waiting for a prompt's run to start. Their senders have no answer yet. */
-  private held: Array<() => void> = [];
-  private heldTimer: NodeJS.Timeout | null = null;
+  private readonly held = new Set<() => void>();
 
   constructor(
     private readonly pi: ExtensionAPI,
@@ -164,8 +163,18 @@ class MessageListener {
       // Holding outlasts the read timeout, and the request is complete.
       clearTimeout(timer);
       const deliver = (): void => finish(this.deliver(request.text));
-      if (this.prompt.msLeft() > 0) this.hold(deliver);
-      else deliver();
+      const delay = this.prompt.msLeft();
+      if (!delay) return deliver();
+      // A newer prompt can be in flight when this one's deadline expires. Neither
+      // take its run nor extend the wait past the sender's 35 s response timeout.
+      const release = (expired = false): void => {
+        clearTimeout(deadline);
+        this.held.delete(release);
+        if (expired && this.prompt.msLeft() > 0) finish(refusal("Pi is still starting a prompt; send the message again"));
+        else deliver();
+      };
+      const deadline = setTimeout(() => release(true), delay);
+      this.held.add(release);
     };
 
     socket.on("data", (chunk: Buffer) => {
@@ -186,22 +195,8 @@ class MessageListener {
     socket.on("close", () => clearTimeout(timer));
   }
 
-  /**
-   * Wait for the prompt on its way to start its run; the message then joins that run. The answer
-   * waits too, which the sender's 35 s limit allows.
-   */
-  private hold(deliver: () => void): void {
-    this.held.push(deliver);
-    this.heldTimer ??= setTimeout(() => {
-      this.heldTimer = null;
-      this.releaseHeld();
-    }, this.prompt.msLeft());
-  }
-
   private releaseHeld(): void {
-    if (this.heldTimer) clearTimeout(this.heldTimer);
-    this.heldTimer = null;
-    for (const deliver of this.held.splice(0)) deliver();
+    for (const release of this.held) release();
   }
 
   private deliver(text: string): Response {

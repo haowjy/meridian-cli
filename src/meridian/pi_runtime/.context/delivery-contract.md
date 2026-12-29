@@ -50,7 +50,8 @@ an error.
   `input` handler must never await. Another extension can swallow a prompt, and then no run
   follows, so the wait ends by itself after 30 seconds. `shared/prompt_in_flight.ts` keeps this
   fact for `meridian-message` too: a message that arrives there is held, unanswered, and joins the
-  prompt's run.
+  prompt's run. If a second prompt is on its way at the first prompt's deadline, the
+  held message is refused rather than starting a run or outwaiting the sender.
 - One delivery is outstanding at a time.
 - A session start opens nothing while idle because a resumed lead's prompt cache is cold: a turn
   the user did not ask for re-bills the whole context for a status ping.
